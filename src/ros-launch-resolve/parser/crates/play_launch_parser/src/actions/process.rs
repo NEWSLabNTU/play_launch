@@ -20,6 +20,11 @@
 //!   the launch configuration of the same name, else 5 -- launch's default
 //!   is literally `LaunchConfiguration('sigterm_timeout', default=5)`. A
 //!   value of 5 is recorded as absent.
+//! - `output` (#0112): the action's own, substituted; launch's default,
+//!   `log`, is recorded as absent. `OVERRIDE_LAUNCH_PROCESS_OUTPUT` is NOT
+//!   applied here: it is the launcher's environment at run time, so the
+//!   runner applies it, and a model resolved in one shell runs the same in
+//!   another.
 
 use crate::{
     error::SubstitutionError,
@@ -148,6 +153,26 @@ pub fn resolve_timeout(
     Ok((secs != DEFAULT_STOP_TIMEOUT).then_some(secs))
 }
 
+/// launch's `output` as recorded (#0112): trimmed, and `None` for launch's
+/// default, `log`, so a process that wrote `output="log"` and one that
+/// wrote nothing record the same (the Python dumper sees only the value
+/// `ExecuteLocal` holds, which is `log` for both).
+pub fn normalize_output(text: &str) -> Option<String> {
+    let t = text.trim();
+    (!t.is_empty() && t != "log").then(|| t.to_string())
+}
+
+/// The action's `output`, substituted and normalized ([`normalize_output`]).
+pub fn resolve_output(
+    own: Option<&[Substitution]>,
+    context: &LaunchContext,
+) -> Result<Option<String>, SubstitutionError> {
+    Ok(match own {
+        Some(subs) => normalize_output(&resolve_substitutions(subs, context)?),
+        None => None,
+    })
+}
+
 /// Everything [`ProcessSpawn`] carries for a process declared here.
 ///
 /// `program` is the command's first word (for `launch-prefix-filter`);
@@ -156,6 +181,7 @@ pub fn resolve_timeout(
 pub fn resolve_spawn<'a>(
     prefix: Option<&[Substitution]>,
     cwd: Option<&[Substitution]>,
+    output: Option<&[Substitution]>,
     stop: &StopTimeouts,
     program: &str,
     own_env: impl IntoIterator<Item = &'a str>,
@@ -163,6 +189,7 @@ pub fn resolve_spawn<'a>(
 ) -> Result<ProcessSpawn, SubstitutionError> {
     let own: std::collections::HashSet<&str> = own_env.into_iter().collect();
     Ok(ProcessSpawn {
+        output: resolve_output(output, context)?,
         sigterm_timeout: resolve_timeout(stop.sigterm.as_deref(), "sigterm_timeout", context)?,
         sigkill_timeout: resolve_timeout(stop.sigkill.as_deref(), "sigkill_timeout", context)?,
         shutdown_on_exit_codes: None,
@@ -209,6 +236,7 @@ fn launcher_has(name: &str) -> bool {
 pub fn spawn_from_resolved<'a>(
     prefix: Option<String>,
     cwd: Option<String>,
+    output: Option<String>,
     stop: &StopTimeouts,
     program: &str,
     own_env: impl IntoIterator<Item = &'a str>,
@@ -216,9 +244,11 @@ pub fn spawn_from_resolved<'a>(
 ) -> Result<ProcessSpawn, SubstitutionError> {
     let subs = prefix.map(|p| vec![Substitution::Text(p)]);
     let cwd = cwd.map(|c| vec![Substitution::Text(c)]);
+    let output = output.map(|o| vec![Substitution::Text(o)]);
     resolve_spawn(
         subs.as_deref(),
         cwd.as_deref(),
+        output.as_deref(),
         stop,
         program,
         own_env,
@@ -285,8 +315,41 @@ mod tests {
         ctx.unset_environment_variable("HOME");
         ctx.unset_environment_variable("PATH");
         ctx.unset_environment_variable("PL_NEVER_INHERITED_0085");
-        let s = resolve_spawn(None, None, &StopTimeouts::default(), "x", ["HOME"], &ctx).unwrap();
+        let s = resolve_spawn(
+            None,
+            None,
+            None,
+            &StopTimeouts::default(),
+            "x",
+            ["HOME"],
+            &ctx,
+        )
+        .unwrap();
         assert_eq!(s.env_unset, vec!["PATH".to_string()]);
+    }
+
+    /// #0112: `output` is substituted and trimmed; launch's default `log`,
+    /// explicit or not, is absent.
+    #[test]
+    fn output_is_recorded_unless_it_is_launchs_default() {
+        let ctx = LaunchContext::new();
+        let text = |t: &str| vec![Substitution::Text(t.to_string())];
+        let out = |o: Option<&[Substitution]>| resolve_output(o, &ctx).unwrap();
+        assert_eq!(out(None), None);
+        assert_eq!(out(Some(&text("log"))), None);
+        assert_eq!(out(Some(&text(" screen "))), Some("screen".into()));
+        assert_eq!(out(Some(&text("own_log"))), Some("own_log".into()));
+        let s = resolve_spawn(
+            None,
+            None,
+            Some(&text("both")),
+            &StopTimeouts::default(),
+            "x",
+            [],
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(s.output.as_deref(), Some("both"));
     }
 
     /// #0084: the action's own timeout wins, else the launch configuration
@@ -295,19 +358,19 @@ mod tests {
     fn a_stop_timeout_is_the_actions_else_the_configurations() {
         let mut ctx = LaunchContext::new();
         let none = StopTimeouts::default();
-        let s = resolve_spawn(None, None, &none, "x", [], &ctx).unwrap();
+        let s = resolve_spawn(None, None, None, &none, "x", [], &ctx).unwrap();
         assert_eq!((s.sigterm_timeout, s.sigkill_timeout), (None, None));
 
         ctx.set_configuration_literal("sigterm_timeout".into(), "12".into());
-        let s = resolve_spawn(None, None, &none, "x", [], &ctx).unwrap();
+        let s = resolve_spawn(None, None, None, &none, "x", [], &ctx).unwrap();
         assert_eq!((s.sigterm_timeout, s.sigkill_timeout), (Some(12.0), None));
 
         let own = StopTimeouts::from_resolved(Some("20".into()), Some("5.0".into()));
-        let s = resolve_spawn(None, None, &own, "x", [], &ctx).unwrap();
+        let s = resolve_spawn(None, None, None, &own, "x", [], &ctx).unwrap();
         assert_eq!((s.sigterm_timeout, s.sigkill_timeout), (Some(20.0), None));
 
         let bad = StopTimeouts::from_resolved(Some("soon".into()), None);
-        let e = resolve_spawn(None, None, &bad, "x", [], &ctx).unwrap_err();
+        let e = resolve_spawn(None, None, None, &bad, "x", [], &ctx).unwrap_err();
         assert!(e.to_string().contains("sigterm_timeout 'soon'"), "{e}");
     }
 }

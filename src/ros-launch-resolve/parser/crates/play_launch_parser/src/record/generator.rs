@@ -444,6 +444,7 @@ impl CommandGenerator {
         let spawn = crate::actions::process::resolve_spawn(
             node.launch_prefix.as_deref(),
             node.cwd.as_deref(),
+            node.output.as_deref(),
             &node.stop,
             &executable,
             node.environment.iter().map(|(k, _)| k.as_str()),
@@ -651,6 +652,7 @@ impl CommandGenerator {
         let mut spawn = crate::actions::process::resolve_spawn(
             exec.launch_prefix.as_deref(),
             exec.cwd.as_deref(),
+            exec.output.as_deref(),
             &exec.stop,
             &cmd_str,
             exec.environment.iter().map(|(k, _)| k.as_str()),

@@ -26,6 +26,13 @@ frontmatter disagree.
 
 ## Resolved
 
+**#0112** -- a process's output reached only its `out`/`err` files. What its
+`output` routes to the screen (stderr by default; both streams for
+`screen`/`both`/`full`; nothing for `own_log`; `OVERRIDE_LAUNCH_PROCESS_OUTPUT`
+over all) is now also printed as `ros2 launch` prints it, `[<name>-<N>] <line>`.
+The model carries `output` (ros-launch-manifest v0.3.30). See
+`archived/0112-process-output-not-shown-as-ros2-launch-does.md`.
+
 **#0113** -- `getcap` was looked up only on `PATH`, so under a systemd user
 unit (no `/usr/sbin`) the RT helper read as unprivileged, `--sched` was
 never applied, and `verify` said `libcap2-bin` was missing. It is found in

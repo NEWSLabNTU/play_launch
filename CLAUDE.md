@@ -721,6 +721,25 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
 
 ## Key Recent Changes
 
+- **2026-12-03**: **A process's output reaches the screen as `ros2 launch`
+  routes it** (#0112, ros-launch-manifest v0.3.30, pyexec C ABI 17, dump
+  format 5). `NodeInstance::output` carries the action's `output` (`None`
+  = `log`, and an explicit `log` is `None` too); `execution/screen.rs`
+  applies launch's table (`log`: stderr; `screen`/`both`/`full`: both;
+  `own_log`: neither) with `OVERRIDE_LAUNCH_PROCESS_OUTPUT` over it, read
+  at RUN time, never at resolve (the Python dumper hides it from
+  `ExecuteLocal` during the walk). Three things a later change must keep:
+  the `out`/`err` files stay the record — a routed stream is a pipe whose
+  drain thread writes the file FIRST, and an unrouted one is the file
+  itself, as before; the console copy goes through ONE bounded writer that
+  DROPS on overflow, so a console nobody reads never blocks a process; and
+  the actor must drop the `Command` right after `spawn()` (it holds the
+  pipes' write ends, so no drain sees EOF while it lives), and on a failed
+  spawn `screen::settle` the drains before `spawn_failure_detail` reads
+  `err`. `[<name>-<N>]` is fixed per member (a respawn keeps it); a
+  container is named after the launch file's executable, not the
+  replacement.
+
 - **2026-11-19**: **A launch extension's substitution is performed**
   (#0099, pyexec C ABI 15). `$(name …)` that is none of `launch`'s own
   parses as `Substitution::Call` and is performed through

@@ -4,7 +4,12 @@ from launch.utilities import is_a, normalize_to_list_of_substitutions, perform_s
 from launch_ros.actions.composable_node_container import ComposableNodeContainer
 from launch_ros.descriptions import Parameter
 
-from ..launch_dump import ComposableNodeContainerRecord, LaunchDump, process_prefix_and_cwd
+from ..launch_dump import (
+    ComposableNodeContainerRecord,
+    LaunchDump,
+    process_output,
+    process_prefix_and_cwd,
+)
 from ..utils import param_to_kv, param_value_to_str
 
 
@@ -262,6 +267,7 @@ def visit_composable_node_container(
         env_unset=env_unset,
         launch_prefix=launch_prefix,
         cwd=cwd,
+        output=process_output(container, context),
     )
     dump.container.append(record)
 

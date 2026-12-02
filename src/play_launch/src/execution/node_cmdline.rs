@@ -451,6 +451,9 @@ pub fn node_record_from_instance(fqn: &str, inst: &model::NodeInstance) -> NodeR
         env_unset: inst.env_unset.clone(),
         launch_prefix: inst.launch_prefix.clone(),
         cwd: inst.cwd.clone(),
+        // Where its stdout and stderr go (#0112): read by the spawn, not
+        // part of the command line.
+        output: inst.output.clone(),
         respawn: inst.respawn,
         respawn_delay: inst.respawn_delay,
         // `<timer>` start delay. Not a command-line input at all — the
@@ -535,6 +538,7 @@ impl NodeCommandLine {
             env_unset: _,
             launch_prefix: _,
             cwd: _,
+            output: _,
             respawn: _,
             respawn_delay: _,
             // A start delay changes WHEN the command runs, never what it is.
@@ -1920,6 +1924,7 @@ mod tests {
             respawn_delay: Some(2.5),
             on_exit: None,
             shutdown_on_exit_codes: None,
+            output: None,
             sigterm_timeout: None,
             sigkill_timeout: None,
             env: vec![model::EnvVar {
@@ -2001,6 +2006,7 @@ mod tests {
             respawn_delay: None,
             on_exit: None,
             shutdown_on_exit_codes: None,
+            output: None,
             sigterm_timeout: None,
             sigkill_timeout: None,
             env: Vec::new(),
@@ -2048,6 +2054,7 @@ mod tests {
             respawn_delay: None,
             on_exit: None,
             shutdown_on_exit_codes: None,
+            output: None,
             sigterm_timeout: None,
             sigkill_timeout: None,
             env: Vec::new(),
@@ -2104,6 +2111,7 @@ mod tests {
             respawn_delay: None,
             on_exit: None,
             shutdown_on_exit_codes: None,
+            output: None,
             sigterm_timeout: None,
             sigkill_timeout: None,
             env: Vec::new(),

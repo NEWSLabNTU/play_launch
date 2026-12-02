@@ -14,7 +14,7 @@ from launch.actions import ExecuteProcess
 from launch.launch_context import LaunchContext
 from launch.launch_description_entity import LaunchDescriptionEntity
 
-from ..launch_dump import LaunchDump, NodeRecord, process_prefix_and_cwd
+from ..launch_dump import LaunchDump, NodeRecord, process_output, process_prefix_and_cwd
 from .execute_process import visit_execute_process
 from .node import _classify_on_exit
 
@@ -114,6 +114,7 @@ def visit_bare_execute_process(
             env_unset=dump.unset_env_in_scope(context, own_env),
             launch_prefix=launch_prefix,
             cwd=cwd,
+            output=process_output(process, context),
         )
     )
     return ret

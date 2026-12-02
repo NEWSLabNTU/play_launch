@@ -476,7 +476,11 @@ pub extern "C" fn play_launch_py_abi_version() -> u32 {
     // `ChangeState` event sets `lifecycle_autostart` (play_launch #0108).
     // Serde-defaulted, so a v15 object reports a node its launch file
     // configures and activates as one nothing drives.
-    16
+    //
+    // 17: the captures carry `output` (play_launch #0112). Serde-defaulted,
+    // so a v16 object reports none, and a `.launch.py` node declared
+    // `output='screen'` would silently print only its stderr.
+    17
 }
 
 #[cfg(test)]
@@ -853,7 +857,7 @@ mod tests {
     /// launch tree that silently resolves to nothing.
     #[test]
     fn the_abi_version_moved_with_the_contract() {
-        assert_eq!(play_launch_py_abi_version(), 16);
+        assert_eq!(play_launch_py_abi_version(), 17);
     }
 
     /// `exec_file` on the old entry point is refused by name, not answered

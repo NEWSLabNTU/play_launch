@@ -87,6 +87,26 @@ def process_prefix_and_cwd(process, context) -> tuple[str | None, list[str], str
     return prefix, words, cwd
 
 
+def process_output(process, context) -> str | None:
+    """A process's `output` as the record carries it (#0112).
+
+    `None` for launch's default, `log` (and for an explicit `log`, which
+    `ExecuteLocal` cannot tell from it), and for the dict form
+    (`{'stdout': 'screen', ...}`), which the model's one string cannot hold.
+    """
+    output = getattr(process, "_ExecuteLocal__output", None)
+    if output is None or isinstance(output, dict):
+        return None
+    if isinstance(output, str):
+        text = output
+    else:
+        from launch.utilities import perform_substitutions
+
+        text = perform_substitutions(context, output)
+    text = text.strip()
+    return None if text in ("", "log") else text
+
+
 @dataclass
 class NodeRecord:
     executable: str
@@ -118,6 +138,8 @@ class NodeRecord:
     env_unset: list[str] = field(default_factory=list)
     launch_prefix: str | None = None
     cwd: str | None = None
+    # Where its stdout and stderr go (#0112); None is launch's `log`.
+    output: str | None = None
     # How it ends (#0084, #0090): seconds from SIGINT to SIGTERM and from
     # SIGTERM to SIGKILL (None is launch's 5), and the exit codes an `on_exit`
     # function shuts the launch down on (`{"only": [...]}`/`{"except": [...]}`).
@@ -174,6 +196,8 @@ class ComposableNodeContainerRecord:
     env_unset: list[str] = field(default_factory=list)
     launch_prefix: str | None = None
     cwd: str | None = None
+    # Where its stdout and stderr go (#0112); None is launch's `log`.
+    output: str | None = None
     # How it ends (#0084, #0090): seconds from SIGINT to SIGTERM and from
     # SIGTERM to SIGKILL (None is launch's 5), and the exit codes an `on_exit`
     # function shuts the launch down on (`{"only": [...]}`/`{"except": [...]}`).

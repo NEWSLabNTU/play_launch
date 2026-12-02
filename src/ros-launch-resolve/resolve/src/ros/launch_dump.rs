@@ -237,6 +237,9 @@ pub struct NodeContainerRecord {
     /// `cwd`, after substitution (#0087).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// `output`, after substitution (#0112); `None` is launch's `log`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
     /// Seconds from the shutdown's SIGINT to a SIGTERM (#0084); `None` is
     /// launch's 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -327,6 +330,9 @@ pub struct NodeRecord {
     /// `cwd`, after substitution (#0087).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// `output`, after substitution (#0112); `None` is launch's `log`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
     /// Seconds from the shutdown's SIGINT to a SIGTERM (#0084); `None` is
     /// launch's 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -444,7 +450,7 @@ pub fn load_launch_dump(dump_file: &Path) -> eyre::Result<LaunchDump> {
 /// Kept in step with `DUMP_FORMAT_VERSION` in
 /// `python/play_launch/dump/__init__.py`, which documents what each version
 /// means.
-pub const MIN_DUMP_FORMAT_VERSION: u32 = 4;
+pub const MIN_DUMP_FORMAT_VERSION: u32 = 5;
 
 /// Issue #0020 — refuse a stale `play_launch` Python install at IMPORT time,
 /// before it parses anything.

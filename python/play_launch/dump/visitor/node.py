@@ -11,7 +11,7 @@ from launch_ros.actions.node import Node
 from launch_ros.descriptions import Parameter
 from launch_ros.utilities import add_node_name, get_node_name_count
 
-from ..launch_dump import LaunchDump, NodeRecord, process_prefix_and_cwd
+from ..launch_dump import LaunchDump, NodeRecord, process_output, process_prefix_and_cwd
 from ..utils import param_to_kv, param_value_to_str
 from .execute_process import visit_execute_process
 
@@ -419,6 +419,7 @@ def visit_node(
         env_unset=env_unset,
         launch_prefix=launch_prefix,
         cwd=cwd,
+        output=process_output(node, context),
     )
     dump.node.append(record)
 

@@ -37,11 +37,14 @@ from .inspector import LaunchInspector
 #   3 — process records carry `env_unset`, `launch_prefix` and `cwd` (#0085,
 #       #0087). A version-2 install omits them, which is no error at all: an
 #       unset or a prefix silently does not reach the process.
-#   4 — current: process records carry `sigterm_timeout`, `sigkill_timeout`
-#       and `shutdown_on_exit_codes` (#0084, #0090). A version-3 install
-#       omits them: a declared timeout and an `on_exit` function's shutdown
-#       would be dropped, silently.
-DUMP_FORMAT_VERSION = 4
+#   4 — process records carry `sigterm_timeout`, `sigkill_timeout` and
+#       `shutdown_on_exit_codes` (#0084, #0090). A version-3 install omits
+#       them: a declared timeout and an `on_exit` function's shutdown would
+#       be dropped, silently.
+#   5 — current: process records carry `output` (#0112). A version-4
+#       install omits it: a node declared `output='screen'` would print only
+#       its stderr, silently.
+DUMP_FORMAT_VERSION = 5
 
 
 def main() -> int:
@@ -96,6 +99,11 @@ def main() -> int:
     # declared before it too (#0085). What each process gets is in its record.
     saved_environ = dict(os.environ)
     try:
+        # `ExecuteLocal` replaces every action's `output` with
+        # `OVERRIDE_LAUNCH_PROCESS_OUTPUT` when it is constructed (#0112).
+        # The record keeps what the launch file declared, as the Rust parser
+        # does; play_launch applies the override when it runs the processes.
+        os.environ.pop("OVERRIDE_LAUNCH_PROCESS_OUTPUT", None)
         inspector.run(shutdown_when_idle=True)
         dump = inspector.dump()
     finally:

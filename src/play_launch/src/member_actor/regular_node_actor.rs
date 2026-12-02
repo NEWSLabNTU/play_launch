@@ -148,6 +148,7 @@ impl RegularNodeActor {
         let log_name = exec.log_name.clone();
         let output_dir = exec.output_dir.clone();
         let mut command = exec.command;
+        let drains = exec.drains;
 
         // The launch `<timer>` delay, if this node had one. BEFORE admission,
         // so a member waiting out six seconds does not sit on a concurrency
@@ -191,9 +192,15 @@ impl RegularNodeActor {
         }
 
         // Spawn the process
-        let child = match command.spawn() {
+        let spawned = command.spawn();
+        // The child has its own copies of the pipes' write ends (#0112):
+        // close ours, so a drain sees its stream end when the process does.
+        drop(command);
+        let child = match spawned {
             Ok(child) => child,
             Err(err) => {
+                // The child's pre-exec report travels through the drain.
+                crate::execution::screen::settle(drains);
                 // `permit` is a local, so both early returns below drop it and
                 // hand the slot straight to the next queued node — a failed
                 // spawn must not cost the launch a settle window.

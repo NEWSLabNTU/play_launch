@@ -6,6 +6,7 @@ pub mod node_cmdline;
 pub mod rt_helper_client;
 pub mod sched_apply;
 pub mod sched_plan;
+pub mod screen;
 pub mod start_delay;
 pub mod startup_governor;
 pub mod startup_order;

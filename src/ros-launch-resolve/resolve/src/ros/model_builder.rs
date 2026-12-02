@@ -1276,6 +1276,8 @@ pub fn build_system_model(
                 env_unset: n.env_unset.clone(),
                 launch_prefix: n.launch_prefix.clone(),
                 cwd: n.cwd.clone(),
+                // Where its stdout and stderr go (#0112).
+                output: n.output.clone(),
                 // GAP-2: non-ROS CLI args (prepended before --ros-args).
                 args: n.args.clone().unwrap_or_default(),
                 // GAP-3: resolved external param YAML content, verbatim.
@@ -1361,6 +1363,8 @@ pub fn build_system_model(
                 env_unset: c.env_unset.clone(),
                 launch_prefix: c.launch_prefix.clone(),
                 cwd: c.cwd.clone(),
+                // A composable's output is its container's (#0112).
+                output: c.output.clone(),
                 args: c.args.clone().unwrap_or_default(),
                 params_files: c.params_files.clone(),
                 // phase-54 / issue 0007 — see the regular-node site above.
@@ -1423,6 +1427,7 @@ pub fn build_system_model(
                 env_unset: Vec::new(),
                 launch_prefix: None,
                 cwd: None,
+                output: None,
                 // No non-ROS args / params_files / raw_cmd for composables —
                 // phase-54 / issue 0007 — NOT carried for composable nodes.
                 //
@@ -2930,6 +2935,7 @@ mod tests {
                 "env_unset": ["DISPLAY"],
                 "launch_prefix": "nice -n 5",
                 "cwd": "/srv/bags",
+                "output": "screen",
                 "shutdown_on_exit_codes": { "only": [2] }
             }],
             "container": [{
@@ -3056,6 +3062,24 @@ mod tests {
         assert_eq!(c.cwd, None);
         let t = &model.structure.nodes["/perception/tracker"];
         assert!(t.env_unset.is_empty() && t.launch_prefix.is_none() && t.cwd.is_none());
+    }
+
+    /// #0112: a process's `output` reaches the model, so `up <model.yaml>`
+    /// routes its streams to the screen as `launch` does; absent is launch's
+    /// `log`, and a composable has none (its container's is its own).
+    #[test]
+    fn processes_carry_output() {
+        let dump = dump_with_launch_fields();
+        let index = ManifestIndex::default();
+        let model =
+            build_system_model(&dump, &index, None, BTreeMap::new(), &BTreeSet::new(), None);
+        let nodes = &model.structure.nodes;
+        assert_eq!(
+            nodes["/perception/detector"].output.as_deref(),
+            Some("screen")
+        );
+        assert_eq!(nodes["/perception/pipeline_container"].output, None);
+        assert_eq!(nodes["/perception/tracker"].output, None);
     }
 
     /// #0084, #0090: how a process stops and which exits end the launch

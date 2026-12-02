@@ -8,6 +8,18 @@ allowance heavily.
 
 ## Unreleased
 
+- **Fixed (#0112):** a process's output reaches the screen as `ros2 launch`
+  routes it, as well as its `out`/`err` files: stderr by default (`log`),
+  stdout and stderr for `output="screen"`, `both` and `full`, nothing for
+  `own_log`, and `OVERRIDE_LAUNCH_PROCESS_OUTPUT` over every process. Each
+  line reads `[<name>-<N>] <line>` on play_launch's stdout, as stock's do,
+  and a respawn keeps its name. A container's line covers its composables.
+  `output` rides on the model (ros-launch-manifest v0.3.30,
+  `NodeInstance::output`), so `up` routes it too; both parsers fill it
+  (pyexec C ABI 17, Python dump format 5). A console that does not keep up
+  loses lines from the screen, never from the files, and never stalls a
+  process.
+
 - **Fixed (#0113):** `getcap` is found in `/usr/sbin` and `/sbin` when it is
   not on `PATH`. Started from a systemd user unit (or `env -i`), play_launch
   read a helper `play_launch setcap` had granted `cap_sys_nice` as

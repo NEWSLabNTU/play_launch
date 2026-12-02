@@ -123,6 +123,38 @@ pub struct NodeContext {
     /// A container's handle covers its composables too — they are forked by
     /// the container and inherit its group.
     pub cgroup: Option<super::cgroup::CgroupHandle>,
+    /// Which of its streams `ros2 launch` would copy to the screen, and the
+    /// `[<name>-<N>] ` it prefixes them with (#0112). Fixed for the member:
+    /// a respawn keeps the name, as launch's does.
+    pub screen: super::screen::ScreenTag,
+}
+
+/// The [`super::screen::ScreenTag`] for a process: its `output` (with
+/// `OVERRIDE_LAUNCH_PROCESS_OUTPUT` over it) and launch's process name.
+/// `program` is the command's first word as the launch file gave it — for
+/// a container, its own executable, not play_launch's replacement.
+fn screen_tag(record: &NodeRecord, program: &str, who: &str) -> super::screen::ScreenTag {
+    use super::screen::{ScreenRouting, ScreenTag, next_process_name, process_base_name};
+    // A raw `<executable>`'s `name=`. The Rust parser records an unnamed
+    // one under its command's first word, which is not a name it was given.
+    let explicit = record
+        .name
+        .as_deref()
+        .filter(|n| record.package.is_none() && record.cmd.first().map(String::as_str) != Some(n));
+    let base = process_base_name(explicit, record.launch_prefix.as_deref(), program);
+    ScreenTag::new(
+        &next_process_name(&base),
+        ScreenRouting::from_env(record.output.as_deref(), who),
+    )
+}
+
+/// The first word of the command `record` runs, before any prefix.
+fn program_of(record: &NodeRecord) -> String {
+    if record.package.is_none() {
+        record.cmd.first().cloned().unwrap_or_default()
+    } else {
+        record.executable.clone()
+    }
 }
 
 impl NodeContext {
@@ -133,6 +165,7 @@ impl NodeContext {
             output_dir,
             model_fqn: _,
             cgroup,
+            screen,
         } = self;
 
         // Raw executables (from <executable> tags) have no package or exec_name.
@@ -190,8 +223,12 @@ impl NodeContext {
 
         command.kill_on_drop(true);
         command.stdin(Stdio::null());
-        command.stdout(stdout_file);
-        command.stderr(stderr_file);
+        // The file always; the screen too for what `output` routes there
+        // (#0112), through a drain that writes the file first.
+        let (stdout, out_drain) = screen.stdio(stdout_file, screen.routing.stdout)?;
+        let (stderr, err_drain) = screen.stdio(stderr_file, screen.routing.stderr)?;
+        command.stdout(stdout);
+        command.stderr(stderr);
 
         // Extract directory name from output_dir for log_name
         let dir_name = output_dir
@@ -203,6 +240,7 @@ impl NodeContext {
             log_name,
             output_dir: output_dir.to_path_buf(),
             command,
+            drains: out_drain.into_iter().chain(err_drain).collect(),
         })
     }
 }
@@ -263,6 +301,9 @@ pub struct ExecutionContext {
     pub log_name: String,
     pub output_dir: PathBuf,
     pub command: tokio::process::Command,
+    /// The threads draining the streams routed to the screen (#0112); see
+    /// [`super::screen::settle`] for when to wait on them.
+    pub drains: Vec<std::thread::JoinHandle<()>>,
 }
 
 /// Load regular node records from the dump (containers are handled
@@ -365,6 +406,7 @@ pub fn prepare_node_contexts(
             fs::write(metadata_path, metadata_json)?;
 
             eyre::Ok(NodeContext {
+                screen: screen_tag(record, &program_of(record), dir_name),
                 record: (*record).clone(),
                 cmdline,
                 output_dir,
@@ -467,6 +509,7 @@ pub fn prepare_node_contexts_from_model(
         fs::write(metadata_path, serde_json::to_string_pretty(&metadata)?)?;
 
         node_contexts.push(NodeContext {
+            screen: screen_tag(&record, &program_of(&record), fqn),
             record,
             cmdline,
             output_dir,
@@ -507,6 +550,9 @@ pub fn prepare_container_contexts_from_model(
     let mut container_contexts = Vec::with_capacity(entries.len());
     for ((fqn, inst), dir_name) in entries.iter().zip(dir_names.iter()) {
         let mut record = super::node_cmdline::node_record_from_instance(fqn, inst);
+        // Named after the container the launch file declared, before
+        // `--container-mode` replaces its executable (#0112).
+        let screen = screen_tag(&record, &program_of(&record), fqn);
 
         // `node_record_from_instance` collapses a root-level FQN's
         // namespace to `None` (omitting `__ns`) to match the common
@@ -615,6 +661,7 @@ pub fn prepare_container_contexts_from_model(
 
         container_contexts.push(NodeContainerContext {
             node_context: NodeContext {
+                screen,
                 record,
                 cmdline,
                 output_dir,
@@ -812,6 +859,10 @@ mod incarnation_tests {
             output_dir: dir.clone(),
             model_fqn: None,
             cgroup: None,
+            screen: crate::execution::screen::ScreenTag::new(
+                "true-1",
+                crate::execution::screen::ScreenRouting::LOG,
+            ),
         };
         ctx.to_exec_context(None).unwrap();
         let detail = super::super::node_cmdline::spawn_failure_detail(&dir).unwrap();
@@ -834,6 +885,10 @@ mod incarnation_tests {
             output_dir: dir.clone(),
             model_fqn: None,
             cgroup: None,
+            screen: crate::execution::screen::ScreenTag::new(
+                "true-1",
+                crate::execution::screen::ScreenRouting::LOG,
+            ),
         };
         ctx.to_exec_context(None).unwrap();
         fs::write(dir.join("err"), "why the first process died\n").unwrap();

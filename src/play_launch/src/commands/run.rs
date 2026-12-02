@@ -138,6 +138,7 @@ pub fn handle_run(args: &cli::options::RunArgs) -> eyre::Result<()> {
         // and so no on_exit handler to honour.
         on_exit_shutdown: None,
         shutdown_on_exit_codes: None,
+        output: None,
         sigterm_timeout: None,
         sigkill_timeout: None,
         // `play_launch run` starts a plain process: no lifecycle facts.

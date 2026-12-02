@@ -487,6 +487,11 @@ pub struct ProcessSpawn {
     /// `cwd`, after substitution. `None` is the launcher's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// `output`, after substitution (#0112): where the process's stdout and
+    /// stderr go (`screen`, `both`, `own_log`, `full`). `None` is launch's
+    /// default, `log`, and is what an explicit `log` is recorded as.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
     /// How the process is stopped at shutdown (#0084): seconds from the
     /// SIGINT to a SIGTERM (`sigterm_timeout`, the action's own, else the
     /// `sigterm_timeout` launch configuration). `None` is launch's default,

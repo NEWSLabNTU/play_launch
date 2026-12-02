@@ -45,6 +45,10 @@ pub(crate) struct NodeSpec {
 pub(crate) struct ProcessArgs {
     prefix: Option<Py<PyAny>>,
     cwd: Option<Py<PyAny>>,
+    /// `output=` (#0112). The dict form (`{'stdout': 'screen', ...}`) is
+    /// not carried: the model holds one string, so such a process records
+    /// launch's default.
+    output: Option<Py<PyAny>>,
     sigterm_timeout: Option<Py<PyAny>>,
     sigkill_timeout: Option<Py<PyAny>>,
     on_exit_fn: Option<Py<PyAny>>,
@@ -63,6 +67,10 @@ impl ProcessArgs {
         Self {
             prefix: get("prefix"),
             cwd: get("cwd"),
+            output: kwargs
+                .and_then(|k| k.get_item("output").ok().flatten())
+                .filter(|v| !v.is_none() && !v.is_instance_of::<PyDict>())
+                .map(Bound::unbind),
             sigterm_timeout: get("sigterm_timeout"),
             sigkill_timeout: get("sigkill_timeout"),
             // `launch` calls a callable `on_exit` with the exit event; an
@@ -96,13 +104,14 @@ impl ProcessArgs {
         };
         let prefix = perform(&self.prefix)?;
         let cwd = perform(&self.cwd)?;
+        let output = perform(&self.output)?;
         let stop = play_launch_parser::actions::process::StopTimeouts::from_resolved(
             perform(&self.sigterm_timeout)?,
             perform(&self.sigkill_timeout)?,
         );
         with_launch_context(|ctx| {
             play_launch_parser::actions::process::spawn_from_resolved(
-                prefix, cwd, &stop, program, own_env, ctx,
+                prefix, cwd, output, &stop, program, own_env, ctx,
             )
         })
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))

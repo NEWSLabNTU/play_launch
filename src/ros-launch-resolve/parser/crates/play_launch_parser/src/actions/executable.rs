@@ -14,7 +14,8 @@ pub struct ExecutableAction {
     pub cwd: Option<Vec<Substitution>>,
     pub name: Option<Vec<Substitution>>,
     pub shell: bool,
-    pub output: Option<String>,
+    /// `output=` (#0112), unresolved.
+    pub output: Option<Vec<Substitution>>,
     pub environment: Vec<(String, String)>,
     pub arguments: Vec<Vec<Substitution>>,
     /// `on_exit="shutdown"` (#0064); see `node::parse_on_exit`.
@@ -52,7 +53,10 @@ impl ExecutableAction {
             .transpose()?;
 
         let shell: bool = entity.optional_attr("shell")?.unwrap_or(false);
-        let output: Option<String> = entity.optional_attr("output")?;
+        let output = entity
+            .optional_attr_str("output")?
+            .map(|s| parse_substitutions(&s))
+            .transpose()?;
 
         // Parse child elements (env and arg)
         let mut environment = Vec::new();
@@ -188,6 +192,7 @@ impl ExecutableAction {
             spawn: crate::actions::process::resolve_spawn(
                 self.launch_prefix.as_deref(),
                 self.cwd.as_deref(),
+                self.output.as_deref(),
                 &self.stop,
                 &executable,
                 self.environment.iter().map(|(k, _)| k.as_str()),

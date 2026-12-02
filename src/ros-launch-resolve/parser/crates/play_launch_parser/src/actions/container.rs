@@ -51,6 +51,9 @@ pub struct ContainerAction {
     pub launch_prefix: Option<Vec<Substitution>>,
     /// `cwd=…` (#0087).
     pub cwd: Option<Vec<Substitution>>,
+    /// `output=…` (#0112): where the container's stdout and stderr, and so
+    /// its composable nodes', go.
+    pub output: Option<Vec<Substitution>>,
     /// `sigterm_timeout=` / `sigkill_timeout=` (#0084; Jazzy XML), unresolved.
     pub stop: crate::actions::process::StopTimeouts,
 }
@@ -269,6 +272,10 @@ impl ContainerAction {
                 .optional_attr_str("cwd")?
                 .map(|s| parse_substitutions(&s))
                 .transpose()?,
+            output: entity
+                .optional_attr_str("output")?
+                .map(|s| parse_substitutions(&s))
+                .transpose()?,
             stop: crate::actions::process::StopTimeouts::from_entity(entity)?,
         })
     }
@@ -282,6 +289,7 @@ impl ContainerAction {
         crate::actions::process::resolve_spawn(
             self.launch_prefix.as_deref(),
             self.cwd.as_deref(),
+            self.output.as_deref(),
             &self.stop,
             executable,
             self.environment.iter().map(|(k, _)| k.as_str()),

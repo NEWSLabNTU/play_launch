@@ -392,6 +392,7 @@ fn ir_to_container_action(
             on_exit_shutdown: None,
             launch_prefix: None,
             cwd: None,
+            output: None,
             stop: Default::default(),
             package: package.parts.clone(),
             executable: executable.parts.clone(),

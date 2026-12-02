@@ -71,7 +71,8 @@ pub struct NodeAction {
     /// `rcl`-level option such as `--log-level <logger>:=warn` is seen by the
     /// ROS layer rather than handed to the node's own `argv`.
     pub ros_args: Option<Vec<Substitution>>,
-    pub output: Option<String>,
+    /// `output=` (#0112), unresolved.
+    pub output: Option<Vec<Substitution>>,
     pub respawn: Option<Vec<Substitution>>,
     pub respawn_delay: Option<Vec<Substitution>>,
     /// `on_exit="shutdown"`: this process is required, and the launch ends
@@ -250,7 +251,10 @@ impl NodeAction {
             environment,
             args,
             ros_args,
-            output: entity.optional_attr("output")?,
+            output: entity
+                .optional_attr_str("output")?
+                .map(|s| parse_substitutions(&s))
+                .transpose()?,
             respawn: entity
                 .optional_attr_str("respawn")?
                 .map(|s| parse_substitutions(&s))
@@ -400,6 +404,7 @@ impl NodeAction {
             spawn: crate::actions::process::resolve_spawn(
                 self.launch_prefix.as_deref(),
                 self.cwd.as_deref(),
+                self.output.as_deref(),
                 &self.stop,
                 &executable,
                 self.environment.iter().map(|(k, _)| k.as_str()),

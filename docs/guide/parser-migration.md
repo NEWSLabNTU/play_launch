@@ -166,8 +166,9 @@ reject the file. It never goes the other way — a valid attribute is never
 refused.
 
 A few attributes ROS 2 accepts are recognised but not implemented, and warn
-rather than erroring: `exec_name`, `emulate_tty` (output always goes to the
-log files; `false` is silent), `shell` on a `<node>` (`false` is silent),
+rather than erroring: `exec_name`, `emulate_tty` (output goes to the log
+files, and to the screen as `output` routes it, never through a tty; `false`
+is silent), `shell` on a `<node>` (`false` is silent),
 and `respawn_max_retries`. `launch-prefix`, `cwd`, `ros_args`, `on_exit`,
 `sigterm_timeout`, `sigkill_timeout` and `<executable shell=…>` are honoured
 (the two timeouts on Humble too, where stock `ros2 launch` rejects them as

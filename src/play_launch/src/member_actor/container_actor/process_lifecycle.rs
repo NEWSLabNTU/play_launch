@@ -214,7 +214,15 @@ impl ContainerActor {
 
         // `spawn()` carries only the child's errno; the child names the
         // pre-exec step that failed in its `err` file (issue #0024).
-        let child = command.spawn().map_err(|err| {
+        let spawned = command.spawn();
+        // The child has its own copies of the pipes' write ends (#0112):
+        // close ours, so a drain sees its stream end when the process does.
+        drop(command);
+        if spawned.is_err() {
+            // The child's pre-exec report travels through the drain.
+            crate::execution::screen::settle(exec_context.drains);
+        }
+        let child = spawned.map_err(|err| {
             let detail =
                 crate::execution::node_cmdline::spawn_failure_detail(&exec_context.output_dir)
                     .map(|d| format!(" — {d}"))

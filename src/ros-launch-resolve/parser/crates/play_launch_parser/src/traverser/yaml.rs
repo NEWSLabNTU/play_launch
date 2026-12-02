@@ -522,7 +522,9 @@ fn yaml_node_action(map: &Mapping, lifecycle: bool) -> Result<NodeAction> {
         let ros_args = yaml_str(map, "ros_args")
             .map(parse_substitutions)
             .transpose()?;
-        let output = yaml_str(map, "output").map(|s| s.to_string());
+        let output = yaml_value_string(map, "output")
+            .map(|s| parse_substitutions(&s))
+            .transpose()?;
         let respawn = yaml_str(map, "respawn")
             .map(parse_substitutions)
             .transpose()?;
@@ -694,7 +696,9 @@ impl LaunchTraverser {
         // `shell: true` is a native YAML bool, which `yaml_str` does not read.
         let shell =
             yaml_value_string(map, "shell").is_some_and(|s| s.trim().eq_ignore_ascii_case("true"));
-        let output = yaml_str(map, "output").map(|s| s.to_string());
+        let output = yaml_value_string(map, "output")
+            .map(|s| parse_substitutions(&s))
+            .transpose()?;
 
         // Parse env children
         let mut environment = Vec::new();
@@ -857,6 +861,9 @@ impl LaunchTraverser {
                 .map(parse_substitutions)
                 .transpose()?,
             cwd: yaml_str(map, "cwd").map(parse_substitutions).transpose()?,
+            output: yaml_str(map, "output")
+                .map(parse_substitutions)
+                .transpose()?,
             stop: yaml_stop(map)?,
         };
 
