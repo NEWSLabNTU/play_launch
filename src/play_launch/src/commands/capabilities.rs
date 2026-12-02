@@ -74,7 +74,10 @@ pub fn rt_helper_has_cap_sys_nice() -> bool {
     let Ok(rt_helper) = find_rt_helper_path() else {
         return false;
     };
-    let Ok(output) = process::Command::new("getcap").arg(&rt_helper).output() else {
+    let Ok(output) = crate::commands::cap_status::getcap_command()
+        .arg(&rt_helper)
+        .output()
+    else {
         return false;
     };
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -162,7 +165,9 @@ pub fn handle_setcap() -> eyre::Result<()> {
     // AT_SECURE, the loader drops LD_LIBRARY_PATH, and the ROS libs vanish).
     // Strip it so a previously-broken install is repaired by running `setcap`.
     if let Ok(bin) = std::env::current_exe().and_then(|p| p.canonicalize())
-        && let Ok(output) = process::Command::new("getcap").arg(&bin).output()
+        && let Ok(output) = crate::commands::cap_status::getcap_command()
+            .arg(&bin)
+            .output()
         && String::from_utf8_lossy(&output.stdout).contains("cap_")
     {
         println!("! main binary has file capabilities — removing (they break ROS library loading)");
@@ -233,7 +238,7 @@ fn grant_cap(path: &std::path::Path, cap: &str, label: &str) -> eyre::Result<()>
         eyre::bail!("Failed to set {cap} on {}", path.display());
     }
 
-    let output = process::Command::new("getcap")
+    let output = crate::commands::cap_status::getcap_command()
         .arg(path)
         .output()
         .wrap_err("Failed to run getcap")?;
@@ -268,7 +273,9 @@ pub fn handle_verify() -> eyre::Result<()> {
     // The main binary must have NO capabilities — one would put it in
     // secure-execution mode and break LD_LIBRARY_PATH-based ROS lib loading.
     if let Ok(bin) = std::env::current_exe().and_then(|p| p.canonicalize())
-        && let Ok(output) = process::Command::new("getcap").arg(&bin).output()
+        && let Ok(output) = crate::commands::cap_status::getcap_command()
+            .arg(&bin)
+            .output()
     {
         let stdout = String::from_utf8_lossy(&output.stdout);
         if stdout.contains("cap_") {
@@ -334,7 +341,10 @@ fn verify_cap(helper_path: eyre::Result<PathBuf>, cap: &str, label: &str) -> boo
         }
     };
 
-    let Ok(output) = process::Command::new("getcap").arg(&helper).output() else {
+    let Ok(output) = crate::commands::cap_status::getcap_command()
+        .arg(&helper)
+        .output()
+    else {
         println!("✗ Failed to run getcap on {}", helper.display());
         println!("  Run: play_launch setcap");
         return false;

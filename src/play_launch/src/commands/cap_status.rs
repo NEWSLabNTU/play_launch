@@ -153,9 +153,50 @@ pub fn record_grant(path: &Path) {
     }
 }
 
+/// Where `getcap` is looked for when `PATH` does not have it, in order.
+const GETCAP_FALLBACKS: &[&str] = &["/usr/sbin/getcap", "/sbin/getcap"];
+
+/// The `getcap` to run: the one on `PATH`, else `/usr/sbin/getcap`, else
+/// `/sbin/getcap`, else the bare name (whose spawn then fails as it always
+/// did).
+///
+/// Ubuntu installs it in `/usr/sbin`, which a clean environment (`env -i`,
+/// a systemd user unit, cron) does not put on `PATH`. Looking only there
+/// made `rt_helper_has_cap_sys_nice` answer "no" for a helper that HAS
+/// `cap_sys_nice`, so `--sched` was never applied, and `verify` said
+/// `libcap2-bin` was missing when it was installed. `setcap` runs under
+/// `sudo`, whose `secure_path` has the sbin directories, so it needs none of
+/// this.
+pub fn getcap_path() -> PathBuf {
+    let fallbacks: Vec<&Path> = GETCAP_FALLBACKS.iter().map(Path::new).collect();
+    resolve_getcap(std::env::var_os("PATH").as_deref(), &fallbacks)
+        .unwrap_or_else(|| PathBuf::from("getcap"))
+}
+
+/// A `Command` running [`getcap_path`].
+pub fn getcap_command() -> std::process::Command {
+    std::process::Command::new(getcap_path())
+}
+
+/// The first executable `getcap` in the directories of `path_env`, else the
+/// first executable of `fallbacks`.
+fn resolve_getcap(path_env: Option<&std::ffi::OsStr>, fallbacks: &[&Path]) -> Option<PathBuf> {
+    fn is_executable(p: &Path) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    path_env
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| dir.join("getcap"))
+        .chain(fallbacks.iter().map(|p| p.to_path_buf()))
+        .find(|p| is_executable(p))
+}
+
 /// Does `path` currently carry `cap`, and if not, why not.
 pub fn diagnose(path: &Path, cap: Cap) -> CapStatus {
-    let output = match std::process::Command::new("getcap").arg(path).output() {
+    let output = match getcap_command().arg(path).output() {
         Ok(o) if o.status.success() => o,
         Ok(_) | Err(_) => {
             return CapStatus::Unknown {
@@ -279,6 +320,46 @@ mod tests {
             rebuilt.contains("expected after every rebuild"),
             "{rebuilt}"
         );
+    }
+
+    fn fake_getcap(dir: &Path, mode: u32) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir).unwrap();
+        let p = dir.join("getcap");
+        std::fs::write(&p, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+        p
+    }
+
+    /// `getcap` on PATH wins; without it the sbin fallbacks are tried in
+    /// order, and a non-executable file is skipped. A clean environment's
+    /// `PATH=/usr/bin:/bin` lacks `/usr/sbin`, where Ubuntu installs it.
+    #[test]
+    fn getcap_is_found_off_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let on_path = fake_getcap(&tmp.path().join("bin"), 0o755);
+        let sbin = fake_getcap(&tmp.path().join("usr/sbin"), 0o755);
+        let root_sbin = fake_getcap(&tmp.path().join("sbin"), 0o755);
+        let not_exec = fake_getcap(&tmp.path().join("noexec"), 0o644);
+        let empty = tmp.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+
+        let both = std::env::join_paths([&empty, &tmp.path().join("bin")]).unwrap();
+        assert_eq!(
+            resolve_getcap(Some(&both), &[&sbin, &root_sbin]),
+            Some(on_path)
+        );
+        let bare = std::env::join_paths([&empty]).unwrap();
+        assert_eq!(
+            resolve_getcap(Some(&bare), &[&sbin, &root_sbin]),
+            Some(sbin.clone())
+        );
+        assert_eq!(
+            resolve_getcap(None, &[&not_exec, &root_sbin]),
+            Some(root_sbin)
+        );
+        assert_eq!(resolve_getcap(Some(&bare), &[&not_exec]), None);
+        assert_eq!(resolve_getcap(None, &[]), None);
     }
 
     /// Unknown must not masquerade as absent: "cannot check" and "not there"

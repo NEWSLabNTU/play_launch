@@ -26,6 +26,11 @@ frontmatter disagree.
 
 ## Resolved
 
+**#0113** -- `getcap` was looked up only on `PATH`, so under a systemd user
+unit (no `/usr/sbin`) the RT helper read as unprivileged, `--sched` was
+never applied, and `verify` said `libcap2-bin` was missing. It is found in
+`/usr/sbin` or `/sbin` too. See `archived/0113-getcap-looked-up-only-on-path.md`.
+
 **#0111** -- web UI: body-less POSTs any web page could send, header
 figures that froze, ESLint skipping `components/`, and 13 smaller defects.
 Fixed by phase 105 (W1-W7). See `archived/0111-web-ui-survey-2026-11.md`.
