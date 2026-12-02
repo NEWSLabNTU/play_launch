@@ -33,6 +33,11 @@ over all) is now also printed as `ros2 launch` prints it, `[<name>-<N>] <line>`.
 The model carries `output` (ros-launch-manifest v0.3.30). See
 `archived/0112-process-output-not-shown-as-ros2-launch-does.md`.
 
+**#0114** -- the capped RT and I/O helpers exited at load under
+`RMW_IMPLEMENTATION=rmw_zenoh_cpp`: a capped binary ignores `LD_LIBRARY_PATH`,
+and librcl's load-time RMW check could not load `libzenohc.so`. They now run
+without the RMW variables. See `archived/0114-capped-helpers-exit-under-rmw-zenoh.md`.
+
 **#0113** -- `getcap` was looked up only on `PATH`, so under a systemd user
 unit (no `/usr/sbin`) the RT helper read as unprivileged, `--sched` was
 never applied, and `verify` said `libcap2-bin` was missing. It is found in

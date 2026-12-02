@@ -74,6 +74,13 @@ impl IoHelperClient {
             .stdout(Stdio::null())
             .stderr(Stdio::inherit()) // Let helper errors show in our stderr
             .kill_on_drop(true) // Ensure helper dies with parent
+            // The helper is file-capped, so the loader runs it in secure-execution
+            // mode and ignores LD_LIBRARY_PATH. It links librcl, whose load-time
+            // RMW check loads $RMW_IMPLEMENTATION and exit(1)s when it cannot --
+            // rmw_zenoh_cpp's libzenohc.so is found only through LD_LIBRARY_PATH.
+            // The helper never talks ROS: run it without an RMW to check (#0114).
+            .env_remove("RMW_IMPLEMENTATION")
+            .env_remove("RCL_ASSERT_RMW_ID_MATCHES")
             .spawn()
             .wrap_err_with(|| format!("Failed to spawn helper: {:?}", helper_path))?;
 

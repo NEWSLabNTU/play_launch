@@ -8,6 +8,11 @@ allowance heavily.
 
 ## Unreleased
 
+- **Fixed (#0114):** the capped RT and I/O helpers start under
+  `RMW_IMPLEMENTATION=rmw_zenoh_cpp`. A capped binary ignores
+  `LD_LIBRARY_PATH`, and librcl's load-time RMW check exited the helper when
+  it could not load `libzenohc.so`, so `--sched` applied nothing. The helpers
+  now run without `RMW_IMPLEMENTATION`/`RCL_ASSERT_RMW_ID_MATCHES`.
 - **Fixed (#0112):** a process's output reaches the screen as `ros2 launch`
   routes it, as well as its `out`/`err` files: stderr by default (`log`),
   stdout and stderr for `output="screen"`, `both` and `full`, nothing for
