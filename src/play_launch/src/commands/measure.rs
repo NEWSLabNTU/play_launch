@@ -97,7 +97,7 @@ pub fn handle_measure(args: &MeasureArgs) -> eyre::Result<()> {
 }
 
 /// Everything `observe_hazards` needs, read off the model: this is the
-/// consumer of `contracts.hazards`, `on_violation.within_ms`/`mechanism` and
+/// consumer of `contracts.hazards`, `on_violation.within_ms`/`mechanism` (model fields) and
 /// `safe_state.settle_ms` on the model side.
 fn hazard_specs(model: &SystemModel) -> Vec<HazardSpec> {
     use ros_launch_manifest_model::DetectMechanism;

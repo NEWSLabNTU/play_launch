@@ -69,7 +69,7 @@ nodes:
     sub:
       cmd_vel: {}
       too_close:
-        on_violation: { on: [reported], reaction: stop }
+        fault_reaction: { on: [reported], reaction: stop }
     pub:
       cmd_vel_filtered: {}
     paths:

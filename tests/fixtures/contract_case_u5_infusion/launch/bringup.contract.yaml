@@ -64,7 +64,7 @@ nodes:
     sub:
       setpoint: {}
       occluded:
-        on_violation: { on: [reported], reaction: occlusion_stop }
+        fault_reaction: { on: [reported], reaction: occlusion_stop }
     pub:
       pump_rate: {}
       alarm: {}

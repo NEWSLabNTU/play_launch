@@ -11,7 +11,7 @@
 # on the unexpected ack-error.
 version: 1
 
-acknowledged:
+deviations:
   - rule: rate-hierarchy
     at: topics./control/cmd
     reason: an error dressed as a decision

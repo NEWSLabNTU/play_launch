@@ -489,7 +489,7 @@ pub struct CheckArgs {
     pub strict: bool,
 
     /// Make every finding of this rule an error (repeatable), e.g. `--deny
-    /// measured-unsupervised`. A denied finding cannot be acknowledged.
+    /// measured-unsupervised`. A denied finding cannot be a deviation.
     #[arg(long, value_name = "RULE")]
     pub deny: Vec<String>,
 
@@ -1462,6 +1462,7 @@ impl CommonOptions {
             lock: Default::default(),
             process_per_composable: self.containers.container_mode == ContainerMode::Isolated,
             supervision: None,
+            realization: None,
         })
     }
 }

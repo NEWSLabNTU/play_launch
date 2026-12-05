@@ -11,7 +11,7 @@
 version: 1
 rlm: v0.2.3
 
-acknowledged:
+deviations:
   - rule: endpoint-unwired
     at: nodes.control_node.sub.odom
     reason: odometry is read from a bag in this demo; nothing here publishes it
@@ -31,7 +31,7 @@ nodes:
   control_node:
     sub:
       scan: {}
-      odom: { state: true }
+      odom: { sampled: true }
     pub:
       cmd: {}
     paths:

@@ -1,6 +1,6 @@
 # Phase 107 - the contract's layers, and the standard's words
 
-**Status (2026-12-05): decided, in progress.** Every stage is taken, at
+**Status (2026-12-05): release R shipped; R+1 and R+2 not started.** Every stage is taken, at
 release R only: each new spelling lands, each old one reads with a
 `deprecated-spelling` warning and `migrate` rewrites it. Refusing and
 purging the old spellings (R+1, R+2) is later work. Decisions: all of
@@ -8,6 +8,33 @@ N1-N6; stage B moves `min_interarrival` only (no period-jitter-distance
 form yet); a mode transition's guard tests a capability only; the safety
 layer is a layer column (E option 1). The findings come from a review of
 the contract grammar at rlm v0.3.30 (238 live field-table rows).
+
+**Release R, shipped (2026-12-05).** rlm v0.3.31 (A, E), v0.3.32 (B,
+N1-N6), v0.3.33 (D, N7-N9) and v0.3.34 (C) are tagged. play_launch pins
+v0.3.34: the readers follow the new paths and rule ids, the platform file's
+`realization:` is folded into each contract before any rule reads a
+mechanism (`manifest_loader::fold_realization`, with
+`realization-unstated`/`-overridden`/`-unusable`/`-unmatched`), the fixture
+corpus is migrated, and fixtures ship `vehicle.braking.rlx` in `rlm/`.
+Kept on old spellings on purpose: the fixtures that test a refused or
+deprecated spelling (`contract_spelling_deprecated*`,
+`contract_s3_spellings`, `contract_*_removed`, `system_tasks_deprecated`)
+and `contract_param_bind`, whose `timer-param` rule judges only the
+deprecated `param:`/`period_param:` binding. Follow-up:
+
+- `deadline_policy` needs no new apply code: the fold writes it as the
+  path's `miss.action` (creating the `miss:`), and a path with a `miss:`
+  already turns on `SCHED_FLAG_DL_OVERRUN` under a reservation
+  (`sched_loader`, phase 60). What each policy word should do beyond
+  detection (`skip_next`, `abort`) on Linux is not decided.
+- rlm's own `state-consistency` message still says `state: true`.
+- The reference extensions still derive `hazard.detection`; play_launch
+  asks for `hazard.fdti` and does not warn on the old target, since a user
+  cannot edit a pinned reference file.
+- nano-ros and the safety island: bump and migrate (their contracts use
+  `on_violation`, `state: true`, `acknowledged`, `not_sharing`,
+  `min_interarrival` and modes; the island's also `supervise.early` and
+  `resume`, which move to its platform file by hand).
 
 rlm releases, in order: A and E, then B with N1-N6 (contract keys only),
 then D with N7 and N8, then C. play_launch and nano-ros follow the last.

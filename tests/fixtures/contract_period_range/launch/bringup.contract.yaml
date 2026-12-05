@@ -30,9 +30,8 @@ nodes:
     sub:
       heartbeat:
         max_age: 300ms
-        on_violation:
+        fault_reaction:
           on: [omission]
-          mechanism: application
           reaction: react
     pub:
       stop_req: {}
@@ -61,7 +60,7 @@ nodes:
 
   brake:
     sub:
-      stop_req: { state: true }
+      stop_req: { sampled: true }
     pub:
       brake_cmd: { min_rate: 15Hz }
     paths:

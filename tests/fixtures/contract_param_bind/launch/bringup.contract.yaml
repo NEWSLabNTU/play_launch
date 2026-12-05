@@ -6,6 +6,11 @@
 #                                                           -> timer-param
 #   handler/in    max_age 400ms, param timeout (0.5 s)      -> max-age-param
 #   handler/in2   max_age 200ms, param ok_timeout (0.2 s)   -> agrees
+#
+# The timer bindings keep `param:`/`period_param:`, deprecated since rlm
+# v0.3.31 (phase 107 A4): `timer-param` judges only that spelling, since the
+# read form (`rate: $(param update_rate) Hz`) takes the launch value itself
+# and cannot disagree with it. Each warns `deprecated-spelling`.
 version: 1
 
 nodes:

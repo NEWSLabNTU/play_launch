@@ -62,7 +62,7 @@ nodes:
     sub:
       setpoint: {}
       overpressure:
-        on_violation: { on: [reported], reaction: overpressure_stop }
+        fault_reaction: { on: [reported], reaction: overpressure_stop }
     pub:
       valve_position: {}
     paths:

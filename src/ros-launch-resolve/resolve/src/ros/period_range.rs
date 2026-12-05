@@ -262,7 +262,7 @@ fn set_period(probe: &mut ManifestIndex, t: &Timer, q: f64) -> Vec<String> {
     }
     // A derived `within` that is its reaction path's budget follows it.
     for (ep, props) in nd.subscribers.iter_mut() {
-        let key = format!("nodes.{}.sub.{ep}.on_violation.within", t.local);
+        let key = format!("nodes.{}.sub.{ep}.fault_reaction.within", t.local);
         let Some(ov) = props.on_violation.as_mut() else {
             continue;
         };
@@ -776,6 +776,11 @@ mod tests {
                 lock: Default::default(),
                 process_per_composable: false,
                 supervision: None,
+                // Phase 107 C: the fixture's mechanisms are its platform
+                // file's.
+                realization: crate::ros::sched_loader::platform_realization(
+                    &dump, None, None, true, "posix",
+                ),
             },
         )
         .unwrap_or_else(|e| panic!("{name}: load manifests: {e}"))

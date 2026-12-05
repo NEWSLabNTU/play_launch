@@ -54,8 +54,8 @@ nodes:
         # Any miss declaration implies detection -> SCHED_FLAG_DL_OVERRUN.
         # `abort` is reported as unenforceable rather than downgraded.
         miss:
-          tolerate: 1 / 50
-          action: abort
+          max: 1
+          in: 50
 
   slow:
     sub: { b: { min_rate: 50Hz } }

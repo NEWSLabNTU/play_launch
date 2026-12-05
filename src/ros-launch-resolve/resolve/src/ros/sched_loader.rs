@@ -2435,6 +2435,23 @@ pub fn platform_supervision(
         .supervision
 }
 
+/// The platform file's `realization:` for `target` (rlm v0.3.34, phase 107
+/// C), through the same channels as [`resolve_platform_file`]. `None` when no
+/// platform file resolves, states none, or does not parse (the scheduling
+/// check reports a file that does not parse).
+pub fn platform_realization(
+    dump: &LaunchDump,
+    explicit: Option<&Path>,
+    overlay_root: Option<&Path>,
+    provider: bool,
+    target: &str,
+) -> Option<ros_launch_manifest_types::realization::Realization> {
+    let resolved = resolve_platform_file(dump, explicit, overlay_root, provider, target)?;
+    ros_launch_manifest_sched::parse_platform_file(&resolved.path)
+        .ok()?
+        .realization
+}
+
 pub fn resolve_platform_file(
     dump: &LaunchDump,
     explicit: Option<&Path>,
@@ -3416,6 +3433,7 @@ overrides:
             resources: ros_launch_manifest_sched::PlatformResources::default(),
             overrides: Default::default(),
             supervision: None,
+            realization: None,
         }
     }
 

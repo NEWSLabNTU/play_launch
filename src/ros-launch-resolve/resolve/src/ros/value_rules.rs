@@ -11,8 +11,10 @@
 //!   meaningful on a detector's output, and names a field that exists.
 //! - `dwell-at-mrc`, `dwell-param`, `dwell-unbound` -- a window is
 //!   never the floor, and is the number the image runs.
-//! - `mode-exit-target`, `mode-exit-unwired` -- an exit leaves the ladder, and
-//!   something that implements the rung takes the input that ends it.
+//! - `transition-target`, `transition-unwired` -- a transition out of a level
+//!   leaves the ladder or moves on to the next level (`transitions:`, rlm
+//!   v0.3.33; `exit:`/`advance:` before), and something that implements the
+//!   level takes the input that guards it.
 //! - `settle-derived`, `settle-entry-missing`, `settle-param-unresolved`,
 //!   `settle-conflict` -- the settle a profile derives, and every reason it
 //!   cannot.
@@ -1040,9 +1042,9 @@ pub(crate) fn check_spellings(index: &ManifestIndex, diags: &mut Vec<Diagnostic>
     manifests.sort_by_key(|m| m.scope_id);
     for m in &manifests {
         for sp in &m.manifest.deprecated_spellings {
-            diags.push(diag(
-                "deprecated-spelling",
-                Severity::Warning,
+            // rlm v0.3.31 (phase 107): a key that moves elsewhere or is
+            // written another way carries the reason in `note`.
+            let message = if sp.note.is_empty() {
                 format!(
                     "{}: `{}:` is the old spelling of `{}:`; it reads for one release. Fix: \
                      write `{}:`; {MIGRATE_HINT}",
@@ -1050,7 +1052,22 @@ pub(crate) fn check_spellings(index: &ManifestIndex, diags: &mut Vec<Diagnostic>
                     sp.old,
                     sp.new,
                     sp.new,
-                ),
+                )
+            } else {
+                format!(
+                    "{}: `{}:` is deprecated and reads for one release: {}. Fix: write `{}`; \
+                     `play_launch migrate <contract>` rewrites it, or prints what to write \
+                     where the key leaves the contract",
+                    site(index, m.scope_id, &sp.at),
+                    sp.old,
+                    sp.note.trim_end_matches('.'),
+                    sp.new,
+                )
+            };
+            diags.push(diag(
+                "deprecated-spelling",
+                Severity::Warning,
+                message,
                 sp.at.clone(),
             ));
         }
@@ -1232,7 +1249,7 @@ pub(crate) fn check_windows_and_exits(
                     "{}: mode '{}' falls to '{last}' last, and '{last}' has a {:.0}ms dwell -- \
                      a minimal risk condition you leave after a timeout is not one. The last \
                      level of a fallback sequence must be a safe state the system can stay in",
-                    site(index, floor.scope_id, &format!("modes.{last}.min_dwell")),
+                    site(index, floor.scope_id, &format!("modes.{last}.dwell")),
                     m.name,
                     w.ms().unwrap_or_default()
                 ),
@@ -1252,11 +1269,7 @@ pub(crate) fn check_windows_and_exits(
                      one of [{}] is lost -- a fault that leaves them all holding would have no \
                      minimal risk condition. The last level of a fallback sequence must always \
                      be available",
-                    site(
-                        index,
-                        floor.scope_id,
-                        &format!("modes.{last}.requires_lost")
-                    ),
+                    site(index, floor.scope_id, &format!("modes.{last}.requires")),
                     m.name,
                     floor.decl.requires_lost.join(", ")
                 ),
@@ -1264,7 +1277,7 @@ pub(crate) fn check_windows_and_exits(
             ));
         }
         if let Some(w) = &m.decl.min_dwell {
-            let wat = format!("{at}.min_dwell");
+            let wat = format!("{at}.dwell");
             let where_ = site(index, m.scope_id, &wat);
             let ms = w.ms().unwrap_or_default();
             // rlm v0.3.18 (#3): a range's `max`; the parameter may take any
@@ -1285,7 +1298,7 @@ pub(crate) fn check_windows_and_exits(
                     format!(
                         "{where_}: mode '{}' waits {ms:.0}ms, but the dwell names no `param:` \
                          -- nothing ties the number to what the image runs. Write \
-                         `min_dwell: {{ duration: {}, param: <node>.<parameter> }}`",
+                         `dwell: {{ min: {}, param: <node>.<parameter> }}`",
                         m.name,
                         w.duration().unwrap_or_default()
                     ),
@@ -1347,28 +1360,29 @@ pub(crate) fn check_windows_and_exits(
             && let Some(why) = unwired(index, graph, m, &adv.holds)
         {
             diags.push(diag(
-                "mode-advance-unwired",
+                "transition-unwired",
                 Severity::Error,
                 format!(
-                    "{}: mode '{}' advances when '{}' holds, but {why} -- without a trigger \
-                     there is no take to trace and no evidence the advance was seen",
-                    site(index, m.scope_id, &format!("{at}.advance")),
+                    "{}: mode '{}' moves on to its next level when '{}' holds, but {why} -- \
+                     without a trigger there is no take to trace and no evidence the \
+                     transition was seen",
+                    site(index, m.scope_id, &format!("{at}.transitions")),
                     m.name,
                     adv.holds
                 ),
-                format!("{at}.advance.holds"),
+                format!("{at}.transitions.holds"),
             ));
         }
         let Some(exit) = &m.decl.exit else {
             continue;
         };
-        let eat = format!("{at}.exit");
+        let eat = format!("{at}.transitions");
         let hk = "holds";
         let where_ = site(index, m.scope_id, &eat);
-        // mode-exit-target
+        // transition-target
         match in_scope(&exit.to) {
             None => diags.push(diag(
-                "mode-exit-target",
+                "transition-target",
                 Severity::Error,
                 format!(
                     "{where_}: mode '{}' exits to '{}', which is not a mode in its scope",
@@ -1393,7 +1407,7 @@ pub(crate) fn check_windows_and_exits(
                 });
                 if !ladders.is_empty() && !reentry {
                     diags.push(diag(
-                        "mode-exit-target",
+                        "transition-target",
                         Severity::Error,
                         format!(
                             "{where_}: mode '{}' exits to '{}', which is a degradation level \
@@ -1414,14 +1428,14 @@ pub(crate) fn check_windows_and_exits(
                 }
             }
         }
-        // mode-exit-unwired
+        // transition-unwired
         let Some(f) = index
             .functions
             .iter()
             .find(|f| f.scope_id == m.scope_id && f.name == exit.holds)
         else {
             diags.push(diag(
-                "mode-exit-unwired",
+                "transition-unwired",
                 Severity::Error,
                 format!(
                     "{where_}: mode '{}' exits when '{}' holds, which is not a capability in its \
@@ -1439,7 +1453,7 @@ pub(crate) fn check_windows_and_exits(
                 .find(|p| p.scope_id == m.scope_id && &p.path_name == r)
         }) else {
             diags.push(diag(
-                "mode-exit-unwired",
+                "transition-unwired",
                 Severity::Error,
                 format!(
                     "{where_}: mode '{}' has an exit but no `reaction:` event chain, so no node \
@@ -1476,7 +1490,7 @@ pub(crate) fn check_windows_and_exits(
         });
         if !wired {
             diags.push(diag(
-                "mode-exit-unwired",
+                "transition-unwired",
                 Severity::Error,
                 format!(
                     "{where_}: mode '{}' exits when '{}' holds ({}), but no node that implements the \
@@ -1498,8 +1512,9 @@ pub(crate) fn check_windows_and_exits(
 }
 
 /// Why no node implementing level `m` takes function `holds` on a path
-/// trigger (rlm v0.3.18 `mode-advance-unwired`; the test `mode-exit-unwired`
-/// applies to an exit). `None`: some node does.
+/// trigger, for a transition to the next level (`transition-unwired`; a
+/// transition out of the sequence has its own test below). `None`: some
+/// node does.
 fn unwired(
     index: &ManifestIndex,
     graph: &GlobalDataflowGraph,

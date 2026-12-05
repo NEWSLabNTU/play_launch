@@ -8,10 +8,9 @@ nodes:
       emergency_cmd:
         # system_emergency_heartbeat_timeout: 0.5 — who watches the watcher.
         qos: { liveliness: manual_by_topic, lease_duration: 500ms }
-        on_violation:
+        fault_reaction:
           on: [omission]
           reaction: gate_emergency
-          mechanism: application
     pub:
       control_cmd: {}
     paths:

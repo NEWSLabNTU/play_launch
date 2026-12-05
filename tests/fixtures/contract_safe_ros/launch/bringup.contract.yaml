@@ -58,8 +58,8 @@ nodes:
     sub:
       cmd_vel_in: {}
       too_close:
-        state: true
-        on_violation:
+        sampled: true
+        fault_reaction:
           on: [reported]
           reaction: gate
     pub:

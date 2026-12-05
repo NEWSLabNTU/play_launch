@@ -27,8 +27,8 @@ modes:
   hold:
     requires: []
     reaction: s.hold
-    min_dwell: { duration: 2s, param: sm.hold_timeout }
-    exit: { holds: accepted, to: active }
+    dwell: { min: 2s, param: sm.hold_timeout }
+    transitions: [{ to: active, guard: { holds: accepted } }]
   stop:
     requires: []
     reaction: s.stop
@@ -58,7 +58,7 @@ nodes:
     sub:
       scan:
         qos: { liveliness: manual_by_topic, lease_duration: 100ms }
-        on_violation:
+        fault_reaction:
           on: [omission]
           reaction: on_fault
           within: 10ms
@@ -83,7 +83,7 @@ nodes:
 
   acceptor:
     sub:
-      level: { state: true }
+      level: { sampled: true }
     pub:
       accepted: {}
     paths:

@@ -55,7 +55,7 @@ must not share:
 ```yaml
 independence:
   - of: [lidar_a, lidar_b]
-    not_sharing: [process, container, cpus]
+    coupling_factors: [process, container, cpus]
 ```
 
 `of` lists nodes or capabilities (a capability stands for the nodes that publish
@@ -172,7 +172,8 @@ but are wrong:
 The observer checks each per publisher, and only for a hazard whose `on:`
 names the class: a stamp re-sent at rate is right for a state topic, so an
 omitted `on:` does not turn these on. Statically, a subscriber detects one
-of these only with `on_violation: { mechanism: application }`, because no
+of these only with a `fault_reaction:` whose mechanism is `application`
+(the target's platform file states it, under `realization:`), because no
 QoS event reports them.
 
 ## 5. When the commanded topic goes quiet

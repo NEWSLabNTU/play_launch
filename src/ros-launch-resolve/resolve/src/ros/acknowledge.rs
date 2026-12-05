@@ -1,17 +1,17 @@
-//! `acknowledged:` (phase 85 D8): a finding the author has read and keeps.
+//! `deviations:` (phase 85 D8; `acknowledged:` before phase 107 N3): a finding the author has read and keeps.
 //!
-//! A contract's root `acknowledged:` list names findings by rule id and the
+//! A contract's root `deviations:` list names findings by rule id and the
 //! dotted path the diagnostic reports (`{ rule, at, reason }`, rlm v0.2.3).
 //! [`apply`] matches the list against the diagnostics `check` is about to
 //! print:
 //!
 //! - a WARNING or INFO that matches an entry leaves the diagnostic lists and
 //!   moves to [`ManifestIndex::acknowledged`], carrying the reason. It is
-//!   printed as `ack[<rule>]` and counted apart, so it no longer counts as a
+//!   printed as `deviation[<rule>]` and counted apart, so it no longer counts as a
 //!   warning;
 //! - an ERROR that matches stays where it is, and the entry is reported as
-//!   `error[ack-error]`: an error cannot be acknowledged;
-//! - an entry that matches nothing is `warning[ack-stale]`, so an
+//!   `error[deviation-error]`: an error cannot be acknowledged;
+//! - an entry that matches nothing is `warning[deviation-stale]`, so an
 //!   acknowledgement cannot outlive its finding.
 //!
 //! **Which contract's entries a diagnostic is matched against.** A per-scope
@@ -86,8 +86,8 @@ impl Entry<'_> {
     /// A renamed rule's old id (phase 98) matches the rule under its new
     /// one for the one release it is still accepted, and [`apply`] warns
     /// the entry as the old spelling; once refused it matches nothing and
-    /// [`apply`] reports it as `ack-renamed`; once retired it matches
-    /// nothing and is `ack-stale`.
+    /// [`apply`] reports it as `deviation-renamed`; once retired it matches
+    /// nothing and is `deviation-stale`.
     fn matches(&self, d: &Diagnostic) -> bool {
         d.rule_id == *rule_names::accepted(&self.decl.rule)
             && d.path == rule_names::accepted_path(&self.decl.at)
@@ -181,13 +181,13 @@ pub fn apply(index: &mut ManifestIndex) {
     let mut out: Vec<Diagnostic> = Vec::new();
     for e in &all {
         let key = e.key();
-        let site = super::value_rules::site(index, e.scope_id, "acknowledged");
+        let site = super::value_rules::site(index, e.scope_id, "deviations");
         let (rule, at) = (&e.decl.rule, &e.decl.at);
         // Phase 98: an old rule id or a path through a renamed key. While
         // the rename is accepted the entry matches and is warned; once it
         // is refused the entry is an error naming the new spelling; once
         // it is retired (rlm `Stage::Retired`) there is no message, and the
-        // entry is `ack-stale` like any other that matches nothing.
+        // entry is `deviation-stale` like any other that matches nothing.
         let now_rule = rule_names::noticed(rule);
         let now_at = rule_names::noticed_path(at);
         let refused = rule_names::renamed(rule).is_some_and(|r| r.stage == Stage::Refused)
@@ -202,7 +202,7 @@ pub fn apply(index: &mut ManifestIndex) {
         if !olds.is_empty() {
             let (rule_id, severity, tail) = if refused {
                 (
-                    "ack-renamed",
+                    "deviation-renamed",
                     Severity::Error,
                     "The old spelling is refused and the entry matches nothing",
                 )
@@ -217,45 +217,45 @@ pub fn apply(index: &mut ManifestIndex) {
                 rule_id: rule_id.to_string(),
                 severity,
                 message: format!(
-                    "{site}: acknowledged[{}] names {}, renamed in phase 98 (the vocabulary \
-                     takes the standards' words). {tail}. Fix: write `rule: {now_rule}` / \
+                    "{site}: deviations[{}] names {}, renamed (the vocabulary takes the \
+                     standards' words). {tail}. Fix: write `rule: {now_rule}` / \
                      `at: {now_at}`; `play_launch migrate <contract> --write` rewrites it",
                     e.index,
                     olds.join(" and ")
                 ),
-                path: format!("acknowledged[{}]", e.index),
+                path: format!("deviations[{}]", e.index),
                 span: None,
             });
             if refused {
-                // Reported here; an `ack-stale` beside it would say the same.
+                // Reported here; a `deviation-stale` beside it would say the same.
                 continue;
             }
         }
         if on_error.contains(&key) {
             out.push(Diagnostic {
-                rule_id: "ack-error".to_string(),
+                rule_id: "deviation-error".to_string(),
                 severity: Severity::Error,
                 message: format!(
-                    "{site}: acknowledged[{}] names `{rule}` at `{at}`, which is an ERROR -- \
+                    "{site}: deviations[{}] names `{rule}` at `{at}`, which is an ERROR -- \
                      an error cannot be acknowledged, only fixed. The error is reported as it \
                      stands; delete the entry",
                     e.index
                 ),
-                path: format!("acknowledged[{}]", e.index),
+                path: format!("deviations[{}]", e.index),
                 span: None,
             });
         } else if !used.contains(&key) {
             out.push(Diagnostic {
-                rule_id: "ack-stale".to_string(),
+                rule_id: "deviation-stale".to_string(),
                 severity: Severity::Warning,
                 message: format!(
-                    "{site}: acknowledged[{}] (`{rule}` at `{at}`) matches no diagnostic -- the \
+                    "{site}: deviations[{}] (`{rule}` at `{at}`) matches no diagnostic -- the \
                      finding it acknowledged is gone, or the rule id or path is misspelled \
                      (`check --format json` prints each diagnostic's `rule` and `path`). Delete \
                      or correct the entry",
                     e.index
                 ),
-                path: format!("acknowledged[{}]", e.index),
+                path: format!("deviations[{}]", e.index),
                 span: None,
             });
         }
@@ -365,7 +365,7 @@ mod tests {
     /// Phase 98 N5 at R+2 (rlm v0.3.9; the M3 ids and `guards` since rlm
     /// v0.3.15, play_launch phase 104 S1): a retired old id, or a path
     /// through a retired key, gets no rename message any more; it matches
-    /// nothing and reads as `ack-stale`, like any other id that matches
+    /// nothing and reads as `deviation-stale`, like any other id that matches
     /// nothing. No rename is left at the refused stage.
     #[test]
     fn a_retired_old_rule_id_or_path_reads_as_ack_stale() {
@@ -384,7 +384,7 @@ mod tests {
             "reaction-unguarded".into(),
             "reaction-unguarded".into(),
             "modes.m.window".into(),
-            "modes.m.min_dwell".into(),
+            "modes.m.dwell".into(),
         ));
         cases.push((
             "reaction-unguarded".into(),
@@ -408,7 +408,7 @@ mod tests {
             assert_eq!(index.acknowledged.len(), 0, "{old} {at}");
             assert_eq!(
                 rules(&index.merge_diagnostics),
-                vec![("ack-stale", "acknowledged[0]")],
+                vec![("deviation-stale", "deviations[0]")],
                 "{old} {at}"
             );
             assert_eq!(index.total_errors, 0);
@@ -455,7 +455,7 @@ mod tests {
         assert!(index.acknowledged.is_empty());
         assert_eq!(
             rules(&index.merge_diagnostics),
-            vec![("ack-error", "acknowledged[0]")]
+            vec![("deviation-error", "deviations[0]")]
         );
         assert_eq!(index.merge_diagnostics[0].severity, Severity::Error);
         assert!(
@@ -487,13 +487,13 @@ mod tests {
         apply(&mut index);
         assert_eq!(
             rules(&index.merge_diagnostics),
-            vec![("ack-stale", "acknowledged[1]")]
+            vec![("deviation-stale", "deviations[1]")]
         );
         assert_eq!(index.merge_diagnostics[0].severity, Severity::Warning);
         assert!(
             index.merge_diagnostics[0]
                 .message
-                .contains("acknowledged[1] (`wiring` at `nodes.n`) matches no diagnostic"),
+                .contains("deviations[1] (`wiring` at `nodes.n`) matches no diagnostic"),
             "{}",
             index.merge_diagnostics[0].message
         );
@@ -524,7 +524,7 @@ mod tests {
         assert!(index.acknowledged.is_empty());
         assert_eq!(
             rules(&index.merge_diagnostics),
-            vec![("ack-stale", "acknowledged[0]")]
+            vec![("deviation-stale", "deviations[0]")]
         );
     }
 
@@ -566,7 +566,7 @@ mod tests {
         apply(&mut index);
         assert_eq!(
             rules(&index.merge_diagnostics),
-            vec![("ack-stale", "acknowledged[0]")]
+            vec![("deviation-stale", "deviations[0]")]
         );
     }
 

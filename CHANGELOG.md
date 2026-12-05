@@ -8,6 +8,44 @@ allowance heavily.
 
 ## Unreleased
 
+- **Changed (phase 107, release R):** ros-launch-manifest v0.3.34. The
+  contract takes the standards' words and keeps only what the system must
+  do; every old spelling still reads, with a `deprecated-spelling` warning
+  naming the new one, and `play_launch migrate --write` rewrites it.
+  `on_violation:` is `fault_reaction:`, `acknowledged:` is `deviations:`
+  (MISRA Compliance:2020), a hazard's `detection` is `fdti`, a subscriber's
+  `state: true` is `sampled: true`, `drop:` and `miss:` are both
+  `{ max, in, max_consecutive }`, `independence[].not_sharing` is
+  `coupling_factors`, an endpoint's `min_interarrival` sits in its
+  `arrival_curve:`, a mode's `min_dwell:` is `dwell: { min, max }`, its
+  `exit:`/`advance:` are `transitions: [{ to, guard: { holds } }]` and
+  `requires_lost: [c]` is `requires: [{ lost: c }]`, and a timer reads its
+  parameter as `rate: $(param p) Hz` or `period: $(param p) s`.
+- **Changed:** how a target realizes a contract is its platform file's
+  `realization:` (`fault_reaction.mechanism`, `supervise.mechanism`,
+  `early`, `resume`, and `miss.action` as `deadline_policy`). The platform
+  file's value wins over a contract's; a supervision whose mechanism
+  neither states is `error[realization-unstated]`, and entries that are
+  overridden, unusable or unmatched are reported. `migrate` prints the
+  platform-file entry to write for each moved key.
+- **Changed:** rule ids `ack-error`, `ack-stale` and `ack-renamed` are
+  `deviation-error`, `deviation-stale` and `deviation-renamed`;
+  `mode-exit-target` is `transition-target`, and `mode-exit-unwired` and
+  `mode-advance-unwired` are `transition-unwired` (an old id in
+  `deviations:` still matches this release). `check` prints a deviated
+  finding as `deviation[<rule>]` in a `Deviations` section and counts it as
+  `N deviated`; in `--format json` the group is `<deviations>` and the
+  fields are `deviated` and `deviated_by` (were `acknowledged` and
+  `acknowledged_by`); the model's `meta.diagnostics` line reads
+  `[<rule>] deviated:`.
+- **Deprecated:** resolving `vehicle.braking` from the checker's bundle
+  (`warning[deprecated-bundled-extension]`); ship `vehicle.braking.rlx` in
+  an `rlm/` directory beside the contract. A subscriber's or server's
+  `budget`/`budget_period` (a reservation is the platform file's
+  `overrides.<node>.budget`). rlm's core grammar carries no integrity
+  scale any more; ISO 26262's levels are read from its `iso26262`
+  reference profile.
+
 - **Fixed (#0114):** the capped RT and I/O helpers start under
   `RMW_IMPLEMENTATION=rmw_zenoh_cpp`. A capped binary ignores
   `LD_LIBRARY_PATH`, and librcl's load-time RMW check exited the helper when

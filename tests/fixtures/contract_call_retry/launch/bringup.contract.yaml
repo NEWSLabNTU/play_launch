@@ -55,7 +55,7 @@ nodes:
     sub:
       availability:
         qos: { liveliness: manual_by_topic, lease_duration: 500ms }
-        on_violation: { on: [omission], reaction: brake }
+        fault_reaction: { on: [omission], reaction: brake }
     pub:
       estop_request: {}
     paths:
@@ -80,7 +80,7 @@ nodes:
     sub:
       availability:
         qos: { liveliness: manual_by_topic, lease_duration: 500ms }
-        on_violation: { on: [omission], reaction: call_mrm }
+        fault_reaction: { on: [omission], reaction: call_mrm }
     cli:
       operate: { call: async, timeout: 50ms, on_timeout: { retry: { attempts: 3, backoff: 10ms }, then: { enters: emergency_stop } } }
     paths:

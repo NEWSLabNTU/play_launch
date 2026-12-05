@@ -1,0 +1,11 @@
+# rlm v0.3.34 (phase 107 C): how this target realizes the contract.
+# Nothing is scheduled: `manual` with no overrides derives no plan.
+target: posix
+priority_assignment: manual
+
+realization:
+  nodes:
+    mrm_handler:
+      fault_reaction: { operation_mode_availability: { mechanism: application } }
+    vehicle_cmd_gate:
+      fault_reaction: { emergency_cmd: { mechanism: application } }

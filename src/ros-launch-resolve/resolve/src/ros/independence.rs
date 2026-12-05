@@ -190,7 +190,7 @@ pub(crate) fn check_independence(
                         fact.as_str(),
                         shared.join("; ")
                     ),
-                    format!("{at}.not_sharing"),
+                    format!("{at}.coupling_factors"),
                 ));
             }
         }
@@ -274,7 +274,7 @@ pub(crate) fn check_cpus(index: &ManifestIndex, cpus: Option<&NodeCpus>) -> Vec<
                      and none resolved -- the CPU half of this requirement is UNCHECKED (pass \
                      --sched <path>)"
                 ),
-                format!("{at}.not_sharing"),
+                format!("{at}.coupling_factors"),
             ));
             continue;
         };
@@ -306,7 +306,7 @@ pub(crate) fn check_cpus(index: &ManifestIndex, cpus: Option<&NodeCpus>) -> Vec<
                         "{where_}: '{a}' and '{b}' must not share a CPU, and do: {}",
                         shared.join("; ")
                     ),
-                    format!("{at}.not_sharing"),
+                    format!("{at}.coupling_factors"),
                 ));
             }
         }

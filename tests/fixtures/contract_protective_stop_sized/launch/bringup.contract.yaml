@@ -54,7 +54,7 @@ nodes:
     sub:
       cmd_vel_in: {}
       too_close:
-        on_violation:
+        fault_reaction:
           on: [reported]
           reaction: stop
     pub:

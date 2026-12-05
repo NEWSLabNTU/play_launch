@@ -54,13 +54,13 @@ nodes:
     sub:
       radar:
         qos: { liveliness: manual_by_topic, lease_duration: 100ms }
-        on_violation:
+        fault_reaction:
           on: [omission]
           reaction: stop
           within: 10ms
       camera:
         qos: { liveliness: manual_by_topic, lease_duration: 100ms }
-        on_violation:
+        fault_reaction:
           on: [omission]
           reaction: stop
           within: 10ms

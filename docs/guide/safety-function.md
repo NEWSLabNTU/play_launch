@@ -67,7 +67,7 @@ The fix is a path triggered by the report itself (`contract_safe_ros_fixed`):
     sub:
       cmd_vel_in: {}
       too_close:
-        on_violation: { on: [reported], reaction: stop }
+        fault_reaction: { on: [reported], reaction: stop }
     paths:
       gate:
         trigger: { input: [cmd_vel_in] }
@@ -189,7 +189,7 @@ watching it:
 
 ```text
 warning[reaction-unguarded]: hazard 'collision' reaction 'safety.stop' ends
-at /cmd_vel and no subscriber there declares an `on_violation` -- a stalled
+at /cmd_vel and no subscriber there declares a `fault_reaction` -- a stalled
 reaction would go unnoticed. Monitor it with a second hazard whose
 `monitors:` name this output
 ```
@@ -210,7 +210,7 @@ can recover from. It needs no new key (`contract_simplex`):
 | the monitor's verdict | a value capability the advanced mode requires (`capabilities.envelope: { of, when }`) |
 | switching to the safety controller | the safe mode, the advanced mode's `fallback`; its reaction is the decision module's switch, triggered by the verdict |
 | what the safety controller guarantees | the safe mode's `commands` on the one topic the decision module publishes |
-| the safety side does not fail with the advanced one | `independence: [{ of: [advanced_ctrl, safety_ctrl], not_sharing: [process, container] }]` |
+| the safety side does not fail with the advanced one | `independence: [{ of: [advanced_ctrl, safety_ctrl], coupling_factors: [process, container] }]` |
 
 ```yaml
 capabilities:

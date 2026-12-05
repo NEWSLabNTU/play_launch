@@ -58,7 +58,7 @@ pub struct ContractView {
     /// Value functions by function key (phase 102 M2).
     pub value_fns: BTreeMap<String, ValueFn>,
     /// Commanded topics whose consumer states what it does on silence (a
-    /// subscriber's `max_age` + `on_violation`, or an external side's
+    /// subscriber's `max_age` + `fault_reaction`, or an external side's
     /// `on_silence`): silence there is not `final-element-silent`.
     pub silence_handled: BTreeSet<String>,
     /// Hazard key to the fault classes its `on:` names explicitly (phase
@@ -915,7 +915,7 @@ mod tests {
                 drop: Some(ros_launch_manifest_types::DropSpec {
                     max_count: Some(ros_launch_manifest_types::spelled(
                         ros_launch_manifest_types::field_table::Context::Drop,
-                        "max_count",
+                        "max",
                         ros_launch_manifest_types::DropCount { n: 1, w: 20 },
                     )),
                     max_consecutive: Some(ros_launch_manifest_types::spelled(

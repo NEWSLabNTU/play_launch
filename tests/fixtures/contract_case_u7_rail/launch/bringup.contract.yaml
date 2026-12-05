@@ -64,7 +64,7 @@ nodes:
     sub:
       setpoint: {}
       overspeed:
-        on_violation: { on: [reported], reaction: overspeed_stop }
+        fault_reaction: { on: [reported], reaction: overspeed_stop }
     pub:
       brake_cmd: {}
       traction_cmd: {}

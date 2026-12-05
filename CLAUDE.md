@@ -721,6 +721,33 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
 
 ## Key Recent Changes
 
+- **2026-12-05**: **Phase 107 release R: the standard's words, and
+  realization in the platform file** (rlm v0.3.31-v0.3.34; design
+  `docs/roadmap/phase-107-contract-layering.md`). New spellings read
+  everywhere, old ones with one `deprecated-spelling` warning (now printing
+  `DeprecatedSpelling::note` for a key that moves rather than renames):
+  `fault_reaction:`, `deviations:`, `fdti`, `sampled: true`,
+  `{ max, in, max_consecutive }`, `coupling_factors`,
+  `arrival_curve.min_interarrival`, `dwell: { min, max }`, `transitions:`,
+  `requires: [{ lost }]`, and `rate: $(param p) Hz`. Rule ids moved:
+  `deviation-*` (were `ack-*`), `transition-target`/`transition-unwired`
+  (were `mode-exit-*`/`mode-advance-unwired`); `check` prints
+  `deviation[<rule>]` and `N deviated`, JSON `<deviations>`/`deviated`/
+  `deviated_by`. Three things a later change must keep: the model and its
+  Rust field names did not move (`on_violation`, `detection_ms`,
+  `min_dwell`), so `model_builder::model_field` maps the new contract keys
+  onto them and diagnostic paths name the NEW key; the platform file's
+  `realization:` (`sched_loader::platform_realization`, carried in
+  `ContractSources::realization`) is folded into each contract by
+  `manifest_loader::fold_realization` right after `filter_manifest`, before
+  any rule reads a mechanism, an `early`, a `resume` or a miss's action, and
+  it runs with no platform file too so `realization-unstated` fires; and a
+  fixture ships `vehicle.braking.rlx` in `rlm/` beside its contract, since
+  resolving it from the checker's bundle warns
+  `deprecated-bundled-extension` (a test that copies a fixture must copy
+  `rlm/` too). `timer-param` judges only the deprecated `param:` binding,
+  so `contract_param_bind` keeps it.
+
 - **2026-12-03**: **A process's output reaches the screen as `ros2 launch`
   routes it** (#0112, ros-launch-manifest v0.3.30, pyexec C ABI 17, dump
   format 5). `NodeInstance::output` carries the action's `output` (`None`

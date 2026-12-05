@@ -86,7 +86,7 @@ nodes:
       scan:
         min_rate: 50Hz
         qos: { liveliness: manual_by_topic, lease_duration: 100ms }
-        on_violation:
+        fault_reaction:
           on: [omission]
           reaction: declare_lost
           within: 10ms
@@ -107,7 +107,7 @@ nodes:
     sub:
       obstacles:
         max_age: 60ms
-        on_violation:
+        fault_reaction:
           on: [late, omission]
           reaction: emergency_stop
           within: 20ms

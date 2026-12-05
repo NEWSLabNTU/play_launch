@@ -18,7 +18,7 @@ nodes:
         # the subscriber's own key).
         link: planner_objects
       map:
-        state: true
+        sampled: true
     srv:
       compute:
         max_response: 100ms
@@ -45,7 +45,8 @@ event_chains:
     output: [/perception/objects]
     max_latency: 80ms
     drop:
-      max_count: 2 / 25
+      max: 2
+      in: 25
       max_consecutive: 5
 
 links:

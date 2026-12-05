@@ -21,3 +21,8 @@ overrides:
   rt:    { budget: 3000us }
   # `slow` is deliberately left best-effort so its max_jitter contradicts.
   slow:  { sched_class: SCHED_OTHER, nice: 5 }
+
+realization:
+  nodes:
+    guard:
+      deadline_policy: { check: abort }

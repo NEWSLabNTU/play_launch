@@ -1,0 +1,9 @@
+# rlm v0.3.34 (phase 107 C): how this target realizes the contract.
+# Nothing is scheduled: `manual` with no overrides derives no plan.
+target: posix
+priority_assignment: manual
+
+realization:
+  nodes:
+    detector:
+      deadline_policy: { to_boxes: continue }

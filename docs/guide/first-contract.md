@@ -116,10 +116,10 @@ that does not exist — while `check` reported the file clean (issue #0048). A
 missing check is better than a silent misattachment.
 
 It costs one thing, and it is worth knowing which. When deciding whether
-`state: true` is set on an endpoint, the checker splits the reference on its
+`sampled: true` is set on an endpoint, the checker splits the reference on its
 *first* slash, so on an absolute reference that flag has no effect. Everything
 else, vertex lookup included, matches the reference exactly. If you want
-`state: true` on an endpoint, shorten that one node's key to a bare name — and
+`sampled: true` on an endpoint, shorten that one node's key to a bare name — and
 only do it for a node the launch file names. Confirm with
 `play_launch check ... --export-graph g.json`, which prints the FQN each
 contract key resolved to.
@@ -128,7 +128,7 @@ contract key resolved to.
 
 A feedback loop is normal — a controller reading back what it commanded, a
 simulator closing a physical loop — and `causal-dag` rejects a cyclic dataflow
-graph outright. The contract's answer is `state: true` on the subscriber that
+graph outright. The contract's answer is `sampled: true` on the subscriber that
 closes the loop, marking that edge as a stored value rather than a causal
 dependency.
 
@@ -245,7 +245,7 @@ Three rules keep the read honest:
 - **Read configuration, write requirements.** A takeover dwell time that came out
   of a hazard analysis is a requirement; reading it from the parameter would
   let a parameter edit change the requirement unseen. Keep it written and bind
-  the parameter to check it: `min_dwell: { duration: 10s, param:
+  the parameter to check it: `dwell: { min: 10s, param:
   mrm_handler.takeover_request_timeout, source: requirement }`. A `source:`
   beside a reference is refused: the reference is the source, and the model
   records it (`sources:` beside the number).

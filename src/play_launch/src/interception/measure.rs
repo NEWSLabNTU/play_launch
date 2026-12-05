@@ -452,7 +452,7 @@ pub struct HazardSpec {
     pub ftti_ms: Option<f64>,
     /// `safe_state.settle` at the sink, from the model.
     pub settle_ms: Option<f64>,
-    /// `(subscriber, within_ms)` for every `on_violation` on a guard that
+    /// `(subscriber, within_ms)` for every `fault_reaction` on a guard that
     /// promised a per-hop bound.
     pub within: Vec<(String, f64)>,
     /// Any detector on the route reports through `/diagnostics`, so the

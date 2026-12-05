@@ -598,6 +598,7 @@ fn model_field(rest: &str) -> String {
         "within",
         "ftti",
         "detection",
+        "fdti",
         "max_response",
         "min_interarrival",
         "budget",
@@ -622,6 +623,15 @@ fn model_field(rest: &str) -> String {
         "rate" => return "rate_hz".to_string(),
         "arrival_curve.rate" => return "arrival_curve.rate_hz".to_string(),
         "trigger.timer.jitter" => return "timer_jitter_ms".to_string(),
+        // rlm v0.3.33 (phase 107 D): `dwell: { min, max }` is `min_dwell`'s
+        // new spelling; the model keeps the old field names.
+        "dwell" | "dwell.min" => return "min_dwell.duration_ms".to_string(),
+        "dwell.max" => return "min_dwell.max_ms".to_string(),
+        // rlm v0.3.32 (phase 107 B, N2, N5): new contract keys, old model
+        // fields.
+        "arrival_curve.min_interarrival" => return "min_interarrival_ms".to_string(),
+        "fdti" => return "detection_ms".to_string(),
+        "fault_reaction.within" => return "on_violation.within_ms".to_string(),
         "min_dwell" => return "min_dwell.duration_ms".to_string(),
         // rlm v0.3.18: a dwell range's ends.
         "min_dwell.duration.min" => return "min_dwell.duration_ms".to_string(),
@@ -708,7 +718,7 @@ pub(crate) fn acknowledged_line(
         .map(|f| f.to_string_lossy().into_owned())
         .unwrap_or_default();
     let line = format!(
-        "[{}] acknowledged: {} (at {}; acknowledged[{}] in {file}: {})",
+        "[{}] deviated: {} (at {}; deviations[{}] in {file}: {})",
         d.rule_id, d.message, d.path, a.entry, a.reason
     );
     match a.scope_id.and_then(|id| index.manifests.get(&id)) {

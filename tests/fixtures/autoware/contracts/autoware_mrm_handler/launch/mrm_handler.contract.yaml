@@ -7,11 +7,10 @@ nodes:
       operation_mode_availability:
         # timeout_operation_mode_availability: 0.5 — the detector.
         qos: { liveliness: manual_by_topic, lease_duration: 500ms }
-        on_violation:
+        fault_reaction:
           on: [omission]
           reaction: call_mrm
           within: 150ms
-          mechanism: application
     pub:
       emergency_stop_operate: {}
     paths:

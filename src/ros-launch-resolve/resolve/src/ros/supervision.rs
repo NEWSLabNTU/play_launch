@@ -1177,9 +1177,9 @@ fn executor_long_callback(index: &ManifestIndex, s: &Supervised) -> Option<Diagn
         rule_id: "supervised-executor-long-callback".to_string(),
         severity: Severity::Warning,
         message: format!(
-            "{}: `{key}` is supervised with `mechanism: executor`, which is checked in the spin \
-             loop between callbacks; {}. Use `mechanism: timer` (an independent timer and \
-             thread, `supervision: {{ tick, switch }}`), or state an analysed bound for every \
+            "{}: `{key}` is supervised with the `executor` mechanism, which is checked in the \
+             spin loop between callbacks; {}. Use `timer` (an independent timer and thread, \
+             `supervision: {{ tick, switch }}`) in the platform file's `realization:`, or state an analysed bound for every \
              callback on the executor (`source: analysed`)",
             site(index, s.term.0, key),
             why.join("; and ")

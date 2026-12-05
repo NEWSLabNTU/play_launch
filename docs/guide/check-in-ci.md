@@ -76,9 +76,9 @@ arrays, one per group, in this order:
 2. one array per checked contract scope that has a diagnostic
    (`"file"` is the scope label: `<pkg>/<file> (scope N) [<channel>: <path>]`);
 3. cross-scope diagnostics (`"file": "<cross-scope>"`), when any;
-4. acknowledged findings (`"file": "<acknowledged>"`), when any (see
-   [Acknowledging a finding](#acknowledging-a-finding)). Their number is
-   the count the summary prints as `N acknowledged`.
+4. deviated findings (`"file": "<deviations>"`), when any (see
+   [Recording a deviation](#recording-a-deviation)). Their number is the
+   count the summary prints as `N deviated`.
 
 Each element:
 
@@ -92,10 +92,10 @@ Each element:
 | `span` | object or null | `{ "start", "end" }` byte offsets into the contract, when known |
 | `channel` | string | per-scope groups only: `overlay` or `provider` |
 | `contract_path` | string | per-scope groups only: the contract file |
-| `acknowledged` | bool | `true` only in the `<acknowledged>` group |
-| `reason` | string | `<acknowledged>` only: the entry's reason |
-| `acknowledged_by` | object | `<acknowledged>` only: `{ "contract_path", "entry" }`, the file and the index of the entry that matched |
-| `scope` | number or string | `<acknowledged>` only: the scope id the finding belongs to, or `"<cross-scope>"` |
+| `deviated` | bool | `true` only in the `<deviations>` group (`acknowledged` in earlier releases) |
+| `reason` | string | `<deviations>` only: the entry's reason |
+| `deviated_by` | object | `<deviations>` only: `{ "contract_path", "entry" }`, the file and the index of the entry that matched (`acknowledged_by` in earlier releases) |
+| `scope` | number or string | `<deviations>` only: the scope id the finding belongs to, or `"<cross-scope>"` |
 
 A refused file is an element with `"rule": "manifest-parse"` under
 `"file": "<load>"`, and the exit status is 3. A reader that wants one value
@@ -103,16 +103,18 @@ should parse the stream as a sequence of arrays and concatenate them; the
 verdict itself is the exit status. (There is no separate verdict object; this
 documents the format as it is.)
 
-## Acknowledging a finding
+## Recording a deviation
 
 A warning that is true and kept on purpose (a reaction nothing guards,
 because its guard is outside the system) makes every CI run say the same
-thing, and a new warning then reads like the old ones. Name it in the
-contract, once, with why (rlm v0.2.3):
+thing, and a new warning then reads like the old ones. Record it in the
+contract, once, with why. The list is `deviations:`, MISRA Compliance:2020's
+word for a recorded, justified departure from a rule (it was `acknowledged:`
+before rlm v0.3.32, which still reads, with a `deprecated-spelling`
+warning, and `play_launch migrate` rewrites):
 
 ```yaml
-rlm: v0.2.3
-acknowledged:
+deviations:
   - rule: reaction-unguarded
     at: hazards.lost_pose.reaction
     reason: the MRM operator is watched by the vehicle's own watchdog
@@ -121,39 +123,41 @@ acknowledged:
 `rule` is the id in `warning[<rule>]` and `at` the path the diagnostic
 reports: the `at <path>` line under a cross-scope diagnostic, the label
 under a source excerpt, or `path` in `--format json`. Matching is exact on
-both. The list sits at the contract's root; all three keys are required.
+both, except that an old rule id or a path through a renamed key still
+matches for one release, with a warning naming the new spelling. The list
+sits at the contract's root; all three keys are required.
 
 ```
--- Acknowledged --
-  ack[endpoint-unwired]: bringup.contract.yaml:34: node '/dx/control_node' declares `sub: odom` ...
-    at nodes.control_node.sub.odom -- acknowledged[0] in bringup.contract.yaml
+-- Deviations --
+  deviation[endpoint-unwired]: bringup.contract.yaml:34: node '/dx/control_node' declares `sub: odom` ...
+    at nodes.control_node.sub.odom -- deviations[0] in bringup.contract.yaml
     reason: odometry is read from a bag in this demo; nothing here publishes it
 
-1 manifest(s) checked: 1 clean, 0 with errors (0 errors, 2 warnings, 1 acknowledged)
+1 manifest(s) checked: 1 clean, 0 with errors (0 errors, 2 warnings, 1 deviated)
 ```
 
-- An acknowledged warning or info is printed in that section and is no
-  longer counted as a warning.
-- **Errors cannot be acknowledged.** An entry naming one is
-  `error[ack-error]`, and the error is printed as before.
-- **An entry that matches nothing is `warning[ack-stale]`** (path
-  `acknowledged[<i>]`): the finding is gone, or the rule or path is
-  misspelled. An acknowledgement cannot outlive its finding.
+- A deviated warning or info is printed in that section and is no longer
+  counted as a warning.
+- **An error cannot be a deviation.** An entry naming one is
+  `error[deviation-error]`, and the error is printed as before.
+- **An entry that matches nothing is `warning[deviation-stale]`** (path
+  `deviations[<i>]`): the finding is gone, or the rule or path is
+  misspelled. A deviation cannot outlive its finding.
 - Exit status and `--expect` are unchanged. `--expect` counts errors, and
-  acknowledgements touch none; an `ack-error` is an error like any other,
+  deviations touch none; a `deviation-error` is an error like any other,
   so it fails an `--expect` that does not name it.
 - A diagnostic about one contract is matched only against that contract's
   entries. A cross-scope diagnostic (the dotted path is still the
   contract's own, e.g. `hazards.<h>.reaction`) is matched against every
   contract's entries, since it names no single file.
-- `--rule` filters acknowledged findings like any other.
-- `resolve` (and `launch`) apply the same entries. An acknowledged finding
-  stays in the model's `meta.diagnostics` with `acknowledged` where the
+- `--rule` filters deviated findings like any other.
+- `resolve` (and `launch`) apply the same entries. A deviated finding
+  stays in the model's `meta.diagnostics` with `deviated` where the
   severity was, the entry and its reason (`[reaction-unguarded]
-  acknowledged: … (at hazards.<h>.enters; acknowledged[0] in
+  deviated: … (at hazards.<h>.leaves; deviations[0] in
   bringup.contract.yaml: <reason>)`), so a tool that keeps the model's
   warnings no longer sees it as one; `resolve`'s summary counts it apart
-  (`N warning(s), 1 acknowledged`). An `ack-error` refuses the model like
+  (`N warning(s), 1 deviated`). A `deviation-error` refuses the model like
   any error.
 
 ## Output that survives a log
@@ -180,9 +184,9 @@ degradation level), in milliseconds:
 |---|---|
 | HAZARD | the hazard |
 | DEGRADATION | the degradation level of its fallback sequence this row is for: a mode, or the event chain of a one-level reaction |
-| ROLE | `level`, `dwell` (a level the system waits in for its `min_dwell`), `mrc` (the minimal risk condition, the last level), `overrun` (a supervised budget overrunning, below), or `skipped` (removed by the fault; the reason is in the notes under the table) |
+| ROLE | `level`, `dwell` (a level the system waits in for its `dwell`), `mrc` (the minimal risk condition, the last level), `overrun` (a supervised budget overrunning, below), or `skipped` (removed by the fault; the reason is in the notes under the table) |
 | DETECT | how long until the fault is detected |
-| DWELLS | the route and dwell of every degradation level with a `min_dwell` passed on the way to this one, up to its deadline |
+| DWELLS | the route and dwell of every degradation level with a `dwell` passed on the way to this one, up to its deadline |
 | ROUTE | this degradation level's reaction route: ONE number, the sum of its hops (path latencies and sampling waits) |
 | SETTLE | time for the system to settle in the degradation level, and how it was obtained (`derived` from parameters, or `literal` as stated); `unknown` when neither; `dwell >=N` for a dwell |
 | TOTAL | DETECT + DWELLS + ROUTE + SETTLE |
@@ -204,8 +208,8 @@ info above the table.
   arithmetic one millisecond longer). The checks a period reaches are then
   re-run with longer periods, and a rule that fires first (a publisher's or
   subscriber's `min_rate`, a dwell's expiry) is a limit of its own; so is
-  a `max_age` the node evaluates on that tick (`mechanism: application` or
-  `diagnostics`). A finding about a `source: derived` budget is not a limit:
+  a `max_age` the node evaluates on that tick (its fault reaction's mechanism
+  is `application` or `diagnostics`). A finding about a `source: derived` budget is not a limit:
   the budget is recomputed with the period, and the notes name it. `none`
   when nothing limits the period.
 - MIN: the executor running the timer keeps up, `sum of work / period <= 1`
@@ -221,8 +225,31 @@ end is unknown.
 
 ## Supervised budgets
 
-A budget with `supervise: { reaction | enters, mechanism }` (rlm v0.1.61) is
-a claim that the runtime catches its miss and starts a fallback (phase 93).
+A budget with `supervise: { reaction | enters }` (rlm v0.1.61) is a claim
+that the runtime catches its miss and starts a fallback (phase 93). Which
+mechanism catches it, and how a response check and a resume are tuned, is
+the target's, so it is stated in the target's platform file (rlm v0.3.34,
+phase 107; in the contract it still reads for one release, with a
+`deprecated-spelling` warning):
+
+```yaml
+# bringup.system.posix.yaml
+realization:
+  nodes:
+    handler:
+      supervise:
+        paths.call_mrm.max_latency: { mechanism: timer }
+      fault_reaction:
+        availability: { mechanism: application }
+      deadline_policy: { call_mrm: skip_next }
+```
+
+A node is keyed by its contract key or its FQN, a supervised bound by its
+path below the node. A supervision whose mechanism neither file states is
+`error[realization-unstated]`; a value both state is the platform file's
+(`warning[realization-overridden]`); an entry that names a bound the
+contract does not supervise is `error[realization-unusable]`, and one that
+matches nothing in the launch tree `warning[realization-unmatched]`.
 The rules that read it:
 
 - `supervised-fit`: per supervised budget a degradation level or minimal risk condition row charges, an
@@ -230,8 +257,8 @@ The rules that read it:
   reaction's route and settle) against the hazard's FTTI. `error` when it
   does not fit or cannot be computed, `info` with the arithmetic when it
   fits. The detection delay is `supervision.tick` + `supervision.switch`
-  for `mechanism: timer`, and `supervision.tick` + the longest callback on
-  the node's executor for `mechanism: executor`.
+  for the `timer` mechanism, and `supervision.tick` + the longest callback
+  on the node's executor for `executor`.
 - `supervised-unlowered` (error): a supervised budget no runtime monitor
   checks. Two kinds lower: an input-triggered node path's `max_latency`
   (the route deadline: due = the take + the budget), and a node path's
@@ -273,8 +300,8 @@ The rules that read it:
   model carries the lowering on the safe state (`safe_state.supervise:
   { response_ms, observe_ms, observes, reached, reaction, mechanism }`).
 - A settle's response check (rlm v0.3.1, play_launch 0.22.0):
-  `supervise: { ..., early: { within, decrease } }` on a supervised
-  settle. The settle's own due cannot tell a command that never took
+  `early: { within, decrease }` on a supervised settle's realization
+  entry (`supervise: { ..., early }` in the contract before rlm v0.3.34). The settle's own due cannot tell a command that never took
   effect until the whole settle has passed; the response check asks the
   weaker question earlier: at command + `within` + the observation the
   observed field must have decreased by at least `decrease` (a quantity
@@ -308,8 +335,9 @@ The rules that read it:
   `safe_state.supervise.early: { within_ms, decrease }`, `decrease` in SI
   units.
 - A reaction that hands its output back and resumes it (rlm v0.3.2,
-  play_launch 0.23.0): `supervise: { ..., resume: { after } }` on any
-  supervision. Once the reaction has run, the path that normally publishes
+  play_launch 0.23.0): `resume: { after }` on any supervision's
+  realization entry (`supervise: { ..., resume }` in the contract before
+  rlm v0.3.34). Once the reaction has run, the path that normally publishes
   its output takes it over again when it next runs; if that path then
   stays silent for `after`, the reaction resumes the output, once and for
   good. Every overrun row whose fallback is this reaction is charged the
@@ -327,7 +355,7 @@ The rules that read it:
   ```
 
   The gap is added to the row's ROUTE column. The model does not carry it.
-- `supervised-executor-long-callback`: a `mechanism: executor` supervision
+- `supervised-executor-long-callback`: an `executor`-mechanism supervision
   whose detection a callback can delay. The executor checks the deadline in
   its spin loop, between callbacks, so detection is the tick + the longest
   callback on that executor, and that is a bound only when every callback
@@ -335,7 +363,7 @@ The rules that read it:
   supervised, or unstated) can run past it; and when the supervised path's
   own callback is the one that overruns, its late output is published
   before the check runs, so the miss is seen only when the callback
-  completes, late by the overrun. Fix: `mechanism: timer` (an independent
+  completes, late by the overrun. Fix: the `timer` mechanism (an independent
   timer and thread, which catches a long or stuck callback), or `source:
   analysed` on every callback of the executor. A warning, or an error under
   `check --deny supervised-executor-long-callback`.
@@ -343,7 +371,7 @@ The rules that read it:
   or an error under `check --deny measured-unsupervised`.
 
 `--deny <rule>` (repeatable) makes every finding of that rule an error, in
-CI and locally alike, and a denied finding cannot be acknowledged. It
+CI and locally alike, and a denied finding cannot be a deviation. It
 replaces a contract's `policy:` (refused since 0.36): a rule's severity is
 the project's choice, not a fact of the system the contract describes.
 
@@ -404,7 +432,7 @@ route crosses are judged; a start-up call or a parameter client is not:
   fallback sequence's minimal risk condition (MRC), its last level. A timeout cannot help there, since there is no lower degradation level
   to fall to: supervise the minimal risk condition's effect, or guard its output
   (`reaction-unguarded`). A contract whose minimal risk condition really does fire and
-  forget can acknowledge it (`acknowledged:`, above).
+  forget can record it as a deviation (`deviations:`, above).
 - `call-retry-not-idempotent` (error): a retry, and a server that does not
   declare `idempotent: true`: a retry after a lost response runs the
   operation twice.
@@ -438,11 +466,16 @@ another middleware, run `measure` once to confirm.
 
 A contract names the extensions and the integrity profile it uses (the
 scale its hazards' `integrity:` levels come from):
-`use: { vehicle.braking: "^1", iso26262: "^1" }`. `vehicle.braking` (the
-braking profile: `entry_speed` on a hazard, `settle: { decel, jerk }` on a
-safe state) and the seven reference profiles ship with the checker; any
-other extension is an rlx file in an `rlm/` directory beside the contract
-or in a package that registers the ament resource `rlm_extensions`. Three
+`use: { vehicle.braking: "^1", iso26262: "^1" }`. The seven reference
+profiles ship with the checker; an extension is an rlx file in an `rlm/`
+directory beside the contract or in a package that registers the ament
+resource `rlm_extensions`. `vehicle.braking` (the braking profile:
+`entry_speed` on a hazard, `settle: { decel, jerk }` on a safe state) is
+still bundled with the checker, but resolving it from the bundle warns
+`deprecated-bundled-extension` (rlm v0.3.31): copy `vehicle.braking.rlx`
+into the `rlm/` directory beside the contract (the file is the same, so
+`rlm.lock` does not change). There is no integrity scale without a profile:
+a contract with hazards names one in `use:`. Three
 things belong in CI:
 
 - **The lock.** `play_launch check --update-lock <launch>` writes

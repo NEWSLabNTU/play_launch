@@ -269,7 +269,7 @@ a rule with none is comparing the running system against itself.
 | `qos-match-runtime` | error | — (observed QoS on both sides) | an observed publisher's reliability or durability cannot satisfy an observed subscriber's, at endpoint creation; and on every DDS `OFFERED_QOS_INCOMPATIBLE` / `REQUESTED_QOS_INCOMPATIBLE` |
 | `rate-hierarchy-runtime` | error | `nodes.<n>.pub.<e>.min_rate` | the measured publish rate falls below the declared floor. Needs ≥0.5 s of publishing; re-checked every 1024 publishes and at least every 5 s, so a 1 Hz topic cannot escape its contract by never reaching a count |
 | `max-age-runtime` | error | `nodes.<n>.sub.<e>.max_age` | `now − header.stamp` at a take exceeds the declared age. Read on the consumer's poll, so it can overstate age by up to the 10 ms poll interval |
-| `drop-rate-runtime` | error / warning | `topics.<t>.drop.max_count` | error: the worst subscriber's measured `(published − taken) / published` exceeds the declared budget, checked every 256 takes. warning: a DDS `MESSAGE_LOST` event |
+| `drop-rate-runtime` | error / warning | `topics.<t>.drop.max` | error: the worst subscriber's measured `(published − taken) / published` exceeds the declared budget, checked every 256 takes. warning: a DDS `MESSAGE_LOST` event |
 | `max-latency-runtime` | error | `paths.<p>.max_latency` (event chain) | the same `header.stamp` reaches the path's output topic later than the budget allows after its publish on the input topic |
 | `deadline-runtime` | warning | `qos.deadline` (applied to the node as a `qos_overrides.*` parameter — phase 74) | DDS reports a missed deadline on either side |
 | `liveliness-runtime` | error / warning | `qos.liveliness`, `qos.lease_duration` | error: DDS `LIVELINESS_LOST` on a publisher. warning: `LIVELINESS_CHANGED` on a subscription — the topic's publisher set changed shape |
@@ -381,7 +381,7 @@ refuse every endpoint in the system.
 ## See also
 
 - `docs/design/fault-reaction-primitives.md` — where `hazards:`,
-  `on_violation:` and `safe_state:` come from, and the FDTI/FRTI arithmetic
+  `fault_reaction:` and `safe_state:` come from, and the FDTI/FRTI arithmetic
   the `hazard-*` rules check live
 - `docs/design/operational-modes.md` — `functions:`, `modes:` and the
   fallback sequence `mode-availability` walks

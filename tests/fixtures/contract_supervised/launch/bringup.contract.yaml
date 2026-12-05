@@ -54,8 +54,8 @@ modes:
   takeover:
     requires: [hpc_alive]
     reaction: sys.tor
-    min_dwell: { duration: 10s, param: handler.takeover_timeout, source: requirement }
-    exit: { holds: driver_took_over, to: manual }
+    dwell: { min: 10s, param: handler.takeover_timeout, source: requirement }
+    transitions: [{ to: manual, guard: { holds: driver_took_over } }]
   comfortable:
     requires: [hpc_alive]
     reaction: sys.comfortable
@@ -92,7 +92,7 @@ nodes:
     sub:
       availability:
         qos: { lease_duration: 500ms }
-        on_violation: { on: [omission, reported], reaction: call_mrm }
+        fault_reaction: { on: [omission, reported], reaction: call_mrm }
       control_mode: {}
     pub:
       tor_state: {}
@@ -114,7 +114,7 @@ nodes:
         max_latency:
           duration: 110ms
           source: { measured: { margin: 0.2, terms: { tick: { period: 100ms, max: 5ms, n: 600 }, work: { max: 3.2ms, n: 12 } } } }
-          supervise: { reaction: brake_now, mechanism: timer }
+          supervise: { reaction: brake_now }
       # Phase 93: what a call_mrm overrun starts, on a timer independent of
       # the executor: the emergency stop's request, straight away.
       brake_now:
@@ -156,7 +156,7 @@ nodes:
         max_latency:
           duration: 300ms
           source: { measured: { margin: 0.2, terms: { work: { max: 250ms, n: 5 } } } }
-          supervise: { reaction: stop_now, mechanism: executor }
+          supervise: { reaction: stop_now }
       # Phase 93: the planner's own stop, on its own executor: an overrun of
       # `follow` is caught once the callback returns (slowness, not a hang).
       stop_now:

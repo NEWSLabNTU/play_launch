@@ -64,8 +64,8 @@ modes:
   takeover:
     requires: [hpc_alive]
     reaction: sys.tor
-    min_dwell: 10s
-    exit: { holds: driver_took_over, to: estop }
+    dwell: { min: 10s }
+    transitions: [{ to: estop, guard: { holds: driver_took_over } }]
   comfortable:
     requires: [hpc_alive]
     reaction: sys.comfortable
@@ -80,12 +80,12 @@ modes:
   hold:
     requires: []
     reaction: sys.hold
-    min_dwell: 5s
-    exit: { holds: driver_took_over, to: manual }
+    dwell: { min: 5s }
+    transitions: [{ to: manual, guard: { holds: driver_took_over } }]
   parked:
     requires: []
     reaction: sys.estop
-    min_dwell: 30s
+    dwell: { min: 30s }
 
 event_chains:
   sys.tor:
@@ -117,7 +117,7 @@ nodes:
     sub:
       availability:
         qos: { lease_duration: 500ms }
-        on_violation: { on: [omission, reported], reaction: call_mrm }
+        fault_reaction: { on: [omission, reported], reaction: call_mrm }
       control_mode: {}
       opaque: {}
     pub:

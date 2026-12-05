@@ -55,3 +55,11 @@ overrides:
   # anything left in the RT band without a declared budget is a hard error.
   map_loader: { sched_class: SCHED_OTHER }
   telemetry_logger: { sched_class: SCHED_OTHER }
+
+realization:
+  nodes:
+    obstacle_detector:
+      # DDS detects (the lease); the watchdog only reacts.
+      fault_reaction: { scan: { mechanism: qos } }
+    brake_controller:
+      fault_reaction: { obstacles: { mechanism: application } }

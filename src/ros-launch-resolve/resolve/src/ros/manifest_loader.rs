@@ -67,6 +67,13 @@ pub struct ContractSources {
     /// budget's detection delay. `None`: no platform file states them, and a
     /// contract's deprecated root `supervision:` is read instead.
     pub supervision: Option<ros_launch_manifest_types::SupervisionPlatform>,
+    /// The platform file's `realization:` (rlm v0.3.34, phase 107 C): which
+    /// mechanism detects a fault, how a run-time monitor is tuned and what the
+    /// executor does on a deadline miss, for the target being checked. Folded
+    /// into each contract before any rule reads them; a contract's own value
+    /// is used only where this states none. `None`: no platform file resolves
+    /// or it states no `realization:`.
+    pub realization: Option<ros_launch_manifest_types::realization::Realization>,
 }
 
 /// Discover the overlay root shared by contracts and platform files (Phase
@@ -343,7 +350,7 @@ pub enum LevelRole {
     /// (`degradation-level-time`).
     #[default]
     Level,
-    /// A level with a `min_dwell`, transitional: charged to every level
+    /// A level with a `dwell`, transitional: charged to every level
     /// below it.
     Dwell,
     /// A level this hazard's fault removes (F1): neither checked nor charged.
@@ -642,6 +649,10 @@ pub struct ManifestIndex {
     /// dump has no matching record (no launch dump available, or the
     /// contract names a node the dump doesn't contain).
     pub node_identity: HashMap<(usize, String), String>,
+    /// The platform file's `realization:` entries some contract used (rlm
+    /// v0.3.34, phase 107 C), so the entries nothing used are reported once
+    /// every contract is loaded.
+    pub realization_matched: BTreeSet<String>,
 }
 
 /// Walk from `scope_id` up through `parent` links until a file scope
@@ -913,6 +924,11 @@ pub fn load_manifests(
         let mut manifest = manifest;
         filter_manifest(&mut manifest);
 
+        // Phase 107 C (rlm v0.3.34): fold the target's realization in
+        // before any rule reads a mechanism, an `early`, a `resume` or a
+        // miss's action.
+        let realization_diags = fold_realization(&mut manifest, scope, sources, &mut index);
+
         // Run static checks with span resolution.
         // Drop per-manifest `dangling-entity` and `service-wiring`
         // diagnostics — when running in cross-scope mode (load_manifests),
@@ -923,6 +939,7 @@ pub fn load_manifests(
         check_result
             .diagnostics
             .retain(|d| d.rule_id != "dangling-entity" && d.rule_id != "service-wiring");
+        check_result.diagnostics.extend(realization_diags);
 
         // Log diagnostics
         for diag in &check_result.diagnostics {
@@ -996,6 +1013,25 @@ pub fn load_manifests(
         loaded += 1;
     }
 
+    // Phase 107 C: a realization entry no contract of the tree used names
+    // a node, a subscriber or a bound that is not there.
+    if let Some(real) = sources.realization.as_ref() {
+        for entry in real.unmatched(&index.realization_matched) {
+            index.merge_diagnostics.push(Diagnostic {
+                rule_id: "realization-unmatched".to_string(),
+                severity: Severity::Warning,
+                message: format!(
+                    "the platform file's `{entry}` matches nothing in this launch tree: no \
+                     contract has that node, subscriber or bound. Correct the key (a node by \
+                     its FQN or contract key, a bound by its path below the node) or delete \
+                     the entry"
+                ),
+                path: entry,
+                span: None,
+            });
+        }
+    }
+
     // Phase 76 — the wiring the launch file already states. Runs after every
     // contract is merged, so a declared topic always wins.
     derive_topics_from_remaps(launch_dump, &mut index);
@@ -1057,6 +1093,64 @@ pub fn load_manifests(
     Ok(index)
 }
 
+/// Fold the platform file's `realization:` into one contract (rlm v0.3.34,
+/// phase 107 C) and say what the fold found. The platform file's value wins;
+/// a contract's own is used where the platform file states none (and is a
+/// `deprecated-spelling` already). A supervision whose mechanism neither
+/// states is an error: its detection delay cannot be judged without one.
+/// Called with no platform file too, so an unstated mechanism is caught.
+fn fold_realization(
+    manifest: &mut Manifest,
+    scope: &ScopeEntry,
+    sources: &ContractSources,
+    index: &mut ManifestIndex,
+) -> Vec<Diagnostic> {
+    use ros_launch_manifest_types::realization::{Realization, RealizationNote};
+    let empty = Realization::default();
+    let real = sources.realization.as_ref().unwrap_or(&empty);
+    let idx: &ManifestIndex = index;
+    let fqn_of = |key: &str| Some(resolve_node_fqn(idx, scope.id, &scope.ns, key));
+    let report = manifest.apply_realization(real, &fqn_of);
+    index.realization_matched.extend(report.matched);
+    let file = scope.file().unwrap_or("?");
+    report
+        .notes
+        .into_iter()
+        .map(|n| match n {
+            RealizationNote::Unstated { at } => Diagnostic {
+                rule_id: "realization-unstated".to_string(),
+                severity: Severity::Error,
+                message: format!(
+                    "{file}: `{at}` is supervised, and neither the contract nor the target's \
+                     platform file states its mechanism, so its detection delay cannot be \
+                     judged. State it in the platform file: `realization: {{ nodes: {{ <node>: \
+                     {{ supervise: {{ <bound path below the node>: {{ mechanism: executor | timer \
+                     }} }} }} }} }}`"
+                ),
+                path: format!("{at}.supervise.mechanism"),
+                span: None,
+            },
+            RealizationNote::Overridden { at, key } => Diagnostic {
+                rule_id: "realization-overridden".to_string(),
+                severity: Severity::Warning,
+                message: format!(
+                    "{file}: the contract states `{at}` and the target's platform file states \
+                     its `{key}` too; the platform file's is used. Delete the contract's"
+                ),
+                path: at,
+                span: None,
+            },
+            RealizationNote::Unusable { entry, reason } => Diagnostic {
+                rule_id: "realization-unusable".to_string(),
+                severity: Severity::Error,
+                message: format!("the platform file's `{entry}` cannot apply to {file}: {reason}"),
+                path: entry,
+                span: None,
+            },
+        })
+        .collect()
+}
+
 /// Run validation checks that require the merged cross-scope view.
 ///
 /// After all manifests are loaded and merged, this checks for:
@@ -1074,7 +1168,7 @@ pub fn load_manifests(
 fn run_cross_scope_checks(index: &mut ManifestIndex) {
     // Phase 91 E4: load the extensions each contract uses, check the keys
     // written for them, and derive the hazard-level bounds FIRST, so every
-    // rule below reads a derived `ftti` or `detection` as a written one.
+    // rule below reads a derived `ftti` or `fdti` as a written one.
     super::extensions::prepare(index);
     // Phase 94: an extension key read through a reference is listed and
     // carried with its provenance like a core key's.
@@ -1774,7 +1868,7 @@ fn check_sync_feasibility_on_derived_rates(index: &mut ManifestIndex) {
 /// Which mechanism counts for which class:
 ///
 /// - `omission`: the effective QoS `lease_duration`; and `max_age`, but only
-///   under `on_violation.mechanism: diagnostics | application`, where the node
+///   under a `diagnostics` or `application` fault-reaction mechanism, where the node
 ///   evaluates the age of its newest sample on its own clock and so notices
 ///   when samples stop. Under `qos`, the default, only DDS liveliness and
 ///   deadline events fire, and nothing evaluates an age limit while no message
@@ -1920,7 +2014,7 @@ fn detectors_that_count(kind: ros_launch_manifest_types::FaultKind) -> &'static 
         F::Reported => "a publisher of the guard topic whose rate is known",
         F::Overrun => "a `supervise:` on the budget (not a guard's class)",
         F::Repetition | F::Resequencing | F::Insertion => {
-            "an `on_violation` with `mechanism: application` on the subscriber (the node checks each message's stamp and publisher itself)"
+            "a `fault_reaction` on the subscriber whose mechanism is `application` (the node checks each message's stamp and publisher itself)"
         }
     }
 }
@@ -1960,7 +2054,7 @@ fn declared_detectors_not_counting(
             F::Omission if max_age_evaluated(props) => {}
             F::Omission => out.push(format!(
                 "`max_age: {}ms` is declared on '{sub_ref}' but counts only for `on: late`: under \
-                 `on_violation.mechanism: qos` nothing evaluates it while no message arrives",
+                 a `qos` fault-reaction mechanism nothing evaluates it while no message arrives",
                 ms(d)
             )),
             _ => out.push(format!(
@@ -2029,7 +2123,7 @@ fn hazard_unguarded(
                 }
                 (!d.is_empty()).then(|| {
                     format!(
-                        "'{sub_ref}' declares {} but no `on_violation`, so it would notice and \
+                        "'{sub_ref}' declares {} but no `fault_reaction`, so it would notice and \
                          do nothing",
                         d.join(" and ")
                     )
@@ -2042,8 +2136,8 @@ fn hazard_unguarded(
             String::new()
         };
         let mut message = format!(
-            "hazard '{hazard}' guards '{member}'{claim}, but no subscriber of it declares an \
-             `on_violation` reaction -- nothing would ever notice. A reacting subscriber needs \
+            "hazard '{hazard}' guards '{member}'{claim}, but no subscriber of it declares a \
+             `fault_reaction` reaction -- nothing would ever notice. A reacting subscriber needs \
              a detector that counts: {}",
             counts(missing)
         );
@@ -2069,7 +2163,7 @@ fn hazard_unguarded(
             };
             let mut message = format!(
                 "hazard '{hazard}' guards '{member}' {claim}, but no subscriber of it that \
-                 declares an `on_violation` reaction has a detector that counts for {} -- \
+                 declares a `fault_reaction` reaction has a detector that counts for {} -- \
                  nothing would notice. What counts: {}",
                 fault_kind_name(kind),
                 detectors_that_count(kind)
@@ -2313,9 +2407,9 @@ impl std::fmt::Display for ReactionHop {
 
 /// Walk the reaction from the guard topics to a sink topic.
 ///
-/// At the guard, only a subscriber with an `on_violation` moves: the nominal
+/// At the guard, only a subscriber with a `fault_reaction` moves: the nominal
 /// path there is waiting for a message that will not come. From the first
-/// reaction onward the walk follows `on_violation` where one is declared and
+/// reaction onward the walk follows `fault_reaction` where one is declared and
 /// otherwise the ORDINARY input-triggered paths, because a reaction is a
 /// real message and downstream nodes forward it the way they forward
 /// anything — Autoware's chain is one reaction edge (`mrm_handler` on the
@@ -2370,7 +2464,7 @@ fn walk_reaction(
 
 /// Where a reaction walk starts (phase 93).
 pub(crate) enum WalkStart<'a> {
-    /// At the guard topics: only a subscriber with an `on_violation` moves.
+    /// At the guard topics: only a subscriber with a `fault_reaction` moves.
     Guards(&'a [String]),
     /// At topics past the guard: the ordinary input-triggered paths carry
     /// the reaction on (a scope path's entry topics).
@@ -2744,7 +2838,7 @@ pub(crate) fn walk_reaction_at(
     /// The service half of the walk: the servers of a called service take the
     /// reaction on through whichever of their paths the request triggers.
     ///
-    /// A server declares no `on_violation` (`srv:` takes `max_response` and
+    /// A server declares no `fault_reaction` (`srv:` takes `max_response` and
     /// nothing else), so the rule is the one the topic side applies past the
     /// guard: a path whose trigger names this endpoint. A server with no such
     /// path latches the request and acts on its own timer, so the walk goes
@@ -3718,7 +3812,7 @@ fn check_window_expiry(
                     w.outputs.join(", "),
                     sinks.join(", ")
                 ),
-                path: format!("modes.{}.min_dwell", w.rung),
+                path: format!("modes.{}.dwell", w.rung),
                 span: None,
             });
         }
@@ -3756,7 +3850,7 @@ fn check_window_expiry(
                      '{}' ({:.2}ms), and {problem}",
                     w.rung, w.window_ms
                 ),
-                path: format!("modes.{}.min_dwell", w.rung),
+                path: format!("modes.{}.dwell", w.rung),
                 span: None,
             });
             continue;
@@ -3836,7 +3930,7 @@ fn check_fault_reaction(
             let Some(ov) = &props.on_violation else {
                 continue;
             };
-            let at = format!("nodes.{node_fqn}.sub.{ep}.on_violation");
+            let at = format!("nodes.{node_fqn}.sub.{ep}.fault_reaction");
             let reaction = node_paths
                 .iter()
                 .find(|p| p.node_fqn == node_fqn && p.path_name == ov.reaction);
@@ -4144,7 +4238,7 @@ fn check_fault_reaction(
         // to notice, so it is added to the derived interval, never in
         // place of it. Stating it never buys slack.
         if let Some(stated) = h.decl.detection.ms() {
-            let key = (h.scope_id, format!("{at}.detection"));
+            let key = (h.scope_id, format!("{at}.fdti"));
             fdti_worst = Some(match fdti_worst.take() {
                 Some((v, why, mut keys)) => {
                     keys.insert(0, key);
@@ -4412,7 +4506,7 @@ fn check_fault_reaction(
                     .as_deref()
                     .and_then(|o| owner_notice(o, &rp.output_topics, &topics, &node_paths));
                 let mut rung_terms = route_terms.clone();
-                rung_terms.push((h.scope_id, format!("modes.{rung_name}.min_dwell")));
+                rung_terms.push((h.scope_id, format!("modes.{rung_name}.dwell")));
                 let row = budgets.len();
                 budgets.push(LevelBudget {
                     route_from: walk
@@ -4645,9 +4739,9 @@ fn check_fault_reaction(
         // publisher is the thing that failed, so a critical path through the
         // normal graph charges a clock boundary that will never tick again and
         // the nominal callbacks rather than the reactions. The route that
-        // actually runs is: the detecting subscriber's `on_violation.reaction`
+        // actually runs is: the detecting subscriber's `fault_reaction.reaction`
         // path, its output topic, the subscribers THERE with an
-        // `on_violation`, and so on until a path declares a `safe_state` on
+        // `fault_reaction`, and so on until a path declares a `safe_state` on
         // the hazard's reaction sink. Fork-join takes the longest branch.
         let sinks: HashSet<&str> = reaction.output_topics.iter().map(String::as_str).collect();
         let walk = walk_reaction(
@@ -4796,7 +4890,7 @@ fn check_fault_reaction(
                     rule_id: "reaction-unreachable".to_string(),
                     severity: Severity::Error,
                     message: format!(
-                        "hazard '{}': no chain of `on_violation` reactions leads from its guards \
+                        "hazard '{}': no chain of `fault_reaction` reactions leads from its guards \
                          to '{}' — the reaction '{reaction_name}' is declared but nothing \
                          would run it.{through} Using its declared max_latency ({d:.2}ms) as the \
                          route, plus the settle",
@@ -4899,8 +4993,8 @@ fn check_fault_reaction(
                 rule_id: "reaction-unguarded".to_string(),
                 severity: Severity::Warning,
                 message: format!(
-                    "hazard '{}' {} ends at {} and no subscriber there declares an \
-                     `on_violation` — a stalled reaction would go unnoticed. Monitor it with a \
+                    "hazard '{}' {} ends at {} and no subscriber there declares a \
+                     `fault_reaction` — a stalled reaction would go unnoticed. Monitor it with a \
                      second hazard whose `monitors:` name this output",
                     h.name,
                     // Phase 102 E1: a mode is not a reaction; name what it is
@@ -5345,7 +5439,7 @@ fn set_endpoint_field(
 /// Phase 75 mode rules that do not depend on a hazard.
 ///
 /// - **`mode-requires-unguarded`**: a mode requires a function no subscriber
-///   of which declares an `on_violation`. Nothing would notice the function
+///   of which declares a `fault_reaction`. Nothing would notice the function
 ///   was lost, so the mode can never be declared unavailable and the ladder
 ///   below it can never be taken — a mode that cannot fall is not a mode.
 /// - **`override-target-missing`**: a `modes.<m>.overrides` entry naming no
@@ -5388,8 +5482,8 @@ fn check_modes(
                     rule_id: "mode-requires-unguarded".to_string(),
                     severity: Severity::Error,
                     message: format!(
-                        "mode '{}' requires '{req}', but no subscriber of it declares an \
-                         `on_violation` — nothing would notice it lost, so this mode can never \
+                        "mode '{}' requires '{req}', but no subscriber of it declares a \
+                         `fault_reaction` — nothing would notice it lost, so this mode can never \
                          be declared unavailable and the fallback sequence below it can never be \
                          taken",
                         m.name
@@ -5551,7 +5645,7 @@ fn endpoint_field_declared(e: &ros_launch_manifest_types::EndpointProps, field: 
 /// The nodes that carry a degradation level's command from its reaction's
 /// output topics `from` on to a topic it `commands` (`to`), #21. A hop
 /// follows the reaction walk's rules past the guard: a subscriber's
-/// `on_violation` reaction, else the paths its endpoint triggers, else (a
+/// `fault_reaction` reaction, else the paths its endpoint triggers, else (a
 /// `state: true` subscriber) the node's timer paths, which read it. A node
 /// is on the command path when one of its hops leaves a topic downstream of
 /// `from` and lands on a topic that reaches `to`; what feeds those nodes
@@ -5666,7 +5760,7 @@ fn command_path_nodes(
 ///   fault IS the hazard, and severity propagates UPSTREAM from them along
 ///   every causal edge (state edges included — a stale map produces a
 ///   hazardous plan as surely as a stale scan does). R1: max, never sum.
-/// - **detects**: a subscriber of a guard that declares an `on_violation`.
+/// - **detects**: a subscriber of a guard that declares a `fault_reaction`.
 /// - **reacts**: every node on the reaction walk to the safe state.
 /// - **commands** (#21): a degradation level that `commands` a topic
 ///   credits every node that carries its reaction's output on to that
@@ -6208,7 +6302,7 @@ fn check_scope_path_critical_path(
 }
 
 /// `drop-tightness` (phase 90 G3) on the global graph: no topic on a scope
-/// path's route permits a larger drop rate (`max_count`, `n / w`) than the
+/// path's route permits a larger drop rate (`drop.max`, `n / w`) than the
 /// scope path's end-to-end `drop:` -- a hop that may lose more than the whole
 /// is a part larger than its whole. The route is the path's input and
 /// output topics and every causal edge between a node reachable from the
@@ -8153,6 +8247,7 @@ mod tests {
             lock: Default::default(),
             process_per_composable: false,
             supervision: None,
+            realization: None,
         };
         load_manifests(dump, &sources).unwrap()
     }
@@ -9823,6 +9918,7 @@ mod tests {
             lock: Default::default(),
             process_per_composable: false,
             supervision: None,
+            realization: None,
         };
         load_manifests(dump, &sources).unwrap()
     }
@@ -10433,6 +10529,7 @@ mod tests {
             lock: Default::default(),
             process_per_composable: false,
             supervision: None,
+            realization: None,
         };
         let index = load_manifests(&dump, &sources).unwrap();
         assert_eq!(index.manifests[&0].channel, ContractChannel::Overlay);
@@ -10445,6 +10542,7 @@ mod tests {
             lock: Default::default(),
             process_per_composable: false,
             supervision: None,
+            realization: None,
         };
         let dump = make_dump(vec![scope_with_path(
             0,
@@ -10470,6 +10568,7 @@ mod tests {
             lock: Default::default(),
             process_per_composable: false,
             supervision: None,
+            realization: None,
         };
         let index = load_manifests(&dump, &sources).unwrap();
         assert!(index.manifests.is_empty());
@@ -10495,6 +10594,7 @@ mod tests {
             lock: Default::default(),
             process_per_composable: false,
             supervision: None,
+            realization: None,
         };
         let index = load_manifests(&dump, &sources).unwrap();
         assert!(index.manifests.is_empty());
@@ -10518,6 +10618,7 @@ mod tests {
             lock: Default::default(),
             process_per_composable: false,
             supervision: None,
+            realization: None,
         };
         let index = load_manifests(&dump, &sources).unwrap();
         assert_eq!(index.manifests.len(), 1);
@@ -10782,6 +10883,7 @@ event_chains:
             lock: Default::default(),
             process_per_composable: false,
             supervision: None,
+            realization: None,
         };
         load_manifests(dump, &sources).unwrap()
     }

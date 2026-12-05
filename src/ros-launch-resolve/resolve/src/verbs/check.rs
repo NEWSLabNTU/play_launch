@@ -109,7 +109,7 @@ pub struct CheckInputs {
 /// `check --deny <rule>` (rlm v0.3.24): every finding of a named rule is an
 /// error, a mode's re-run of it (`mode:<rule>`) included. Runs before
 /// `acknowledged:` is applied, so a denied finding cannot be acknowledged
-/// (`ack-error`), as clippy's `-D` cannot be `allow`ed away by the code.
+/// (`deviation-error`), as clippy's `-D` cannot be `allow`ed away by the code.
 fn deny(index: &mut manifest_loader::ManifestIndex, rules: &[String]) {
     if rules.is_empty() {
         return;
@@ -153,6 +153,7 @@ impl CheckInputs {
             },
             process_per_composable: self.process_per_composable,
             supervision: None,
+            realization: None,
         })
     }
 }
@@ -232,6 +233,14 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
     // rlm v0.3.22: the supervision terms are the target's platform file's,
     // and the overrun rows are built while loading, so they are read first.
     sources.supervision = crate::ros::sched_loader::platform_supervision(
+        &dump,
+        inputs.sched.as_deref(),
+        sources.overlay.as_deref(),
+        sources.provider,
+        &inputs.target,
+    );
+    // rlm v0.3.34 (phase 107 C): how the target realizes the contract.
+    sources.realization = crate::ros::sched_loader::platform_realization(
         &dump,
         inputs.sched.as_deref(),
         sources.overlay.as_deref(),
@@ -503,7 +512,7 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
 ///
 /// Acknowledgements (phase 85 D8) do not move this verdict: only warnings and
 /// infos can be acknowledged, and this counts errors. An entry naming an
-/// error is itself `error[ack-error]`, which counts here like any other
+/// error is itself `error[deviation-error]`, which counts here like any other
 /// error, so a negative test cannot be passed by acknowledging its error.
 pub fn expect_verdict(
     index: &manifest_loader::ManifestIndex,
@@ -842,7 +851,7 @@ pub fn render_budgets(index: &manifest_loader::ManifestIndex) -> String {
     }
     out.push_str(
         "  TOTAL = DETECT + DWELLS + ROUTE + SETTLE; DWELLS is the route and dwell of every \
-         degradation level with a `min_dwell` passed on the way, up to its deadline.\n  A \
+         degradation level with a `dwell` passed on the way, up to its deadline.\n  A \
          dwell is a least time (`dwell >=`); noticing its deadline is the first hop of the \
          ROUTE below it (`dwell-expiry`), never a second charge.\n  ROUTE includes the guard \
          edge's link (`max_transport` into the detecting subscriber), except after a dwell's \
@@ -1573,10 +1582,11 @@ fn render_cross_scope_diagnostics(
     Ok(())
 }
 
-/// Render the warnings and infos an `acknowledged:` entry matched (phase 85
-/// D8): `ack[<rule>]`, where the finding is, which entry acknowledged it, and
-/// why. In JSON, one `"file": "<acknowledged>"` group whose elements carry
-/// `"acknowledged": true`, the `reason`, the acknowledging contract and entry,
+/// Render the warnings and infos a `deviations:` entry matched (phase 85
+/// D8; `acknowledged:` before phase 107 N3): `deviation[<rule>]`, where the
+/// finding is, which entry deviates it, and why. In JSON, one
+/// `"file": "<deviations>"` group whose elements carry `"deviated": true`,
+/// the `reason`, the deviating contract and entry,
 /// and the group the diagnostic would otherwise have been printed in
 /// (`scope`).
 fn render_acknowledged(
@@ -1603,7 +1613,7 @@ fn render_acknowledged(
             .map(|a| {
                 let d = &a.diagnostic;
                 serde_json::json!({
-                    "file": "<acknowledged>",
+                    "file": "<deviations>",
                     "rule": d.rule_id,
                     "severity": d.severity.to_string(),
                     "message": d.message,
@@ -1611,9 +1621,9 @@ fn render_acknowledged(
                     "span": d.span.as_ref().map(|s| {
                         serde_json::json!({"start": s.start, "end": s.end})
                     }),
-                    "acknowledged": true,
+                    "deviated": true,
                     "reason": a.reason,
-                    "acknowledged_by": {
+                    "deviated_by": {
                         "contract_path": a.contract_path.display().to_string(),
                         "entry": a.entry,
                     },
@@ -1626,12 +1636,12 @@ fn render_acknowledged(
             .collect();
         println!("{}", serde_json::to_string_pretty(&items)?);
     } else {
-        crate::say!("\n── Acknowledged ──");
+        crate::say!("\n── Deviations ──");
         for a in shown {
             let d = &a.diagnostic;
-            crate::say!("  ack[{}]: {}", d.rule_id, d.message);
+            crate::say!("  deviation[{}]: {}", d.rule_id, d.message);
             crate::say!(
-                "    at {} -- acknowledged[{}] in {}",
+                "    at {} -- deviations[{}] in {}",
                 d.path,
                 a.entry,
                 file_of(&a.contract_path)
@@ -1665,7 +1675,7 @@ fn print_summary(index: &manifest_loader::ManifestIndex, rule_filter: Option<&Ha
         .filter(|a| rule_filter.is_none_or(|set| set.contains(a.diagnostic.rule_id.as_str())))
         .count();
     let ack_note = if acknowledged > 0 {
-        format!(", {acknowledged} acknowledged")
+        format!(", {acknowledged} deviated")
     } else {
         String::new()
     };
@@ -1796,9 +1806,9 @@ fn print_diagnostics_json(
                 "span": d.span.as_ref().map(|s| {
                     serde_json::json!({"start": s.start, "end": s.end})
                 }),
-                // Phase 85 D8: an acknowledged finding is printed in the
-                // `<acknowledged>` group instead, with `true`.
-                "acknowledged": false,
+                // Phase 85 D8: a deviated finding is printed in the
+                // `<deviations>` group instead, with `true`.
+                "deviated": false,
             });
             if let Some((channel, contract_path)) = channel_and_path
                 && let Some(map) = obj.as_object_mut()

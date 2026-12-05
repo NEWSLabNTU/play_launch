@@ -6,7 +6,7 @@
 //!
 //! 1. [`prepare`], before the fault walk: find and type-check the used
 //!    extensions, refuse a key no used extension declares and a value its
-//!    declaration refuses, and derive `hazard.detection` and `hazard.ftti`.
+//!    declaration refuses, and derive `hazard.fdti` and `hazard.ftti`.
 //!    A derived bound is written into the hazard as a bound with a
 //!    derivation record (phase 91 E1), so every core rule, `--explain` and
 //!    the model read it as they read a written one.
@@ -201,10 +201,11 @@ pub fn integrity_scale(index: &ManifestIndex, scope_id: usize) -> IntegrityScale
             default: false,
         };
     }
-    let levels: Vec<String> = ros_launch_manifest_types::integrity::DEFAULT_INTEGRITY_LEVELS
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    // The core grammar carries no scale since rlm v0.3.31 (phase 107 A2):
+    // ISO 26262's levels are the `iso26262` reference profile's.
+    let levels: Vec<String> = ros_launch_manifest_types::profile::reference_named("iso26262")
+        .map(|p| p.scale)
+        .unwrap_or_default();
     let (source, default) = ("the default (ISO 26262)".to_string(), true);
     let n = levels.len();
     IntegrityScale {
@@ -601,6 +602,22 @@ pub fn prepare(index: &mut ManifestIndex) {
                         }
                     }
                 }
+            }
+            // Phase 107 A3 (rlm v0.3.31): the bundle is deprecated; an
+            // extension ships as a file beside the contract or in a package.
+            if let Candidate::Ext(e) = pick
+                && e.bundled
+            {
+                diags.push(diag(
+                    ros_launch_manifest_types::extension::BUNDLED_RULE,
+                    Severity::Warning,
+                    format!("use.{}", u.name),
+                    format!(
+                        "{}: {}",
+                        contract.display(),
+                        ros_launch_manifest_types::extension::bundled_deprecation(&e.name)
+                    ),
+                ));
             }
             match pick {
                 Candidate::Ext(e) => chosen_exts.push(e.clone()),
@@ -1658,7 +1675,12 @@ fn stated_claims(checked: &rlx::Checked, item: &ItemRef) -> Vec<(rlx::ast::Direc
         .items
         .iter()
         .find_map(|i| match (i, item) {
-            (rlx::ast::Item::Derive(d), ItemRef::Derive(t)) if &d.target.dotted() == t => {
+            // A derive written with a target's old name (`hazard.detection`,
+            // phase 107 N2) is the same bound.
+            (rlx::ast::Item::Derive(d), ItemRef::Derive(t))
+                if rlx::typeck::current_derive_target(&d.target.dotted())
+                    == rlx::typeck::current_derive_target(t) =>
+            {
                 Some(&d.body)
             }
             (rlx::ast::Item::Check(c), ItemRef::Check(n)) if &c.name.name == n => Some(&c.body),
@@ -1819,14 +1841,18 @@ pub fn strict(index: &mut ManifestIndex) {
     }
 }
 
-/// `hazard.detection` and `hazard.ftti`, for every hazard whose contract
+/// `hazard.fdti` and `hazard.ftti`, for every hazard whose contract
 /// writes the keys a used extension derives them from.
 fn derive_hazard_bounds(index: &mut ManifestIndex, diags: &mut Vec<Diagnostic>) {
     let mut updates: Vec<(usize, String, &'static str, Bound)> = Vec::new();
     for h in &index.hazards {
         for ext in exts_of(index, h.scope_id) {
             let checked = ext.checked();
-            for (target, key) in [("hazard.detection", "detection"), ("hazard.ftti", "ftti")] {
+            // `hazard.fdti` was `hazard.detection` before rlm v0.3.32 (phase 107
+            // N2); rlx finds a derive written with either name. No warning for
+            // the old one: the reference extensions still write it, and their
+            // files are pinned by hash in every `rlm.lock`.
+            for (target, key) in [("hazard.fdti", "fdti"), ("hazard.ftti", "ftti")] {
                 let item = ItemRef::Derive(target.to_string());
                 let Some(needs) = checked.env.reads(&item) else {
                     continue;
@@ -1836,7 +1862,7 @@ fn derive_hazard_bounds(index: &mut ManifestIndex, diags: &mut Vec<Diagnostic>) 
                 }
                 let at = format!("hazards.{}.{key}", h.name);
                 let written_already = match key {
-                    "detection" => h.decl.detection.is_some(),
+                    "fdti" => h.decl.detection.is_some(),
                     _ => h.decl.ftti.is_some(),
                 };
                 if written_already {
@@ -1920,7 +1946,7 @@ fn derive_hazard_bounds(index: &mut ManifestIndex, diags: &mut Vec<Diagnostic>) 
             .filter(|h| h.scope_id == scope && h.name == name)
         {
             match key {
-                "detection" => h.decl.detection = Some(b.clone()),
+                "fdti" => h.decl.detection = Some(b.clone()),
                 _ => h.decl.ftti = Some(b.clone()),
             }
         }
@@ -1928,7 +1954,7 @@ fn derive_hazard_bounds(index: &mut ManifestIndex, diags: &mut Vec<Diagnostic>) 
             && let Some(hd) = m.manifest.hazards.get_mut(&name)
         {
             match key {
-                "detection" => hd.detection = Some(b),
+                "fdti" => hd.detection = Some(b),
                 _ => hd.ftti = Some(b),
             }
         }

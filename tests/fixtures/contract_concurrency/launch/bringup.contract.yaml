@@ -25,9 +25,9 @@ nodes:
         min_latency: 6ms
         max_jitter: 4ms
         miss:
-          tolerate: 2 / 100
-          consecutive: 1
-          action: continue
+          max: 2
+          in: 100
+          max_consecutive: 1
       to_masks:
         trigger: { input: [image] }
         output: [masks]

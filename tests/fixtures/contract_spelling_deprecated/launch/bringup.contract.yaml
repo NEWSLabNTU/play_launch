@@ -58,7 +58,7 @@ modes:
   takeover:
     requires: [hpc_alive]
     reaction: sys.tor
-    min_dwell: { duration: 10s, param: handler.takeover_timeout }
+    dwell: { min: 10s, param: handler.takeover_timeout }
     exit: { on: driver_took_over, to: manual }
   comfortable:
     requires: [hpc_alive]
@@ -88,7 +88,7 @@ nodes:
       availability:
         max_transport: 57ms
         qos: { lease_duration: 500ms }
-        on_violation: { on: [omission, reported], reaction: call_mrm }
+        fault_reaction: { on: [omission, reported], reaction: call_mrm }
       control_mode: { max_transport: 143ms }
     pub:
       tor_state: {}

@@ -102,9 +102,9 @@ nodes:
     sub:
       setpoint: {}
       in_warning_zone:
-        on_violation: { on: [reported], reaction: person_in_warning_zone_stop }
+        fault_reaction: { on: [reported], reaction: person_in_warning_zone_stop }
       in_stop_zone:
-        on_violation: { on: [reported], reaction: person_in_stop_zone_stop }
+        fault_reaction: { on: [reported], reaction: person_in_stop_zone_stop }
     pub:
       joint_speed: {}
     paths:

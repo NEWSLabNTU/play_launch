@@ -72,17 +72,25 @@ pub fn build_checked_model(
         !no_provider_contracts,
         target,
     );
+    let realization = crate::ros::sched_loader::platform_realization(
+        dump,
+        sched,
+        overlay.as_deref(),
+        !no_provider_contracts,
+        target,
+    );
     let sources = crate::ros::manifest_loader::ContractSources {
         overlay,
         provider: !no_provider_contracts,
         lock: Default::default(),
         process_per_composable,
         supervision,
+        realization,
     };
     let mut index = manifest_loader::load_manifests(dump, &sources)?;
     // Phase 85 D8 on the model path: what a contract acknowledges is
     // embedded as acknowledged, not as a warning, and an entry naming an
-    // error (`ack-error`) refuses the model like any error. Matching runs
+    // error (`deviation-error`) refuses the model like any error. Matching runs
     // once per index: this index is the model's own, never `check`'s.
     crate::ros::acknowledge::apply(&mut index);
 

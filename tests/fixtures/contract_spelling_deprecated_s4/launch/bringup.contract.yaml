@@ -79,7 +79,7 @@ nodes:
     sub:
       availability:
         qos: { lease_duration: 500ms }
-        on_violation: { on: [omission, reported], reaction: call_mrm }
+        fault_reaction: { on: [omission, reported], reaction: call_mrm }
       control_mode: {}
     pub:
       tor_state: {}

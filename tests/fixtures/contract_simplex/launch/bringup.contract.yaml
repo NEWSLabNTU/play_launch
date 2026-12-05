@@ -47,9 +47,9 @@ modes:
 
 independence:
   - of: [advanced_ctrl, safety_ctrl]
-    not_sharing: [process, container]
+    coupling_factors: [process, container]
   - of: [advanced_ctrl, envelope_monitor]
-    not_sharing: [process, container]
+    coupling_factors: [process, container]
 
 nodes:
   advanced_ctrl:
@@ -83,7 +83,7 @@ nodes:
       cmd_adv: {}
       cmd_safe: {}
       envelope_ok:
-        on_violation: { on: [reported], reaction: switch }
+        fault_reaction: { on: [reported], reaction: switch }
     pub:
       cmd: {}
     paths:

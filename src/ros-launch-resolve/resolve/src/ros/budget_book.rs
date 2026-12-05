@@ -291,7 +291,7 @@ fn checks_of(
                 out.push("fault-reaction sum (the interval)".to_string());
             }
         }
-        ["modes", name, "min_dwell"] => {
+        ["modes", name, "dwell"] => {
             if m.manifest
                 .modes
                 .get(*name)
@@ -343,7 +343,7 @@ fn checks_of(
             }
         }
         ["nodes", _, "paths", _, "max_jitter"] => out.push("jitter-feasibility".to_string()),
-        ["nodes", _, "sub", _, "on_violation", "within"] => {
+        ["nodes", _, "sub", _, "fault_reaction", "within"] => {
             out.push("reaction-within".to_string());
         }
         ["nodes", n, "sub", ep, "max_age"] => {
@@ -360,7 +360,7 @@ fn checks_of(
                 .map(|ov| ov.mechanism)
             {
                 Some(DetectMechanism::Application | DetectMechanism::Diagnostics) => {
-                    out.push("the node itself (on_violation.mechanism)".to_string());
+                    out.push("the node itself (its fault_reaction mechanism)".to_string());
                 }
                 _ => out.push("runtime monitor (max-age-runtime)".to_string()),
             }

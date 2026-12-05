@@ -599,7 +599,7 @@ fn header(run: &Path, model: &Path, endpoints: usize, nodes: usize, topics: usiz
 # not exist (issue #0048; measured: `talker-1` -> `/talker-1`, with `check`
 # reporting clean). One rule reads an absolute ref wrongly and you should know
 # which: the checker splits an endpoint ref on its FIRST slash when deciding
-# whether `state: true` is set, so that flag has no effect here. Everything
+# whether `sampled: true` is set, so that flag has no effect here. Everything
 # else — vertex lookup included — matches the ref exactly.
 ",
         run = run.display(),
@@ -854,11 +854,11 @@ fn build(
                 "subscriber endpoints CUT to break a causal cycle — `causal-dag` refuses a \
                  cyclic dataflow graph outright (an error), and a cycle is legitimate only \
                  when one edge carries a stored value rather than a causal dependency \
-                 (`state: true` on that subscriber). A run cannot tell which edge that is, \
+                 (`sampled: true` on that subscriber). A run cannot tell which edge that is, \
                  and on this file's absolute node keys the flag would not take effect anyway \
                  — the checker's `is_state_endpoint` splits a ref on its FIRST slash. Decide \
                  which edge is stored, shorten that node's key to a bare name, and put the \
-                 edge back with `state: true`"
+                 edge back with `sampled: true`"
                     .to_string(),
             )
             .or_default()

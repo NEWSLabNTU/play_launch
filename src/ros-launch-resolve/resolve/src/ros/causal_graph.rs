@@ -35,7 +35,7 @@ use std::{
 /// (version 1 copied the legacy `input:` list, so every `trigger: { input:
 /// [...] }` path read `input: []`, the same as a timer), and the export
 /// carries everything the fault walk reads: `trigger`, `safe_state`,
-/// services, externals, `on_violation`, hazards, functions and modes.
+/// services, externals, `fault_reaction`, hazards, functions and modes.
 ///
 /// 3 (phase 98 follow-up): the standard names -- `event_chains` (was
 /// `scope_paths`), a hazard's `monitors` (was `guards`), a mode's
@@ -933,6 +933,7 @@ event_chains:
             lock: Default::default(),
             process_per_composable: false,
             supervision: None,
+            realization: None,
         };
         crate::ros::manifest_loader::load_manifests(&dump, &sources)
             .expect("synthetic manifest loads")

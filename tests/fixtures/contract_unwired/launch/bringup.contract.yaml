@@ -16,7 +16,7 @@ nodes:
   control_node:
     sub:
       scan: {}
-      odom: { state: true }
+      odom: { sampled: true }
     pub:
       cmd: {}
     paths:

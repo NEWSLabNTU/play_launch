@@ -43,7 +43,7 @@ nodes:
     sub:
       heartbeat:
         qos: { lease_duration: 30ms }
-        on_violation: { on: [omission], reaction: declare_lost }
+        fault_reaction: { on: [omission], reaction: declare_lost }
     pub:
       hold_ref: {}
     paths:
@@ -55,7 +55,7 @@ nodes:
 
   mpc:
     sub:
-      odom: { state: true }
+      odom: { sampled: true }
     pub:
       mpc_cmd: {}
     paths:
@@ -66,7 +66,7 @@ nodes:
 
   fallback:
     sub:
-      hold_ref: { state: true }
+      hold_ref: { sampled: true }
     pub:
       fallback_cmd: {}
     paths:
@@ -77,8 +77,8 @@ nodes:
 
   gate:
     sub:
-      mpc_cmd: { state: true }
-      fallback_cmd: { state: true }
+      mpc_cmd: { sampled: true }
+      fallback_cmd: { sampled: true }
     pub:
       control: {}
     paths:

@@ -123,7 +123,7 @@ pub fn run(inputs: ResolveInputs) -> Result<()> {
                 .filter(|d| d.contains(tag))
                 .count()
         };
-        let acknowledged = count("] acknowledged:");
+        let acknowledged = count("] deviated:");
         eprintln!(
             "SystemModel: {} ({} nodes, {} topics, {} contracts-carrying endpoints, \
              {} task(s), {} warning(s){})",
@@ -136,7 +136,7 @@ pub fn run(inputs: ResolveInputs) -> Result<()> {
             model.execution.tasks.len(),
             model.meta.diagnostics.len() - acknowledged - count("] info:"),
             if acknowledged > 0 {
-                format!(", {acknowledged} acknowledged")
+                format!(", {acknowledged} deviated")
             } else {
                 String::new()
             },

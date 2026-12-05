@@ -50,8 +50,8 @@ modes:
   takeover:
     requires: [hpc_alive]
     reaction: sys.tor
-    min_dwell: { duration: 10s, param: handler.takeover_timeout }
-    exit: { holds: driver_took_over, to: manual }
+    dwell: { min: 10s, param: handler.takeover_timeout }
+    transitions: [{ to: manual, guard: { holds: driver_took_over } }]
   comfortable:
     requires: [hpc_alive]
     reaction: sys.comfortable
@@ -79,7 +79,7 @@ event_chains:
 nodes:
   gate:
     sub:
-      odd: { state: true }
+      odd: { sampled: true }
     pub:
       availability: {}
     paths:
@@ -95,7 +95,7 @@ nodes:
       availability:
         link: handler_availability
         qos: { lease_duration: 500ms }
-        on_violation: { on: [omission, reported], reaction: call_mrm }
+        fault_reaction: { on: [omission, reported], reaction: call_mrm }
       control_mode: { link: handler_control_mode }
     pub:
       tor_state: {}

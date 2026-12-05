@@ -19,5 +19,6 @@ topics:
     pub: [detector/objects]
     rate: 10Hz
     drop:
-      max_count: 1 / 20
+      max: 1
+      in: 20
       max_consecutive: 3

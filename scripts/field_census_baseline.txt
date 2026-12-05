@@ -116,3 +116,15 @@ integrity_levels   # Contracts (model): the scale of the profile a contract
                    # own `integrity_levels:`, only the model field remains,
                    # and no realizer reads it yet (nano-ros derives
                    # criticality from `node_criticality`).
+
+mechanism_from     # Supervision / OnViolation (rlm v0.3.34, phase 107 C):
+                   # where a mechanism came from (contract, platform file,
+                   # unstated). Read inside rlm by
+                   # `Manifest::apply_realization`, which turns it into the
+                   # `Overridden`/`Unstated` notes play_launch prints as
+                   # `realization-overridden`/`realization-unstated`; the
+                   # census counts rlm's types crate as transport. Drop this
+                   # line when the contract keys are refused (R+1) and the
+                   # field goes with them.
+action_from        # MissSpec (rlm v0.3.34, phase 107 C): as
+                   # `mechanism_from`, for a miss's `deadline_policy`.

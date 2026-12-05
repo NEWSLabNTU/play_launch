@@ -489,20 +489,20 @@ fn json_elements(out: &Output) -> Vec<serde_json::Value> {
 
 /// D8: a warning a contract acknowledges is printed as `ack[<rule>]` with its
 /// reason and counted apart; an entry that matches nothing is
-/// `warning[ack-stale]`; the exit status is unchanged.
+/// `warning[deviation-stale]`; the exit status is unchanged.
 #[test]
 fn an_acknowledged_warning_is_counted_apart_and_a_stale_entry_warns() {
     let out = check("contract_ack", &[]);
     let s = text(&out);
     assert_eq!(out.status.code(), Some(0), "{s}");
     assert!(
-        s.contains("(0 errors, 2 warnings, 1 acknowledged)"),
+        s.contains("(0 errors, 2 warnings, 1 deviated)"),
         "summary:\n{s}"
     );
-    assert_eq!(s.matches("ack[endpoint-unwired]").count(), 1, "{s}");
+    assert_eq!(s.matches("deviation[endpoint-unwired]").count(), 1, "{s}");
     assert!(!s.contains("warning[endpoint-unwired]"), "{s}");
     assert!(
-        s.contains("at nodes.control_node.sub.odom -- acknowledged[0] in bringup.contract.yaml"),
+        s.contains("at nodes.control_node.sub.odom -- deviations[0] in bringup.contract.yaml"),
         "{s}"
     );
     assert!(
@@ -511,23 +511,23 @@ fn an_acknowledged_warning_is_counted_apart_and_a_stale_entry_warns() {
     );
     // The unacknowledged warning is still one.
     assert!(s.contains("warning[wiring]"), "{s}");
-    assert_eq!(s.matches("warning[ack-stale]").count(), 1, "{s}");
+    assert_eq!(s.matches("warning[deviation-stale]").count(), 1, "{s}");
     assert!(
         s.contains(
-            "acknowledged[1] (`wiring` at `nodes.control_node.paths.retired`) matches no diagnostic"
+            "deviations[1] (`wiring` at `nodes.control_node.paths.retired`) matches no diagnostic"
         ),
         "{s}"
     );
     // A cross-scope diagnostic names its path, which is what an entry names.
-    assert!(s.contains("    at acknowledged[1]"), "{s}");
+    assert!(s.contains("    at deviations[1]"), "{s}");
 
     let out = check("contract_ack", &["--format", "json"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     let all = json_elements(&out);
-    let acked: Vec<&serde_json::Value> = all.iter().filter(|d| d["acknowledged"] == true).collect();
+    let acked: Vec<&serde_json::Value> = all.iter().filter(|d| d["deviated"] == true).collect();
     assert_eq!(acked.len(), 1, "{all:#?}");
     let a = acked[0];
-    assert_eq!(a["file"], "<acknowledged>");
+    assert_eq!(a["file"], "<deviations>");
     assert_eq!(a["rule"], "endpoint-unwired");
     assert_eq!(a["severity"], "warning");
     assert_eq!(a["path"], "nodes.control_node.sub.odom");
@@ -535,9 +535,9 @@ fn an_acknowledged_warning_is_counted_apart_and_a_stale_entry_warns() {
         a["reason"],
         "odometry is read from a bag in this demo; nothing here publishes it"
     );
-    assert_eq!(a["acknowledged_by"]["entry"], 0);
+    assert_eq!(a["deviated_by"]["entry"], 0);
     assert!(
-        a["acknowledged_by"]["contract_path"]
+        a["deviated_by"]["contract_path"]
             .as_str()
             .unwrap()
             .ends_with("contract_ack/launch/bringup.contract.yaml"),
@@ -547,13 +547,13 @@ fn an_acknowledged_warning_is_counted_apart_and_a_stale_entry_warns() {
     // Every other element says it is not acknowledged.
     assert!(
         all.iter()
-            .filter(|d| d["file"] != "<acknowledged>")
-            .all(|d| d["acknowledged"] == false),
+            .filter(|d| d["file"] != "<deviations>")
+            .all(|d| d["deviated"] == false),
         "{all:#?}"
     );
     assert!(
         all.iter()
-            .any(|d| d["rule"] == "ack-stale" && d["path"] == "acknowledged[1]"),
+            .any(|d| d["rule"] == "deviation-stale" && d["path"] == "deviations[1]"),
         "{all:#?}"
     );
 }
@@ -578,7 +578,7 @@ fn resolve_embeds_an_acknowledged_warning_as_acknowledged() {
         .expect("play_launch resolve runs");
     let s = text(&out);
     assert_eq!(out.status.code(), Some(0), "{s}");
-    assert!(s.contains("2 warning(s), 1 acknowledged)"), "{s}");
+    assert!(s.contains("2 warning(s), 1 deviated)"), "{s}");
     let loaded: Vec<&str> = s
         .lines()
         .filter(|l| l.contains("Loaded 1 manifest(s)"))
@@ -590,12 +590,12 @@ fn resolve_embeds_an_acknowledged_warning_as_acknowledged() {
     let diags = &model.meta.diagnostics;
     let acked: Vec<&String> = diags
         .iter()
-        .filter(|d| d.contains("[endpoint-unwired] acknowledged:"))
+        .filter(|d| d.contains("[endpoint-unwired] deviated:"))
         .collect();
     assert_eq!(acked.len(), 1, "{diags:#?}");
     assert!(
         acked[0].contains(
-            "(at nodes.control_node.sub.odom; acknowledged[0] in bringup.contract.yaml: \
+            "(at nodes.control_node.sub.odom; deviations[0] in bringup.contract.yaml: \
              odometry is read from a bag in this demo; nothing here publishes it)"
         ),
         "{}",
@@ -612,7 +612,9 @@ fn resolve_embeds_an_acknowledged_warning_as_acknowledged() {
         "{diags:#?}"
     );
     assert!(
-        diags.iter().any(|d| d.contains("[ack-stale] warning:")),
+        diags
+            .iter()
+            .any(|d| d.contains("[deviation-stale] warning:")),
         "{diags:#?}"
     );
 }
@@ -625,9 +627,7 @@ fn resolve_embeds_an_acknowledged_warning_as_acknowledged() {
 fn an_acknowledged_warning_keeps_its_place_in_the_model() {
     let src = fixtures::repo_root().join("tests/fixtures/contract_ack/launch");
     let contract = std::fs::read_to_string(src.join("bringup.contract.yaml")).expect("contract");
-    let start = contract
-        .find("acknowledged:\n")
-        .expect("an acknowledged block");
+    let start = contract.find("deviations:\n").expect("a deviations block");
     let end = start + contract[start..].find("\nnodes:").expect("nodes after it");
     // Comment the block out line for line, so every other line keeps its
     // number (the messages quote them).
@@ -666,12 +666,12 @@ fn an_acknowledged_warning_keeps_its_place_in_the_model() {
 
     let at = |diags: &[String], needle: &str| diags.iter().position(|d| d.contains(needle));
     let warned = at(&plain, "[endpoint-unwired] warning:").expect("the warning, unacknowledged");
-    let acked = at(&with, "[endpoint-unwired] acknowledged:").expect("the acknowledged line");
+    let acked = at(&with, "[endpoint-unwired] deviated:").expect("the acknowledged line");
     assert_eq!(warned, acked, "with: {with:#?}\nwithout: {plain:#?}");
 
     let mut rest: Vec<&String> = with
         .iter()
-        .filter(|d| !d.contains("] acknowledged:") && !d.contains("[ack-stale]"))
+        .filter(|d| !d.contains("] deviated:") && !d.contains("[deviation-stale]"))
         .collect();
     let mut others: Vec<&String> = plain
         .iter()
@@ -683,7 +683,7 @@ fn an_acknowledged_warning_keeps_its_place_in_the_model() {
 }
 
 /// D8: an error cannot be acknowledged. The error still prints, the entry is
-/// `error[ack-error]`, and `--expect` sees it as an error it did not expect.
+/// `error[deviation-error]`, and `--expect` sees it as an error it did not expect.
 /// An info can be acknowledged.
 #[test]
 fn an_acknowledged_error_is_refused_and_the_error_stands() {
@@ -692,18 +692,18 @@ fn an_acknowledged_error_is_refused_and_the_error_stands() {
     assert_eq!(out.status.code(), Some(1), "{s}");
     assert!(
         s.contains(
-            "acknowledged[0] names `rate-hierarchy` at `topics./control/cmd`, which is an ERROR"
+            "deviations[0] names `rate-hierarchy` at `topics./control/cmd`, which is an ERROR"
         ),
         "{s}"
     );
-    assert_eq!(s.matches("error[ack-error]").count(), 1, "{s}");
+    assert_eq!(s.matches("error[deviation-error]").count(), 1, "{s}");
     // contract_error's four rate-hierarchy errors, all still printed.
     assert_eq!(s.matches("error[rate-hierarchy]").count(), 4, "{s}");
-    assert!(s.contains("ack[derivable-min-rate]"), "{s}");
-    assert!(s.contains("(5 errors, 3 warnings, 1 acknowledged)"), "{s}");
+    assert!(s.contains("deviation[derivable-min-rate]"), "{s}");
+    assert!(s.contains("(5 errors, 3 warnings, 1 deviated)"), "{s}");
 
     let out = check("contract_ack_error", &["--expect", "rate-hierarchy"]);
     let s = text(&out);
     assert_eq!(out.status.code(), Some(1), "{s}");
-    assert!(s.contains("unexpected error[ack-error] x1"), "{s}");
+    assert!(s.contains("unexpected error[deviation-error] x1"), "{s}");
 }

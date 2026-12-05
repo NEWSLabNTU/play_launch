@@ -934,7 +934,7 @@ impl RuleEngine {
     }
 
     /// `drop-rate-runtime` — observed (pub - take) / pub ratio for one
-    /// subscriber endpoint, vs declared `topic.drop.max_count` rate.
+    /// subscriber endpoint, vs declared `topic.drop.max` rate.
     fn check_drop_rate(&mut self, topic_hash: u64, sub_handle: u64, ts: u64) {
         let _ = sub_handle;
         let Some(fqn) = self.topic_hash_to_fqn.get(&topic_hash).cloned() else {
@@ -1760,7 +1760,7 @@ impl RuleEngine {
                     format!(
                         "level '{}' commands {topic}, which has been silent {:.2}ms while the \
                          level holds, and its consumer states nothing it does on silence (a \
-                         subscriber's `max_age` + `on_violation`, or `external: {{ side: sub, \
+                         subscriber's `max_age` + `fault_reaction`, or `external: {{ side: sub, \
                          on_silence }}`)",
                         m.key,
                         quiet as f64 / 1e6

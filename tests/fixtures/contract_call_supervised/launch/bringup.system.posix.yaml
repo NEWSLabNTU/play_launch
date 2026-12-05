@@ -4,3 +4,8 @@
 target: posix
 priority_assignment: manual
 supervision: { tick: 1ms, switch: 1ms }
+
+realization:
+  nodes:
+    comfort_op:
+      supervise: { paths.operate.safe_state.settle: { mechanism: timer } }

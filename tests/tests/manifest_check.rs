@@ -2161,8 +2161,8 @@ fn ladder_keys_select_charge_and_bind() {
     for rule in [
         "level-within",
         "requires-lost-at-mrc",
-        "mode-exit-target",
-        "mode-advance-unwired",
+        "transition-target",
+        "transition-unwired",
         "dwell-param",
     ] {
         assert!(!out.contains(&format!("[{rule}]")), "{rule}:\n{out}");
@@ -2180,10 +2180,10 @@ fn ladder_keys_misused_are_refused() {
         "past its own deadline `within: 500.00ms` by 110.00ms",
         "error[requires-lost-at-mrc]",
         "'estop' is available only while one of [hpc_in_odd] is lost",
-        "error[mode-exit-target]",
+        "error[transition-target]",
         "not one above 'takeover' in a sequence that lists both",
-        "error[mode-advance-unwired]",
-        "mode 'takeover' advances when 'odd_margin' holds",
+        "error[transition-unwired]",
+        "mode 'takeover' moves on to its next level when 'odd_margin' holds",
         "error[dwell-param]",
         "not inside the 8000.00ms to 15000.00ms the dwell declares",
     ] {
@@ -2229,8 +2229,8 @@ fn takeover_ladder_fits_and_explains_itself() {
         "dwell-at-mrc",
         "dwell-param",
         "dwell-unbound",
-        "mode-exit-target",
-        "mode-exit-unwired",
+        "transition-target",
+        "transition-unwired",
         "degradation-level-time",
         "settle-entry-missing",
         "settle-param-unresolved",
@@ -2649,9 +2649,9 @@ fn takeover_structure_rules_fire_on_their_fixture() {
         "other_msgs/msg/Opaque, but its definition is not on the ament index",
         "error[dwell-at-mrc]",
         "mode 'stopping' falls to 'parked' last, and 'parked' has a 30000ms dwell",
-        "error[mode-exit-target]",
+        "error[transition-target]",
         "exits to 'estop', which is a degradation level of the `fallback:` sequence of 'engaged'",
-        "error[mode-exit-unwired]",
+        "error[transition-unwired]",
         "mode 'hold' exits when 'driver_took_over' holds (/control_mode), but no node that implements the level (/holder) takes it on a path trigger",
         "warning[dwell-unbound]",
     ] {
@@ -2717,7 +2717,9 @@ fn an_exit_without_a_window_refuses_the_contract() {
     assert!(out.contains("error[manifest-parse]"), "{out}");
     assert!(out.contains("bringup.contract.yaml:"), "{out}");
     assert!(
-        out.contains("at 'modes.takeover.exit': an exit is only for a level with a `min_dwell:`"),
+        out.contains(
+            "at 'modes.takeover.transitions[0]': a transition is only for a level with a `dwell:`"
+        ),
         "{out}"
     );
 }
@@ -2773,13 +2775,15 @@ fn param_bindings_fail_on_disagreement() {
     let (code, out) = check_takeover("contract_param_bind", &[]);
     assert_eq!(code, 1, "{out}");
     for needle in [
-        "error[timer-param]: bringup.contract.yaml:36: /handler/slow ticks at 1 Hz, bound to \
+        "error[timer-param]: bringup.contract.yaml:41: /handler/slow ticks at 1 Hz, bound to \
          `period_param: slow_period`, and 'slow_period' resolves to 0.5 s = 2.0000 Hz, not the \
          1 Hz the timer declares",
-        "error[max-age-param]: bringup.contract.yaml:27: /handler/in declares `max_age: \
+        "error[max-age-param]: bringup.contract.yaml:32: /handler/in declares `max_age: \
          400.00ms`, bound to `param: timeout`, and 'timeout' resolves to 0.5 s = 500.00ms, not \
          the 400.00ms `max_age` declares",
-        "(2 errors, 0 warnings)",
+        // The two timer bindings use the spelling phase 107 A4 deprecated,
+        // the only one `timer-param` judges.
+        "(2 errors, 2 warnings)",
     ] {
         assert!(out.contains(needle), "expected `{needle}`:\n{out}");
     }
@@ -2887,7 +2891,7 @@ fn explain_lists_what_checks_each_stated_budget() {
         "{out}"
     );
     assert!(
-        row("modes.takeover.min_dwell").contains("fault-reaction sum (odd_exit); dwell-param"),
+        row("modes.takeover.dwell").contains("fault-reaction sum (odd_exit); dwell-param"),
         "{out}"
     );
     for line in out
@@ -3161,11 +3165,23 @@ fn fixture_copy(dir: &str) -> (tempfile::TempDir, std::path::PathBuf) {
         .join("launch");
     let dst = tmp.path().join("launch");
     std::fs::create_dir(&dst).unwrap();
-    for e in std::fs::read_dir(&src).unwrap() {
-        let e = e.unwrap();
-        std::fs::copy(e.path(), dst.join(e.file_name())).unwrap();
-    }
+    copy_dir(&src, &dst);
     (tmp, dst)
+}
+
+/// `src`'s files into `dst`, and its directories (a fixture's `rlm/`
+/// extensions) recursively.
+fn copy_dir(src: &std::path::Path, dst: &std::path::Path) {
+    for e in std::fs::read_dir(src).unwrap() {
+        let e = e.unwrap();
+        let to = dst.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            std::fs::create_dir(&to).unwrap();
+            copy_dir(&e.path(), &to);
+        } else {
+            std::fs::copy(e.path(), to).unwrap();
+        }
+    }
 }
 
 /// `play_launch migrate <args> <file>`: (exit code, stdout).
@@ -3274,7 +3290,7 @@ fn phase_98_old_keys_are_refused_and_migrate_to_the_reference_verdict() {
     assert_eq!(out.matches("window-min-dwell:").count(), 1, "{out}");
     let migrated = std::fs::read_to_string(dir.join("bringup.contract.yaml")).unwrap();
     assert!(
-        migrated.contains("    min_dwell: { duration: 10s, param: handler.takeover_timeout }\n"),
+        migrated.contains("    dwell: { min: 10s, param: handler.takeover_timeout }\n"),
         "{migrated}"
     );
 
@@ -3456,7 +3472,7 @@ fn g6_a_written_settle_adds_its_response() {
 }
 
 /// Phase 91 E1: hand-written derivation records check as if derived. The
-/// hazard's stated `detection` (40ms) is charged before the detectors'
+/// hazard's stated `fdti` (40ms) is charged before the detectors'
 /// 100ms, the derived settle as any written one: 40 + 100 + 7 + 350 = 497ms.
 /// `--explain` names what derived each value, its inputs and steps, and the
 /// hazard's `reaction_total`.
@@ -3470,7 +3486,7 @@ fn e1_a_derivation_record_checks_as_if_derived() {
         "drive_blind  safety.stop  mrc   140.00    0.00   7.00  350.00 literal  497.00  500.00   3.00",
         "derived by sensor.warmup 0.2.0",
         "derived by vehicle.braking 1.0.0 (sha256 4f3c9a1d2e8b)",
-        "hazards.drive_blind.detection = 40.00 ms   derived by sensor.warmup 0.2.0",
+        "hazards.drive_blind.fdti = 40.00 ms   derived by sensor.warmup 0.2.0",
         "    frame_period = 20ms",
         "    v0 / a = 1.5 / 7.5 = 200 ms",
         "drive_blind  497.00  (mrc 'safety.stop')",
@@ -3555,7 +3571,7 @@ fn e4_medical_derives_a_detection_that_does_not_fit() {
     let (code, out) = ext_fixture("contract_ext_medical", &["--explain"]);
     assert_eq!(code, 1, "{out}");
     for needle in [
-        "info[detection-derived]: hazard 'drive_blind': detection = 50.48 min derived by \
+        "info[fdti-derived]: hazard 'drive_blind': fdti = 50.48 min derived by \
          medical.occlusion 0.1.0",
         "error[fault-reaction-time]",
         "stated detection 3029000.00ms + /safety/obstacle_detector/scan detects within 100.00ms",
@@ -3931,7 +3947,7 @@ fn migrate_rewrites_the_deprecated_spellings_in_place() {
         "+    leaves: engaged",
         "max-transport-link: `57ms` -> `handler_availability` \
          (nodes.handler.sub.availability.max_transport)",
-        "1 file(s) scanned, 1 to rewrite (12 edit(s))",
+        "1 file(s) scanned, 1 to rewrite (13 edit(s))",
     ] {
         assert!(out.contains(needle), "expected `{needle}`:\n{out}");
     }
@@ -4004,11 +4020,11 @@ fn supervised_budgets_print_their_overrun_case() {
         "`nodes.planner.paths.stop_now.max_latency: 5.00ms` is measured and nothing supervises it",
         // The executor supervision rests on callbacks with no analysed bound.
         "warning[supervised-executor-long-callback]: bringup.contract.yaml:156: \
-         `nodes.planner.paths.follow.max_latency` is supervised with `mechanism: executor`",
+         `nodes.planner.paths.follow.max_latency` is supervised with the `executor` mechanism",
         "its own callback, /planner/follow, has no analysed bound (supervised only) and \
          can itself overrun: the late output is published before the overdue check runs",
         "a callback with no analysed bound can run past it (stop_now (measured only))",
-        "Use `mechanism: timer`",
+        "Use `timer`",
     ] {
         assert!(out.contains(needle), "expected `{needle}`:\n{out}");
     }
@@ -4028,6 +4044,38 @@ fn supervised_budgets_print_their_overrun_case() {
 /// with the `ros-launch-resolve` CLI of this tree.
 fn check_supervised_edited(edit: impl Fn(String) -> String) -> Option<(i32, String)> {
     check_supervised_edited_with(edit, &[])
+}
+
+/// `contract_supervised` with its platform file edited (phase 107 C: the
+/// supervision mechanisms are there).
+fn check_supervised_platform_edited(edit: impl Fn(String) -> String) -> Option<(i32, String)> {
+    let bin = ros_launch_resolve_bin()?;
+    let root = fixtures::repo_root().join("tests/fixtures");
+    let tmp = tempfile::TempDir::new().expect("failed to create temp dir");
+    let launch_dir = tmp.path().join("launch");
+    std::fs::create_dir_all(&launch_dir).unwrap();
+    let src = root.join("contract_supervised/launch");
+    for f in ["bringup.launch.xml", "bringup.contract.yaml"] {
+        std::fs::copy(src.join(f), launch_dir.join(f)).unwrap();
+    }
+    copy_platform_files(&src, &launch_dir);
+    let platform = launch_dir.join("bringup.system.posix.yaml");
+    let text = std::fs::read_to_string(&platform).unwrap();
+    std::fs::write(&platform, edit(text)).unwrap();
+    let out = resolve_cmd(&bin)
+        .arg("check")
+        .arg(launch_dir.join("bringup.launch.xml"))
+        .env("AMENT_PREFIX_PATH", root.join("contract_takeover/ament"))
+        .output()
+        .expect("ros-launch-resolve check runs");
+    Some((
+        out.status.code().unwrap_or(-1),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    ))
 }
 
 fn check_supervised_edited_with(
@@ -4136,10 +4184,11 @@ fn an_executor_supervision_over_bounded_callbacks_is_not_flagged() {
         return;
     };
     assert!(!out.contains("supervised-executor-long-callback"), "{out}");
-    let Some((_, out)) = check_supervised_edited(|c| {
-        c.replacen(
-            "supervise: { reaction: stop_now, mechanism: executor }",
-            "supervise: { reaction: stop_now, mechanism: timer }",
+    // Phase 107 C: the mechanism is the platform file's.
+    let Some((_, out)) = check_supervised_platform_edited(|p| {
+        p.replacen(
+            "paths.follow.max_latency: { mechanism: executor }",
+            "paths.follow.max_latency: { mechanism: timer }",
             1,
         )
     }) else {
@@ -5496,6 +5545,12 @@ fn copy_platform_files(src: &std::path::Path, dst: &std::path::Path) {
         let name = e.file_name().to_string_lossy().into_owned();
         if name.contains(".system.") && name.ends_with(".yaml") {
             std::fs::copy(e.path(), dst.join(&name)).unwrap();
+        }
+        // Phase 107 A3: a fixture ships its extensions in `rlm/` beside the
+        // contract, since the checker's bundle is deprecated.
+        if name == "rlm" && e.path().is_dir() && !dst.join("rlm").exists() {
+            std::fs::create_dir(dst.join("rlm")).unwrap();
+            copy_dir(&e.path(), &dst.join("rlm"));
         }
     }
 }

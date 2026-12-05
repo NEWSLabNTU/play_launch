@@ -20,7 +20,7 @@ capabilities:
 
 independence:
   - of: [lidar_a, lidar_b]
-    not_sharing: [process, container, cpus]
+    coupling_factors: [process, container, cpus]
 
 hazards:
   drive_blind:
@@ -54,10 +54,10 @@ nodes:
     sub:
       scan_a:
         qos: { liveliness: manual_by_topic, lease_duration: 100ms }
-        on_violation: { on: [omission], reaction: stop }
+        fault_reaction: { on: [omission], reaction: stop }
       scan_b:
         qos: { liveliness: manual_by_topic, lease_duration: 100ms }
-        on_violation: { on: [omission], reaction: stop }
+        fault_reaction: { on: [omission], reaction: stop }
     pub:
       brake: {}
     paths:
