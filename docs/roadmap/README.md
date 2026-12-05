@@ -351,6 +351,13 @@ Design: [docs/design/unified-system-model.md](../design/unified-system-model.md)
     (#0042), P2 `links:`, P3 `measure` proposals, P4 `check --against`
     transport; P5 (a runtime link monitor) not adopted.
     [phase-97-links.md](./phase-97-links.md).
+  - **Phase 107** - planned (2026-12-05): the contract's layers and the
+    standard's words. Deletions and moves (contract reservations, the core
+    ISO 26262 default, the bundled `vehicle.braking`), one demand
+    vocabulary, realization to the platform file, modes as guarded
+    transitions, renames to standard terms, and a decision on the safety
+    layer. rlm specifies, play_launch (Linux) and nano-ros (RTOS) follow.
+    [phase-107-contract-layering.md](./phase-107-contract-layering.md).
   - **Phase 106** - done (W1-W5, 2026-11-24): running and exporting part of
     a launch tree. `--only`/`--exclude` on the usual launch command, an
     Excluded member state, bounded runs with a verdict, a per-run launch
