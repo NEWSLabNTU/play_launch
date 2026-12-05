@@ -351,7 +351,7 @@ Design: [docs/design/unified-system-model.md](../design/unified-system-model.md)
     (#0042), P2 `links:`, P3 `measure` proposals, P4 `check --against`
     transport; P5 (a runtime link monitor) not adopted.
     [phase-97-links.md](./phase-97-links.md).
-  - **Phase 107** - release R shipped 2026-12-05 (rlm v0.3.31-v0.3.34); R+1/R+2 later: the contract's layers and the
+  - **Phase 107** - complete 2026-12-06: release R shipped 2026-12-05 (rlm v0.3.31-v0.3.35, play_launch 0.43.0), R+1/R+2 2026-12-06 (rlm v0.3.36): the contract's layers and the
     standard's words. Deletions and moves (contract reservations, the core
     ISO 26262 default, the bundled `vehicle.braking`), one demand
     vocabulary, realization to the platform file, modes as guarded

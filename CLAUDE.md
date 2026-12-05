@@ -721,6 +721,35 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
 
 ## Key Recent Changes
 
+- **2026-12-06**: **The phase 107 old spellings are refused** (phase 107
+  R+1 and R+2 in one release, by decision, as S3's; rlm v0.3.36). Each is
+  a parse error naming its replacement and `play_launch migrate`, so
+  `check` exits 3 on one: `acknowledged:`, a subscriber's `state:` and
+  `on_violation:`, a top-level `min_interarrival`, a timer's
+  `param:`/`period_param:`, `drop.max_count`/`miss.tolerate`/
+  `miss.consecutive`, a hazard's `detection`, `not_sharing`, a mode's
+  `min_dwell`/`exit`/`advance`/`requires_lost`, and in a contract every
+  realization key (`fault_reaction.mechanism`, `supervise.mechanism`/
+  `early`/`resume`, `miss.action`, an input's `budget`/`budget_period`),
+  which only the platform file's `realization:` states now. An old rule id
+  in `deviations:` is `error[deviation-renamed]`; resolving
+  `vehicle.braking` from the checker's bundle is
+  `error[bundled-extension-refused]`. `timer-param` is deleted: it judged
+  only the refused binding, and the read form (`rate: $(param p) Hz`)
+  cannot disagree with its launch value (`contract_param_bind` now reads
+  its timers, and its ranked plan moved because the slow timer reads 2 Hz
+  where it had declared 1 Hz). Three things a later change must keep: the
+  `contract_spelling_deprecated*`, `contract_s3_spellings` and `*_removed`
+  fixtures stay on their old spellings on purpose (their tests check the
+  refusal and that `migrate --write` reaches the current twin); tests that
+  edit `contract_supervised`'s settle write the edited text through
+  `write_supervised_contract`, which moves `mechanism`/`early`/`resume`
+  into the copied platform file, so a refused `early` is reported as a
+  platform-file parse failure (exit 1), not a refused contract (exit 3);
+  and `check_spellings` and rlm's spelling helpers stay, idle, for the next
+  rename, while `migrate` keeps every phase 107 rewrite for good. The
+  2026-12-05 entry below describes release R, when these still read.
+
 - **2026-12-05**: **Phase 107 release R: the standard's words, and
   realization in the platform file** (rlm v0.3.31-v0.3.35; design
   `docs/roadmap/phase-107-contract-layering.md`). New spellings read

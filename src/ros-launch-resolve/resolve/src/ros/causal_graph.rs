@@ -864,7 +864,7 @@ nodes:
     pub: [pose]
   planner:
     sub:
-      pose: { state: true, required: true }
+      pose: { sampled: true, required: true }
     pub: [cmd]
   controller:
     sub: [cmd]

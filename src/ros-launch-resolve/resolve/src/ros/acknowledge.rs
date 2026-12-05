@@ -366,7 +366,7 @@ mod tests {
     /// v0.3.15, play_launch phase 104 S1): a retired old id, or a path
     /// through a retired key, gets no rename message any more; it matches
     /// nothing and reads as `deviation-stale`, like any other id that matches
-    /// nothing. No rename is left at the refused stage.
+    /// nothing.
     #[test]
     fn a_retired_old_rule_id_or_path_reads_as_ack_stale() {
         use ros_launch_manifest_types::rule_names::RENAMED_RULES;
@@ -376,10 +376,6 @@ mod tests {
             .map(|r| (r.old.into(), r.new.into(), "p".into(), "p".into()))
             .collect();
         assert_eq!(cases.len(), 16, "the S1-S5 ids, the M3 ids and S3's two");
-        assert!(
-            !RENAMED_RULES.iter().any(|r| r.stage == Stage::Refused),
-            "a refused rename is overdue for retirement (rlm `rule_names::overdue`)"
-        );
         cases.push((
             "reaction-unguarded".into(),
             "reaction-unguarded".into(),
@@ -412,6 +408,42 @@ mod tests {
                 "{old} {at}"
             );
             assert_eq!(index.total_errors, 0);
+        }
+    }
+
+    /// Phase 107 at R+1 (rlm v0.3.36): an entry naming a refused old id is
+    /// `deviation-renamed`, an error naming the new id, and matches nothing:
+    /// the finding it meant to cover stays a warning.
+    #[test]
+    fn a_refused_old_rule_id_is_deviation_renamed() {
+        use ros_launch_manifest_types::rule_names::RENAMED_RULES;
+        let refused: Vec<_> = RENAMED_RULES
+            .iter()
+            .filter(|r| r.stage == Stage::Refused)
+            .collect();
+        assert!(!refused.is_empty(), "phase 107's renames are refused");
+        for r in refused {
+            let mut index = ManifestIndex::default();
+            index.manifests.insert(
+                0,
+                scope(
+                    0,
+                    "a",
+                    vec![ack(r.old, "p")],
+                    vec![diag(r.new, Severity::Warning, "p")],
+                ),
+            );
+            index.total_warnings = 1;
+            apply(&mut index);
+            assert_eq!(index.acknowledged.len(), 0, "{}", r.old);
+            let d: Vec<_> = index
+                .merge_diagnostics
+                .iter()
+                .filter(|d| d.rule_id == "deviation-renamed")
+                .collect();
+            assert_eq!(d.len(), 1, "{}: {:?}", r.old, index.merge_diagnostics);
+            assert_eq!(d[0].severity, Severity::Error);
+            assert!(d[0].message.contains(r.new), "{}", d[0].message);
         }
     }
 

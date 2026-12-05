@@ -2767,27 +2767,24 @@ fn an_action_with_no_server_anywhere_is_reported() {
     assert!(out.contains("0 clean, 1 with errors"), "{out}");
 }
 
-/// Phase 10 B1: a timer and a staleness bound are the numbers the image
-/// runs. Each binding that disagrees with its launch value fails its rule
-/// once, with the file and line; the two that agree say nothing.
+/// Phase 10 B1: a staleness bound is the number the image runs. The binding
+/// that disagrees with its launch value fails `max-age-param` once, with
+/// the file and line; the one that agrees says nothing. The timers read
+/// their parameters (`rate: $(param p) Hz`), so they cannot disagree, and
+/// `timer-param` (which judged the refused `param:` binding) is gone.
 #[test]
 fn param_bindings_fail_on_disagreement() {
     let (code, out) = check_takeover("contract_param_bind", &[]);
     assert_eq!(code, 1, "{out}");
     for needle in [
-        "error[timer-param]: bringup.contract.yaml:41: /handler/slow ticks at 1 Hz, bound to \
-         `period_param: slow_period`, and 'slow_period' resolves to 0.5 s = 2.0000 Hz, not the \
-         1 Hz the timer declares",
-        "error[max-age-param]: bringup.contract.yaml:32: /handler/in declares `max_age: \
+        "error[max-age-param]: bringup.contract.yaml:30: /handler/in declares `max_age: \
          400.00ms`, bound to `param: timeout`, and 'timeout' resolves to 0.5 s = 500.00ms, not \
          the 400.00ms `max_age` declares",
-        // The two timer bindings use the spelling phase 107 A4 deprecated,
-        // the only one `timer-param` judges.
-        "(2 errors, 2 warnings)",
+        "(1 errors, 0 warnings)",
     ] {
         assert!(out.contains(needle), "expected `{needle}`:\n{out}");
     }
-    assert_eq!(out.matches("error[timer-param]").count(), 1, "{out}");
+    assert!(!out.contains("timer-param"), "{out}");
     assert_eq!(out.matches("error[max-age-param]").count(), 1, "{out}");
 }
 
@@ -2939,7 +2936,9 @@ fn a_written_criticality_on_a_reached_node_is_an_error() {
 /// `exit: { on }` is a parse error naming `holds:`, and `reaction: <mode>`
 /// is `error[reaction-names-mode]` naming `leaves:`; since rlm v0.3.17 a
 /// subscriber's own `max_transport` is a parse error naming a link (the
-/// first refusal the file meets since v0.3.27, at the endpoint).
+/// first refusal the file meets since v0.3.27, at the endpoint); and since
+/// rlm v0.3.36 (phase 107 D) a mode's `exit:` itself is refused naming
+/// `transitions:`.
 /// `migrate --write` gives a contract that checks exactly as its current
 /// twin does.
 #[test]
@@ -2960,9 +2959,12 @@ fn removed_spellings_are_refused_and_migrate_to_the_current_twin() {
         &contract,
         format!(
             "{}\nlinks:\n  a: {{ max_transport: 57ms }}\n  c: {{ max_transport: 143ms }}\n",
-            text.replace("on: driver_took_over", "holds: driver_took_over")
-                .replace("max_transport: 57ms", "link: a")
-                .replace("{ max_transport: 143ms }", "{ link: c }")
+            text.replace(
+                "exit: { on: driver_took_over, to: manual }",
+                "transitions: [{ to: manual, guard: { holds: driver_took_over } }]"
+            )
+            .replace("max_transport: 57ms", "link: a")
+            .replace("{ max_transport: 143ms }", "{ link: c }")
         ),
     )
     .unwrap();
@@ -4095,7 +4097,7 @@ fn check_supervised_edited_with(
     .unwrap();
     copy_platform_files(&src, &launch_dir);
     let contract = std::fs::read_to_string(src.join("bringup.contract.yaml")).unwrap();
-    std::fs::write(launch_dir.join("bringup.contract.yaml"), edit(contract)).unwrap();
+    write_supervised_contract(&launch_dir, edit(contract));
     let out = resolve_cmd(&bin)
         .arg("check")
         .arg(launch_dir.join("bringup.launch.xml"))
@@ -4433,7 +4435,7 @@ fn check_resolve_edited_explain(edit: impl Fn(String) -> String) -> Option<(i32,
     .unwrap();
     copy_platform_files(&src, &launch_dir);
     let contract = std::fs::read_to_string(src.join("bringup.contract.yaml")).unwrap();
-    std::fs::write(launch_dir.join("bringup.contract.yaml"), edit(contract)).unwrap();
+    write_supervised_contract(&launch_dir, edit(contract));
     let out = resolve_cmd(&bin)
         .arg("check")
         .arg(launch_dir.join("bringup.launch.xml"))
@@ -4566,11 +4568,7 @@ fn a_lowered_settle_supervision_reaches_the_model() {
     .unwrap();
     copy_platform_files(&src, &launch_dir);
     let contract = std::fs::read_to_string(src.join("bringup.contract.yaml")).unwrap();
-    std::fs::write(
-        launch_dir.join("bringup.contract.yaml"),
-        supervised_settle(contract, |c| c),
-    )
-    .unwrap();
+    write_supervised_contract(&launch_dir, supervised_settle(contract, |c| c));
     let out_path = tmp.path().join("model.yaml");
     let status = resolve_cmd(&bin)
         .arg("resolve")
@@ -4660,11 +4658,7 @@ fn a_settle_response_check_charges_its_own_row() {
     .unwrap();
     copy_platform_files(&src, &launch_dir);
     let contract = std::fs::read_to_string(src.join("bringup.contract.yaml")).unwrap();
-    std::fs::write(
-        launch_dir.join("bringup.contract.yaml"),
-        supervised_early(contract, early),
-    )
-    .unwrap();
+    write_supervised_contract(&launch_dir, supervised_early(contract, early));
     let out_path = tmp.path().join("model.yaml");
     let status = resolve_cmd(&bin)
         .arg("resolve")
@@ -4728,19 +4722,25 @@ fn a_settle_response_check_outside_the_profile_is_refused() {
 /// rlm v0.3.27: the old spellings of v0.3.25's settle supervision,
 /// `observes: <node>/<sub>` and `early.drop`, are refused, each naming its
 /// replacement.
+///
+/// `early:` is the platform file's since phase 107 C, so its `drop` is
+/// refused there: a platform file that does not parse fails the check
+/// (exit 1), where a contract that does not parse is refused (exit 3).
 #[test]
 fn a_string_observes_and_drop_are_refused() {
-    for (edit, needle) in [
+    for (edit, needle, want) in [
         (
             (
                 "observes: { input: handler/kinematic_state }",
                 "observes: handler/kinematic_state",
             ),
             "write `observes: { input: handler/kinematic_state }`",
+            3,
         ),
         (
             ("decrease: 0.1 m/s", "drop: 0.1 m/s"),
             "Renamed `decrease:` in v0.3.25 and refused since v0.3.27",
+            1,
         ),
     ] {
         let Some((code, out)) = check_supervised_edited(|c| {
@@ -4749,7 +4749,7 @@ fn a_string_observes_and_drop_are_refused() {
             eprintln!("Skipping: ros-launch-resolve not built");
             return;
         };
-        assert_eq!(code, 3, "{out}");
+        assert_eq!(code, want, "{out}");
         assert!(out.contains(needle), "expected `{needle}`:\n{out}");
     }
 }
@@ -5536,6 +5536,78 @@ fn check_fixture_out(dir: &str) -> (i32, String) {
             .join("launch/bringup.launch.xml"),
         &[],
     )
+}
+
+/// Write an edited `contract_supervised` contract into `launch_dir`, moving
+/// what realizes the comfortable settle's supervision (`mechanism`, `early`,
+/// `resume`) out of its `supervise:` map and into the platform file's
+/// `realization:` (phase 107 C; a contract stating them is refused since
+/// rlm v0.3.36). The tests edit the contract as one text, so the split is
+/// done here, once, rather than in every edit.
+fn write_supervised_contract(launch_dir: &std::path::Path, contract: String) {
+    const OPEN: &str = "supervise: { enters: estop";
+    let mut contract = contract;
+    let mut lifted: Vec<String> = Vec::new();
+    if let Some(start) = contract.find(OPEN) {
+        // The map's extent: braces balanced from its opening `{`.
+        let open = start + "supervise: ".len();
+        let mut depth = 0usize;
+        let mut end = open;
+        for (i, ch) in contract[open..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = open + i + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut map = contract[open..end].to_string();
+        for key in ["mechanism: ", "early: ", "resume: "] {
+            let Some(k) = map.find(&format!(", {key}")) else {
+                continue;
+            };
+            let vstart = k + 2 + key.len();
+            let vend = if map[vstart..].starts_with('{') {
+                let mut depth = 0usize;
+                let mut e = vstart;
+                for (i, ch) in map[vstart..].char_indices() {
+                    match ch {
+                        '{' => depth += 1,
+                        '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                e = vstart + i + 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                e
+            } else {
+                vstart + map[vstart..].find([',', ' ', '}']).unwrap()
+            };
+            lifted.push(map[k + 2..vend].to_string());
+            map.replace_range(k..vend, "");
+        }
+        contract.replace_range(open..end, &map);
+    }
+    std::fs::write(launch_dir.join("bringup.contract.yaml"), contract).unwrap();
+    if lifted.is_empty() {
+        return;
+    }
+    let platform = launch_dir.join("bringup.system.posix.yaml");
+    let mut text = std::fs::read_to_string(&platform).unwrap();
+    text.push_str(&format!(
+        "    comfort_op:\n      supervise: {{ paths.operate.safe_state.settle: {{ {} }} }}\n",
+        lifted.join(", ")
+    ));
+    std::fs::write(&platform, text).unwrap();
 }
 
 /// A fixture's platform files (`bringup.system.<target>.yaml`) beside its

@@ -287,8 +287,8 @@ fn set_period(probe: &mut ManifestIndex, t: &Timer, q: f64) -> Vec<String> {
 /// Errors and warnings the probe's checks report, as (rule, path) -> message
 /// (a warning such as `min-rate-mismatch` is the contract's own promise
 /// broken, so it limits a period too), less the ones about a number the
-/// probe moved disagreeing with its own provenance (`timer-param` on the
-/// rate, `budget-rule` on a tick budget): a period chosen inside the range
+/// probe moved disagreeing with its own provenance (a finding on the
+/// timer's trigger, `budget-rule` on a tick budget): a period chosen inside the range
 /// moves its parameter and its observations with it.
 fn errors(
     index: &ManifestIndex,

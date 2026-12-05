@@ -603,19 +603,20 @@ pub fn prepare(index: &mut ManifestIndex) {
                     }
                 }
             }
-            // Phase 107 A3 (rlm v0.3.31): the bundle is deprecated; an
-            // extension ships as a file beside the contract or in a package.
+            // Phase 107 A3: the bundle was deprecated in rlm v0.3.31 and is
+            // refused since v0.3.36; an extension ships as a file beside the
+            // contract or in a package.
             if let Candidate::Ext(e) = pick
                 && e.bundled
             {
                 diags.push(diag(
                     ros_launch_manifest_types::extension::BUNDLED_RULE,
-                    Severity::Warning,
+                    Severity::Error,
                     format!("use.{}", u.name),
                     format!(
                         "{}: {}",
                         contract.display(),
-                        ros_launch_manifest_types::extension::bundled_deprecation(&e.name)
+                        ros_launch_manifest_types::extension::bundled_refusal(&e.name)
                     ),
                 ));
             }

@@ -1,13 +1,24 @@
 # Phase 107 - the contract's layers, and the standard's words
 
-**Status (2026-12-05): release R shipped; R+1 and R+2 not started.** Every stage is taken, at
-release R only: each new spelling lands, each old one reads with a
-`deprecated-spelling` warning and `migrate` rewrites it. Refusing and
-purging the old spellings (R+1, R+2) is later work. Decisions: all of
+**Status (2026-12-06): complete. Release R shipped 2026-12-05 (play_launch
+0.43.0); R+1 and R+2 shipped together 2026-12-06 (rlm v0.3.36), as S3's
+did.** Every stage is taken: each new spelling landed, each old one read
+with a `deprecated-spelling` warning for one published release, and is now
+a parse error naming its replacement; `migrate` rewrites it for good. Decisions: all of
 N1-N6; stage B moves `min_interarrival` only (no period-jitter-distance
 form yet); a mode transition's guard tests a capability only; the safety
 layer is a layer column (E option 1). The findings come from a review of
 the contract grammar at rlm v0.3.30 (238 live field-table rows).
+
+**R+1 and R+2, shipped (2026-12-06).** rlm v0.3.36 refuses every phase
+107 old spelling, including each realization key written in a contract;
+an old rule id in `deviations:` is `error[deviation-renamed]` and the
+bundled `vehicle.braking` is `error[bundled-extension-refused]`.
+play_launch pins it: `timer-param` is deleted (it judged only the refused
+`param:` binding), `contract_param_bind` reads its timers, and the
+deliberately-old fixtures' tests expect the refusals. As with S3, the
+rule-id renames sit at rlm's `Stage::Refused`; moving them to `Retired`
+(no message, the entry simply stale) is a later step.
 
 **Release R, shipped (2026-12-05).** rlm v0.3.31 (A, E), v0.3.32 (B,
 N1-N6), v0.3.33 (D, N7-N9), v0.3.34 (C) and v0.3.35 (one input's

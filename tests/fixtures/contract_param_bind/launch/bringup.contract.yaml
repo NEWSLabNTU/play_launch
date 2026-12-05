@@ -1,16 +1,14 @@
-# Phase 10 B1: a timer names the parameter that sets its period, and a
-# subscriber's `max_age` the parameter that sets it.
+# Phase 10 B1: a timer reads the parameter that sets its period, and a
+# subscriber's `max_age` names the parameter that sets it.
 #
-#   handler/fast  rate_hz 10, param update_rate (10)       -> agrees
-#   handler/slow  rate_hz 1, period_param slow_period (0.5 s = 2 Hz)
-#                                                           -> timer-param
+#   handler/fast  rate: $(param update_rate) Hz (10)          -> reads it
+#   handler/slow  period: $(param slow_period) s (0.5 s)      -> reads it
 #   handler/in    max_age 400ms, param timeout (0.5 s)      -> max-age-param
 #   handler/in2   max_age 200ms, param ok_timeout (0.2 s)   -> agrees
 #
-# The timer bindings keep `param:`/`period_param:`, deprecated since rlm
-# v0.3.31 (phase 107 A4): `timer-param` judges only that spelling, since the
-# read form (`rate: $(param update_rate) Hz`) takes the launch value itself
-# and cannot disagree with it. Each warns `deprecated-spelling`.
+# A timer's `param:`/`period_param:` binding is refused since rlm v0.3.36
+# (phase 107 A4); the read form takes the launch value itself and cannot
+# disagree with it, so only the staleness bound can fail here.
 version: 1
 
 nodes:
@@ -35,10 +33,10 @@ nodes:
       status: {}
     paths:
       fast:
-        trigger: { timer: { rate: 10Hz, param: update_rate } }
+        trigger: { timer: { rate: $(param update_rate) Hz } }
         output: [status]
       slow:
-        trigger: { timer: { rate: 1Hz, period_param: slow_period } }
+        trigger: { timer: { period: $(param slow_period) s } }
         output: [status]
       read:
         trigger: { input: [in, in2] }

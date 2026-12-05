@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
-<!-- Phase 10 B1: timers and a staleness bound bound to their parameters.
-     `fast` and `ok_age` agree with the values below; `slow` and `age` do
-     not, and each fails its rule once. -->
+<!-- Phase 10 B1: timers that read their parameters and staleness bounds
+     bound to theirs. `in2` agrees with the values below; `in` does not and
+     fails `max-age-param` once. -->
 <launch>
   <node pkg="demo_nodes_cpp" exec="listener" name="handler">
     <param name="update_rate" value="10"/>

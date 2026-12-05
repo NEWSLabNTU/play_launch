@@ -3341,7 +3341,7 @@ RankedPlan {
             tie_group: Some(
                 1,
             ),
-            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=1000)",
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=500)",
         },
     ],
     warnings: [],

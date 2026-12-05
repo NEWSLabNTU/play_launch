@@ -110,8 +110,8 @@ because its guard is outside the system) makes every CI run say the same
 thing, and a new warning then reads like the old ones. Record it in the
 contract, once, with why. The list is `deviations:`, MISRA Compliance:2020's
 word for a recorded, justified departure from a rule (it was `acknowledged:`
-before rlm v0.3.32, which still reads, with a `deprecated-spelling`
-warning, and `play_launch migrate` rewrites):
+before rlm v0.3.32; that spelling is refused since play_launch 0.44, and
+`play_launch migrate` rewrites it):
 
 ```yaml
 deviations:
@@ -124,7 +124,8 @@ deviations:
 reports: the `at <path>` line under a cross-scope diagnostic, the label
 under a source excerpt, or `path` in `--format json`. Matching is exact on
 both, except that an old rule id or a path through a renamed key still
-matches for one release, with a warning naming the new spelling. The list
+matches for one release, with a warning naming the new spelling, and is
+then `error[deviation-renamed]`, naming it, until `migrate` rewrites it. The list
 sits at the contract's root; all three keys are required.
 
 ```
@@ -228,9 +229,9 @@ end is unknown.
 A budget with `supervise: { reaction | enters }` (rlm v0.1.61) is a claim
 that the runtime catches its miss and starts a fallback (phase 93). Which
 mechanism catches it, and how a response check and a resume are tuned, is
-the target's, so it is stated in the target's platform file (rlm v0.3.34,
-phase 107; in the contract it still reads for one release, with a
-`deprecated-spelling` warning):
+the target's, so it is stated in the target's platform file (rlm v0.3.34;
+a contract stating it is refused since play_launch 0.44, and
+`play_launch migrate` prints the platform-file entry to write):
 
 ```yaml
 # bringup.system.posix.yaml
@@ -470,11 +471,11 @@ scale its hazards' `integrity:` levels come from):
 profiles ship with the checker; an extension is an rlx file in an `rlm/`
 directory beside the contract or in a package that registers the ament
 resource `rlm_extensions`. `vehicle.braking` (the braking profile:
-`entry_speed` on a hazard, `settle: { decel, jerk }` on a safe state) is
-still bundled with the checker, but resolving it from the bundle warns
-`deprecated-bundled-extension` (rlm v0.3.31): copy `vehicle.braking.rlx`
-into the `rlm/` directory beside the contract (the file is the same, so
-`rlm.lock` does not change). There is no integrity scale without a profile:
+`entry_speed` on a hazard, `settle: { decel, jerk }` on a safe state) is no
+longer resolved from the checker's own bundle: a contract that relies on it
+fails with `error[bundled-extension-refused]` (play_launch 0.43 warned).
+Copy `vehicle.braking.rlx` into the `rlm/` directory beside the contract
+(the file is the one the checker carried, so `rlm.lock` does not change). There is no integrity scale without a profile:
 a contract with hazards names one in `use:`. Three
 things belong in CI:
 

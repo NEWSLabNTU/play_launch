@@ -6,6 +6,26 @@ allowance heavily.
 
 [semantic versioning]: https://semver.org/
 
+## Unreleased
+
+- **Removed (phase 107, release R+1):** ros-launch-manifest v0.3.36. The
+  phase 107 old spellings, deprecated in 0.43.0, are refused: each is a
+  parse error naming its replacement, and `play_launch migrate --write`
+  still rewrites every one of them. That covers `acknowledged:`,
+  `on_violation:`, `state: true`, a hazard's `detection`, `not_sharing`,
+  the old `drop:`/`miss:` shapes, a top-level `min_interarrival`, a
+  timer's `param:`/`period_param:`, a mode's `min_dwell`/`exit`/`advance`/
+  `requires_lost`, and every realization key written in a contract
+  (`fault_reaction.mechanism`, `supervise.mechanism`/`early`/`resume`,
+  `miss.action`, an input's `budget`/`budget_period`), which the platform
+  file's `realization:` states instead. An old rule id in `deviations:` is
+  `error[deviation-renamed]`, and an extension resolved only from the
+  checker's own bundle is `error[bundled-extension-refused]` (ship
+  `vehicle.braking.rlx` in `rlm/` beside the contract).
+- **Removed:** the `timer-param` rule. It judged the refused `param:`
+  binding only; a timer that reads its parameter
+  (`rate: $(param p) Hz`) takes the launch value and cannot disagree.
+
 ## 0.43.0 - 2026-12-06
 
 - **Changed (phase 107, release R):** ros-launch-manifest v0.3.34. The

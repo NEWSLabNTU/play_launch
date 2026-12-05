@@ -10091,10 +10091,37 @@ mod tests {
     // -- Phase 82: what a detector may see --
 
     /// The subscriber `n/s` of a one-node contract, for the FDTI rules.
+    ///
+    /// A `, mechanism: <m>` inside the `fault_reaction:` flow map is lifted
+    /// out before parsing and set on the parsed edge: since rlm v0.3.36 the
+    /// mechanism is the platform file's `realization:` and a contract
+    /// stating it is refused, while these tests are about the arithmetic.
     fn fdti_sub(sub_yaml: &str) -> ros_launch_manifest_types::EndpointProps {
-        let yaml = format!("nodes:\n  n:\n    sub:\n      s:\n{sub_yaml}");
+        use ros_launch_manifest_types::DetectMechanism as M;
+        let mut yaml_sub = sub_yaml.to_string();
+        let mut mechanism = None;
+        for (word, m) in [
+            ("qos", M::Qos),
+            ("diagnostics", M::Diagnostics),
+            ("application", M::Application),
+        ] {
+            let needle = format!(", mechanism: {word}");
+            if yaml_sub.contains(&needle) {
+                yaml_sub = yaml_sub.replace(&needle, "");
+                mechanism = Some(m);
+            }
+        }
+        let yaml = format!("nodes:\n  n:\n    sub:\n      s:\n{yaml_sub}");
         let m = ros_launch_manifest_types::parse::parse_manifest_str(&yaml).expect("parses");
-        m.nodes["n"].subscribers["s"].clone()
+        let mut props = m.nodes["n"].subscribers["s"].clone();
+        if let Some(mech) = mechanism {
+            props
+                .on_violation
+                .as_mut()
+                .expect("a fault_reaction")
+                .mechanism = mech;
+        }
+        props
     }
 
     /// W1: the interval is PER CLASS, the min over that class's mechanisms
@@ -10106,7 +10133,7 @@ mod tests {
         let props = fdti_sub(
             "        min_rate: 100Hz\n        max_age: 20ms\n        \
              qos: { liveliness: manual_by_topic, lease_duration: 30ms, deadline: 25ms }\n        \
-             on_violation: { on: [omission], reaction: r }\n",
+             fault_reaction: { on: [omission], reaction: r }\n",
         );
         let at = |k| detector_interval_ms(&props, None, None, Some(10.0), k);
         assert_eq!(at(F::Omission), Some(30.0));
@@ -10117,7 +10144,7 @@ mod tests {
         assert_eq!(at(F::Loss), None);
         assert_eq!(at(F::Reported), None);
 
-        let bare = fdti_sub("        min_rate: 100Hz\n        on_violation: { reaction: r }\n");
+        let bare = fdti_sub("        min_rate: 100Hz\n        fault_reaction: { reaction: r }\n");
         for k in [F::Omission, F::Late, F::Loss] {
             assert_eq!(
                 detector_interval_ms(&bare, None, None, Some(10.0), k),
@@ -10136,7 +10163,7 @@ mod tests {
         let with = |mechanism: &str| {
             fdti_sub(&format!(
                 "        max_age: 20ms\n        \
-                 on_violation: {{ on: [omission], reaction: r{mechanism} }}\n"
+                 fault_reaction: {{ on: [omission], reaction: r{mechanism} }}\n"
             ))
         };
         let omission = |p: &ros_launch_manifest_types::EndpointProps| {
@@ -10154,7 +10181,7 @@ mod tests {
         // Evaluated, the age limit and the lease race: the faster wins.
         let both = fdti_sub(
             "        max_age: 20ms\n        qos: { lease_duration: 30ms }\n        \
-             on_violation: { reaction: r, mechanism: application }\n",
+             fault_reaction: { reaction: r, mechanism: application }\n",
         );
         assert_eq!(
             detector_interval_ms(&both, None, None, None, F::Omission),
@@ -10207,7 +10234,7 @@ mod tests {
         use ros_launch_manifest_types::FaultKind as F;
         let props = fdti_sub(
             "        min_rate: 100Hz\n        max_age: 20ms\n        \
-             on_violation: { on: [omission], reaction: r }\n",
+             fault_reaction: { on: [omission], reaction: r }\n",
         );
         let sub_ref = "/n/s".to_string();
         let subs = vec![(&sub_ref, &props)];
@@ -10237,7 +10264,7 @@ mod tests {
 
         // Under `application` the age limit counts, so it is not in vain.
         let evaluated = fdti_sub(
-            "        max_age: 20ms\n        on_violation: { reaction: r, mechanism: application }\n",
+            "        max_age: 20ms\n        fault_reaction: { reaction: r, mechanism: application }\n",
         );
         assert!(declared_detectors_not_counting("/n/s", &evaluated, None, F::Omission).is_empty());
     }
