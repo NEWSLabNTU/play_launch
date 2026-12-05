@@ -41,8 +41,10 @@ allowance heavily.
 - **Deprecated:** resolving `vehicle.braking` from the checker's bundle
   (`warning[deprecated-bundled-extension]`); ship `vehicle.braking.rlx` in
   an `rlm/` directory beside the contract. A subscriber's or server's
-  `budget`/`budget_period` (a reservation is the platform file's
-  `overrides.<node>.budget`). rlm's core grammar carries no integrity
+  `budget`/`budget_period`: one input's reservation is the platform
+  file's `realization.nodes.<node>.reservations.{sub,srv}.<endpoint>:
+  { budget, period }` (ros-launch-manifest v0.3.35), which wins over the
+  contract's; `overrides.<node>.budget` stays the whole node's. rlm's core grammar carries no integrity
   scale any more; ISO 26262's levels are read from its `iso26262`
   reference profile.
 

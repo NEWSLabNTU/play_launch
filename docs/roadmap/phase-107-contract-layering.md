@@ -10,8 +10,11 @@ layer is a layer column (E option 1). The findings come from a review of
 the contract grammar at rlm v0.3.30 (238 live field-table rows).
 
 **Release R, shipped (2026-12-05).** rlm v0.3.31 (A, E), v0.3.32 (B,
-N1-N6), v0.3.33 (D, N7-N9) and v0.3.34 (C) are tagged. play_launch pins
-v0.3.34: the readers follow the new paths and rule ids, the platform file's
+N1-N6), v0.3.33 (D, N7-N9), v0.3.34 (C) and v0.3.35 (one input's
+reservation, `realization.nodes.<n>.reservations.{sub,srv}.<e>: { budget,
+period }`, the home A1's deprecated `budget`/`budget_period` lacked:
+`overrides.<node>.budget` reserves the whole node and has no period) are
+tagged. play_launch pins v0.3.35: the readers follow the new paths and rule ids, the platform file's
 `realization:` is folded into each contract before any rule reads a
 mechanism (`manifest_loader::fold_realization`, with
 `realization-unstated`/`-overridden`/`-unusable`/`-unmatched`), the fixture

@@ -722,7 +722,7 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
 ## Key Recent Changes
 
 - **2026-12-05**: **Phase 107 release R: the standard's words, and
-  realization in the platform file** (rlm v0.3.31-v0.3.34; design
+  realization in the platform file** (rlm v0.3.31-v0.3.35; design
   `docs/roadmap/phase-107-contract-layering.md`). New spellings read
   everywhere, old ones with one `deprecated-spelling` warning (now printing
   `DeprecatedSpelling::note` for a key that moves rather than renames):
@@ -746,7 +746,12 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   resolving it from the checker's bundle warns
   `deprecated-bundled-extension` (a test that copies a fixture must copy
   `rlm/` too). `timer-param` judges only the deprecated `param:` binding,
-  so `contract_param_bind` keeps it.
+  so `contract_param_bind` keeps it. One input's reservation (a
+  subscriber's or server's `budget`/`budget_period`) moves to
+  `realization.nodes.<n>.reservations.{sub,srv}.<e>: { budget, period }`
+  (v0.3.35), NOT `overrides.<node>.budget`, which reserves the whole node
+  with no period of its own; the fold fills the same model fields
+  (`budget_ms`/`budget_period_ms`), which nano-ros reads per callback.
 
 - **2026-12-03**: **A process's output reaches the screen as `ros2 launch`
   routes it** (#0112, ros-launch-manifest v0.3.30, pyexec C ABI 17, dump
