@@ -6,7 +6,7 @@ allowance heavily.
 
 [semantic versioning]: https://semver.org/
 
-## Unreleased
+## 0.43.0 - 2026-12-06
 
 - **Changed (phase 107, release R):** ros-launch-manifest v0.3.34. The
   contract takes the standards' words and keeps only what the system must
