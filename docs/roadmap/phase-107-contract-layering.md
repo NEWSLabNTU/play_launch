@@ -1,9 +1,16 @@
 # Phase 107 - the contract's layers, and the standard's words
 
-**Status (2026-12-05): planned.** Nothing here is implemented. The findings
-come from a review of the contract grammar at rlm v0.3.30 (238 live
-field-table rows); the stages order the work and leave the decisions marked
-**decide** to the user.
+**Status (2026-12-05): decided, in progress.** Every stage is taken, at
+release R only: each new spelling lands, each old one reads with a
+`deprecated-spelling` warning and `migrate` rewrites it. Refusing and
+purging the old spellings (R+1, R+2) is later work. Decisions: all of
+N1-N6; stage B moves `min_interarrival` only (no period-jitter-distance
+form yet); a mode transition's guard tests a capability only; the safety
+layer is a layer column (E option 1). The findings come from a review of
+the contract grammar at rlm v0.3.30 (238 live field-table rows).
+
+rlm releases, in order: A and E, then B with N1-N6 (contract keys only),
+then D with N7 and N8, then C. play_launch and nano-ros follow the last.
 
 ## Who does what
 

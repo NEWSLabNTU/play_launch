@@ -351,7 +351,7 @@ Design: [docs/design/unified-system-model.md](../design/unified-system-model.md)
     (#0042), P2 `links:`, P3 `measure` proposals, P4 `check --against`
     transport; P5 (a runtime link monitor) not adopted.
     [phase-97-links.md](./phase-97-links.md).
-  - **Phase 107** - planned (2026-12-05): the contract's layers and the
+  - **Phase 107** - in progress (decided 2026-12-05): the contract's layers and the
     standard's words. Deletions and moves (contract reservations, the core
     ISO 26262 default, the bundled `vehicle.braking`), one demand
     vocabulary, realization to the platform file, modes as guarded
