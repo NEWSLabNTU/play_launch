@@ -187,13 +187,15 @@ pub enum Command {
         3  a contract file was refused (error[manifest-parse]): it was not checked at all")]
     Check(CheckArgs),
 
-    /// Rewrite contracts from deprecated spellings to current ones (a
-    /// hazard's `reaction: <mode>` to `leaves:`, `exit.on` to `exit.holds`,
-    /// a path's `input:` to `trigger: { input }`, `external_topics:` into
-    /// `topics:`, an inline `all_of` guard into `capabilities:`; `--list` has
-    /// them all), and a `system.toml` from its pre-0.27 scheduling keys to
-    /// `[tasks.*]` / `group_tasks`. Prints the diff; `--write` applies it.
-    /// Comments and layout are kept.
+    /// Rewrite contracts from refused or deprecated spellings to current ones
+    /// (`acknowledged:` to `deviations:`, a subscriber's `on_violation:` to
+    /// `fault_reaction:`, `min_interarrival` into `arrival_curve:`, a timer's
+    /// `param:` to `rate: $(param <p>) Hz`; `--list` has them all), and a
+    /// `system.toml` from its pre-0.27 scheduling keys to `[tasks.*]` /
+    /// `group_tasks`. A realization key (a `mechanism`, `early`, `resume`,
+    /// `miss.action`, an input's `budget`) moves to the platform file's
+    /// `realization:` by hand; `migrate` names where. Prints the diff;
+    /// `--write` applies it. Comments and layout are kept.
     #[command(after_help = "Examples:\n  \
         play_launch migrate --list\n  \
         play_launch migrate bringup.contract.yaml\n  \
