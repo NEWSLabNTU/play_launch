@@ -6,7 +6,7 @@ allowance heavily.
 
 [semantic versioning]: https://semver.org/
 
-## Unreleased
+## 0.44.0 - 2026-12-06
 
 - **Removed (phase 107, release R+1):** ros-launch-manifest v0.3.36. The
   phase 107 old spellings, deprecated in 0.43.0, are refused: each is a
@@ -25,6 +25,8 @@ allowance heavily.
 - **Removed:** the `timer-param` rule. It judged the refused `param:`
   binding only; a timer that reads its parameter
   (`rate: $(param p) Hz`) takes the launch value and cannot disagree.
+- **Changed:** `play_launch migrate --help` names the phase 107 rewrites
+  and says that a realization key moves to the platform file by hand.
 
 ## 0.43.0 - 2026-12-06
 
