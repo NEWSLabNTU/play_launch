@@ -4,6 +4,14 @@
 v2 (`chains:` / `segments:`). Every number below was measured against the tree
 at `9d1af73`, mostly on `tests/fixtures/rt_workspace`.
 
+**Amended (2026-12-10)** by rlm `docs/design/contract-semantics.md` 2.4.
+What this document calls a fact splits in two: what the code was DESIGNED
+to do (a timer's period, QoS, a reservation) is a design choice, a
+designed constraint the user tunes toward the requirements; a fact is only
+what is measured or given by the platform and physics (execution time,
+jitter, loss, deceleration). The rule below, that consequences are derived
+and never written, is unchanged.
+
 ## The rule
 
 > **A contract states what the code does and what it must achieve. Anything
