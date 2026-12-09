@@ -109,7 +109,7 @@ A warning that is true and kept on purpose (a reaction nothing guards,
 because its guard is outside the system) makes every CI run say the same
 thing, and a new warning then reads like the old ones. Record it in the
 contract, once, with why. The list is `deviations:`, MISRA Compliance:2020's
-word for a recorded, justified departure from a rule (it was `acknowledged:`
+word for a recorded, justified departure from a rule (it was `acknowledged:` <!-- terms: allow -->
 before rlm v0.3.32; that spelling is refused since play_launch 0.44, and
 `play_launch migrate` rewrites it):
 

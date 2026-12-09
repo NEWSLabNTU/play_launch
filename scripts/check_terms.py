@@ -85,10 +85,25 @@ RETIRED: list[tuple[str, str]] = [
     (r"\bunsupervised_measured\b", "check --deny measured-unsupervised"),
     (r"(?<![\w-])enters-unknown-mode\b", "leaves-unknown-mode"),
     (r"(?<![\w-])enters-not-removed\b", "leaves-not-removed"),
+    # Phase 107, refused since rlm v0.3.36 (R+1 and R+2 in one release);
+    # the same list as rlm's gate.
+    (r"\backnowledged:", "deviations:"),
+    (r"\bon_violation\b", "fault_reaction"),
+    (r"\bnot_sharing\b", "coupling_factors"),
+    (r"\bstate:\s*true\b", "sampled: true"),
+    (r"\bmax_count\b", "max + in"),
+    (r"\btolerate:", "max + in"),
+    (r"\bconsecutive:", "max_consecutive:"),
+    (r"\bmin_dwell\b", "dwell: { min, max }"),
+    (r"\brequires_lost\b", "requires: [{ lost: <c> }]"),
+    (r"\bperiod_param\b", "period: $(param <name>) s"),
+    (r"\bbudget_period:", "the platform file's reservations: { budget, period }"),
+    (r"\back-(?:error|stale|renamed)\b", "deviation-error / -stale / -renamed"),
+    (r"\bmode-(?:exit-target|exit-unwired|advance-unwired)\b", "transition-target / transition-unwired"),
 ]
 # Markdown only: a mode's `window:` key in an example block.
 MD_ONLY: list[tuple[str, str]] = [
-    (r"^\s+window:", "min_dwell:"),
+    (r"^\s+window:", "dwell: { min }"),
     # Phase 98 N6 keys in an example block (refused since rlm v0.3.9).
     (r"^\s*-?\s*(?:guards|ingress|on_demand|mapper):", "monitors / arrival_curve / aperiodic / priority_assignment"),
 ]
@@ -177,7 +192,20 @@ def js_literals(text: str) -> list[tuple[int, str]]:
 
 
 def line_allowed(lines: list[str], lineno: int) -> bool:
-    return 0 < lineno <= len(lines) and ALLOW_MARK in lines[lineno - 1]
+    """The line carries the mark, or the line is in a `///` block whose
+    first line follows a plain `//` comment carrying it (a `///` line
+    cannot carry it: clap would print it)."""
+    if not 0 < lineno <= len(lines):
+        return False
+    if ALLOW_MARK in lines[lineno - 1]:
+        return True
+    k = lineno - 1
+    if not lines[k].strip().startswith("///"):
+        return False
+    while k > 0 and lines[k - 1].strip().startswith("///"):
+        k -= 1
+    prev = lines[k - 1].strip() if k > 0 else ""
+    return prev.startswith("//") and not prev.startswith("///") and ALLOW_MARK in prev
 
 
 def scan_body(rel: str, lines: list[str], start: int, body: str, patterns, hits: list[str]) -> None:
@@ -240,7 +268,7 @@ def self_test() -> int:
     and each kind's clean twin must not be."""
     cases = {
         "docs/guide/x.md": ("Each rung is a mode.\n", "Each degradation level is a mode.\n"),
-        "README.md": ("modes:\n  stop:\n    window: 10s\n", "modes:\n  stop:\n    min_dwell: 10s\n"),
+        "README.md": ("modes:\n  stop:\n    window: 10s\n", "modes:\n  stop:\n    dwell: { min: 10s }\n"),
         "src/play_launch/src/a.rs": (
             'fn f(rung: &str) { eprintln!("hazard {rung}: scope-budget over"); }\n',
             'fn f(rung: &str) { eprintln!("hazard {rung}: chain-latency over"); }\n',
@@ -267,6 +295,20 @@ def self_test() -> int:
         "docs/guide/t4.md": (
             "Each tier is applied.\n",
             "`ros2 launch tier4_system_launch system.launch.xml` (TIER IV's tier4_* packages).\n",
+        ),
+        # Phase 107 (refused since rlm v0.3.36).
+        "docs/guide/p107.md": (
+            "contract:\n  acknowledged:\n    - { rule: r }\n",
+            "contract:\n  deviations:\n    - { rule: r }\n",
+        ),
+        "src/play_launch/src/h.rs": (
+            'const M: &str = "a missed state: true tag";\n',
+            'const M: &str = "a missed sampled: true";\n',
+        ),
+        # A `//` mark on the line above a `--help` line allows that line.
+        "src/play_launch/src/cli/m.rs": (
+            "/// Rewrites `on_violation:`.\nstruct A;\n",
+            "// terms: allow\n/// Rewrites\n/// `on_violation:`.\nstruct A;\n",
         ),
         "src/play_launch/src/cli/c.rs": ("/// Print each scope path.\nstruct A;\n", "/// Print each event chain.\nstruct A;\n"),
         "src/play_launch/src/web/assets/js/d.js": (
@@ -310,7 +352,7 @@ def main() -> int:
     for h in hits:
         print(h)
     if hits:
-        print(f"check-terms: {len(hits)} retired word(s) in user-facing text (phase 98)", file=sys.stderr)
+        print(f"check-terms: {len(hits)} retired word(s) in user-facing text (phases 98-107)", file=sys.stderr)
         return 1
     print("check-terms: no retired word in user-facing text")
     return 0

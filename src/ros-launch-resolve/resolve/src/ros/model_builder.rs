@@ -625,17 +625,17 @@ fn model_field(rest: &str) -> String {
         "trigger.timer.jitter" => return "timer_jitter_ms".to_string(),
         // rlm v0.3.33 (phase 107 D): `dwell: { min, max }` is `min_dwell`'s
         // new spelling; the model keeps the old field names.
-        "dwell" | "dwell.min" => return "min_dwell.duration_ms".to_string(),
-        "dwell.max" => return "min_dwell.max_ms".to_string(),
+        "dwell" | "dwell.min" => return "min_dwell.duration_ms".to_string(), // terms: allow (model field)
+        "dwell.max" => return "min_dwell.max_ms".to_string(), // terms: allow (model field)
         // rlm v0.3.32 (phase 107 B, N2, N5): new contract keys, old model
         // fields.
         "arrival_curve.min_interarrival" => return "min_interarrival_ms".to_string(),
         "fdti" => return "detection_ms".to_string(),
-        "fault_reaction.within" => return "on_violation.within_ms".to_string(),
-        "min_dwell" => return "min_dwell.duration_ms".to_string(),
+        "fault_reaction.within" => return "on_violation.within_ms".to_string(), // terms: allow (model field)
+        "min_dwell" => return "min_dwell.duration_ms".to_string(), // terms: allow (model field)
         // rlm v0.3.18: a dwell range's ends.
-        "min_dwell.duration.min" => return "min_dwell.duration_ms".to_string(),
-        "min_dwell.duration.max" => return "min_dwell.max_ms".to_string(),
+        "min_dwell.duration.min" => return "min_dwell.duration_ms".to_string(), // terms: allow (model field)
+        "min_dwell.duration.max" => return "min_dwell.max_ms".to_string(), // terms: allow (model field)
         "safe_state.settle" => return "safe_state.settle_ms".to_string(),
         "on_timeout.retry.backoff" => return "on_timeout.backoff_ms".to_string(),
         _ => {}

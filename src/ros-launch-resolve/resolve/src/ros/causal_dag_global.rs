@@ -88,7 +88,7 @@ pub fn check_causal_dag_global(index: &mut ManifestIndex, graph: &GlobalDataflow
                 "cross-scope causal cycle in the merged dataflow graph (state edges already \
                  excluded): {members_desc}. Contract files: {files_desc}. This may be a \
                  legitimate design (e.g. a simulator closing a physical control loop) or a \
-                 missed 'state: true' tag on one of these subscribers — see the per-manifest \
+                 missed 'sampled: true' on one of these subscribers — see the per-manifest \
                  'causal-dag' rule, which cannot see cross-scope cycles like this one."
             ),
             path: "graph".to_string(),

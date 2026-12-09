@@ -187,6 +187,7 @@ pub enum Command {
         3  a contract file was refused (error[manifest-parse]): it was not checked at all")]
     Check(CheckArgs),
 
+    // terms: allow (the next line names the old spellings `migrate` rewrites)
     /// Rewrite contracts from refused or deprecated spellings to current ones
     /// (`acknowledged:` to `deviations:`, a subscriber's `on_violation:` to
     /// `fault_reaction:`, `min_interarrival` into `arrival_curve:`, a timer's
