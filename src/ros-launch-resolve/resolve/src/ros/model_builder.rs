@@ -512,6 +512,7 @@ pub(crate) fn link_contract(l: &ros_launch_manifest_types::LinkDecl) -> model::L
         run: source
             .and_then(|s| s.measured.as_ref())
             .and_then(|m| m.run.clone()),
+        measured_max_ms: None,
     }
 }
 
@@ -2102,10 +2103,11 @@ pub fn build_system_model(
     // `link` names one; its number is on the subscriber already.
     for resolved in index.manifests.values() {
         for (name, l) in &resolved.manifest.links {
-            contracts
-                .links
-                .entry(name.clone())
-                .or_insert_with(|| link_contract(l));
+            contracts.links.entry(name.clone()).or_insert_with(|| {
+                let mut c = link_contract(l);
+                c.measured_max_ms = index.measured.as_ref().and_then(|m| m.link_max_ms(name));
+                c
+            });
         }
     }
     for (node_fqn, d) in &index.derived_criticality {

@@ -102,24 +102,8 @@ impl TargetFacts {
 /// `timer_jitter_ms`, the run-time `min_rate` tolerance -- reads the
 /// target's fact.
 fn fold_measured(manifest: &mut Manifest, ns: &str, target: &TargetFacts) {
-    use ros_launch_manifest_types::{Trigger, field_table::Context, spelled};
-    let Some(measured) = &target.measured else {
-        return;
-    };
-    for (node_name, node) in manifest.nodes.iter_mut() {
-        let fqn = qualify_name(ns, node_name);
-        for (path_name, path) in node.paths.iter_mut() {
-            let Some(Trigger::Timer { jitter, .. }) = &mut path.trigger else {
-                continue;
-            };
-            if let Some(obs) = ros_launch_manifest_types::measured::Measured::lookup(
-                &measured.timers,
-                &fqn,
-                path_name,
-            ) {
-                *jitter = Some(spelled(Context::TriggerTimer, "jitter", obs.jitter));
-            }
-        }
+    if let Some(measured) = &target.measured {
+        measured.fold_timers(manifest, ns);
     }
 }
 
@@ -651,6 +635,10 @@ pub struct ManifestIndex {
     /// service and a topic can legitimately share an FQN, so one map keyed by
     /// name would make them collide.
     pub endpoint_externals: BTreeMap<String, ros_launch_manifest_types::ExternalEndpointSide>,
+    /// The target's `measured:` facts (register K11-K13), copied from
+    /// [`ContractSources::target`] so the model can carry a link's
+    /// measured transport for the run-time `sub.min_rate` tolerance.
+    pub measured: Option<ros_launch_manifest_types::measured::Measured>,
     /// Cross-scope consistency diagnostics (collected after merge).
     pub merge_diagnostics: Vec<Diagnostic>,
     /// Diagnostics from LOADING a contract, before any rule runs: a file
@@ -753,6 +741,7 @@ pub fn load_manifests(
         lock_mode: sources.lock,
         process_per_composable: sources.process_per_composable,
         platform_supervision: sources.supervision.clone(),
+        measured: sources.target.measured.clone(),
         ..ManifestIndex::default()
     };
     let mut loaded = 0usize;

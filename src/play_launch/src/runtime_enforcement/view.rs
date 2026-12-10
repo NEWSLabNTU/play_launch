@@ -34,6 +34,9 @@ pub struct ScopePathView {
     pub max_latency_ms: Option<f64>,
     /// `max_jitter` (contract-semantics 4.3; register K13).
     pub max_jitter_ms: Option<f64>,
+    /// `miss { max, in, max_consecutive }` as a window over the chain's
+    /// activations (register K13); judged only with `max_latency`.
+    pub miss: Option<super::drop::DropBound>,
 }
 
 /// The engine's contract input.
@@ -50,6 +53,13 @@ pub struct ContractView {
     /// endpoint, where a fact states one (contract-semantics.md 4.3). Absent:
     /// the tolerance is unknown and the bound unverified at run time.
     pub pub_rate_tolerance_ms: HashMap<String, f64>,
+    /// `"<node FQN>/<endpoint>"` → declared subscriber `min_rate_hz`
+    /// (register K13).
+    pub sub_min_rate: HashMap<String, f64>,
+    /// `"<node FQN>/<endpoint>"` → the target's measured transport across
+    /// the link the subscriber's hop crosses, ms; absent when it crosses
+    /// none or the target measured none.
+    pub sub_link_measured_ms: HashMap<String, f64>,
     /// `"<node FQN>/<endpoint>"` -> a subscriber's `arrival_curve` and
     /// `min_interarrival` (register K13).
     pub sub_arrival: HashMap<String, super::timing::ArrivalCurve>,
@@ -395,6 +405,17 @@ impl ContractView {
                     if let Some(max) = props.max_age.ms() {
                         view.sub_max_age.insert(format!("{node_fqn}/{ep}"), max);
                     }
+                    if let Some(min) = props.min_rate_hz.hz() {
+                        view.sub_min_rate.insert(format!("{node_fqn}/{ep}"), min);
+                    }
+                    if let Some(ms) = props
+                        .link
+                        .as_deref()
+                        .and_then(|l| index.measured.as_ref()?.link_max_ms(l))
+                    {
+                        view.sub_link_measured_ms
+                            .insert(format!("{node_fqn}/{ep}"), ms);
+                    }
                     let curve = super::timing::ArrivalCurve {
                         rate_hz: props.arrival_curve.map(|c| c.rate_hz),
                         burst: props.arrival_curve.map(|c| c.burst),
@@ -416,6 +437,13 @@ impl ContractView {
                 output_topics: sp.output_topics.clone(),
                 max_latency_ms: sp.path.max_latency.ms(),
                 max_jitter_ms: sp.path.max_jitter.ms(),
+                miss: sp.path.miss.as_ref().and_then(|m| {
+                    let b = super::drop::DropBound {
+                        window: m.tolerate.count_per().map(|c| (c.n, c.w)),
+                        max_consecutive: m.consecutive.count(),
+                    };
+                    (b.window.is_some() || b.max_consecutive.is_some()).then_some(b)
+                }),
             });
         }
         for h in &index.hazards {
@@ -668,6 +696,16 @@ impl ContractView {
             if let Some(max) = c.max_age_ms {
                 view.sub_max_age.insert(ep_ref.clone(), max);
             }
+            if let Some(min) = c.min_rate_hz {
+                view.sub_min_rate.insert(ep_ref.clone(), min);
+            }
+            if let Some(ms) = c
+                .link
+                .as_ref()
+                .and_then(|l| m.contracts.links.get(l)?.measured_max_ms)
+            {
+                view.sub_link_measured_ms.insert(ep_ref.clone(), ms);
+            }
             let curve = super::timing::ArrivalCurve {
                 rate_hz: c.arrival_curve.map(|a| a.rate_hz),
                 burst: c.arrival_curve.map(|a| a.burst),
@@ -689,6 +727,13 @@ impl ContractView {
                 output_topics: p.output.clone(),
                 max_latency_ms: p.max_latency_ms,
                 max_jitter_ms: p.max_jitter_ms,
+                miss: p.miss.as_ref().and_then(|m| {
+                    let b = super::drop::DropBound {
+                        window: m.tolerate_n.zip(m.tolerate_w),
+                        max_consecutive: m.consecutive,
+                    };
+                    (b.window.is_some() || b.max_consecutive.is_some()).then_some(b)
+                }),
             });
         }
         for (key, h) in &m.contracts.hazards {

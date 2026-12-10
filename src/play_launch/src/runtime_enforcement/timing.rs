@@ -130,6 +130,69 @@ impl Dwell {
     }
 }
 
+/// An event chain's activations, for `miss` (register K13): each input
+/// publish waits for an output carrying its stamp; it settles, in input
+/// order, as on time, late, or missed when its deadline passes with none.
+/// Activations count only once one output has matched one, since a chain
+/// that does not carry stamps would otherwise read as missing every time.
+#[derive(Debug, Default)]
+pub struct MissMonitor {
+    /// (stamp, activation time, output time), oldest first.
+    pending: std::collections::VecDeque<(u64, u64, Option<u64>)>,
+    armed: bool,
+    window: super::drop::LossWindow,
+}
+
+/// Activations waiting beyond this settle early as missed.
+const MISS_MAX_PENDING: usize = 4096;
+
+impl MissMonitor {
+    pub fn activate(&mut self, stamp: u64, t_ns: u64) {
+        if self.pending.iter().any(|(s, _, _)| *s == stamp) {
+            return;
+        }
+        self.pending.push_back((stamp, t_ns, None));
+    }
+
+    pub fn output(&mut self, stamp: u64, t_ns: u64) {
+        if let Some(p) = self
+            .pending
+            .iter_mut()
+            .find(|(s, _, out)| *s == stamp && out.is_none())
+        {
+            p.2 = Some(t_ns);
+            self.armed = true;
+        }
+    }
+
+    /// Settle every activation, in order, whose outcome is known by
+    /// `now_ns`: an output came, or the deadline passed without one.
+    pub fn settle(
+        &mut self,
+        now_ns: u64,
+        max_ns: u64,
+        bound: &super::drop::DropBound,
+    ) -> Vec<super::drop::DropViolation> {
+        let mut out = Vec::new();
+        while let Some(&(_, t_in, done)) = self.pending.front() {
+            let missed = match done {
+                Some(t_out) => t_out.saturating_sub(t_in) > max_ns,
+                None if now_ns.saturating_sub(t_in) > max_ns
+                    || self.pending.len() > MISS_MAX_PENDING =>
+                {
+                    true
+                }
+                None => break,
+            };
+            self.pending.pop_front();
+            if self.armed {
+                out.extend(self.window.record(missed, bound));
+            }
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

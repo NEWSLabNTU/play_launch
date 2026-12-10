@@ -174,6 +174,9 @@ struct TopicRuntimeState {
     /// Publisher handle -> its latest publish (monotonic ns), for the
     /// `min_rate` gap check.
     pub_last_ns: HashMap<u64, u64>,
+    /// Subscription handle -> its latest take (monotonic ns), for the
+    /// subscriber `min_rate` gap check (register K13).
+    take_last_ns: HashMap<u64, u64>,
     /// Subscription handle -> its arrival-curve monitor (register K13).
     arrivals: HashMap<u64, timing::ArrivalMonitor>,
 }
@@ -283,6 +286,8 @@ pub struct RuleEngine {
     seen: HashMap<(String, String), u64>,
     /// Event chain -> the spread of its observed latencies (`max_jitter`).
     chain_jitter: HashMap<String, timing::JitterSpread>,
+    /// Event chain name -> its deadline-miss window (register K13).
+    chain_miss: HashMap<String, timing::MissMonitor>,
     /// Buffer for in-flight `TopicNameDeclared` chunks keyed by
     /// topic_hash. Each entry holds the expected `total_chunks` and the
     /// chunks received so far. On completion the assembled FQN is
@@ -378,6 +383,7 @@ impl RuleEngine {
             absent_topics: AbsentTopics::default(),
             seen: HashMap::new(),
             chain_jitter: HashMap::new(),
+            chain_miss: HashMap::new(),
             topic_name_chunks: HashMap::new(),
             discovered_names: HashMap::new(),
             type_name_chunks: HashMap::new(),
@@ -554,6 +560,15 @@ impl RuleEngine {
                     event.stamp_nanosec,
                     event.monotonic_ns,
                 );
+                // miss (register K13): this publish may start or end an
+                // event chain's activation.
+                if event.stamp_sec != 0 || event.stamp_nanosec != 0 {
+                    self.observe_chain_miss(
+                        event.topic_hash,
+                        pack_stamp(event.stamp_sec, event.stamp_nanosec),
+                        event.monotonic_ns,
+                    );
+                }
             }
             EventKind::Take => {
                 // arrival_curve / min_interarrival at this subscription
@@ -596,6 +611,13 @@ impl RuleEngine {
                     }
                 }
                 let entry = self.state.entry(event.topic_hash).or_default();
+                // sub.min_rate (register K13): the gap since this
+                // subscription's previous take; one that stops taking
+                // altogether is caught by `tick`.
+                let take_gap = entry
+                    .take_last_ns
+                    .insert(event.handle, event.monotonic_ns)
+                    .map(|last| event.monotonic_ns.saturating_sub(last));
                 entry.drop.take(
                     event.handle,
                     (event.stamp_sec != 0 || event.stamp_nanosec != 0)
@@ -627,6 +649,11 @@ impl RuleEngine {
                             event.monotonic_ns,
                         );
                     }
+                }
+
+                if let Some(gap) = take_gap {
+                    drop_borrow(&mut self.state);
+                    self.check_sub_rate_gap(event.topic_hash, gap, event.monotonic_ns);
                 }
 
                 // drop: settle publishes old enough to have been taken.
@@ -963,6 +990,113 @@ impl RuleEngine {
         }
     }
 
+    /// A subscriber's `min_rate` as a gap bound at the take (register
+    /// K13, dynamic.md): `1 / min_rate` plus rlm's
+    /// `consequence::sub_rate_tolerance_ms` (the producing timers' jitter
+    /// plus the link's measured transport, which bounds its variation).
+    /// A take is not mapped to a declared subscriber yet, so a topic is
+    /// judged by the most permissive bound among its declared subscribers,
+    /// as `arrival_curve` is; `Err(rate)` when any of them lacks a fact.
+    fn sub_rate_gap_bound(&self, fqn: &str) -> Option<Result<u64, f64>> {
+        let topic = self.view.topics.get(fqn)?;
+        let jitters: Vec<Option<f64>> = topic
+            .publishers
+            .iter()
+            .map(|p| self.view.pub_rate_tolerance_ms.get(p).copied())
+            .collect();
+        let mut bound_ms: Option<f64> = None;
+        let mut weakest_rate: Option<f64> = None;
+        let mut unverified = false;
+        for sub_ref in &topic.subscribers {
+            let Some(&rate) = self.view.sub_min_rate.get(sub_ref) else {
+                continue;
+            };
+            if rate <= 0.0 {
+                continue;
+            }
+            let (node_fqn, _) = split_endpoint_ref(sub_ref)?;
+            if !self.is_node_enforceable(&node_fqn) {
+                return None;
+            }
+            weakest_rate = Some(weakest_rate.map_or(rate, |r: f64| r.min(rate)));
+            match ros_launch_manifest_types::consequence::sub_rate_tolerance_ms(
+                &jitters,
+                self.view.sub_link_measured_ms.get(sub_ref).copied(),
+            ) {
+                Some(tol) => {
+                    let b = 1e3 / rate + tol;
+                    bound_ms = Some(bound_ms.map_or(b, |m: f64| m.max(b)));
+                }
+                None => unverified = true,
+            }
+        }
+        let rate = weakest_rate?;
+        Some(match (unverified, bound_ms) {
+            (false, Some(b)) => Ok((b * 1e6) as u64),
+            _ => Err(rate),
+        })
+    }
+
+    /// `sub-rate-runtime` — a gap between two takes of one subscription
+    /// longer than its `min_rate` gap bound.
+    fn check_sub_rate_gap(&mut self, topic_hash: u64, gap_ns: u64, ts: u64) {
+        let Some(fqn) = self.topic_hash_to_fqn.get(&topic_hash).cloned() else {
+            return;
+        };
+        match self.sub_rate_gap_bound(&fqn) {
+            None => {}
+            Some(Err(rate)) => {
+                if self
+                    .seen
+                    .insert(("sub-rate-unverified".to_string(), fqn.clone()), ts)
+                    .is_none()
+                {
+                    warn!(
+                        "[runtime] topic '{fqn}': a subscriber declares min_rate {rate} Hz, but \
+                         the target states no release jitter for a timer producing it or no \
+                         measured transport for its link, so the gap a take may leave is \
+                         unknown: the bound is unverified at run time (sub-rate-unverified)"
+                    );
+                }
+            }
+            Some(Ok(bound)) if gap_ns > bound => self.emit(
+                "sub-rate-runtime".to_string(),
+                Severity::Error,
+                fqn.clone(),
+                format!(
+                    "topic '{fqn}': {:.1} ms passed between two takes of one subscription, \
+                     over the {:.1} ms its declared min_rate, the producing timer's jitter \
+                     and the link's measured transport allow",
+                    gap_ns as f64 / 1e6,
+                    bound as f64 / 1e6
+                ),
+                ts,
+            ),
+            Some(Ok(_)) => {}
+        }
+    }
+
+    /// A subscription that stopped taking: its last take is older than the
+    /// gap bound. Called from `tick`.
+    fn tick_sub_rate_gaps(&mut self, now_ns: u64) {
+        let mut overdue: Vec<(u64, u64)> = Vec::new();
+        for (&topic_hash, st) in &self.state {
+            if let Some(oldest) = st.take_last_ns.values().min() {
+                overdue.push((topic_hash, now_ns.saturating_sub(*oldest)));
+            }
+        }
+        for (topic_hash, gap) in overdue {
+            let Some(fqn) = self.topic_hash_to_fqn.get(&topic_hash) else {
+                continue;
+            };
+            if let Some(Ok(bound)) = self.sub_rate_gap_bound(fqn)
+                && gap > bound
+            {
+                self.check_sub_rate_gap(topic_hash, gap, now_ns);
+            }
+        }
+    }
+
     /// `max-age-runtime` — observed `now - header.stamp` vs declared
     /// `EndpointProps.max_age_ms` on the consuming subscriber endpoint.
     /// Lifecycle-gated: skips if the consumer node isn't currently
@@ -1150,6 +1284,90 @@ impl RuleEngine {
                 "max-jitter-runtime".to_string(),
                 Severity::Error,
                 fqn,
+                message,
+                ts,
+            );
+        }
+    }
+
+    /// `miss` over an event chain's activations (register K13, dynamic.md):
+    /// each stamped publish on an input topic is an activation; it misses
+    /// when no output carrying its stamp is published within
+    /// `max_latency`. Counted from the chain's first matched output, since
+    /// before that the chain may not carry stamps at all.
+    fn observe_chain_miss(&mut self, topic_hash: u64, stamp: u64, ts: u64) {
+        let Some(fqn) = self.topic_hash_to_fqn.get(&topic_hash).cloned() else {
+            return;
+        };
+        let chains: Vec<(String, bool, bool, u64, drop::DropBound)> = self
+            .view
+            .scope_paths
+            .iter()
+            .filter_map(|sp| {
+                let bound = sp.miss?;
+                let max_ns = (sp.max_latency_ms? * 1e6) as u64;
+                Some((
+                    sp.name.clone(),
+                    sp.input_topics.iter().any(|t| t == &fqn),
+                    sp.output_topics.iter().any(|t| t == &fqn),
+                    max_ns,
+                    bound,
+                ))
+            })
+            .filter(|(_, i, o, _, _)| *i || *o)
+            .collect();
+        for (name, is_input, is_output, max_ns, bound) in chains {
+            let mon = self.chain_miss.entry(name.clone()).or_default();
+            if is_output {
+                mon.output(stamp, ts);
+            }
+            if is_input {
+                mon.activate(stamp, ts);
+            }
+            let found = mon.settle(ts, max_ns, &bound);
+            self.emit_chain_misses(&name, found, ts);
+        }
+    }
+
+    /// Activations whose deadline passed with no output (from `tick`).
+    fn tick_chain_misses(&mut self, now_ns: u64) {
+        let chains: Vec<(String, u64, drop::DropBound)> = self
+            .view
+            .scope_paths
+            .iter()
+            .filter_map(|sp| Some((sp.name.clone(), (sp.max_latency_ms? * 1e6) as u64, sp.miss?)))
+            .collect();
+        for (name, max_ns, bound) in chains {
+            let Some(mon) = self.chain_miss.get_mut(&name) else {
+                continue;
+            };
+            let found = mon.settle(now_ns, max_ns, &bound);
+            self.emit_chain_misses(&name, found, now_ns);
+        }
+    }
+
+    fn emit_chain_misses(&mut self, chain: &str, found: Vec<drop::DropViolation>, ts: u64) {
+        for v in found {
+            let (rule, message) = match v {
+                drop::DropViolation::Window { lost, max, window } => (
+                    "miss-window-runtime",
+                    format!(
+                        "event chain '{chain}': {lost} of its last {window} activations missed \
+                         max_latency, over the declared miss of {max} in {window}"
+                    ),
+                ),
+                drop::DropViolation::Consecutive { run, max } => (
+                    "miss-consecutive-runtime",
+                    format!(
+                        "event chain '{chain}': {run} consecutive activations missed \
+                         max_latency, over the declared miss.max_consecutive of {max}"
+                    ),
+                ),
+            };
+            self.emit(
+                rule.to_string(),
+                Severity::Error,
+                chain.to_string(),
                 message,
                 ts,
             );
@@ -1938,6 +2156,8 @@ impl RuleEngine {
         }
         self.tick_levels(now_ns);
         self.tick_rate_gaps(now_ns);
+        self.tick_sub_rate_gaps(now_ns);
+        self.tick_chain_misses(now_ns);
         // A subscriber that stopped taking still owes the settle: without a
         // take nothing else would call it.
         let drop_topics: Vec<u64> = self.state.keys().copied().collect();
@@ -4197,6 +4417,176 @@ mod tests {
         );
     }
 
+    /// rlm's run-time conformance cases (contract-semantics.md 5.2), at the
+    /// pinned tag: each trace goes through this engine, and what it reports
+    /// must be the verdict rlm's definition gives. rlm resolves each bound
+    /// and its tolerance (the target's measured timers folded in), so this
+    /// tests the monitor, not a second reading of the contract.
+    #[test]
+    fn rlm_trace_conformance() {
+        use ros_launch_manifest_check::conformance::{TraceCheck, Verdict, trace_cases};
+        let cases = trace_cases().unwrap();
+        assert!(!cases.is_empty(), "rlm ships no run-time case");
+        let mut failures = Vec::new();
+        for (i, case) in cases.iter().enumerate() {
+            let tag = format!("conf{i}");
+            let got = match &case.check {
+                TraceCheck::Drop {
+                    window,
+                    max_consecutive,
+                    publish_at_ms,
+                    lost,
+                    ..
+                } => {
+                    use crate::interception::EventKind::{Publish, Take};
+                    let (mut re, tmp) = trace_engine(drop_view(*window, *max_consecutive), &tag);
+                    for (k, &t) in publish_at_ms.iter().enumerate() {
+                        let stamp = k as u32 + 1;
+                        re.observe(&ev(Publish, "/t", 1, t, stamp));
+                        if !lost.contains(&stamp) {
+                            re.observe(&ev(Take, "/t", 9, t + 1, stamp));
+                        }
+                    }
+                    re.tick(
+                        10_000_000_000 + publish_at_ms.last().copied().unwrap_or(0) * 1_000_000,
+                    );
+                    let out = violations(&mut re, &tmp);
+                    let _ = std::fs::remove_dir_all(&tmp);
+                    if out.contains("drop-rate-runtime") || out.contains("drop-consecutive-runtime")
+                    {
+                        Verdict::Violated
+                    } else {
+                        Verdict::Holds
+                    }
+                }
+                TraceCheck::MinRate {
+                    min_rate_hz,
+                    tolerance_ms,
+                    publish_at_ms,
+                    end_ms,
+                    ..
+                } => {
+                    let mut view = rate_view(*tolerance_ms);
+                    view.pub_min_rate.insert("/p/out".into(), *min_rate_hz);
+                    let (mut re, tmp) = trace_engine(view, &tag);
+                    for &t in publish_at_ms {
+                        re.observe(&ev(crate::interception::EventKind::Publish, "/r", 1, t, 0));
+                    }
+                    re.tick(end_ms * 1_000_000);
+                    let out = violations(&mut re, &tmp);
+                    let unverified = re
+                        .seen
+                        .contains_key(&("rate-unverified".to_string(), "/r".to_string()));
+                    let _ = std::fs::remove_dir_all(&tmp);
+                    if out.contains("rate-hierarchy-runtime") {
+                        Verdict::Violated
+                    } else if unverified {
+                        Verdict::Unverified
+                    } else {
+                        Verdict::Holds
+                    }
+                }
+                TraceCheck::SubMinRate {
+                    min_rate_hz,
+                    tolerance_ms,
+                    take_at_ms,
+                    end_ms,
+                    ..
+                } => {
+                    // rlm resolved the tolerance to one number; carry it as
+                    // the publisher's jitter over a link measured at 0 ms.
+                    let mut view = drop_view(None, None);
+                    view.sub_min_rate.insert("/s/in".into(), *min_rate_hz);
+                    if let Some(t) = tolerance_ms {
+                        view.pub_rate_tolerance_ms.insert("/p/out".into(), *t);
+                        view.sub_link_measured_ms.insert("/s/in".into(), 0.0);
+                    }
+                    let (mut re, tmp) = trace_engine(view, &tag);
+                    for (k, &t) in take_at_ms.iter().enumerate() {
+                        re.observe(&ev(
+                            crate::interception::EventKind::Take,
+                            "/t",
+                            9,
+                            t,
+                            k as u32 + 1,
+                        ));
+                    }
+                    re.tick(end_ms * 1_000_000);
+                    let out = violations(&mut re, &tmp);
+                    let unverified = re
+                        .seen
+                        .contains_key(&("sub-rate-unverified".to_string(), "/t".to_string()));
+                    let _ = std::fs::remove_dir_all(&tmp);
+                    if out.contains("sub-rate-runtime") {
+                        Verdict::Violated
+                    } else if unverified {
+                        Verdict::Unverified
+                    } else {
+                        Verdict::Holds
+                    }
+                }
+                TraceCheck::Miss {
+                    max_latency_ms,
+                    window,
+                    max_consecutive,
+                    latency_ms,
+                    ..
+                } => {
+                    use crate::interception::EventKind::Publish;
+                    let mut view = ContractView::default();
+                    for t in ["/in", "/out"] {
+                        view.topics.insert(
+                            t.into(),
+                            view::TopicView {
+                                msg_type: "std_msgs/msg/Header".into(),
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    view.scope_paths.push(view::ScopePathView {
+                        name: "e2e".into(),
+                        input_topics: vec!["/in".into()],
+                        output_topics: vec!["/out".into()],
+                        max_latency_ms: Some(*max_latency_ms),
+                        max_jitter_ms: None,
+                        miss: Some(drop::DropBound {
+                            window: *window,
+                            max_consecutive: *max_consecutive,
+                        }),
+                    });
+                    let (mut re, tmp) = trace_engine(view, &tag);
+                    for (k, lat) in latency_ms.iter().enumerate() {
+                        let stamp = k as u32 + 1;
+                        let t = u64::from(stamp) * 100;
+                        re.observe(&ev(Publish, "/in", 1, t, stamp));
+                        if let Some(lat) = lat {
+                            re.observe(&ev(Publish, "/out", 2, t + lat, stamp));
+                        }
+                    }
+                    re.tick((latency_ms.len() as u64 + 10) * 100 * 1_000_000);
+                    let out = violations(&mut re, &tmp);
+                    let _ = std::fs::remove_dir_all(&tmp);
+                    if out.contains("miss-window-runtime")
+                        || out.contains("miss-consecutive-runtime")
+                    {
+                        Verdict::Violated
+                    } else {
+                        Verdict::Holds
+                    }
+                }
+            };
+            if got != case.verdict {
+                failures.push(format!(
+                    "[{}] {}: rlm says {:?}, this monitor gives {got:?}",
+                    case.register,
+                    case.dir.display(),
+                    case.verdict
+                ));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
     /// `min_interarrival` at a subscriber (register K13): two takes 5 ms
     /// apart break a 10 ms bound; 10 ms apart do not.
     #[test]
@@ -4249,6 +4639,7 @@ mod tests {
             output_topics: vec!["/out".into()],
             max_latency_ms: None,
             max_jitter_ms: Some(5.0),
+            miss: None,
         });
         let (mut re, tmp) = trace_engine(view, "mj");
         for (k, lat) in [(1u32, 10u64), (2, 14)] {

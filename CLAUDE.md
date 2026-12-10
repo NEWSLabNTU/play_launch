@@ -771,6 +771,21 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   `$(var <name>)` name is stock `launch`'s argument less whitespace, after
   exactly `$(var `, in every position (substitution, QoS, conditions,
   value expressions).
+  Also (rlm v0.3.40, F1a and K13): rlm's conformance suite carries
+  run-time cases, and `runtime_enforcement::tests::rlm_trace_conformance`
+  feeds each trace to the engine, so a monitor that disagrees with rlm's
+  definition fails here. A subscriber's `min_rate` is judged at the take
+  (`sub-rate-runtime`, `sub-rate-unverified`) with rlm's
+  `sub_rate_tolerance_ms` (timer jitter plus the link's measured
+  transport, `LinkContract::measured_max_ms`), and an event chain's `miss`
+  window by `timing::MissMonitor` (`miss-window-runtime`,
+  `miss-consecutive-runtime`). Two things a later change must keep: a
+  `miss` counts activations only from the chain's first matched output,
+  since a chain that does not carry stamps would otherwise miss every
+  time; and the loader's measured-timer fold is rlm's
+  `Measured::fold_timers`, not a copy. rlm's `docs/design/audit.md` filed
+  K14 to K33, several of them in this repository (K15, K17, K23, K28 to
+  K31).
 
 - **2026-12-06**: **The phase 107 old spellings are refused** (phase 107
   R+1 and R+2 in one release, by decision, as S3's; rlm v0.3.36). Each is
