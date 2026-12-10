@@ -764,6 +764,13 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   rlm's per-manifest rules only for spans; findings the loader adds (a
   target's link judgement, a realization note) are appended, or they showed
   in `--format json` and the totals but not on the terminal.
+  Also (rlm v0.3.39, lexical D6 and D10): every quantity reads one number
+  (the YAML 1.2 float, so `1e3ms`, `.5ms`, `5.ms`), an optional ASCII
+  space and a unit from rlx's table; micro is `u` (`µs` is refused naming
+  `us`), a duration takes `min`/`h`, and a unit power is digits only. A
+  `$(var <name>)` name is stock `launch`'s argument less whitespace, after
+  exactly `$(var `, in every position (substitution, QoS, conditions,
+  value expressions).
 
 - **2026-12-06**: **The phase 107 old spellings are refused** (phase 107
   R+1 and R+2 in one release, by decision, as S3's; rlm v0.3.36). Each is
