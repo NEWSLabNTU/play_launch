@@ -13,6 +13,7 @@ pub fn handle_migrate(args: &MigrateArgs) -> Result<()> {
         check: args.check,
         list: args.list,
         quiet: args.quiet,
+        platforms: args.platforms.clone(),
     })?;
     if code != 0 {
         std::process::exit(code);

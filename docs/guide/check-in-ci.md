@@ -230,8 +230,11 @@ A budget with `supervise: { reaction | enters }` (rlm v0.1.61) is a claim
 that the runtime catches its miss and starts a fallback (phase 93). Which
 mechanism catches it, and how a response check and a resume are tuned, is
 the target's, so it is stated in the target's platform file (rlm v0.3.34;
-a contract stating it is refused since play_launch 0.44, and
-`play_launch migrate` prints the platform-file entry to write):
+a contract stating it is refused since play_launch 0.44).
+`play_launch migrate <contract> --write` deletes such a key from the
+contract and writes it into each platform file you name with
+`--platform <file>`, one per target; without `--platform` it prints the
+entry to write:
 
 ```yaml
 # bringup.system.posix.yaml

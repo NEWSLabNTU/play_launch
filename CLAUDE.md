@@ -786,6 +786,12 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   `Measured::fold_timers`, not a copy. rlm's `docs/design/audit.md` filed
   K14 to K33, several of them in this repository (K15, K17, K23, K28 to
   K31).
+  Also (rlm v0.3.41, nano-ros #6232): `migrate` deletes a realization key
+  a contract can no longer state (`fault_reaction.mechanism`, a
+  supervision's `mechanism`/`early`/`resume`, a miss's `action`) and
+  writes it into each `--platform <file>` (rlm's
+  `merge_platform_entries`), else prints it; it used to only report
+  them, leaving a contract that still did not parse.
 
 - **2026-12-06**: **The phase 107 old spellings are refused** (phase 107
   R+1 and R+2 in one release, by decision, as S3's; rlm v0.3.36). Each is

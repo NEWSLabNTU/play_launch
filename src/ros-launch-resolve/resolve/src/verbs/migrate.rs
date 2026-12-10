@@ -35,6 +35,10 @@ pub struct MigrateInputs {
     pub list: bool,
     /// Print the edits only, not the diff.
     pub quiet: bool,
+    /// Platform files (`<stem>.system.<target>.yaml`) to receive what a
+    /// rewrite moves out of a contract (`contract-realization`): every
+    /// target the contracts run on. Without any, the entries are printed.
+    pub platforms: Vec<PathBuf>,
 }
 
 /// Directory names a directory walk does not enter: build trees, installs,
@@ -76,6 +80,7 @@ pub fn run(inputs: MigrateInputs) -> Result<i32> {
     files.dedup();
 
     let (mut changed, mut edits, mut failed) = (0usize, 0usize, 0usize);
+    let mut moved: Vec<migrate::PlatformEntry> = Vec::new();
     for f in &files {
         let src =
             std::fs::read_to_string(f).wrap_err_with(|| format!("reading {}", f.display()))?;
@@ -132,12 +137,47 @@ pub fn run(inputs: MigrateInputs) -> Result<i32> {
         for (read, m) in passes.iter().filter(|(_, m)| m.changed()) {
             edits += m.edits.len();
             print_edits(f, read, m);
+            for e in &m.platform {
+                if inputs.platforms.is_empty() {
+                    println!(
+                        "{}: moved out of `{}`, write in each target's platform file: {}",
+                        f.display(),
+                        e.contract_path,
+                        e.as_flow()
+                    );
+                }
+                moved.push(e.clone());
+            }
         }
         if !inputs.quiet && !inputs.write {
             print!("{}", unified_diff(&src, &text, &f.display().to_string()));
         }
         if inputs.write {
             std::fs::write(f, &text).wrap_err_with(|| format!("writing {}", f.display()))?;
+        }
+    }
+    for pf in &inputs.platforms {
+        if moved.is_empty() {
+            break;
+        }
+        let src =
+            std::fs::read_to_string(pf).wrap_err_with(|| format!("reading {}", pf.display()))?;
+        match migrate::merge_platform_entries(&src, &moved) {
+            Ok((_, false)) => println!("{}: already states every moved entry", pf.display()),
+            Ok((text, true)) => {
+                if !inputs.quiet && !inputs.write {
+                    print!("{}", unified_diff(&src, &text, &pf.display().to_string()));
+                }
+                if inputs.write {
+                    std::fs::write(pf, &text)
+                        .wrap_err_with(|| format!("writing {}", pf.display()))?;
+                    println!("{}: realization entries written", pf.display());
+                }
+            }
+            Err(e) => {
+                eprintln!("error: {}: {e}", pf.display());
+                failed += 1;
+            }
         }
     }
     let verb = if inputs.write {
@@ -406,5 +446,44 @@ mod tests {
                 .unwrap()
                 .contains("reaction: d")
         );
+    }
+
+    /// nano-ros #6232: a realization key leaves the contract, so it parses
+    /// again, and lands in every platform file named with `--platform`.
+    #[test]
+    fn migrate_moves_a_realization_into_each_platform_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = dir.path().join("a.contract.yaml");
+        std::fs::write(
+            &c,
+            "version: 1\nnodes:\n  h:\n    sub:\n      scan: { fault_reaction: { on: omission, \
+             reaction: stop, mechanism: diagnostics } }\n",
+        )
+        .unwrap();
+        let p1 = dir.path().join("a.system.bench.yaml");
+        let p2 = dir.path().join("a.system.board.yaml");
+        std::fs::write(&p1, "priority_assignment: manual\n").unwrap();
+        std::fs::write(&p2, "priority_assignment: rate_monotonic\n").unwrap();
+        let code = run(MigrateInputs {
+            paths: vec![c.clone()],
+            write: true,
+            platforms: vec![p1.clone(), p2.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(code, 0);
+        let contract = std::fs::read_to_string(&c).unwrap();
+        assert!(!contract.contains("mechanism"), "{contract}");
+        ros_launch_manifest_types::parse_manifest_str(&contract).unwrap();
+        for p in [&p1, &p2] {
+            let text = std::fs::read_to_string(p).unwrap();
+            assert!(
+                text.ends_with(
+                    "realization:\n  nodes:\n    h:\n      fault_reaction:\n        scan:\n          \
+                     mechanism: diagnostics\n"
+                ),
+                "{text}"
+            );
+        }
     }
 }

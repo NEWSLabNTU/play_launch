@@ -154,6 +154,11 @@ pub struct MigrateArgs {
     /// Print the rewrite table and exit.
     #[arg(long)]
     pub list: bool,
+    /// A platform file (`<stem>.system.<target>.yaml`) to receive what a
+    /// contract can no longer state, such as `fault_reaction.mechanism`;
+    /// repeat it for every target. Without it those entries are printed.
+    #[arg(long = "platform", value_name = "PLATFORM_FILE")]
+    pub platforms: Vec<std::path::PathBuf>,
 }
 
 /// Arguments for `ros-launch-resolve contract`
