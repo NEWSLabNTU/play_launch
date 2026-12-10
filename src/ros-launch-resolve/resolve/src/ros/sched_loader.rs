@@ -2452,6 +2452,25 @@ pub fn platform_realization(
         .realization
 }
 
+/// The target and its platform file's `measured:` (rlm v0.3.37), through
+/// the same channels as [`resolve_platform_file`]. `measured` is `None` when
+/// no platform file resolves or it does not parse.
+pub fn platform_target(
+    dump: &LaunchDump,
+    explicit: Option<&Path>,
+    overlay_root: Option<&Path>,
+    provider: bool,
+    target: &str,
+) -> crate::ros::manifest_loader::TargetFacts {
+    let measured = resolve_platform_file(dump, explicit, overlay_root, provider, target)
+        .and_then(|r| ros_launch_manifest_sched::parse_platform_file(&r.path).ok())
+        .map(|p| p.measured);
+    crate::ros::manifest_loader::TargetFacts {
+        name: Some(target.to_string()),
+        measured,
+    }
+}
+
 pub fn resolve_platform_file(
     dump: &LaunchDump,
     explicit: Option<&Path>,
@@ -3427,6 +3446,7 @@ overrides:
         reservations: ros_launch_manifest_sched::ReservationMode,
     ) -> ros_launch_manifest_sched::PlatformFile {
         ros_launch_manifest_sched::PlatformFile {
+            measured: Default::default(),
             target: "posix".to_string(),
             priority_assignment: "chain_aware".to_string(),
             reservations,

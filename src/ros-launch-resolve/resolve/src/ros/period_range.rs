@@ -771,6 +771,7 @@ mod tests {
         crate::ros::manifest_loader::load_manifests(
             &dump,
             &ContractSources {
+                target: Default::default(),
                 overlay: None,
                 provider: true,
                 lock: Default::default(),

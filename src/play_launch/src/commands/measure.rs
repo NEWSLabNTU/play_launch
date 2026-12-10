@@ -61,7 +61,19 @@ pub fn handle_measure(args: &MeasureArgs) -> eyre::Result<()> {
     let model = read_model(&args.model)?;
 
     // Phase 97 P3: each declared link's bound, proposed from this run.
-    print!("{}", render_links(&body, &model, &events_path));
+    let links = render_links(&body, &model, &events_path);
+    print!("{links}");
+    // rlm v0.3.37 (register K12): each timer path's tolerance on this target,
+    // under the same `measured:` key when the links opened it.
+    let timers = render_timers(&body, &model, &events_path);
+    if links.contains("\nmeasured:\n") {
+        print!(
+            "{}",
+            timers.replacen("\nmeasured:\n  timers:", "\n  timers:", 1)
+        );
+    } else {
+        print!("{timers}");
+    }
 
     let specs = path_specs(&model);
     if specs.is_empty()
@@ -302,9 +314,10 @@ fn render_calls(snap: &crate::interception::CallSnapshot, model: &SystemModel) -
         return out;
     }
     out.push_str(
-        "\n# Measured request legs -- these belong in the CONTRACT, on the link the client\n\
-         # names (`links.<l>.max_transport` and `cli.<e>.link: <l>`, charged on a reaction\n\
-         # route's success branch through the call), not here. The\n\
+        "\n# Measured request legs -- observations of the target this run was on, so they\n\
+         # belong in its platform file as `measured.links.<l>.max` for the link the client\n\
+         # names (`cli.<e>.link: <l>`; rlm v0.3.37), beside the contract's designed\n\
+         # `links.<l>.max_transport`, which a reaction route's success branch is charged. The\n\
          # leg is the client's send to the server's take, on one host's monotonic clock, for\n\
          # every request a server of this run was seen to take. The value is the observed\n\
          # MAXIMUM; p50/p99 are for judgement. Like budget_us, this is what this machine did\n\
@@ -326,7 +339,7 @@ fn render_calls(snap: &crate::interception::CallSnapshot, model: &SystemModel) -
         ));
         match client_key(model, &c.node, &c.service) {
             Some(key) => out.push_str(&format!(
-                "#   {key}.link -> links.<l>.max_transport: {:.3}ms\n",
+                "#   {key}.link -> measured.links.<l>.max: {:.3}ms\n",
                 leg.max_ms
             )),
             None => out.push_str(
@@ -399,13 +412,14 @@ fn link_edges(model: &SystemModel) -> Vec<ros_launch_resolve::ros::link_samples:
     out
 }
 
-/// Phase 97 P3: a `links:` fragment proposing each declared link's
-/// `max_transport` as the observed max x 1.2 with the run named as the
-/// source, and saying so where the run measured nothing. Empty when the model
-/// declares no link.
+/// Phase 97 P3, amended by rlm v0.3.37 (contract-semantics.md section 7
+/// decision 4): each declared link's observed transport, as a
+/// `measured: { links: ... }` fragment for THIS target's platform file. The
+/// observation is raw, with no margin (a margin is a design choice, in the
+/// contract's `max_transport`), and the run is named. A link the run did not
+/// cross is said to be unmeasured. Empty when the model declares no link.
 fn render_links(events: &str, model: &SystemModel, events_path: &Path) -> String {
-    use ros_launch_resolve::ros::link_samples::{observe, propose_ms};
-    const MARGIN: f64 = 0.2;
+    use ros_launch_resolve::ros::link_samples::observe;
     if model.contracts.links.is_empty() {
         return String::new();
     }
@@ -424,29 +438,27 @@ fn render_links(events: &str, model: &SystemModel, events_path: &Path) -> String
         .display()
         .to_string();
     let mut out = String::from(
-        "\n# links (phase 97): max_transport proposed from this run's publish -> take \
-         deltas, observed max x 1.2.\n# Only processes this run intercepted are seen, on one \
-         clock; a subscriber on another host takes nothing here, and its link is reported \
-         unmeasured.\nlinks:\n",
+        "\n# links: what this run observed, publish -> take, for the platform file of the \
+         target it ran on.\n# Only processes this run intercepted are seen, on one clock; a \
+         subscriber on another host takes nothing here, and its link is reported \
+         unmeasured.\nmeasured:\n  links:\n",
     );
     for (name, l) in &model.contracts.links {
         let o = obs.get(name);
         match o.and_then(|o| o.max_ms().map(|m| (m, o.samples_ms.len()))) {
             Some((max, n)) => out.push_str(&format!(
-                "  {name}:\n    max_transport:\n      duration: {}ms\n      source: {{ measured: \
-                 {{ max: {max:.2}ms, n: {n}, margin: {MARGIN}, run: \"{run}\" }} }}\n    \
-                 # declared {:.2}ms{}\n",
-                propose_ms(max, MARGIN),
+                "    {name}: {{ max: {max:.2}ms, n: {n}, run: \"{run}\" }}   # designed bound \
+                 {:.2}ms{}\n",
                 l.max_transport_ms,
                 if max > l.max_transport_ms {
-                    "; this run EXCEEDED it (`check --against` reports transport-exceeded)"
+                    "; this run is OVER it (`check` reports link-measured-exceeds on this target)"
                 } else {
                     ""
                 }
             )),
             None => out.push_str(&format!(
-                "  # {name}: unmeasured -- no message across it in this run (declared {:.2}ms, \
-                 kept). {}\n",
+                "    # {name}: unmeasured -- no message across it in this run (designed \
+                 {:.2}ms). {}\n",
                 l.max_transport_ms,
                 if l.synced {
                     "Its clocks are synced: measure it at the receiver (the stamp's age)."
@@ -458,6 +470,109 @@ fn render_links(events: &str, model: &SystemModel, events_path: &Path) -> String
         }
     }
     out
+}
+
+/// rlm v0.3.37 (register K9, K12): each timer path's observed tolerance on
+/// this target, as `measured.timers.<node>/<path>.jitter` for the platform
+/// file: the largest gap between two of its publishes on an output topic,
+/// minus the period. That is exactly the slack the run-time `min_rate` gap
+/// bound (`1 / rate + jitter`) needs, so it includes release lateness and the
+/// spread of the callback's own work. Empty when no timer path published
+/// twice in the run.
+fn render_timers(events: &str, model: &SystemModel, events_path: &Path) -> String {
+    use ros_launch_manifest_sched::EffectiveTrigger;
+    // (node FQN, topic FQN) -> publish times, ns.
+    let mut topics: HashMap<u64, String> = HashMap::new();
+    let mut pubs: HashMap<(String, String), Vec<u64>> = HashMap::new();
+    for line in events.lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if let Some(t) = v.get("t") {
+            if let (Some(h), Some(n)) = (t["h"].as_u64(), t["n"].as_str()) {
+                topics.insert(h, n.to_string());
+            }
+            continue;
+        }
+        let Some(e) = v.get("e") else { continue };
+        if e["d"].as_str() != Some("pub") {
+            continue;
+        }
+        let (Some(h), Some(t), Some(node)) = (e["h"].as_u64(), e["t"].as_u64(), e["n"].as_str())
+        else {
+            continue;
+        };
+        if let Some(topic) = topics.get(&h) {
+            pubs.entry((node.to_string(), topic.clone()))
+                .or_default()
+                .push(t);
+        }
+    }
+    let run = events_path
+        .parent()
+        .and_then(|p| {
+            if p.ends_with("interception") {
+                p.parent()
+            } else {
+                Some(p)
+            }
+        })
+        .unwrap_or(events_path)
+        .display()
+        .to_string();
+    let mut rows: Vec<String> = Vec::new();
+    for (key, path) in &model.contracts.node_paths {
+        let Some(EffectiveTrigger::Timer { rate_hz }) = path.trigger else {
+            continue;
+        };
+        if rate_hz <= 0.0 {
+            continue;
+        }
+        let Some((node, _)) = key.rsplit_once('/') else {
+            continue;
+        };
+        let period_ns = 1e9 / rate_hz;
+        let mut worst: Option<(f64, usize)> = None;
+        for ep in &path.output {
+            let Some(topic) = model
+                .structure
+                .topics
+                .iter()
+                .find(|(_, w)| w.publishers.contains(ep))
+                .map(|(t, _)| t.clone())
+            else {
+                continue;
+            };
+            let Some(times) = pubs.get_mut(&(node.to_string(), topic)) else {
+                continue;
+            };
+            times.sort_unstable();
+            if times.len() < 2 {
+                continue;
+            }
+            let max_gap = times.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(0) as f64;
+            let jitter_ms = ((max_gap - period_ns) / 1e6).max(0.0);
+            let n = times.len();
+            worst = Some(match worst {
+                Some((j, m)) if j >= jitter_ms => (j, m),
+                _ => (jitter_ms, n),
+            });
+        }
+        if let Some((jitter_ms, n)) = worst {
+            rows.push(format!(
+                "    {key}: {{ jitter: {jitter_ms:.2}ms, n: {n}, run: \"{run}\" }}\n"
+            ));
+        }
+    }
+    if rows.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n# timers: each timer path's largest gap between publishes, less its period, on \
+         the target this run was on: the\n# tolerance the run-time min_rate gap bound reads. \
+         Merge under the platform file's `measured:`.\nmeasured:\n  timers:\n{}",
+        rows.concat()
+    )
 }
 
 /// Lower the model's node paths into measurable specs: endpoint refs resolved
@@ -757,17 +872,59 @@ mod tests {
             &m,
             Path::new("play_log/2026-11-03/interception/events.jsonl"),
         );
+        assert!(out.contains("measured:\n  links:\n"), "{out}");
         assert!(
-            out.contains("  wire:\n    max_transport:\n      duration: 56ms"),
+            out.contains("    wire: { max: 46.42ms, n: 1, run: \"play_log/2026-11-03\" }"),
             "{out}"
         );
         assert!(
-            out.contains("max: 46.42ms, n: 1, margin: 0.2, run: \"play_log/2026-11-03\""),
-            "{out}"
+            !out.contains("margin"),
+            "a margin is design, not observation: {out}"
         );
-        assert!(out.contains("this run EXCEEDED it"), "{out}");
+        assert!(out.contains("this run is OVER it"), "{out}");
         assert!(out.contains("# serial: unmeasured"), "{out}");
         assert!(out.contains("transport cannot be measured"), "{out}");
+    }
+
+    /// rlm v0.3.37: a 10 Hz timer whose publishes are 100, 104 and 98 ms
+    /// apart has a tolerance of 4 ms on this target.
+    #[test]
+    fn measure_proposes_each_timer_paths_tolerance() {
+        use ros_launch_manifest_model::{PathContract, TopicWiring};
+        let mut m = SystemModel::default();
+        m.structure.topics.insert(
+            "/t".into(),
+            TopicWiring {
+                msg_type: "std_msgs/msg/Header".into(),
+                publishers: vec!["/p/out".into()],
+                subscribers: vec![],
+            },
+        );
+        m.contracts.node_paths.insert(
+            "/p/tick".into(),
+            PathContract {
+                trigger: Some(ros_launch_manifest_sched::EffectiveTrigger::Timer { rate_hz: 10.0 }),
+                output: vec!["/p/out".into()],
+                ..Default::default()
+            },
+        );
+        let mut events = String::from("{\"t\":{\"h\":7,\"n\":\"/t\"}}\n");
+        for t_ms in [0u64, 100, 204, 302] {
+            events.push_str(&format!(
+                "{{\"e\":{{\"n\":\"/p\",\"d\":\"pub\",\"h\":7,\"s\":0,\"ns\":0,\"t\":{},\"c\":0,\"tid\":1}}}}\n",
+                t_ms * 1_000_000
+            ));
+        }
+        let out = render_timers(
+            &events,
+            &m,
+            Path::new("play_log/r/interception/events.jsonl"),
+        );
+        assert!(out.contains("measured:\n  timers:\n"), "{out}");
+        assert!(
+            out.contains("    /p/tick: { jitter: 4.00ms, n: 4, run: \"play_log/r\" }"),
+            "{out}"
+        );
     }
 
     fn measured(node: &str, name: &str, max_ns: u64) -> PathResult {
@@ -1024,7 +1181,7 @@ mod tests {
         let out = render_calls(&snap, &model);
         assert!(
             out.contains(
-                "#   nodes.sys/handler.cli.operate.link -> links.<l>.max_transport: 1.250ms"
+                "#   nodes.sys/handler.cli.operate.link -> measured.links.<l>.max: 1.250ms"
             ),
             "{out}"
         );

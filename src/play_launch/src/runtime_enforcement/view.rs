@@ -20,8 +20,9 @@ pub struct TopicView {
     /// Endpoint refs (`"<node FQN>/<endpoint>"`).
     pub publishers: Vec<String>,
     pub subscribers: Vec<String>,
-    /// Declared transport drop budget as a fraction.
-    pub max_drop_rate: Option<f64>,
+    /// Declared `drop` bound (contract-semantics.md 4.3): `None` when the
+    /// topic declares none.
+    pub drop: Option<super::drop::DropBound>,
 }
 
 /// What the engine needs of one scope path.
@@ -31,6 +32,8 @@ pub struct ScopePathView {
     pub input_topics: Vec<String>,
     pub output_topics: Vec<String>,
     pub max_latency_ms: Option<f64>,
+    /// `max_jitter` (contract-semantics 4.3; register K13).
+    pub max_jitter_ms: Option<f64>,
 }
 
 /// The engine's contract input.
@@ -42,6 +45,14 @@ pub struct ContractView {
     pub externals: BTreeSet<String>,
     /// `"<node FQN>/<endpoint>"` → declared publisher `min_rate_hz`.
     pub pub_min_rate: HashMap<String, f64>,
+    /// `"<node FQN>/<endpoint>"` → the tolerance `min_rate` is judged
+    /// with, ms: the release jitter of the timer path producing the
+    /// endpoint, where a fact states one (contract-semantics.md 4.3). Absent:
+    /// the tolerance is unknown and the bound unverified at run time.
+    pub pub_rate_tolerance_ms: HashMap<String, f64>,
+    /// `"<node FQN>/<endpoint>"` -> a subscriber's `arrival_curve` and
+    /// `min_interarrival` (register K13).
+    pub sub_arrival: HashMap<String, super::timing::ArrivalCurve>,
     /// `"<node FQN>/<endpoint>"` → declared subscriber `max_age_ms`.
     pub sub_max_age: HashMap<String, f64>,
     /// Lifecycle (managed) node FQNs — contract checks gate on Active.
@@ -132,6 +143,10 @@ pub struct ModeWatch {
     /// it (`LevelRoute.route_ms`). `None` when no hazard's walk reached it,
     /// and then the invariant is not judged.
     pub bound_ms: Option<f64>,
+    /// The longest the level may last (`dwell.max`, or a single-duration
+    /// dwell, which is both bounds). Only the ceiling is monitored: a level
+    /// legitimately ends early on `advance` or when it becomes unavailable.
+    pub dwell_max_ms: Option<f64>,
 }
 
 /// A level's own deadline, as the observer judges it (rlm v0.3.18): the
@@ -341,11 +356,10 @@ impl ContractView {
                     msg_type: t.msg_type.clone(),
                     publishers: t.publishers.clone(),
                     subscribers: t.subscribers.clone(),
-                    max_drop_rate: t
-                        .drop
-                        .as_ref()
-                        .and_then(|d| d.max_count.count_per())
-                        .map(|c| c.drop_rate()),
+                    drop: t.drop.as_ref().map(|d| super::drop::DropBound {
+                        window: d.max_count.count_per().map(|c| (c.n, c.w)),
+                        max_consecutive: d.max_consecutive.count(),
+                    }),
                 },
             );
         }
@@ -362,9 +376,34 @@ impl ContractView {
                         view.pub_min_rate.insert(format!("{node_fqn}/{ep}"), min);
                     }
                 }
+                for path in node.paths.values() {
+                    let Some(jitter) = path
+                        .timer_jitter()
+                        .and_then(ros_launch_manifest_types::Bound::ms)
+                    else {
+                        continue;
+                    };
+                    for ep in &path.output {
+                        let slot = view
+                            .pub_rate_tolerance_ms
+                            .entry(format!("{node_fqn}/{ep}"))
+                            .or_insert(0.0);
+                        *slot = slot.max(jitter);
+                    }
+                }
                 for (ep, props) in &node.subscribers {
                     if let Some(max) = props.max_age.ms() {
                         view.sub_max_age.insert(format!("{node_fqn}/{ep}"), max);
+                    }
+                    let curve = super::timing::ArrivalCurve {
+                        rate_hz: props.arrival_curve.map(|c| c.rate_hz),
+                        burst: props.arrival_curve.map(|c| c.burst),
+                        min_interarrival_ns: props
+                            .min_interarrival
+                            .map(|d| (d.as_millis_f64() * 1e6) as u64),
+                    };
+                    if curve.rate_hz.is_some() || curve.min_interarrival_ns.is_some() {
+                        view.sub_arrival.insert(format!("{node_fqn}/{ep}"), curve);
                     }
                 }
             }
@@ -376,6 +415,7 @@ impl ContractView {
                 input_topics: sp.input_topics.clone(),
                 output_topics: sp.output_topics.clone(),
                 max_latency_ms: sp.path.max_latency.ms(),
+                max_jitter_ms: sp.path.max_jitter.ms(),
             });
         }
         for h in &index.hazards {
@@ -518,6 +558,11 @@ impl ContractView {
                 requires,
                 fallback: m.decl.fallback.clone(),
                 requires_lost,
+                dwell_max_ms: m
+                    .decl
+                    .dwell_max
+                    .map(|d| d.as_millis_f64())
+                    .or_else(|| m.decl.min_dwell.ms()),
                 ..ModeWatch::default()
             });
         }
@@ -561,9 +606,15 @@ impl ContractView {
                     msg_type: w.msg_type.clone(),
                     publishers: w.publishers.clone(),
                     subscribers: w.subscribers.clone(),
-                    max_drop_rate: contract
-                        .and_then(|c| c.drop.as_ref())
-                        .and_then(|d| d.max_drop_rate),
+                    drop: contract.and_then(|c| c.drop.as_ref()).map(|d| {
+                        super::drop::DropBound {
+                            // A model older than the window fields carries
+                            // only the ratio, which is not the bound: the
+                            // window is then unmonitored.
+                            window: d.max.zip(d.window),
+                            max_consecutive: d.max_consecutive,
+                        }
+                    }),
                 },
             );
         }
@@ -601,9 +652,29 @@ impl ContractView {
                 view.pub_min_rate.insert(ep_ref.clone(), min);
             }
         }
+        for p in m.contracts.node_paths.values() {
+            let Some(jitter) = p.timer_jitter_ms else {
+                continue;
+            };
+            for ep_ref in &p.output {
+                let slot = view
+                    .pub_rate_tolerance_ms
+                    .entry(ep_ref.clone())
+                    .or_insert(0.0);
+                *slot = slot.max(jitter);
+            }
+        }
         for (ep_ref, c) in &m.contracts.sub_endpoints {
             if let Some(max) = c.max_age_ms {
                 view.sub_max_age.insert(ep_ref.clone(), max);
+            }
+            let curve = super::timing::ArrivalCurve {
+                rate_hz: c.arrival_curve.map(|a| a.rate_hz),
+                burst: c.arrival_curve.map(|a| a.burst),
+                min_interarrival_ns: c.min_interarrival_ms.map(|ms| (ms * 1e6) as u64),
+            };
+            if curve.rate_hz.is_some() || curve.min_interarrival_ns.is_some() {
+                view.sub_arrival.insert(ep_ref.clone(), curve);
             }
         }
         for (fqn, n) in &m.structure.nodes {
@@ -617,6 +688,7 @@ impl ContractView {
                 input_topics: p.input.clone(),
                 output_topics: p.output.clone(),
                 max_latency_ms: p.max_latency_ms,
+                max_jitter_ms: p.max_jitter_ms,
             });
         }
         for (key, h) in &m.contracts.hazards {
@@ -816,6 +888,10 @@ impl ContractView {
                 exit,
                 commands: mc.commands.clone(),
                 bound_ms,
+                dwell_max_ms: mc
+                    .min_dwell
+                    .as_ref()
+                    .map(|d| d.max_ms.unwrap_or(d.duration_ms)),
             });
         }
         view
@@ -988,7 +1064,8 @@ mod tests {
             ros_launch_manifest_model::TopicContract {
                 rate_hz: Some(10.0),
                 drop: Some(ros_launch_manifest_model::DropContract {
-                    max_drop_rate: Some(0.05),
+                    max: Some(1),
+                    window: Some(20),
                     max_consecutive: Some(3),
                 }),
                 ..Default::default()
@@ -1028,10 +1105,7 @@ mod tests {
             vi.topics["/a/points"].publishers,
             vm.topics["/a/points"].publishers
         );
-        assert_eq!(
-            vi.topics["/a/points"].max_drop_rate,
-            vm.topics["/a/points"].max_drop_rate
-        );
+        assert_eq!(vi.topics["/a/points"].drop, vm.topics["/a/points"].drop);
         assert_eq!(
             vi.pub_min_rate.get("/a/sensor/points"),
             vm.pub_min_rate.get("/a/sensor/points")

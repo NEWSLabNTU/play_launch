@@ -5,6 +5,12 @@
 # a channel declared at 500 Hz, so the checker reports Error-severity
 # diagnostics (per-scope AND cross-scope) and `check` must exit 1.
 #
+# The sensor is `aperiodic`, so nothing derives either channel's rate and the
+# written 500 Hz is the author's assumption, which `rate-hierarchy` judges
+# (rlm v0.3.38, register K10: a written rate is an input only where the graph
+# derives none; with a timer the rate would be derived and the written copy
+# merely `rate-mismatch`).
+#
 # Keep it wrong. If you "fix" this file the test that pins `check`'s exit
 # code (tests/tests/migrated_verbs.rs) goes vacuously green and stops
 # guarding anything.
@@ -17,7 +23,7 @@ nodes:
         min_rate: 100Hz
     paths:
       tick:
-        trigger: { timer: { rate: 100Hz } }
+        trigger: aperiodic
         output: [points_raw]
 
   control_node:

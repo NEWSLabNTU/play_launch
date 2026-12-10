@@ -184,7 +184,9 @@ fn resolve_merges_launch_and_contracts_into_full_model() {
     // asserted here; both are gone from the contract and the model, the
     // second being `sync.max_interval` under another name.
     assert!(e2e["tolerance_ms"].is_null(), "{e2e}");
-    assert_eq!(e2e["drop"]["max_drop_rate"], 0.08);
+    // rlm v0.3.38: `drop` is the window bound itself, `max` of `window`.
+    assert_eq!(e2e["drop"]["max"], 2);
+    assert_eq!(e2e["drop"]["window"], 25);
     assert_eq!(e2e["drop"]["max_consecutive"], 5);
     // topic channel contract: fields merged from BOTH scopes' declarations
     // (qos from the root decl; rate/drop from the child decl). The 5ms
@@ -199,7 +201,8 @@ fn resolve_merges_launch_and_contracts_into_full_model() {
         .map(|(_, v)| v.clone())
         .expect("the planner's objects subscriber");
     assert_eq!(planner_objects["max_transport_ms"], 5.0);
-    assert_eq!(tc["drop"]["max_drop_rate"], 0.05);
+    assert_eq!(tc["drop"]["max"], 1);
+    assert_eq!(tc["drop"]["window"], 20);
     assert_eq!(tc["drop"]["max_consecutive"], 3);
     assert_eq!(tc["qos"]["reliability"], "reliable");
     assert_eq!(tc["qos"]["depth"], 5);

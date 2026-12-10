@@ -2861,8 +2861,11 @@ fn a_measured_budget_its_observations_do_not_give_is_budget_rule() {
         // Phase 93: the two measured budgets nothing supervises warn. Phase
         // 95: so do the floor's crossings of a call with no stated wait
         // (`call-unbounded-mrc`: the emergency call on both hazards; the
-        // comfortable call states its timeout).
-        "(2 errors, 6 warnings)",
+        // comfortable call states its timeout). rlm v0.3.37: the two
+        // contract-side observations are `deprecated-spelling` (register
+        // K12: they belong in the target's platform file).
+        "(2 errors, 8 warnings)",
+        "warning[deprecated-spelling]",
         "warning[call-unbounded-mrc]",
         "warning[measured-unsupervised]",
     ] {

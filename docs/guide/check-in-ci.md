@@ -458,10 +458,38 @@ At run time, with interception on, the Health page reports
 (10 s when it states none), and `play_log/<ts>/interception/calls.json`
 counts each client's requests and answers and times the request leg.
 `play_launch measure <run-dir> --model <m.yaml>` offers the leg's observed
-maximum as the `max_transport` of the link the client names, and says whether the middleware
+maximum as `measured.links.<l>.max` of the link the client names, for the
+platform file of the target the run was on (see below), and says whether the middleware
 filled each request's source timestamp. `stale_after` relies on that
 timestamp, and the checker trusts it: Fast DDS and Cyclone fill it; on
 another middleware, run `measure` once to confirm.
+
+## Facts per target: `measured:` in the platform file
+
+A contract is read for every target, so it states what the system must do
+and how it is designed to do it, never what one board measured. What a run
+measured goes in that target's platform file, `<stem>.system.<target>.yaml`,
+beside `realization:`:
+
+```yaml
+target: posix
+priority_assignment: rate_monotonic
+measured:
+  links:  { host_serial: { max: 46.42ms, n: 4800, run: play_log/2026-12-10_10-00 } }
+  timers: { /control/loop/tick: { jitter: 1.8ms, n: 9000 } }
+```
+
+`check` says which target it judged for on its first line (`Judged for
+target 'posix' (...)`), and every finding that needs a fact uses that
+target's. A link whose target measured nothing is `link-unsourced` (the
+designed bound is unverified there); one measured over its designed
+`max_transport` is `link-measured-exceeds`. A timer's `jitter` here is the
+tolerance the run-time `min_rate` check reads; with none, that check is
+unverified and only logged. `play_launch measure <run-dir> --model <m.yaml>`
+prints both sections from a run, raw and without a margin. A contract that
+still writes `source: { measured: ... }` or a timer `jitter` gets
+`deprecated-spelling`, and `play_launch migrate` prints the `measured:`
+entry for each.
 
 ## Extensions: names, locks and deprecations
 

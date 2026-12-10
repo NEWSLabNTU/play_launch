@@ -74,6 +74,53 @@ pub struct ContractSources {
     /// is used only where this states none. `None`: no platform file resolves
     /// or it states no `realization:`.
     pub realization: Option<ros_launch_manifest_types::realization::Realization>,
+    /// The target being checked and what its platform file measured
+    /// (contract-semantics.md 2.3 rule 6: every verdict is per target).
+    pub target: TargetFacts,
+}
+
+/// The target a check judges the contracts for, and its measured facts.
+#[derive(Debug, Clone, Default)]
+pub struct TargetFacts {
+    /// The target's name (`posix`, a board); `None` when the caller did not
+    /// say, read as `posix`.
+    pub name: Option<String>,
+    /// The platform file's `measured:`; `None` when no platform file
+    /// resolves, so every fact-dependent finding is unverified.
+    pub measured: Option<ros_launch_manifest_types::measured::Measured>,
+}
+
+impl TargetFacts {
+    pub fn name(&self) -> &str {
+        self.name.as_deref().unwrap_or("posix")
+    }
+}
+
+/// Fold the target's measured timer jitter into each timer path (register
+/// K12): the platform file's measurement replaces a contract's own
+/// (deprecated) `jitter`, so every reader -- the sampling cost, the model's
+/// `timer_jitter_ms`, the run-time `min_rate` tolerance -- reads the
+/// target's fact.
+fn fold_measured(manifest: &mut Manifest, ns: &str, target: &TargetFacts) {
+    use ros_launch_manifest_types::{Trigger, field_table::Context, spelled};
+    let Some(measured) = &target.measured else {
+        return;
+    };
+    for (node_name, node) in manifest.nodes.iter_mut() {
+        let fqn = qualify_name(ns, node_name);
+        for (path_name, path) in node.paths.iter_mut() {
+            let Some(Trigger::Timer { jitter, .. }) = &mut path.trigger else {
+                continue;
+            };
+            if let Some(obs) = ros_launch_manifest_types::measured::Measured::lookup(
+                &measured.timers,
+                &fqn,
+                path_name,
+            ) {
+                *jitter = Some(spelled(Context::TriggerTimer, "jitter", obs.jitter));
+            }
+        }
+    }
 }
 
 /// Discover the overlay root shared by contracts and platform files (Phase
@@ -928,18 +975,36 @@ pub fn load_manifests(
         // before any rule reads a mechanism, an `early`, a `resume` or a
         // miss's action.
         let realization_diags = fold_realization(&mut manifest, scope, sources, &mut index);
+        fold_measured(&mut manifest, &scope.ns, &sources.target);
 
         // Run static checks with span resolution.
-        // Drop per-manifest `dangling-entity` and `service-wiring`
-        // diagnostics — when running in cross-scope mode (load_manifests),
-        // the cross-scope index is the authoritative source for those
-        // checks. Per-manifest emission produces O(n) duplicate warnings
-        // for legitimate sub-only / pub-only / cross-scope-served entries.
+        // Drop per-manifest `dangling-entity`, `service-wiring` and
+        // `sync-feasibility` diagnostics — when running in cross-scope mode
+        // (load_manifests), the cross-scope index is the authoritative
+        // source for those checks. Per-manifest emission produces O(n)
+        // duplicate warnings for legitimate sub-only / pub-only /
+        // cross-scope-served entries, and a manifest's own rate derivation
+        // cannot see a publisher another scope adds to its topic.
         let mut check_result = run_checks_with_spans(&manifest, parsed.spans);
+        check_result.diagnostics.retain(|d| {
+            d.rule_id != "dangling-entity"
+                && d.rule_id != "service-wiring"
+                && d.rule_id != "sync-feasibility"
+        });
+        check_result.diagnostics.extend(realization_diags);
+        // Links are judged per target (register K11): the designed bound is
+        // the contract's, the measurement the platform file's.
         check_result
             .diagnostics
-            .retain(|d| d.rule_id != "dangling-entity" && d.rule_id != "service-wiring");
-        check_result.diagnostics.extend(realization_diags);
+            .extend(ros_launch_manifest_check::judge_links_on_target(
+                &manifest,
+                sources.target.name(),
+                sources
+                    .target
+                    .measured
+                    .as_ref()
+                    .unwrap_or(&Default::default()),
+            ));
 
         // Log diagnostics
         for diag in &check_result.diagnostics {
@@ -1359,9 +1424,6 @@ fn run_cross_scope_checks(index: &mut ManifestIndex) {
     check_route_exclusion_blocking(index, &graph);
     check_lifespan_against_age(index, &graph);
 
-    // Cross-scope rate hierarchy: publisher rate vs subscriber demand
-    // even when pub and sub live in different manifests.
-    check_cross_scope_rate_hierarchy(index, &graph);
     check_cross_scope_on_demand(index, &graph);
 
     // Cross-scope QoS pub/sub compatibility: every (pub, sub) edge in
@@ -1376,6 +1438,10 @@ fn run_cross_scope_checks(index: &mut ManifestIndex) {
     derive_and_check_topic_rates(index, &graph);
     derive_and_check_endpoint_rates(index, &graph);
     check_sync_feasibility_on_derived_rates(index);
+    // Cross-scope rate hierarchy: publisher rate vs subscriber demand even
+    // when pub and sub live in different manifests. After the derivation:
+    // it judges a written rate only where nothing derives one (K10).
+    check_cross_scope_rate_hierarchy(index, &graph);
 
     // Phase 71: fault detection and reaction. Derives FDTI from the guards'
     // detectors and FRTI from the reaction's route, and checks their sum
@@ -1762,18 +1828,14 @@ fn derive_and_check_topic_rates(
     }
 }
 
-/// `sync-feasibility` on DERIVED rates.
+/// `sync-feasibility` over the merged graph, the authoritative copy of the
+/// rule (the per-manifest one is dropped in `load_manifests`).
 ///
-/// The manifest crate's rule of the same name reads `topics.<t>.rate_hz` — the
-/// declared copy — so deleting that copy where the graph derives it (which is
-/// what `derivable-rate` tells an author to do) silenced the rule on
-/// `contract_w1d`. A rule that consumes the copy rather than the fact is the
-/// census's own class of defect, found by taking the census's advice.
-///
-/// This is the same comparison, fed from `derived_rate_hz`, and it runs only
-/// for a path where at least one input topic has NO declared rate — where
-/// every input rate is declared the per-manifest rule has already spoken, and
-/// saying it twice would be the duplicate the rule's own note warns about.
+/// Each input's rate is the derived one; a declared rate is read only where
+/// nothing derives one (`consequence::effective_topic_rate`, register K10:
+/// a written consequence is never an input). Reading the declared copy
+/// first is how deleting it, as `derivable-rate` advises, once silenced the
+/// rule on `contract_w1d`.
 fn check_sync_feasibility_on_derived_rates(index: &mut ManifestIndex) {
     use ros_launch_manifest_types::{EffectiveTrigger, SyncPolicy};
 
@@ -1794,23 +1856,14 @@ fn check_sync_feasibility_on_derived_rates(index: &mut ManifestIndex) {
             continue;
         };
         let mut rates: Vec<f64> = Vec::new();
-        let mut any_derived = false;
         for ep in &endpoints {
             let Some((_, declared, derived)) = sub_topic.get(&format!("{}/{ep}", np.node_fqn))
             else {
                 continue;
             };
-            match (declared, derived) {
-                (Some(r), _) => rates.push(*r),
-                (None, Some(r)) => {
-                    rates.push(*r);
-                    any_derived = true;
-                }
-                (None, None) => {}
+            if let Some(r) = derived.or(*declared) {
+                rates.push(r);
             }
-        }
-        if !any_derived {
-            continue;
         }
         let Some(slowest) = rates.iter().cloned().reduce(f64::min) else {
             continue;
@@ -1839,10 +1892,8 @@ fn check_sync_feasibility_on_derived_rates(index: &mut ManifestIndex) {
                 severity: Severity::Warning,
                 message: format!(
                     "path '{}' on {} declares {field} ({window:.2}ms) below the slowest \
-                     input's period ({period_ms:.2}ms, from the {slowest:.4} Hz the graph \
-                     derives for it) — the window can never span that input. The rate is \
-                     derived, not declared: deleting the declared copy must not silence \
-                     this check",
+                     input's period ({period_ms:.2}ms, from its rate of {slowest:.4} Hz) — \
+                     the window can never span that input",
                     np.path_name, np.node_fqn,
                 ),
                 path: format!("nodes.{}.paths.{}.sync", np.node_fqn, np.path_name),
@@ -6365,37 +6416,36 @@ fn check_scope_path_drop_tightness(
                 topics.insert(e.topic.clone());
             }
         }
-        for t in topics {
-            let Some(part) = index
-                .topics
-                .get(&t)
-                .and_then(|rt| rt.drop.as_ref())
-                .and_then(|d| d.max_count.count_per())
-            else {
-                continue;
-            };
-            if part.drop_rate() > whole.drop_rate() {
-                out.push(Diagnostic {
-                    rule_id: "drop-tightness".to_string(),
-                    severity: Severity::Warning,
-                    message: format!(
-                        "{}: event chain '{}' permits a loss of {whole} ({:.2}%) end to end, but \
-                         topic '{t}' on its route permits {part} ({:.2}%) on one hop: a part \
-                         looser than the whole. Tighten the topic's `drop:` or loosen the event \
-                         chain's",
-                        super::value_rules::site(
-                            index,
-                            sp.scope_id,
-                            &format!("event_chains.{}.drop", sp.path_name)
-                        ),
-                        sp.path_name,
-                        whole.drop_rate() * 100.0,
-                        part.drop_rate() * 100.0
+        let parts: Vec<(String, ros_launch_manifest_types::DropCount)> = topics
+            .into_iter()
+            .filter_map(|t| {
+                let part = index
+                    .topics
+                    .get(&t)
+                    .and_then(|rt| rt.drop.as_ref())
+                    .and_then(|d| d.max_count.count_per())?
+                    .clone();
+                Some((t, part))
+            })
+            .collect();
+        // rlm's one clause set (register K5), the same the per-manifest rule
+        // runs.
+        for finding in ros_launch_manifest_check::judge_drop_route(whole, &parts) {
+            out.push(Diagnostic {
+                rule_id: "drop-tightness".to_string(),
+                severity: Severity::Warning,
+                message: format!(
+                    "{}: event chain '{}' {finding}",
+                    super::value_rules::site(
+                        index,
+                        sp.scope_id,
+                        &format!("event_chains.{}.drop", sp.path_name)
                     ),
-                    path: format!("event_chains.{}.drop", sp.path_name),
-                    span: None,
-                });
-            }
+                    sp.path_name,
+                ),
+                path: format!("event_chains.{}.drop", sp.path_name),
+                span: None,
+            });
         }
     }
     for (scope_id, path_name) in traced {
@@ -6502,7 +6552,7 @@ fn check_route_exclusion_blocking(
 /// For each topic with `rate_hz` declared:
 /// - Each publisher endpoint's `min_rate_hz` must be >= `rate_hz`
 ///   (publisher must produce at least as fast as the channel rate)
-/// - The effective delivery rate `rate_hz * (1 - max_drop_rate)` must
+/// - The effective delivery rate `rate_hz * (1 - max / window)` must
 ///   be >= each subscriber endpoint's `min_rate_hz` (subscriber demand)
 ///
 /// Looks up endpoint properties via the global graph's `GlobalNode` map,
@@ -6521,11 +6571,19 @@ fn check_cross_scope_rate_hierarchy(
         .collect();
 
     for (fqn, topic) in &topics {
+        // A written rate is an input only where the graph derives none
+        // (register K10): there it is the author's assumption about a source
+        // the contracts do not describe. A derived rate is judged against
+        // the endpoints by `min-rate-mismatch` and `derived-rate-hierarchy`,
+        // and the written copy by `rate-mismatch`.
+        if topic.derived_rate_hz.is_some() {
+            continue;
+        }
         let Some(rate) = topic.rate_hz else {
             continue;
         };
 
-        // Compute effective delivery after max_drop_rate
+        // Effective delivery after the drop window's loss fraction
         let drop_rate = topic
             .drop
             .as_ref()
@@ -8242,6 +8300,7 @@ mod tests {
             std::fs::copy(&src, dest_dir.join(format!("{stem}.contract.yaml"))).unwrap();
         }
         let sources = ContractSources {
+            target: Default::default(),
             overlay: Some(tmp.path().to_path_buf()),
             provider: false,
             lock: Default::default(),
@@ -9913,6 +9972,7 @@ mod tests {
             std::fs::write(dir.join("manifest.contract.yaml"), yaml).unwrap();
         }
         let sources = ContractSources {
+            target: Default::default(),
             overlay: Some(tmp.path().to_path_buf()),
             provider: false,
             lock: Default::default(),
@@ -10551,6 +10611,7 @@ mod tests {
 
         // Both channels present — overlay wins.
         let sources = ContractSources {
+            target: Default::default(),
             overlay: Some(overlay_root.clone()),
             provider: true,
             lock: Default::default(),
@@ -10564,6 +10625,7 @@ mod tests {
 
         // Overlay removed — provider wins.
         let sources = ContractSources {
+            target: Default::default(),
             overlay: None,
             provider: true,
             lock: Default::default(),
@@ -10590,6 +10652,7 @@ mod tests {
         let scope = scope_with_path(0, Some("mypkg"), "bringup.launch.xml", None);
         let dump = make_dump(vec![scope]);
         let sources = ContractSources {
+            target: Default::default(),
             overlay: None,
             provider: true,
             lock: Default::default(),
@@ -10616,6 +10679,7 @@ mod tests {
         // provider: false emulates --no-provider-contracts — sidecar exists
         // on disk but must not be picked up.
         let sources = ContractSources {
+            target: Default::default(),
             overlay: None,
             provider: false,
             lock: Default::default(),
@@ -10640,6 +10704,7 @@ mod tests {
         let scope = scope_with_path(0, None, "bringup.launch.xml", None);
         let dump = make_dump(vec![scope]);
         let sources = ContractSources {
+            target: Default::default(),
             overlay: Some(overlay_root),
             provider: false,
             lock: Default::default(),
@@ -10905,6 +10970,7 @@ event_chains:
             std::fs::write(dest_dir.join(format!("{stem}.contract.yaml")), yaml).unwrap();
         }
         let sources = ContractSources {
+            target: Default::default(),
             overlay: Some(tmp.path().to_path_buf()),
             provider: false,
             lock: Default::default(),
@@ -11227,5 +11293,119 @@ actions:
             vec!["/identity_test/talker/navigate".to_string()]
         );
         assert_eq!(action.clients, vec!["/somewhere/else/navigate".to_string()]);
+    }
+}
+
+/// contract-semantics.md section 7 decision 4 (register K11, K12): a link's
+/// designed bound is the contract's, its measurement the target's platform
+/// file's, and every verdict names the target.
+#[cfg(test)]
+mod target_fact_tests {
+    use super::*;
+    use ros_launch_manifest_types::measured::{Measured, Observed, ObservedJitter};
+
+    fn index_with(target: TargetFacts) -> ManifestIndex {
+        let launch = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(3)
+            .expect("the repository root")
+            .join("tests/fixtures/contract_takeover_link/launch/bringup.launch.xml");
+        let record = crate::verbs::parse_launch_file(&launch, Default::default())
+            .unwrap_or_else(|e| panic!("parse {}: {e}", launch.display()));
+        let dump: LaunchDump =
+            serde_json::from_str(&serde_json::to_string(&record).expect("json")).expect("a dump");
+        load_manifests(
+            &dump,
+            &ContractSources {
+                provider: true,
+                target,
+                ..Default::default()
+            },
+        )
+        .expect("load")
+    }
+
+    fn link_diags(index: &ManifestIndex) -> Vec<&Diagnostic> {
+        index
+            .manifests
+            .values()
+            .flat_map(|m| m.diagnostics.iter())
+            .filter(|d| d.rule_id.starts_with("link-"))
+            .collect()
+    }
+
+    fn ms(v: f64) -> ros_launch_manifest_types::duration::Duration {
+        format!("{v}ms").parse().expect("a duration")
+    }
+
+    #[test]
+    fn without_measurements_every_link_is_unverified_on_the_target() {
+        let index = index_with(TargetFacts {
+            name: Some("nucleo".into()),
+            measured: None,
+        });
+        let d = link_diags(&index);
+        assert_eq!(d.len(), 2, "{d:#?}");
+        assert!(
+            d.iter()
+                .all(|d| d.rule_id == "link-unsourced" && d.message.contains("'nucleo'"))
+        );
+    }
+
+    #[test]
+    fn a_measurement_over_the_designed_bound_is_fact_against_design() {
+        let mut measured = Measured::default();
+        measured.links.insert(
+            "handler_availability".into(),
+            Observed {
+                max: ms(80.0),
+                n: Some(100),
+                run: None,
+            },
+        );
+        measured.links.insert(
+            "handler_control_mode".into(),
+            Observed {
+                max: ms(100.0),
+                n: Some(100),
+                run: None,
+            },
+        );
+        let index = index_with(TargetFacts {
+            name: Some("nucleo".into()),
+            measured: Some(measured),
+        });
+        let d = link_diags(&index);
+        assert_eq!(d.len(), 1, "{d:#?}");
+        assert_eq!(d[0].rule_id, "link-measured-exceeds");
+        assert!(
+            d[0].message.contains("handler_availability") && d[0].message.contains("23.00ms over")
+        );
+    }
+
+    #[test]
+    fn a_measured_timer_jitter_replaces_the_contracts() {
+        let mut measured = Measured::default();
+        measured.timers.insert(
+            "handler/watch".into(),
+            ObservedJitter {
+                jitter: ms(7.0),
+                n: None,
+                run: None,
+            },
+        );
+        let target = TargetFacts {
+            name: Some("nucleo".into()),
+            measured: Some(measured),
+        };
+        let mut m = ros_launch_manifest_types::parse::parse_manifest_str(
+            "version: 1\nnodes:\n  handler:\n    pub: { o: {} }\n    paths:\n      watch: { trigger: { timer: { rate: 10Hz } }, output: [o] }\n",
+        )
+        .unwrap();
+        fold_measured(&mut m, "/sys", &target);
+        let j = m.nodes["handler"].paths["watch"]
+            .timer_jitter()
+            .and_then(ros_launch_manifest_types::Bound::ms);
+        assert_eq!(j, Some(7.0));
     }
 }

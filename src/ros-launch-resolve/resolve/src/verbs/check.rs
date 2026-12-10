@@ -142,6 +142,7 @@ impl CheckInputs {
     /// `/etc/play_launch/contracts` — first existing wins.
     fn contract_sources(&self) -> eyre::Result<manifest_loader::ContractSources> {
         Ok(manifest_loader::ContractSources {
+            target: Default::default(),
             overlay: manifest_loader::discover_overlay_root(self.contracts.as_deref())?,
             provider: !self.no_provider_contracts,
             lock: if self.update_lock {
@@ -246,6 +247,24 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
         sources.overlay.as_deref(),
         sources.provider,
         &inputs.target,
+    );
+    sources.target = crate::ros::sched_loader::platform_target(
+        &dump,
+        inputs.sched.as_deref(),
+        sources.overlay.as_deref(),
+        sources.provider,
+        &inputs.target,
+    );
+    // contract-semantics.md 2.3 rule 6: every verdict is per target, so the
+    // output says which target, and whether its platform file supplied facts.
+    crate::say!(
+        "Judged for target '{}' ({})",
+        sources.target.name(),
+        if sources.target.measured.is_some() {
+            "its platform file's facts"
+        } else {
+            "no platform file: a finding that needs a target fact is unverified"
+        }
     );
     let mut index = manifest_loader::load_manifests(&dump, &sources)?;
     if inputs.strict {
@@ -1432,6 +1451,22 @@ fn render_scope_diagnostics(
                 check_result
                     .diagnostics
                     .retain(|d| kept.contains(&(d.rule_id.clone(), d.path.clone())));
+                // And what the loader added that a bare re-run cannot
+                // derive: a target's judgement of the links, a realization
+                // note. Without these the terminal showed fewer findings
+                // than `--format json` and the totals counted.
+                let rerun: std::collections::HashSet<(String, String)> = check_result
+                    .diagnostics
+                    .iter()
+                    .map(|d| (d.rule_id.clone(), d.path.clone()))
+                    .collect();
+                check_result.diagnostics.extend(
+                    resolved
+                        .diagnostics
+                        .iter()
+                        .filter(|d| !rerun.contains(&(d.rule_id.clone(), d.path.clone())))
+                        .cloned(),
+                );
                 if let Some(set) = rule_filter {
                     check_result
                         .diagnostics

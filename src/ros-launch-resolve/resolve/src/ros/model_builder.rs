@@ -567,7 +567,8 @@ fn call_mode(c: ros_launch_manifest_types::CallMode) -> model::CallMode {
 
 fn drop_contract(d: &DropSpec) -> model::DropContract {
     model::DropContract {
-        max_drop_rate: d.max_count.count_per().map(|c| c.drop_rate()),
+        max: d.max_count.count_per().map(|c| c.n),
+        window: d.max_count.count_per().map(|c| c.w),
         max_consecutive: d.max_consecutive.count(),
     }
 }

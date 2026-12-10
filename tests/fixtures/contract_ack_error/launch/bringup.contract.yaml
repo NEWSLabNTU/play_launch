@@ -1,6 +1,10 @@
 # Phase 85 D8 -- an error cannot be acknowledged. The body is contract_error's
-# (DELIBERATELY INCONSISTENT: publishers promise 100 Hz on 500 Hz channels, so
-# `rate-hierarchy` errs per scope and cross-scope).
+# (DELIBERATELY INCONSISTENT: the controller promises 100 Hz on a 500 Hz
+# channel, so `rate-hierarchy` errs per scope and cross-scope). Its path is
+# `aperiodic`, so nothing derives /control/cmd's rate and the written 500 Hz is
+# the assumption the rule judges (rlm v0.3.38, register K10). The sensor's
+# timer derives /perception/points_raw's 100 Hz, which is what makes its
+# publisher's promise `derivable-min-rate`.
 #
 # - acknowledged[0] names the per-scope rate-hierarchy error on /control/cmd:
 #   the error still prints, and the entry is error[ack-error];
@@ -16,7 +20,7 @@ deviations:
     at: topics./control/cmd
     reason: an error dressed as a decision
   - rule: derivable-min-rate
-    at: nodes./control/control_node.pub.cmd.min_rate
+    at: nodes./perception/sensor_node.pub.points_raw.min_rate
     reason: the promise is kept written out for the reviewer
 
 nodes:
@@ -38,7 +42,7 @@ nodes:
         min_rate: 100Hz
     paths:
       control:
-        trigger: { input: [points_raw] }
+        trigger: aperiodic
         output: [cmd]
         max_latency: 10ms
 

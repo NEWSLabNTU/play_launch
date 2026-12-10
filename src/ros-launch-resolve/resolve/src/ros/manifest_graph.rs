@@ -188,12 +188,12 @@ impl GlobalNode {
         use ros_launch_manifest_types::EffectiveTrigger;
         match path.and_then(|name| self.paths.get(name)) {
             Some(decl) => match decl.effective_trigger() {
-                EffectiveTrigger::Timer { rate_hz } if rate_hz > 0.0 => {
-                    1000.0 / rate_hz
-                        + decl
-                            .timer_jitter()
-                            .and_then(ros_launch_manifest_types::Bound::ms)
-                            .unwrap_or(0.0)
+                EffectiveTrigger::Timer { rate_hz } => {
+                    ros_launch_manifest_types::consequence::sampling_cost_ms(
+                        rate_hz,
+                        decl.timer_jitter()
+                            .and_then(ros_launch_manifest_types::Bound::ms),
+                    )
                 }
                 _ => 0.0,
             },
@@ -843,11 +843,7 @@ pub fn critical_path(subgraph: &ScopeSubgraph) -> Option<CriticalPath> {
 /// phase 58 W2 kept in `measure`: a topic whose rate cannot be derived must
 /// read as "not derivable, here is why", because reporting 0 Hz would be a
 /// claim, and omitting it silently reads as "nothing to say".
-#[derive(Debug, Clone, PartialEq)]
-pub enum DerivedRate {
-    Hz(f64),
-    Unknown(&'static str),
-}
+pub use ros_launch_manifest_types::consequence::DerivedRate;
 
 /// Derive every topic's publication rate by propagating from the timer paths
 /// that start each chain.
@@ -883,8 +879,8 @@ pub fn derive_topic_rates(
     index: &ManifestIndex,
     graph: &GlobalDataflowGraph,
 ) -> HashMap<String, DerivedRate> {
-    // (node FQN, subscriber endpoint) -> topic FQN, so an input-triggered
-    // path can find the topic each of its trigger endpoints reads.
+    // One derivation, rlm's (register K4/K10): the per-manifest rules and
+    // this merged-graph pass compute the same rate the same way.
     let mut sub_topic: HashMap<(String, String), String> = HashMap::new();
     for (topic_fqn, topic) in &index.topics {
         for ep_ref in &topic.subscribers {
@@ -893,114 +889,56 @@ pub fn derive_topic_rates(
             }
         }
     }
-
-    let mut memo: HashMap<String, DerivedRate> = HashMap::new();
-    let mut in_progress: HashSet<String> = HashSet::new();
-    let topics: Vec<String> = index.topics.keys().cloned().collect();
-    for topic in &topics {
-        let r = topic_rate(topic, index, graph, &sub_topic, &mut memo, &mut in_progress);
-        memo.insert(topic.clone(), r);
-    }
-    memo
-}
-
-fn topic_rate(
-    topic_fqn: &str,
-    index: &ManifestIndex,
-    graph: &GlobalDataflowGraph,
-    sub_topic: &HashMap<(String, String), String>,
-    memo: &mut HashMap<String, DerivedRate>,
-    in_progress: &mut HashSet<String>,
-) -> DerivedRate {
-    if let Some(cached) = memo.get(topic_fqn) {
-        return cached.clone();
-    }
-    if !in_progress.insert(topic_fqn.to_string()) {
-        return DerivedRate::Unknown("a cycle in the dataflow graph");
-    }
-
-    let result = (|| {
-        let Some(topic) = index.topics.get(topic_fqn) else {
-            return DerivedRate::Unknown("no such topic in the merged index");
-        };
-        if topic.publishers.is_empty() {
-            return DerivedRate::Unknown("no declared publisher");
-        }
-
-        let mut total = 0.0;
-        for ep_ref in &topic.publishers {
-            let Some((node_fqn, endpoint)) = split_endpoint_ref(ep_ref) else {
-                return DerivedRate::Unknown("a publisher endpoint that does not parse");
-            };
-            let Some(node) = graph.nodes.get(&node_fqn) else {
-                return DerivedRate::Unknown("a publisher with no node declaration");
-            };
-            let producing = node.paths_producing(&endpoint);
-            if producing.is_empty() {
-                return DerivedRate::Unknown("a publisher endpoint no declared path produces");
-            }
-            for path_name in producing {
-                match path_rate(node, path_name, index, graph, sub_topic, memo, in_progress) {
-                    DerivedRate::Hz(hz) => total += hz,
-                    unknown => return unknown,
-                }
-            }
-        }
-        DerivedRate::Hz(total)
-    })();
-
-    in_progress.remove(topic_fqn);
-    result
-}
-
-fn path_rate(
-    node: &GlobalNode,
-    path_name: &str,
-    index: &ManifestIndex,
-    graph: &GlobalDataflowGraph,
-    sub_topic: &HashMap<(String, String), String>,
-    memo: &mut HashMap<String, DerivedRate>,
-    in_progress: &mut HashSet<String>,
-) -> DerivedRate {
-    use ros_launch_manifest_types::EffectiveTrigger as T;
-    let Some(decl) = node.paths.get(path_name) else {
-        return DerivedRate::Unknown("a path that is not declared");
+    let rates = MergedRates {
+        index,
+        graph,
+        sub_topic,
     };
-    match decl.effective_trigger() {
-        T::Timer { rate_hz } if rate_hz > 0.0 => DerivedRate::Hz(rate_hz),
-        T::Timer { .. } => DerivedRate::Unknown("a timer declaring a non-positive rate"),
-        T::Input(endpoints) if !endpoints.is_empty() => {
-            // A synchronizer emits one output per matched set, so it is paced
-            // by its slowest input; an ordinary multi-input callback fires per
-            // message on any of them, so those rates add.
-            let synchronized = decl.sync.is_some();
-            let mut acc: Option<f64> = None;
-            for ep in &endpoints {
-                let Some(t) = sub_topic.get(&(node.fqn.clone(), ep.clone())) else {
-                    return DerivedRate::Unknown("a trigger endpoint bound to no topic");
-                };
-                match topic_rate(t, index, graph, sub_topic, memo, in_progress) {
-                    DerivedRate::Hz(hz) => {
-                        acc = Some(match acc {
-                            None => hz,
-                            Some(a) if synchronized => a.min(hz),
-                            Some(a) => a + hz,
-                        })
-                    }
-                    unknown => return unknown,
-                }
-            }
-            match acc {
-                Some(hz) => DerivedRate::Hz(hz),
-                None => DerivedRate::Unknown("an input trigger with no endpoints"),
-            }
-        }
-        T::Input(_) => DerivedRate::Unknown("an input trigger with no endpoints"),
-        T::Once => DerivedRate::Unknown("a `once` trigger — it fires exactly once"),
-        T::Aperiodic => {
-            DerivedRate::Unknown("an `aperiodic` trigger — the contract says nothing about when")
-        }
-        T::Unclassified => DerivedRate::Unknown("a path with no declared trigger"),
+    ros_launch_manifest_types::consequence::derive_topic_rates(&rates)
+        .into_iter()
+        .collect()
+}
+
+struct MergedRates<'a> {
+    index: &'a ManifestIndex,
+    graph: &'a GlobalDataflowGraph,
+    sub_topic: HashMap<(String, String), String>,
+}
+
+impl ros_launch_manifest_types::consequence::RateGraph for MergedRates<'_> {
+    fn topics(&self) -> Vec<String> {
+        self.index.topics.keys().cloned().collect()
+    }
+    fn publishers(&self, topic: &str) -> Option<Vec<(String, String)>> {
+        let t = self.index.topics.get(topic)?;
+        Some(
+            t.publishers
+                .iter()
+                .filter_map(|r| split_endpoint_ref(r))
+                .collect(),
+        )
+    }
+    fn paths_producing(&self, node: &str, endpoint: &str) -> Option<Vec<String>> {
+        let n = self.graph.nodes.get(node)?;
+        Some(
+            n.paths_producing(endpoint)
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+        )
+    }
+    fn path(
+        &self,
+        node: &str,
+        path: &str,
+    ) -> Option<(ros_launch_manifest_types::EffectiveTrigger, bool)> {
+        let p = self.graph.nodes.get(node)?.paths.get(path)?;
+        Some((p.effective_trigger(), p.sync.is_some()))
+    }
+    fn sub_topic(&self, node: &str, endpoint: &str) -> Option<String> {
+        self.sub_topic
+            .get(&(node.to_string(), endpoint.to_string()))
+            .cloned()
     }
 }
 

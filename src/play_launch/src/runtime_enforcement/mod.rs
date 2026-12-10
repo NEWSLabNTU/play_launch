@@ -35,7 +35,9 @@ use crate::{
     cli::options::EnforceMode,
     interception::{EventKind, InterceptionEvent, TopicNameAssembly, decode_topic_name_chunk},
 };
+mod drop;
 mod levels;
+mod timing;
 pub mod view;
 
 /// A predicate's operator as a reader writes it.
@@ -154,17 +156,12 @@ struct TopicRuntimeState {
     pub_qos: HashMap<u64, QosSnapshot>,
     /// Observed QoS on every subscriber endpoint, indexed by rmw handle.
     sub_qos: HashMap<u64, QosSnapshot>,
-    /// Rolling publish count and timestamp range (used by
-    /// rate-hierarchy-runtime).
-    pub_count: u64,
-    first_pub_monotonic_ns: u64,
-    last_pub_monotonic_ns: u64,
     /// Highest header.stamp seen on a publish (for max-age check).
     latest_stamp_sec: i32,
     latest_stamp_nanosec: u32,
-    /// Per-subscriber take count, indexed by rcl subscription handle.
-    /// Used by `drop-rate-runtime` to compute per-sub delivery ratio.
-    sub_take_count: HashMap<u64, u64>,
+    /// Per-message delivery, settled per subscription, for the `drop`
+    /// bound (`drop-rate-runtime`, `drop-consecutive-runtime`).
+    drop: drop::DropMonitor,
     /// Observed runtime msg-type identifier per endpoint
     /// (FNV1A of "pkg/msg/Name" — derived from rosidl introspection
     /// when init events ship `type_hash` in their overloaded slots).
@@ -174,10 +171,11 @@ struct TopicRuntimeState {
     /// observed. Used by `max-latency-runtime` to time the stamp from
     /// pipeline input to output.
     last_pub_for_stamp: HashMap<u64, u64>,
-    /// When the rate-hierarchy check last ran for this topic (monotonic
-    /// ns). Slow topics never reach the publish-count trigger, so a
-    /// time-based trigger runs the check at least every ~5 s.
-    last_rate_check_monotonic_ns: u64,
+    /// Publisher handle -> its latest publish (monotonic ns), for the
+    /// `min_rate` gap check.
+    pub_last_ns: HashMap<u64, u64>,
+    /// Subscription handle -> its arrival-curve monitor (register K13).
+    arrivals: HashMap<u64, timing::ArrivalMonitor>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -283,6 +281,8 @@ pub struct RuleEngine {
     /// Tracked once per `rule_id+fqn` to suppress repeated identical
     /// violations from spamming the log.
     seen: HashMap<(String, String), u64>,
+    /// Event chain -> the spread of its observed latencies (`max_jitter`).
+    chain_jitter: HashMap<String, timing::JitterSpread>,
     /// Buffer for in-flight `TopicNameDeclared` chunks keyed by
     /// topic_hash. Each entry holds the expected `total_chunks` and the
     /// chunks received so far. On completion the assembled FQN is
@@ -377,6 +377,7 @@ impl RuleEngine {
             first_error: Arc::new(Mutex::new(None)),
             absent_topics: AbsentTopics::default(),
             seen: HashMap::new(),
+            chain_jitter: HashMap::new(),
             topic_name_chunks: HashMap::new(),
             discovered_names: HashMap::new(),
             type_name_chunks: HashMap::new(),
@@ -511,11 +512,11 @@ impl RuleEngine {
         let entry = self.state.entry(event.topic_hash).or_default();
         match event.kind {
             EventKind::Publish => {
-                entry.pub_count += 1;
-                if entry.first_pub_monotonic_ns == 0 {
-                    entry.first_pub_monotonic_ns = event.monotonic_ns;
-                }
-                entry.last_pub_monotonic_ns = event.monotonic_ns;
+                entry.drop.publish(
+                    (event.stamp_sec != 0 || event.stamp_nanosec != 0)
+                        .then(|| pack_stamp(event.stamp_sec, event.stamp_nanosec)),
+                    event.monotonic_ns,
+                );
                 if event.stamp_sec != 0 || event.stamp_nanosec != 0 {
                     entry.latest_stamp_sec = event.stamp_sec;
                     entry.latest_stamp_nanosec = event.stamp_nanosec;
@@ -533,19 +534,16 @@ impl RuleEngine {
                         .last_pub_for_stamp
                         .insert(stamp_key, event.monotonic_ns);
                 }
-                // Rate-hierarchy check fires periodically — every 1024
-                // publishes on busy topics, and at least every ~5 s on slow
-                // ones (a 1 Hz topic would otherwise NEVER reach the count
-                // trigger and escape its rate contract entirely).
-                let time_due = entry.last_rate_check_monotonic_ns == 0
-                    || event
-                        .monotonic_ns
-                        .saturating_sub(entry.last_rate_check_monotonic_ns)
-                        >= 5_000_000_000;
-                if entry.pub_count.is_multiple_of(1024) || time_due {
-                    entry.last_rate_check_monotonic_ns = event.monotonic_ns;
+                // rate-hierarchy-runtime: the gap since this publisher's
+                // previous publish, on every publish; a publisher that
+                // stops altogether is caught by `tick`.
+                let gap = entry
+                    .pub_last_ns
+                    .insert(event.handle, event.monotonic_ns)
+                    .map(|last| event.monotonic_ns.saturating_sub(last));
+                if let Some(gap) = gap {
                     drop_borrow(&mut self.state);
-                    self.check_rate_hierarchy(event.topic_hash, event.monotonic_ns);
+                    self.check_rate_gap(event.topic_hash, gap, event.monotonic_ns);
                 }
                 // max-latency-runtime: on every publish, check any
                 // scope path whose output is this topic.
@@ -558,9 +556,52 @@ impl RuleEngine {
                 );
             }
             EventKind::Take => {
-                // Per-sub take count for drop-rate-runtime.
-                *entry.sub_take_count.entry(event.handle).or_insert(0) += 1;
-                let take_count = *entry.sub_take_count.get(&event.handle).unwrap_or(&0);
+                // arrival_curve / min_interarrival at this subscription
+                // (register K13).
+                if let Some(curve) = self
+                    .topic_hash_to_fqn
+                    .get(&event.topic_hash)
+                    .and_then(|fqn| arrival_bound(&self.view, fqn))
+                {
+                    let found = entry
+                        .arrivals
+                        .entry(event.handle)
+                        .or_default()
+                        .arrive(event.monotonic_ns, &curve);
+                    if !found.is_empty() {
+                        let fqn = self.topic_hash_to_fqn[&event.topic_hash].clone();
+                        for v in found {
+                            let message = match v {
+                                timing::ArrivalViolation::Curve { burst, rate_hz } => format!(
+                                    "topic '{fqn}': a subscriber took more messages in a window \
+                                     than its arrival_curve ({rate_hz} Hz, burst {burst}) allows"
+                                ),
+                                timing::ArrivalViolation::Interarrival { gap_ns, min_ns } => {
+                                    format!(
+                                        "topic '{fqn}': two takes {:.2} ms apart, under the \
+                                         declared min_interarrival ({:.2} ms)",
+                                        gap_ns as f64 / 1e6,
+                                        min_ns as f64 / 1e6
+                                    )
+                                }
+                            };
+                            self.emit(
+                                "arrival-curve-runtime".to_string(),
+                                Severity::Error,
+                                fqn.clone(),
+                                message,
+                                event.monotonic_ns,
+                            );
+                        }
+                    }
+                }
+                let entry = self.state.entry(event.topic_hash).or_default();
+                entry.drop.take(
+                    event.handle,
+                    (event.stamp_sec != 0 || event.stamp_nanosec != 0)
+                        .then(|| pack_stamp(event.stamp_sec, event.stamp_nanosec)),
+                    event.monotonic_ns,
+                );
 
                 // max-age-runtime: compute now - header.stamp on the
                 // system clock and check against the subscriber's
@@ -588,13 +629,9 @@ impl RuleEngine {
                     }
                 }
 
-                // drop-rate-runtime: per-sub check fires every 256
-                // takes — bounded overhead, enough samples for a
-                // stable ratio.
-                if take_count.is_multiple_of(256) {
-                    drop_borrow(&mut self.state);
-                    self.check_drop_rate(event.topic_hash, event.handle, event.monotonic_ns);
-                }
+                // drop: settle publishes old enough to have been taken.
+                drop_borrow(&mut self.state);
+                self.check_drop(event.topic_hash, event.monotonic_ns);
             }
             EventKind::QosDeclaredPub => {
                 let snap = QosSnapshot {
@@ -831,60 +868,98 @@ impl RuleEngine {
         }
     }
 
-    /// `rate-hierarchy-runtime` — measured publish rate vs declared
-    /// `min_rate_hz` on this topic's publisher endpoints.
-    fn check_rate_hierarchy(&mut self, topic_hash: u64, ts: u64) {
+    /// The longest gap a publisher of `fqn` may leave between two
+    /// publishes, ns: `1 / min_rate + tolerance` (contract-semantics.md 4.3,
+    /// register K9). `None`: nothing declares a `min_rate`, or a publisher
+    /// node is not enforceable now. `Some(Err(min_rate))`: the tolerance
+    /// fact is missing, so the bound is unverified at run time.
+    fn rate_gap_bound(&self, fqn: &str) -> Option<Result<u64, f64>> {
+        let topic = self.view.topics.get(fqn)?;
+        let mut min_rate: Option<f64> = None;
+        let mut tol_ms: Option<f64> = Some(0.0);
+        for pub_ref in &topic.publishers {
+            let Some(&rate) = self.view.pub_min_rate.get(pub_ref) else {
+                continue;
+            };
+            let (node_fqn, _) = split_endpoint_ref(pub_ref)?;
+            if !self.is_node_enforceable(&node_fqn) {
+                return None;
+            }
+            // Several publishers: the weakest bound, so no publisher is
+            // judged by another's promise.
+            min_rate = Some(min_rate.map_or(rate, |m: f64| m.min(rate)));
+            tol_ms = match (tol_ms, self.view.pub_rate_tolerance_ms.get(pub_ref)) {
+                (Some(t), Some(&j)) => Some(t.max(j)),
+                _ => None,
+            };
+        }
+        let rate = min_rate.filter(|r| *r > 0.0)?;
+        Some(match tol_ms {
+            Some(t) => Ok(((1e3 / rate + t) * 1e6) as u64),
+            None => Err(rate),
+        })
+    }
+
+    /// `rate-hierarchy-runtime` — a gap between two publishes of one
+    /// publisher longer than `1 / min_rate + tolerance`.
+    fn check_rate_gap(&mut self, topic_hash: u64, gap_ns: u64, ts: u64) {
         let Some(fqn) = self.topic_hash_to_fqn.get(&topic_hash).cloned() else {
             return;
         };
-        let Some(topic) = self.view.topics.get(&fqn) else {
-            return;
-        };
-        let Some(st) = self.state.get(&topic_hash) else {
-            return;
-        };
-        if st.first_pub_monotonic_ns == 0 || st.last_pub_monotonic_ns <= st.first_pub_monotonic_ns {
-            return;
-        }
-        let window_ns = st.last_pub_monotonic_ns - st.first_pub_monotonic_ns;
-        if window_ns < 500_000_000 {
-            // Need at least 0.5s of data to estimate rate.
-            return;
-        }
-        let measured_hz = st.pub_count as f64 * 1e9 / window_ns as f64;
-
-        // Collect violations first to avoid a `&self.view` vs `&mut self`
-        // borrow conflict during `self.emit()`.
-        let mut to_emit: Vec<String> = Vec::new();
-        for pub_ref in &topic.publishers {
-            let (node_fqn, _ep_name) = match split_endpoint_ref(pub_ref) {
-                Some(v) => v,
-                None => continue,
-            };
-            // Phase 36.6: skip the check entirely if this publisher's
-            // node is a lifecycle node currently not in Active state.
-            // Non-lifecycle nodes always pass `is_node_enforceable`.
-            if !self.is_node_enforceable(&node_fqn) {
-                continue;
-            }
-            if let Some(&min) = self.view.pub_min_rate.get(pub_ref)
-                && measured_hz < min
-            {
-                to_emit.push(format!(
-                    "topic '{fqn}' publisher '{pub_ref}' measured rate {:.2} Hz \
-                     < declared min_rate ({min} Hz)",
-                    measured_hz
-                ));
-            }
-        }
-        for message in to_emit {
-            self.emit(
+        match self.rate_gap_bound(&fqn) {
+            None => {}
+            Some(Err(rate)) => self.note_rate_unverified(&fqn, rate, ts),
+            Some(Ok(bound)) if gap_ns > bound => self.emit(
                 "rate-hierarchy-runtime".to_string(),
                 Severity::Error,
                 fqn.clone(),
-                message,
+                format!(
+                    "topic '{fqn}': {:.1} ms passed between two publishes of one publisher, \
+                     over the {:.1} ms its declared min_rate and timer jitter allow",
+                    gap_ns as f64 / 1e6,
+                    bound as f64 / 1e6
+                ),
                 ts,
+            ),
+            Some(Ok(_)) => {}
+        }
+    }
+
+    /// Without a tolerance fact the bound is unverified, never judged with
+    /// a constant; said once per topic, as a log line rather than a
+    /// violation so strict mode does not read it as broken.
+    fn note_rate_unverified(&mut self, fqn: &str, rate: f64, ts: u64) {
+        if self
+            .seen
+            .insert(("rate-unverified".to_string(), fqn.to_string()), ts)
+            .is_none()
+        {
+            warn!(
+                "[runtime] topic '{fqn}' declares min_rate {rate} Hz but no release jitter \
+                 for the timer that produces it, so the gap a publish may leave is unknown: \
+                 the bound is unverified at run time (rate-unverified)"
             );
+        }
+    }
+
+    /// A publisher that went quiet: its last publish is older than the gap
+    /// bound. Called from `tick`, since silence produces no event.
+    fn tick_rate_gaps(&mut self, now_ns: u64) {
+        let mut overdue: Vec<(u64, u64)> = Vec::new();
+        for (&topic_hash, st) in &self.state {
+            if let Some(oldest) = st.pub_last_ns.values().min() {
+                overdue.push((topic_hash, now_ns.saturating_sub(*oldest)));
+            }
+        }
+        for (topic_hash, gap) in overdue {
+            let Some(fqn) = self.topic_hash_to_fqn.get(&topic_hash) else {
+                continue;
+            };
+            if let Some(Ok(bound)) = self.rate_gap_bound(fqn)
+                && gap > bound
+            {
+                self.check_rate_gap(topic_hash, gap, now_ns);
+            }
         }
     }
 
@@ -933,51 +1008,55 @@ impl RuleEngine {
         }
     }
 
-    /// `drop-rate-runtime` — observed (pub - take) / pub ratio for one
-    /// subscriber endpoint, vs declared `topic.drop.max` rate.
-    fn check_drop_rate(&mut self, topic_hash: u64, sub_handle: u64, ts: u64) {
-        let _ = sub_handle;
+    /// `drop-rate-runtime` and `drop-consecutive-runtime` — the declared
+    /// `drop` bound as rlm defines it (contract-semantics.md 4.3): at most
+    /// N lost in every window of W consecutive messages, no run of more
+    /// than K lost, per subscription. Messages are matched by stamp; a
+    /// topic that publishes without one is reported unmonitored once.
+    fn check_drop(&mut self, topic_hash: u64, ts: u64) {
         let Some(fqn) = self.topic_hash_to_fqn.get(&topic_hash).cloned() else {
             return;
         };
-        let Some(topic) = self.view.topics.get(&fqn) else {
+        let Some(bound) = self.view.topics.get(&fqn).and_then(|t| t.drop) else {
             return;
         };
-        let Some(max_rate) = topic.max_drop_rate else {
+        let Some(st) = self.state.get_mut(&topic_hash) else {
             return;
         };
-
-        let Some(st) = self.state.get(&topic_hash) else {
-            return;
-        };
-        if st.pub_count == 0 {
-            return;
-        }
-        // Sum per-sub take counts and take the max ratio across subs.
-        // Worst-case sub = most lossy receiver.
-        let mut worst_ratio: f64 = 0.0;
-        for take_count in st.sub_take_count.values() {
-            if *take_count > st.pub_count {
-                continue;
-            }
-            let lost = st.pub_count - *take_count;
-            let ratio = lost as f64 / st.pub_count as f64;
-            if ratio > worst_ratio {
-                worst_ratio = ratio;
-            }
-        }
-        if worst_ratio > max_rate {
-            let message = format!(
-                "topic '{fqn}' observed drop rate {:.3} > declared max ({:.3})",
-                worst_ratio, max_rate
+        let unstamped = st.drop.unstamped;
+        let found = st.drop.settle(ts, &bound);
+        // Not a violation: the bound is unverified, which strict mode must
+        // not treat as broken. Said once per topic.
+        if unstamped
+            && self
+                .seen
+                .insert(("drop-unmonitored".to_string(), fqn.clone()), ts)
+                .is_none()
+        {
+            warn!(
+                "[runtime] topic '{fqn}' declares `drop` but its messages carry no \
+                 header.stamp, so a lost message cannot be told from a delivered one: the \
+                 bound is unverified at run time (drop-unmonitored)"
             );
-            self.emit(
-                "drop-rate-runtime".to_string(),
-                Severity::Error,
-                fqn,
-                message,
-                ts,
-            );
+        }
+        for (_sub, v) in found {
+            let (rule, message) = match v {
+                drop::DropViolation::Window { lost, max, window } => (
+                    "drop-rate-runtime",
+                    format!(
+                        "topic '{fqn}': a subscriber lost {lost} of {window} consecutive \
+                         messages, over the declared drop.max of {max} in {window}"
+                    ),
+                ),
+                drop::DropViolation::Consecutive { run, max } => (
+                    "drop-consecutive-runtime",
+                    format!(
+                        "topic '{fqn}': a subscriber lost {run} consecutive messages, over \
+                         the declared drop.max_consecutive of {max}"
+                    ),
+                ),
+            };
+            self.emit(rule.to_string(), Severity::Error, fqn.clone(), message, ts);
         }
     }
 
@@ -1004,13 +1083,14 @@ impl RuleEngine {
         // before recursing into &mut self for emit.
         let scope_paths = self.view.scope_paths.clone();
         let mut to_emit: Vec<(String, String)> = Vec::new();
+        let mut jitter_emit: Vec<(String, String)> = Vec::new();
         for sp in &scope_paths {
             if !sp.output_topics.iter().any(|t| t == &output_fqn) {
                 continue;
             }
-            let Some(max) = sp.max_latency_ms else {
+            if sp.max_latency_ms.is_none() && sp.max_jitter_ms.is_none() {
                 continue;
-            };
+            }
             for input_fqn in &sp.input_topics {
                 let input_hash = fnv1a(input_fqn.as_bytes());
                 let Some(st) = self.state.get(&input_hash) else {
@@ -1023,7 +1103,28 @@ impl RuleEngine {
                     continue;
                 }
                 let latency_ms = (ts - input_pub_ns) as f64 / 1_000_000.0;
-                if latency_ms > max {
+                // `max_jitter` (register K13): the spread of the chain's
+                // latencies over every instance seen.
+                if let Some(j) = sp.max_jitter_ms
+                    && let Some(spread) = self
+                        .chain_jitter
+                        .entry(sp.name.clone())
+                        .or_default()
+                        .record(ts - input_pub_ns, (j * 1e6) as u64)
+                {
+                    jitter_emit.push((
+                        format!(
+                            "event chain '{}': its latencies now span {:.2} ms, over the \
+                             declared max_jitter ({j} ms)",
+                            sp.name,
+                            spread as f64 / 1e6
+                        ),
+                        output_fqn.clone(),
+                    ));
+                }
+                if let Some(max) = sp.max_latency_ms
+                    && latency_ms > max
+                {
                     to_emit.push((
                         format!(
                             "event chain '{}' (input '{}' → output '{}'): observed latency \
@@ -1038,6 +1139,15 @@ impl RuleEngine {
         for (message, fqn) in to_emit {
             self.emit(
                 "max-latency-runtime".to_string(),
+                Severity::Error,
+                fqn,
+                message,
+                ts,
+            );
+        }
+        for (message, fqn) in jitter_emit {
+            self.emit(
+                "max-jitter-runtime".to_string(),
                 Severity::Error,
                 fqn,
                 message,
@@ -1721,6 +1831,43 @@ impl RuleEngine {
     /// Phase 102 M2: a commanded topic gone silent while its level holds,
     /// and its consumer states nothing it does on silence.
     fn tick_levels(&mut self, now: u64) {
+        // `dwell.max` (register K13): a level that should have handed over
+        // to the next is still active. Only the ceiling: `advance` and a loss
+        // of availability legitimately end a level before its least time.
+        let mut overstayed: Vec<(String, String)> = Vec::new();
+        for m in &self.view.modes {
+            let (Some(&entered), Some(max_ms)) = (self.levels.active.get(&m.key), m.dwell_max_ms)
+            else {
+                continue;
+            };
+            let dwell = timing::Dwell {
+                min_ns: None,
+                max_ns: Some((max_ms * 1e6) as u64),
+            };
+            if let Some(timing::DwellViolation::TooLong { stayed_ns, max_ns }) =
+                dwell.judge(entered, now, false)
+            {
+                overstayed.push((
+                    m.key.clone(),
+                    format!(
+                        "level '{}' has been active {:.1} ms, past its dwell of at most {:.1} ms: \
+                     the next level of the fallback sequence was not taken",
+                        m.key,
+                        stayed_ns as f64 / 1e6,
+                        max_ns as f64 / 1e6
+                    ),
+                ));
+            }
+        }
+        for (key, message) in overstayed {
+            self.emit(
+                "dwell-runtime".to_string(),
+                Severity::Error,
+                key,
+                message,
+                now,
+            );
+        }
         let mut pending: Vec<(String, String)> = Vec::new();
         for m in &self.view.modes {
             let Some(&entered) = self.levels.active.get(&m.key) else {
@@ -1790,6 +1937,13 @@ impl RuleEngine {
             return;
         }
         self.tick_levels(now_ns);
+        self.tick_rate_gaps(now_ns);
+        // A subscriber that stopped taking still owes the settle: without a
+        // take nothing else would call it.
+        let drop_topics: Vec<u64> = self.state.keys().copied().collect();
+        for topic_hash in drop_topics {
+            self.check_drop(topic_hash, now_ns);
+        }
         if self.view.hazards.is_empty() {
             return;
         }
@@ -2211,6 +2365,38 @@ fn median_gap(gaps: Option<&std::collections::VecDeque<u64>>) -> u64 {
 }
 
 /// `CLOCK_MONOTONIC` in ns, the clock every interception event carries.
+/// The arrival curve a topic's takes are judged by: the most permissive
+/// one among its subscribers that state one, since a take's handle is not
+/// mapped to a declared subscriber and no subscriber may be judged by
+/// another's curve. `None` when none states one.
+fn arrival_bound(view: &ContractView, fqn: &str) -> Option<timing::ArrivalCurve> {
+    let topic = view.topics.get(fqn)?;
+    let curves: Vec<&timing::ArrivalCurve> = topic
+        .subscribers
+        .iter()
+        .filter_map(|s| view.sub_arrival.get(s))
+        .collect();
+    if curves.is_empty() || curves.len() < topic.subscribers.len() {
+        // A subscriber with no curve may take anything: judging the
+        // topic's takes by another's curve would charge it.
+        return None;
+    }
+    let rate = curves
+        .iter()
+        .map(|c| c.rate_hz)
+        .collect::<Option<Vec<f64>>>();
+    let burst = curves.iter().map(|c| c.burst).collect::<Option<Vec<u32>>>();
+    let min_ia = curves
+        .iter()
+        .map(|c| c.min_interarrival_ns)
+        .collect::<Option<Vec<u64>>>();
+    Some(timing::ArrivalCurve {
+        rate_hz: rate.and_then(|v| v.into_iter().reduce(f64::max)),
+        burst: burst.and_then(|v| v.into_iter().max()),
+        min_interarrival_ns: min_ia.and_then(|v| v.into_iter().min()),
+    })
+}
+
 pub fn monotonic_now_ns() -> u64 {
     let mut ts = libc::timespec {
         tv_sec: 0,
@@ -2809,6 +2995,23 @@ mod tests {
                 ..Default::default()
             },
         );
+        // The timer producing it, with the release jitter the `min_rate`
+        // gap bound needs as its tolerance (register K9).
+        talker.paths.insert(
+            "tick".to_string(),
+            ros_launch_manifest_types::PathDecl {
+                trigger: Some(ros_launch_manifest_types::Trigger::Timer {
+                    rate_hz: 30.0,
+                    jitter: Some(ros_launch_manifest_types::spelled(
+                        ros_launch_manifest_types::field_table::Context::TriggerTimer,
+                        "jitter",
+                        ros_launch_manifest_types::duration::Duration::from_millis_f64(1.0),
+                    )),
+                }),
+                output: vec!["chatter".to_string()],
+                ..Default::default()
+            },
+        );
         nodes.insert("talker".to_string(), talker);
         let resolved = ResolvedManifest {
             scope_id: 0,
@@ -2875,9 +3078,9 @@ mod tests {
             "a warning-severity violation must not end a strict run"
         );
 
-        // The talker at 1 Hz for eight seconds: the rate check (every ~5 s
-        // on a slow topic, over at least a 0.5 s window) finds 1 Hz < 30
-        // and emits rate-hierarchy-runtime at Error severity.
+        // The talker at 1 Hz: a 1 s gap between two publishes is past the
+        // 1/30 s + 1 ms its min_rate and jitter allow, so
+        // rate-hierarchy-runtime fires at Error severity.
         let topic_hash = fnv1a("/chatter".as_bytes());
         for i in 0..8u64 {
             re.observe(&InterceptionEvent {
@@ -3828,6 +4031,234 @@ mod tests {
             ),
             "{log}"
         );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    // ── contract-semantics 4.3 as traces (stage F4) ─────────────────────
+    //
+    // Each test feeds a synthetic trace to the engine and checks the
+    // verdict the key's definition gives on that trace.
+
+    fn trace_engine(view: ContractView, tag: &str) -> (RuleEngine, std::path::PathBuf) {
+        let tmp = std::env::temp_dir().join(format!("play_launch_f4_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        (
+            RuleEngine::new(Arc::new(view), EnforceMode::Warn, &tmp),
+            tmp,
+        )
+    }
+
+    fn ev(
+        kind: crate::interception::EventKind,
+        topic: &str,
+        handle: u64,
+        t_ms: u64,
+        stamp: u32,
+    ) -> crate::interception::InterceptionEvent {
+        crate::interception::InterceptionEvent {
+            kind,
+            _pad: [0; 3],
+            topic_hash: fnv1a(topic.as_bytes()),
+            stamp_sec: if stamp == 0 { 0 } else { 1 },
+            stamp_nanosec: stamp,
+            handle,
+            monotonic_ns: t_ms * 1_000_000,
+            cpu_ns: 0,
+            tid: 0,
+            payload_bytes: 0,
+        }
+    }
+
+    fn violations(re: &mut RuleEngine, tmp: &std::path::Path) -> String {
+        re.flush();
+        std::fs::read_to_string(tmp.join("runtime_violations.jsonl")).unwrap_or_default()
+    }
+
+    fn drop_view(window: Option<(u32, u32)>, max_consecutive: Option<u32>) -> ContractView {
+        let mut view = ContractView::default();
+        view.topics.insert(
+            "/t".into(),
+            view::TopicView {
+                msg_type: "std_msgs/msg/Header".into(),
+                publishers: vec!["/p/out".into()],
+                subscribers: vec!["/s/in".into()],
+                drop: Some(drop::DropBound {
+                    window,
+                    max_consecutive,
+                }),
+            },
+        );
+        view
+    }
+
+    /// Run 20 stamped publishes 10 ms apart; the subscriber (handle 9)
+    /// takes all but the indices in `lost`. Then settle.
+    fn run_drop(view: ContractView, lost: &[u32], tag: &str) -> String {
+        use crate::interception::EventKind::{Publish, Take};
+        let (mut re, tmp) = trace_engine(view, tag);
+        for i in 1..=20u32 {
+            let t = u64::from(i) * 10;
+            re.observe(&ev(Publish, "/t", 1, t, i));
+            if !lost.contains(&i) {
+                re.observe(&ev(Take, "/t", 9, t + 1, i));
+            }
+        }
+        re.tick(10_000_000_000);
+        let out = violations(&mut re, &tmp);
+        let _ = std::fs::remove_dir_all(&tmp);
+        out
+    }
+
+    /// drop { max: 1, in: 5 }: two losses five messages apart are within
+    /// the bound; two inside one window are not.
+    #[test]
+    fn f4_drop_window_bound() {
+        assert!(
+            !run_drop(drop_view(Some((1, 5)), None), &[5, 10], "dw1").contains("drop-rate-runtime")
+        );
+        assert!(
+            run_drop(drop_view(Some((1, 5)), None), &[5, 8], "dw2").contains("drop-rate-runtime")
+        );
+    }
+
+    /// drop { max_consecutive: 1 }: two losses in a row break it, two
+    /// apart do not.
+    #[test]
+    fn f4_drop_consecutive_bound() {
+        assert!(
+            !run_drop(drop_view(None, Some(1)), &[4, 6], "dc1")
+                .contains("drop-consecutive-runtime")
+        );
+        assert!(
+            run_drop(drop_view(None, Some(1)), &[4, 5], "dc2").contains("drop-consecutive-runtime")
+        );
+    }
+
+    fn rate_view(tolerance_ms: Option<f64>) -> ContractView {
+        let mut view = ContractView::default();
+        view.topics.insert(
+            "/r".into(),
+            view::TopicView {
+                msg_type: "std_msgs/msg/Header".into(),
+                publishers: vec!["/p/out".into()],
+                subscribers: vec![],
+                drop: None,
+            },
+        );
+        view.pub_min_rate.insert("/p/out".into(), 10.0);
+        if let Some(t) = tolerance_ms {
+            view.pub_rate_tolerance_ms.insert("/p/out".into(), t);
+        }
+        view
+    }
+
+    fn run_rate(view: ContractView, times_ms: &[u64], tag: &str) -> String {
+        let (mut re, tmp) = trace_engine(view, tag);
+        for &t in times_ms {
+            re.observe(&ev(crate::interception::EventKind::Publish, "/r", 1, t, 0));
+        }
+        let out = violations(&mut re, &tmp);
+        let _ = std::fs::remove_dir_all(&tmp);
+        out
+    }
+
+    /// min_rate 10 Hz with 5 ms jitter: every window of 105 ms holds a
+    /// publish. A 104 ms gap is within it; a 106 ms gap is not.
+    #[test]
+    fn f4_min_rate_gap_bound() {
+        assert!(
+            !run_rate(rate_view(Some(5.0)), &[0, 100, 204, 300], "r1")
+                .contains("rate-hierarchy-runtime")
+        );
+        assert!(
+            run_rate(rate_view(Some(5.0)), &[0, 100, 206, 300], "r2")
+                .contains("rate-hierarchy-runtime")
+        );
+    }
+
+    /// The old mean-rate rule missed a late stall that earlier traffic
+    /// outweighed (register K9): fifty on-time publishes, then one
+    /// 400 ms gap, then more. The mean stays above 10 Hz; the gap does not.
+    #[test]
+    fn f4_min_rate_catches_a_late_stall_the_mean_hides() {
+        let mut t: Vec<u64> = (0..50).map(|i| i * 50).collect();
+        t.push(2_850);
+        t.extend((1..20).map(|i| 2_850 + i * 50));
+        assert!(run_rate(rate_view(Some(5.0)), &t, "r3").contains("rate-hierarchy-runtime"));
+    }
+
+    /// No tolerance fact: the bound is unverified, never judged with a
+    /// constant, and never a violation (2.3 rule 3).
+    #[test]
+    fn f4_min_rate_without_jitter_is_unverified_not_violated() {
+        assert!(
+            !run_rate(rate_view(None), &[0, 1_000, 2_000], "r4").contains("rate-hierarchy-runtime")
+        );
+    }
+
+    /// `min_interarrival` at a subscriber (register K13): two takes 5 ms
+    /// apart break a 10 ms bound; 10 ms apart do not.
+    #[test]
+    fn f4_min_interarrival_at_the_subscriber() {
+        use crate::interception::EventKind::Take;
+        let view = || {
+            let mut v = drop_view(None, None);
+            v.sub_arrival.insert(
+                "/s/in".into(),
+                timing::ArrivalCurve {
+                    rate_hz: None,
+                    burst: None,
+                    min_interarrival_ns: Some(10_000_000),
+                },
+            );
+            v
+        };
+        for (gap, fires, tag) in [(10u64, false, "ia1"), (5, true, "ia2")] {
+            let (mut re, tmp) = trace_engine(view(), tag);
+            re.observe(&ev(Take, "/t", 9, 100, 1));
+            re.observe(&ev(Take, "/t", 9, 100 + gap, 2));
+            let out = violations(&mut re, &tmp);
+            assert_eq!(
+                out.contains("arrival-curve-runtime"),
+                fires,
+                "gap {gap}: {out}"
+            );
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
+    }
+
+    /// `max_jitter` on an event chain (register K13): latencies 10 ms and
+    /// 14 ms span 4 ms, within 5; a third at 17 ms spans 7, past it.
+    #[test]
+    fn f4_max_jitter_on_an_event_chain() {
+        use crate::interception::EventKind::Publish;
+        let mut view = ContractView::default();
+        for t in ["/in", "/out"] {
+            view.topics.insert(
+                t.into(),
+                view::TopicView {
+                    msg_type: "std_msgs/msg/Header".into(),
+                    ..Default::default()
+                },
+            );
+        }
+        view.scope_paths.push(view::ScopePathView {
+            name: "c".into(),
+            input_topics: vec!["/in".into()],
+            output_topics: vec!["/out".into()],
+            max_latency_ms: None,
+            max_jitter_ms: Some(5.0),
+        });
+        let (mut re, tmp) = trace_engine(view, "mj");
+        for (k, lat) in [(1u32, 10u64), (2, 14)] {
+            re.observe(&ev(Publish, "/in", 1, u64::from(k) * 100, k));
+            re.observe(&ev(Publish, "/out", 2, u64::from(k) * 100 + lat, k));
+        }
+        assert!(!violations(&mut re, &tmp).contains("max-jitter-runtime"));
+        re.observe(&ev(Publish, "/in", 1, 300, 3));
+        re.observe(&ev(Publish, "/out", 2, 317, 3));
+        assert!(violations(&mut re, &tmp).contains("max-jitter-runtime"));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -79,6 +79,13 @@ pub fn build_checked_model(
         !no_provider_contracts,
         target,
     );
+    let target_facts = crate::ros::sched_loader::platform_target(
+        dump,
+        sched,
+        overlay.as_deref(),
+        !no_provider_contracts,
+        target,
+    );
     let sources = crate::ros::manifest_loader::ContractSources {
         overlay,
         provider: !no_provider_contracts,
@@ -86,6 +93,7 @@ pub fn build_checked_model(
         process_per_composable,
         supervision,
         realization,
+        target: target_facts,
     };
     let mut index = manifest_loader::load_manifests(dump, &sources)?;
     // Phase 85 D8 on the model path: what a contract acknowledges is

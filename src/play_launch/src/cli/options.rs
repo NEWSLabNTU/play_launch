@@ -1466,6 +1466,7 @@ impl CommonOptions {
             process_per_composable: self.containers.container_mode == ContainerMode::Isolated,
             supervision: None,
             realization: None,
+            target: Default::default(),
         })
     }
 }

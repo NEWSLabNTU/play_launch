@@ -697,10 +697,13 @@ fn an_acknowledged_error_is_refused_and_the_error_stands() {
         "{s}"
     );
     assert_eq!(s.matches("error[deviation-error]").count(), 1, "{s}");
-    // contract_error's four rate-hierarchy errors, all still printed.
-    assert_eq!(s.matches("error[rate-hierarchy]").count(), 4, "{s}");
+    // /control/cmd's two rate-hierarchy errors (per scope and cross-scope),
+    // both still printed. (rlm v0.3.38: /perception/points_raw's rate is
+    // derived from the sensor's timer, so its written 500 Hz is
+    // `rate-mismatch`, never an input.)
+    assert_eq!(s.matches("error[rate-hierarchy]").count(), 2, "{s}");
     assert!(s.contains("deviation[derivable-min-rate]"), "{s}");
-    assert!(s.contains("(5 errors, 3 warnings, 1 deviated)"), "{s}");
+    assert!(s.contains("(3 errors, 3 warnings, 1 deviated)"), "{s}");
 
     let out = check("contract_ack_error", &["--expect", "rate-hierarchy"]);
     let s = text(&out);

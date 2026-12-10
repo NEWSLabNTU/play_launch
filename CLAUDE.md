@@ -721,6 +721,50 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
 
 ## Key Recent Changes
 
+- **2026-12-10**: **Contract semantics: the first register fixes, and
+  facts per target** (rlm v0.3.37; design rlm
+  `docs/design/contract-semantics.md`, register K1, K2, K4, K9, K10, K11,
+  K12). One computation of each consequence lives in rlm
+  (`types::consequence`): the topic-rate derivation the resolver used to
+  carry (`derive_topic_rates` now implements rlm's `RateGraph` over the
+  merged index) and the sampling cost. The merged graph's
+  `sync-feasibility` is the authoritative copy (the per-manifest one is
+  dropped like `dangling-entity`) and reads derived rates, a written rate
+  only where nothing derives one. A contract is platform-agnostic: what a
+  run measured lives in the target's platform file under `measured:`
+  (links, timer jitter, path response, data age), `check` says which target
+  it judged for, links are judged per target (`link-unsourced` means
+  unverified there, `link-measured-exceeds` is fact against design), and a
+  measured timer jitter is folded over the contract's
+  (`manifest_loader::fold_measured`). `measure` prints a `measured: { links
+  }` fragment, raw and without a margin. At run time `drop` is the window
+  bound it is defined as (`runtime_enforcement/drop.rs`: each publish
+  settles per subscription as taken or lost by stamp, 1 s settle;
+  `drop-rate-runtime` for N of W, `drop-consecutive-runtime` for a run),
+  and `min_rate` is a gap bound, `1 / min_rate` plus the producing timer's
+  release jitter, checked on every publish and on silence from `tick`; with
+  no jitter stated it is unverified, logged once (`rate-unverified`), never
+  a violation, since no constant may stand in for a missing fact. Two things
+  a later change must keep: `drop-unmonitored` and `rate-unverified` are log
+  lines, not violations, so `--enforce-rules strict` does not fail on an
+  unverifiable bound; and a subscription is charged for loss only from its
+  first take, since before that it may not have been matched.
+  Also (rlm v0.3.38): `rate-hierarchy`, per scope and merged, reads a
+  written topic rate only where the graph derives none, since a publisher's
+  `min_rate` below the rate its own timer produces is a loose bound, not an
+  error; a derived rate is judged by `min-rate-mismatch` and
+  `derived-rate-hierarchy` (the merged rule now runs after the derivation).
+  `drop-tightness` calls rlm's one clause set (`judge_drop_route`, with the
+  union-bound sum). Register K13's monitors: `max-jitter-runtime`,
+  `arrival-curve-runtime` (a token bucket, the most permissive curve among a
+  topic's subscribers) and `dwell-runtime` (the ceiling only).
+  `measure` also prints `measured.timers` (largest gap minus period), and
+  the resolver's tests run rlm's conformance suite at the pinned tag
+  (`resolve/tests/rlm_conformance.rs`). `check`'s terminal output re-runs
+  rlm's per-manifest rules only for spans; findings the loader adds (a
+  target's link judgement, a realization note) are appended, or they showed
+  in `--format json` and the totals but not on the terminal.
+
 - **2026-12-06**: **The phase 107 old spellings are refused** (phase 107
   R+1 and R+2 in one release, by decision, as S3's; rlm v0.3.36). Each is
   a parse error naming its replacement and `play_launch migrate`, so

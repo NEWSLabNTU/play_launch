@@ -225,6 +225,10 @@ nodes:
     pub:
       chatter:
         min_rate: 1000Hz
+    paths:
+      tick:
+        trigger: { timer: { rate: 1Hz } }
+        output: [chatter]
   listener:
     sub:
       chatter: {}
@@ -236,7 +240,21 @@ topics:
 "#,
     )
     .expect("write contract");
+    write_talker_jitter(&launch_dir);
     overlay_root
+}
+
+/// The talker timer's release jitter, a fact of this target, in the overlay
+/// platform file beside the contract (rlm v0.3.37, register K12). The
+/// run-time `min_rate` gap bound needs it as its tolerance (K9); without it
+/// the bound is unverified and nothing fires. `manual` with no overrides
+/// derives no schedule, so the run is otherwise unchanged.
+fn write_talker_jitter(launch_dir: &Path) {
+    std::fs::write(
+        launch_dir.join("pure_nodes.system.posix.yaml"),
+        "target: posix\npriority_assignment: manual\nmeasured:\n  timers:\n    talker/tick: { jitter: 5ms }\n",
+    )
+    .expect("write platform file");
 }
 
 /// Read every line of `runtime_violations.jsonl` as a `serde_json::Value`.
@@ -582,6 +600,10 @@ nodes:
     pub:
       chatter:
         min_rate: 1000Hz
+    paths:
+      tick:
+        trigger: { timer: { rate: 1Hz } }
+        output: [chatter]
   listener:
     sub:
       chatter: {}
@@ -593,6 +615,7 @@ topics:
 "#,
     )
     .expect("write contract");
+    write_talker_jitter(&launch_dir);
 
     let run_dir = run_with_manifest(&overlay_root, "warn", &[], Duration::from_secs(8));
     let violations_path = run_dir
