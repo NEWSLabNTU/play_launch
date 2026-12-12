@@ -3,7 +3,6 @@
 # to 18 ms late, so the first hop after the deadline must hold 118 ms, and
 # 8 ms of the late notice is charged nowhere: error[dwell-expiry], once
 # per rung below the window. Without the jitter key 110 >= 100 passes.
-version: 1
 rlm: v0.1.49
 use:
   vehicle.braking: "^1"

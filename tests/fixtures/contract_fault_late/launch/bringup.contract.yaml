@@ -7,7 +7,6 @@
 #   * `unwatched_brake` guards a topic nobody subscribes to, so nothing
 #     detects its loss                                 -> hazard-unguarded
 #
-version: 1
 use:
   iso26262: "^1"
 

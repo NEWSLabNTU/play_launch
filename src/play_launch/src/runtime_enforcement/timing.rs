@@ -25,7 +25,7 @@ impl JitterSpread {
 /// for every s ≤ t, the arrivals in [s, t] are at most
 /// `burst + rate · (t − s)`, and consecutive arrivals are at least
 /// `min_interarrival` apart.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ArrivalCurve {
     /// Arrivals per second; `None` when only `min_interarrival` is stated.
     pub rate_hz: Option<f64>,

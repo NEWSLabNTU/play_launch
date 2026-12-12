@@ -1,6 +1,5 @@
 # Phase 94: param-node-missing. A topic is under no node, so a one-argument
 # `$(param timeout)` does not say whose parameter it reads.
-version: 1
 nodes:
   source:
     pub:

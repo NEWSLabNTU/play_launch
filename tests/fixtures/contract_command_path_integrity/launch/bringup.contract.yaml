@@ -11,7 +11,6 @@
 # Not credited: the QM MPC feeds the same gate but is upstream of it, not
 # downstream of the level's reaction; the logger reads the fallback's
 # command but reaches nothing that the level commands.
-version: 1
 use:
   iso26262: "^1"
 

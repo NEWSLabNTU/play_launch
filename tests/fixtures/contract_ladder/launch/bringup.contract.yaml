@@ -15,7 +15,6 @@
 # hpc_loss (omission) removes hpc_alive: takeover and comfortable are
 # skipped, hold is run: 500 + 110 = 610 ms < its within 700 ms (87 %, the
 # binding row), and the floor is charged hold's 2 s dwell.
-version: 1
 use:
   vehicle.braking: "^1"
   iso26262: "^1"

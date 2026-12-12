@@ -2,7 +2,6 @@
 # call_mrm's overrun enters `comfortable`: in hpc_loss (3 s, 3.0 m/s) that
 # is detection 500 + call_mrm 110 + tick 1 + switch 0.05 + the comfortable
 # route + its settle, seconds over 3 s: `supervised-fit` refuses it.
-version: 1
 use:
   vehicle.braking: "^1"
   iso26262: "^1"

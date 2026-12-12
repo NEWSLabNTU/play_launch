@@ -4,7 +4,6 @@
 # and a 10 cm margin, the robot needs 0.407 + 0.333 + 0.1 = 0.84 m. The
 # field is read from the safety node's own parameter, so the check judges
 # the number the node runs: REFUSED.
-version: 1
 use:
   iso26262: "^1"
   mobile.protective_stop: "^0.1"

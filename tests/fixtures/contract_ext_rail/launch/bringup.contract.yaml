@@ -6,7 +6,6 @@
 # settle = 2.5 + (27.78 m/s)/0.65 + (18.47 m/s)/0.60 = 76.02 s, and
 # 114.06 + 593.54 + 1139.55 = 1847.15 m <= 2000 m. The reaction is
 # 100 + 7 + 76022.08 ms against a 90 s interval.
-version: 1
 use: { rail.ebd: "^1", en50129: "^1" }
 
 hazards:

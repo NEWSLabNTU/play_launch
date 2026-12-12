@@ -6,7 +6,6 @@
 # Expected: `warning[call-late-effect]`: two reactions may now act. The
 # failure branch, 100 ms + the horn's 10 ms route, is longer than the
 # success branch (10 + 10) and governs the rung's route.
-version: 1
 use:
   iso26262: "^1"
 

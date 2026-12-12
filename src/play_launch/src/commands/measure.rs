@@ -66,14 +66,12 @@ pub fn handle_measure(args: &MeasureArgs) -> eyre::Result<()> {
     // rlm v0.3.37 (register K12): each timer path's tolerance on this target,
     // under the same `measured:` key when the links opened it.
     let timers = render_timers(&body, &model, &events_path);
-    if links.contains("\nmeasured:\n") {
-        print!(
-            "{}",
-            timers.replacen("\nmeasured:\n  timers:", "\n  timers:", 1)
-        );
-    } else {
-        print!("{timers}");
-    }
+    let mut opened = links.contains("\nmeasured:\n");
+    print!("{}", under_measured(&timers, "timers", &mut opened));
+    // Register K33: the data age each subscriber with a `max_age` saw, for
+    // the platform file's `measured.ages`.
+    let ages = render_ages(&run, &model, &events_path);
+    print!("{}", under_measured(&ages, "ages", &mut opened));
 
     let specs = path_specs(&model);
     if specs.is_empty()
@@ -93,6 +91,11 @@ pub fn handle_measure(args: &MeasureArgs) -> eyre::Result<()> {
     }
 
     let results = measure::measure(&run, &specs);
+    // Registers K19, K33: each path's response, worst and best case, for the
+    // platform file's `measured.paths` (the best case is what `jitter-range`
+    // reads as the path's `min_latency` on this target).
+    let paths = render_measured_paths(&results, &events_path);
+    print!("{}", under_measured(&paths, "paths", &mut opened));
     print!("{}", render(&results, &run, &events_path, &args.model));
     if let Some((_, snap)) = &calls {
         print!("{}", render_calls(snap, &model));
@@ -488,13 +491,18 @@ fn render_timers(events: &str, model: &SystemModel, events_path: &Path) -> Strin
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
-        if let Some(t) = v.get("t") {
-            if let (Some(h), Some(n)) = (t["h"].as_u64(), t["n"].as_str()) {
-                topics.insert(h, n.to_string());
+        // Tagged by `r` (`interception::measure::Record`): an event's own
+        // `t` is its time, so the tag decides what a line is.
+        let e = match v["r"].as_str() {
+            Some("t") => {
+                if let (Some(h), Some(n)) = (v["h"].as_u64(), v["n"].as_str()) {
+                    topics.insert(h, n.to_string());
+                }
+                continue;
             }
-            continue;
-        }
-        let Some(e) = v.get("e") else { continue };
+            Some("e") => &v,
+            _ => continue,
+        };
         if e["d"].as_str() != Some("pub") {
             continue;
         }
@@ -573,6 +581,139 @@ fn render_timers(events: &str, model: &SystemModel, events_path: &Path) -> Strin
          Merge under the platform file's `measured:`.\nmeasured:\n  timers:\n{}",
         rows.concat()
     )
+}
+
+/// `block` (a `measured:` fragment opening `measured:\n  <section>:`)
+/// printed under one `measured:` key: the first section opens it, the rest
+/// continue it, so stdout holds a single mapping a platform file can take.
+fn under_measured(block: &str, section: &str, opened: &mut bool) -> String {
+    if block.is_empty() {
+        return String::new();
+    }
+    let head = format!("\nmeasured:\n  {section}:");
+    if *opened {
+        block.replacen(&head, &format!("\n  {section}:"), 1)
+    } else {
+        *opened = true;
+        block.to_string()
+    }
+}
+
+/// The run directory a fragment's `run:` names.
+fn run_label(events_path: &Path) -> String {
+    events_path
+        .parent()
+        .and_then(|p| {
+            if p.ends_with("interception") {
+                p.parent()
+            } else {
+                Some(p)
+            }
+        })
+        .unwrap_or(events_path)
+        .display()
+        .to_string()
+}
+
+/// `measured.paths.<node>/<path>: { max, min, n, run }` for every path this
+/// run measured: the response, take to publish, raw and without a margin
+/// (registers K19, K33). `min` is the best case, which replaces a
+/// contract's deprecated `min_latency`.
+fn render_measured_paths(results: &[PathResult], events_path: &Path) -> String {
+    let run = run_label(events_path);
+    let rows: Vec<String> = results
+        .iter()
+        .filter_map(|r| match &r.outcome {
+            Outcome::Measured(s) => Some(format!(
+                "    {}: {{ max: {}ms, min: {}ms, n: {}, run: \"{run}\" }}\n",
+                r.key,
+                ms(s.response.max),
+                ms(s.response.min),
+                s.samples
+            )),
+            Outcome::NotMeasured(_) => None,
+        })
+        .collect();
+    if rows.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n# paths: each path's response, take to publish, on the target this run was on: \
+         `max` is judged against\n# its `max_latency` (`path-measured-exceeds`), `min` is \
+         its best case (`jitter-range`). Merge under the\n# platform file's \
+         `measured:`.\nmeasured:\n  paths:\n{}",
+        rows.concat()
+    )
+}
+
+/// `measured.ages.<node>/<subscriber>: { max, n, run }` for every subscriber
+/// with a `max_age` (register K33). A take's age is timed from the first
+/// publish of its stamp in this run, on the one monotonic clock every event
+/// carries, so it covers stamps carried along a route; a stamp whose first
+/// publish the run did not see (an external source) gives no sample, and a
+/// subscriber with none is listed rather than written.
+fn render_ages(run: &Run, model: &SystemModel, events_path: &Path) -> String {
+    use crate::interception::measure::Dir;
+    let mut origin: HashMap<(i32, u32), u64> = HashMap::new();
+    for e in &run.events {
+        if e.d == Dir::Publish && (e.s != 0 || e.ns != 0) {
+            origin
+                .entry((e.s, e.ns))
+                .and_modify(|t| *t = (*t).min(e.t))
+                .or_insert(e.t);
+        }
+    }
+    let label = run_label(events_path);
+    let mut rows: Vec<String> = Vec::new();
+    let mut none: Vec<String> = Vec::new();
+    for (sub_ref, c) in &model.contracts.sub_endpoints {
+        if c.max_age_ms.is_none() {
+            continue;
+        }
+        let Some((node, _)) = sub_ref.rsplit_once('/') else {
+            continue;
+        };
+        let Some(topic) = model
+            .structure
+            .topics
+            .iter()
+            .find(|(_, w)| w.subscribers.contains(sub_ref))
+            .map(|(t, _)| t.as_str())
+        else {
+            continue;
+        };
+        let h = crate::runtime_enforcement::fnv1a(topic.as_bytes());
+        let ages: Vec<u64> = run
+            .events
+            .iter()
+            .filter(|e| e.d == Dir::Take && e.h == h && e.n == node)
+            .filter_map(|e| origin.get(&(e.s, e.ns)).map(|&o| e.t.saturating_sub(o)))
+            .collect();
+        match ages.iter().max() {
+            Some(&max) => rows.push(format!(
+                "    {sub_ref}: {{ max: {}ms, n: {}, run: \"{label}\" }}\n",
+                ms(max),
+                ages.len()
+            )),
+            None => none.push(format!(
+                "#   {sub_ref}: no take whose stamp this run saw published\n"
+            )),
+        }
+    }
+    let mut out = String::new();
+    if !rows.is_empty() {
+        out.push_str(&format!(
+            "\n# ages: each subscriber's data age at the take, timed from its stamp's first \
+             publish in this run;\n# judged against its `max_age` (`age-measured-exceeds`). \
+             Merge under the platform file's `measured:`.\nmeasured:\n  ages:\n{}",
+            rows.concat()
+        ));
+    }
+    if !none.is_empty() {
+        out.push_str("\n# ages not measured:\n");
+        out.push_str(&none.concat());
+    }
+    out
 }
 
 /// Lower the model's node paths into measurable specs: endpoint refs resolved
@@ -705,36 +846,6 @@ fn render(results: &[PathResult], run: &Run, events_path: &Path, model_path: &Pa
         out.push_str(&body);
     }
 
-    // The floor goes to the CONTRACT, not the platform file: `min_latency` is
-    // a fact about what the code does, which is the contract's half of the
-    // split (`contract-primitives.md`). It is the one bound in the vocabulary
-    // that is expected to be measured rather than authored — `jitter-range`
-    // cannot check a `max_jitter` without it and says so — and this run is
-    // the only place it can come from. Kept as comments so the whole of
-    // stdout stays pasteable under `overrides:`.
-    let floors: Vec<(&PathResult, u64)> = results
-        .iter()
-        .filter_map(|r| match &r.outcome {
-            Outcome::Measured(s) => Some((r, s.response.min)),
-            Outcome::NotMeasured(_) => None,
-        })
-        .collect();
-    if !floors.is_empty() {
-        out.push_str(
-            "\n# Measured floors — these belong in the CONTRACT (`paths.<name>.min_latency`),\n\
-             # not here. Best-case response over this run; a `max_jitter` on the path is\n\
-             # unverifiable without one (`jitter-range`):\n",
-        );
-        for (r, min_ns) in floors {
-            out.push_str(&format!(
-                "#   nodes.{}.paths.{}.min_latency: {}ms\n",
-                r.node.trim_start_matches('/'),
-                r.name,
-                ms(min_ns)
-            ));
-        }
-    }
-
     let unmeasured: Vec<&PathResult> = results
         .iter()
         .filter(|r| matches!(r.outcome, Outcome::NotMeasured(_)))
@@ -832,6 +943,44 @@ mod tests {
     use super::*;
     use crate::interception::measure::{Dist, PathStats};
 
+    /// Register K33: a subscriber's age is timed from its stamp's first
+    /// publish in the run, on the monotonic clock: the stamp born at 1.000 s
+    /// on `/src` and taken at 1.030 s on `/t` (carried by `/p`) is 30 ms old.
+    /// A subscriber whose stamps the run never saw published is listed.
+    #[test]
+    fn ages_are_timed_from_the_stamps_first_publish() {
+        use ros_launch_manifest_model::{SubContract, TopicWiring};
+        let mut m = SystemModel::default();
+        let h = crate::runtime_enforcement::fnv1a(b"/t");
+        m.structure.topics.insert(
+            "/t".into(),
+            TopicWiring {
+                msg_type: "std_msgs/msg/Header".into(),
+                publishers: vec!["/p/out".into()],
+                subscribers: vec!["/c/in".into(), "/d/in".into()],
+            },
+        );
+        for ep in ["/c/in", "/d/in"] {
+            m.contracts.sub_endpoints.insert(
+                ep.into(),
+                SubContract {
+                    max_age_ms: Some(20.0),
+                    ..SubContract::default()
+                },
+            );
+        }
+        let body = format!(
+            "{{\"r\":\"e\",\"n\":\"/src\",\"d\":\"pub\",\"h\":1,\"s\":5,\"ns\":0,\"t\":1000000000,\"c\":0,\"tid\":1}}\n\
+             {{\"r\":\"e\",\"n\":\"/p\",\"d\":\"pub\",\"h\":{h},\"s\":5,\"ns\":0,\"t\":1020000000,\"c\":0,\"tid\":1}}\n\
+             {{\"r\":\"e\",\"n\":\"/c\",\"d\":\"take\",\"h\":{h},\"s\":5,\"ns\":0,\"t\":1030000000,\"c\":0,\"tid\":2}}\n\
+             {{\"r\":\"e\",\"n\":\"/d\",\"d\":\"take\",\"h\":{h},\"s\":9,\"ns\":0,\"t\":1030000000,\"c\":0,\"tid\":3}}\n"
+        );
+        let run = measure::parse_run(&body);
+        let out = render_ages(&run, &m, Path::new("r/interception/events.jsonl"));
+        assert!(out.contains("/c/in: { max: 30"), "{out}");
+        assert!(out.contains("#   /d/in: no take"), "{out}");
+    }
+
     /// Phase 97 P3: a model with two links, one crossed by an intercepted
     /// subscriber and one not; the run names its own directory.
     #[test]
@@ -863,9 +1012,9 @@ mod tests {
                 },
             );
         }
-        let events = r#"{"t":{"h":7,"n":"/t"}}
-{"e":{"n":"/p","d":"pub","h":7,"s":1,"ns":0,"t":1000000000,"c":0,"tid":1}}
-{"e":{"n":"/far","d":"take","h":7,"s":1,"ns":0,"t":1046420000,"c":0,"tid":2}}
+        let events = r#"{"r":"t","h":7,"n":"/t"}
+{"r":"e","n":"/p","d":"pub","h":7,"s":1,"ns":0,"t":1000000000,"c":0,"tid":1}
+{"r":"e","n":"/far","d":"take","h":7,"s":1,"ns":0,"t":1046420000,"c":0,"tid":2}
 "#;
         let out = render_links(
             events,
@@ -908,10 +1057,10 @@ mod tests {
                 ..Default::default()
             },
         );
-        let mut events = String::from("{\"t\":{\"h\":7,\"n\":\"/t\"}}\n");
+        let mut events = String::from("{\"r\":\"t\",\"h\":7,\"n\":\"/t\"}\n");
         for t_ms in [0u64, 100, 204, 302] {
             events.push_str(&format!(
-                "{{\"e\":{{\"n\":\"/p\",\"d\":\"pub\",\"h\":7,\"s\":0,\"ns\":0,\"t\":{},\"c\":0,\"tid\":1}}}}\n",
+                "{{\"r\":\"e\",\"n\":\"/p\",\"d\":\"pub\",\"h\":7,\"s\":0,\"ns\":0,\"t\":{},\"c\":0,\"tid\":1}}\n",
                 t_ms * 1_000_000
             ));
         }
@@ -1039,18 +1188,23 @@ mod tests {
         assert!(out.contains("MAXIMUM"), "{out}");
     }
 
-    /// The floor is printed for the contract and never lands in `overrides:`.
+    /// Registers K19, K33: the response's worst and best case go to the
+    /// platform file's `measured.paths`, which rlm's `Measured` reads, and
+    /// nothing lands in `overrides:`.
     #[test]
-    fn the_measured_floor_is_offered_to_the_contract_as_a_comment() {
-        let out = render_of(&[measured("/detector", "detect", 8_000_000)]);
-        let line = out
-            .lines()
-            .find(|l| l.contains("nodes.detector.paths.detect.min_latency:"))
-            .expect("floor reported");
-        assert!(line.trim_start().starts_with('#'), "{line}");
-        // Everything under `overrides:` must still be a platform-file fragment.
+    fn the_response_is_offered_to_the_platform_file_as_measured_paths() {
+        let out = render_measured_paths(
+            &[measured("/detector", "detect", 8_000_000)],
+            Path::new("play_log/x/interception/events.jsonl"),
+        );
         let v: serde_yaml_ng::Value = serde_yaml_ng::from_str(&out).unwrap();
-        assert!(v["overrides"]["/detector"]["min_latency"].is_null());
+        let facts: ros_launch_manifest_types::measured::Measured =
+            serde_yaml_ng::from_value(v["measured"].clone()).unwrap();
+        let p = &facts.paths["/detector/detect"];
+        assert!(p.min.is_some(), "{out}");
+        assert!(p.max >= p.min.unwrap(), "{out}");
+        let all = render_of(&[measured("/detector", "detect", 8_000_000)]);
+        assert!(!all.contains("min_latency"), "{all}");
     }
 
     #[test]

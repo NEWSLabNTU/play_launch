@@ -2777,7 +2777,7 @@ fn param_bindings_fail_on_disagreement() {
     let (code, out) = check_takeover("contract_param_bind", &[]);
     assert_eq!(code, 1, "{out}");
     for needle in [
-        "error[max-age-param]: bringup.contract.yaml:30: /handler/in declares `max_age: \
+        "error[max-age-param]: bringup.contract.yaml:29: /handler/in declares `max_age: \
          400.00ms`, bound to `param: timeout`, and 'timeout' resolves to 0.5 s = 500.00ms, not \
          the 400.00ms `max_age` declares",
         "(1 errors, 0 warnings)",
@@ -2853,10 +2853,10 @@ fn a_measured_budget_its_observations_do_not_give_is_budget_rule() {
     let (code, out) = check_takeover("contract_budget_rule", &[]);
     assert_eq!(code, 1, "{out}");
     for needle in [
-        "error[budget-rule]: bringup.contract.yaml:125: `nodes.handler.paths.call_mrm.max_latency: \
+        "error[budget-rule]: bringup.contract.yaml:124: `nodes.handler.paths.call_mrm.max_latency: \
          110ms` is measured, but its observations give 112ms (tick 100 + 5 x 1.2 (n=600) = 106.00 \
          -> 106, work 5 x 1.2 (n=12) = 6.00 -> 6;",
-        "error[budget-rule]: bringup.contract.yaml:158: `nodes.planner.paths.follow.max_latency: \
+        "error[budget-rule]: bringup.contract.yaml:157: `nodes.planner.paths.follow.max_latency: \
          300ms` is measured, but its observations give 288ms (240 x 1.2 (n=5) = 288.00 -> 288;",
         // Phase 93: the two measured budgets nothing supervises warn. Phase
         // 95: so do the floor's crossings of a call with no stated wait
@@ -3096,7 +3096,7 @@ fn enters_naming_no_mode_is_an_error() {
     let out = check_fixture("contract_enters_unknown");
     assert!(
         out.contains(
-            "error[leaves-unknown-mode]: bringup.contract.yaml:40: hazard 'drive_blind' leaves \
+            "error[leaves-unknown-mode]: bringup.contract.yaml:39: hazard 'drive_blind' leaves \
              'safety.stop', which is not a mode in its scope. A hazard that reacts by one event \
              chain writes `reaction: safety.stop`"
         ),
@@ -3453,11 +3453,39 @@ fn g3b_drop_tightness_compares_a_scope_path_with_a_topic_of_another_contract() {
     assert_eq!(hits.len(), 1, "{out}");
     assert!(
         hits[0].contains(
-            "event chain 'e2e' permits a loss of 1 / 25 (4.00%) end to end, but topic \
-             '/perception/objects' on its route permits 1 / 20 (5.00%) on one hop"
+            "event chain 'e2e' permits a loss of 1 / 25 end to end, but topic \
+             '/perception/objects' on its route permits 1 / 20, which may lose 2 of any 25 \
+             consecutive messages on one hop"
         ),
         "{out}"
     );
+}
+
+/// Register K18 (rlm v0.3.42): a route through a resampling path is not
+/// judged on the merged graph either. The same fixture, with the tracker
+/// on a timer reading the latest detection: a loss on `/perception/objects`
+/// is then not a loss on `/perception/tracks`.
+#[test]
+fn k18_drop_tightness_skips_a_route_through_a_resampling_path() {
+    let src = fixtures::repo_root().join("tests/fixtures/contract_drop_tightness/launch");
+    let tmp = tempfile::TempDir::new().expect("temp dir");
+    let dir = tmp.path().join("launch");
+    std::fs::create_dir_all(&dir).unwrap();
+    for e in std::fs::read_dir(&src).unwrap() {
+        let e = e.unwrap();
+        std::fs::copy(e.path(), dir.join(e.file_name())).unwrap();
+    }
+    let contract = dir.join("bringup.contract.yaml");
+    let text = std::fs::read_to_string(&contract).unwrap();
+    let edited = text.replacen(
+        "        trigger: { input: [objects] }",
+        "        trigger: { timer: { rate: 10Hz } }",
+        1,
+    );
+    assert_ne!(text, edited, "the fixture's tracker trigger moved");
+    std::fs::write(&contract, edited).unwrap();
+    let (_, out) = check_launch(&dir.join("bringup.launch.xml"), &[]);
+    assert!(!out.contains("warning[drop-tightness]"), "{out}");
 }
 
 /// Phase 90 G6: a written settle's `response` is added to it, as to a
@@ -3526,7 +3554,7 @@ fn e1_two_derivations_and_no_requirement_are_errors() {
     for (dir, needle) in [
         (
             "contract_derive_conflict",
-            "error[derive-conflict]: bringup.contract.yaml:74: the settle is derived twice: by \
+            "error[derive-conflict]: bringup.contract.yaml:73: the settle is derived twice: by \
              vehicle.braking 1.1.0 and as a written duration derived by vehicle.braking 1.0.0 \
              -- keep one",
         ),
@@ -4024,7 +4052,7 @@ fn supervised_budgets_print_their_overrun_case() {
         "warning[measured-unsupervised]",
         "`nodes.planner.paths.stop_now.max_latency: 5.00ms` is measured and nothing supervises it",
         // The executor supervision rests on callbacks with no analysed bound.
-        "warning[supervised-executor-long-callback]: bringup.contract.yaml:156: \
+        "warning[supervised-executor-long-callback]: bringup.contract.yaml:155: \
          `nodes.planner.paths.follow.max_latency` is supervised with the `executor` mechanism",
         "its own callback, /planner/follow, has no analysed bound (supervised only) and \
          can itself overrun: the late output is published before the overdue check runs",
@@ -4152,7 +4180,7 @@ fn check_deny_makes_a_rule_an_error() {
     };
     assert_eq!(code, 1, "{out}");
     assert!(
-        out.contains("error[supervised-executor-long-callback]: bringup.contract.yaml:156:"),
+        out.contains("error[supervised-executor-long-callback]: bringup.contract.yaml:155:"),
         "{out}"
     );
     let Some((code, out)) = check_supervised_edited(|c| c) else {
@@ -4212,7 +4240,7 @@ fn a_supervised_overrun_over_the_interval_is_refused() {
     assert_eq!(code, 1, "{out}");
     assert!(
         out.contains(
-            "error[supervised-fit]: bringup.contract.yaml:103: hazard 'hpc_loss', degradation level 'estop': \
+            "error[supervised-fit]: bringup.contract.yaml:102: hazard 'hpc_loss', degradation level 'estop': \
              if `nodes.handler.paths.call_mrm.max_latency` overruns, before it 500.00ms + budget \
              110.00ms + detection 1.05ms (tick 1.00ms + switch 0.05ms (timer)) + reaction event \
              chain 'sys.comfortable' 410.00ms + settle 4666.67ms = 5687.72ms exceeds the \
@@ -4233,7 +4261,7 @@ fn a_supervised_budget_with_no_monitor_is_refused() {
     assert_eq!(code, 1, "{out}");
     assert!(
         out.contains(
-            "error[supervised-unlowered]: bringup.contract.yaml:76: \
+            "error[supervised-unlowered]: bringup.contract.yaml:75: \
              `nodes.gate.paths.report.max_latency` is supervised, but no runtime monitor checks \
              it: /gate/report is not input-triggered"
         ),
@@ -4991,7 +5019,7 @@ fn contract_values_island_reads_the_launch_tree_and_keeps_its_verdicts() {
         // Every number read through a reference is listed: the extension
         // keys, and a `$(let)` with its entry.
         "hazards.odd_exit.entry_speed = 8.33 m/s",
-        "<- let odd_speed: 8.33 m/s, bringup.contract.yaml:44\n",
+        "<- let odd_speed: 8.33 m/s, bringup.contract.yaml:43\n",
         "/estop_op paths.on_timer.safe_state.settle.decel = -2.5 m/s^2",
         "<- /estop_op target_acceleration = -2.5 m/s^2, bringup.launch.xml\n",
         "/estop_op paths.on_timer.safe_state.settle.jerk = -1.5 m/s^3",
@@ -5096,7 +5124,7 @@ fn each_unreadable_contract_value_names_its_rule() {
             "contract_values_unset",
             "param-unset",
             vec![
-                "error[param-unset]: bringup.contract.yaml:16: `$(param init_timeout) s`: no \
+                "error[param-unset]: bringup.contract.yaml:15: `$(param init_timeout) s`: no \
                  launch source sets `init_timeout` on /handler (sources: bringup.launch.xml), so \
                  it runs the code's default, which a contract cannot see. Set it in the launch \
                  file, or declare `params: { init_timeout: { type: double, default: ",
@@ -5106,10 +5134,10 @@ fn each_unreadable_contract_value_names_its_rule() {
             "contract_values_node_unknown",
             "param-node-unknown",
             vec![
-                "error[param-node-unknown]: bringup.contract.yaml:7: `$(param handlr \
+                "error[param-node-unknown]: bringup.contract.yaml:6: `$(param handlr \
                  update_rate) Hz`: `handlr` is not a node of this contract; did you mean \
                  `handler`?",
-                "error[param-node-unknown]: bringup.contract.yaml:10: `$(param /safety/handler \
+                "error[param-node-unknown]: bringup.contract.yaml:9: `$(param /safety/handler \
                  update_rate) Hz`: the launch tree starts no node /safety/handler",
             ],
         ),
@@ -5117,7 +5145,7 @@ fn each_unreadable_contract_value_names_its_rule() {
             "contract_values_node_missing",
             "param-node-missing",
             vec![
-                "error[param-node-missing]: bringup.contract.yaml:17: `topics./in.rate` \
+                "error[param-node-missing]: bringup.contract.yaml:16: `topics./in.rate` \
                  is under no node, so `$(param timeout)` must name one: `$(param <node> \
                  timeout)`. Nodes of this contract with a `timeout` parameter: handler.",
             ],
@@ -5126,7 +5154,7 @@ fn each_unreadable_contract_value_names_its_rule() {
             "contract_values_not_number",
             "param-not-number",
             vec![
-                "error[param-not-number]: bringup.contract.yaml:9: `$(param mode) Hz` reads \
+                "error[param-not-number]: bringup.contract.yaml:8: `$(param mode) Hz` reads \
                  `mode` on /handler, which is `fast` (a string, bringup.launch.xml), not a number",
             ],
         ),
@@ -5134,7 +5162,7 @@ fn each_unreadable_contract_value_names_its_rule() {
             "contract_values_dimension",
             "param-dimension",
             vec![
-                "error[param-dimension]: bringup.contract.yaml:10: `max_age` is a Time, and \
+                "error[param-dimension]: bringup.contract.yaml:9: `max_age` is a Time, and \
                  `$(param update_rate) Hz` is a Frequency (10 Hz, bringup.launch.xml). Did you \
                  mean `1 / $(param update_rate) Hz`?",
             ],
@@ -5143,7 +5171,7 @@ fn each_unreadable_contract_value_names_its_rule() {
             "contract_values_var_unset",
             "var-unset",
             vec![
-                "error[var-unset]: bringup.contract.yaml:7: `$(var rate) Hz`: no launch file \
+                "error[var-unset]: bringup.contract.yaml:6: `$(var rate) Hz`: no launch file \
                  sets the configuration `rate` where bringup.launch.xml finishes",
             ],
         ),
@@ -5289,10 +5317,10 @@ fn a_contract_reads_the_configuration_where_a_node_was_declared() {
     let (code, out) = check_values_fixture("contract_values_let", "bringup.launch.xml");
     assert_eq!(code, 1, "{out}");
     for needle in [
-        "error[var-ambiguous]: bringup.contract.yaml:17: `$(var timeout) s` was assigned 0.5 \
+        "error[var-ambiguous]: bringup.contract.yaml:16: `$(var timeout) s` was assigned 0.5 \
          (<let> bringup.launch.xml:7) and 2.0 (<let> bringup.launch.xml:9). Name the point: \
          `$(var timeout @gate)`.",
-        "error[var-unset]: bringup.contract.yaml:22: `$(var inner_hz) Hz`: no launch \
+        "error[var-unset]: bringup.contract.yaml:21: `$(var inner_hz) Hz`: no launch \
          configuration `inner_hz` is in force where bringup.launch.xml finishes (it is \
          assigned at <let> bringup.launch.xml:12, out of scope here)",
         "/gate sub.cmd.max_age = 500 ms",
@@ -5318,10 +5346,10 @@ fn a_launch_py_s_configurations_reach_the_contract() {
     let (code, out) = check_values_fixture("contract_values_let_py", "bringup.launch.py");
     assert_eq!(code, 1, "{out}");
     for needle in [
-        "error[var-ambiguous]: bringup.contract.yaml:18: `$(var timeout) s` was assigned 0.5 \
+        "error[var-ambiguous]: bringup.contract.yaml:17: `$(var timeout) s` was assigned 0.5 \
          (SetLaunchConfiguration bringup.launch.py) and 2.0 (SetLaunchConfiguration \
          bringup.launch.py). Name the point: `$(var timeout @gate)`.",
-        "error[var-unset]: bringup.contract.yaml:23: `$(var inner_hz) Hz`",
+        "error[var-unset]: bringup.contract.yaml:22: `$(var inner_hz) Hz`",
         "<- timeout = 0.5 s, SetLaunchConfiguration bringup.launch.py\n",
         "<- timeout = 2 s, SetLaunchConfiguration bringup.launch.py\n",
         "<- inner_hz = 5 Hz, SetLaunchConfiguration bringup.launch.py\n",
@@ -5504,7 +5532,7 @@ fn independence_naming_an_absent_node_is_unchecked() {
     let (_, out) = check_launch(&dir.join("bringup.launch.xml"), &[]);
     assert!(
         out.contains(
-            "warning[independence-unchecked]: bringup.contract.yaml:21: '/robot2/lidar_c' is \
+            "warning[independence-unchecked]: bringup.contract.yaml:20: '/robot2/lidar_c' is \
              absent from this model"
         ),
         "{out}"
@@ -5556,7 +5584,7 @@ fn a_stamp_class_on_an_unstamped_topic_is_unobservable() {
     let (_, out) = check_launch(&dir.join("bringup.launch.xml"), &[]);
     assert!(
         out.contains(
-            "warning[fault-class-unobservable]: bringup.contract.yaml:21: hazard 'drive_blind' \
+            "warning[fault-class-unobservable]: bringup.contract.yaml:20: hazard 'drive_blind' \
              asks for repetition on '/safety/scan', whose type std_msgs/msg/String carries no \
              stamp"
         ),

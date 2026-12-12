@@ -5,7 +5,6 @@
 #
 # Expected: a `deprecated-spelling` warning for each old spelling, and
 # `error[call-enters-unknown-mode]` for `on_rejected`.
-version: 1
 use:
   iso26262: "^1"
 

@@ -1,6 +1,5 @@
 # Phase 94: var-unset. No launch file sets `rate` (the launch file's
 # argument is `mode`).
-version: 1
 nodes:
   source:
     pub:

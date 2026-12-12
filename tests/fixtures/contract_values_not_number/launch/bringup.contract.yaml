@@ -1,5 +1,4 @@
 # Phase 94: param-not-number. `mode` is the string `fast`.
-version: 1
 nodes:
   source:
     pub:

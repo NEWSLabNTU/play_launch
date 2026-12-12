@@ -3,7 +3,6 @@
 # dropped with error[manifest-parse]. The refusal must name this checker's
 # version and rlm tag (I3) and exit with the parse-refusal code, 3, not the
 # rule-failure code, 1 (I4). Keep it wrong.
-version: 1
 
 nodes:
   sensor_node:

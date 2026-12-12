@@ -2271,6 +2271,8 @@ pub fn build_system_model(
                 model::ResolverInfo { tool, version }
             }),
             diagnostics,
+            // Register K20: whose `measured:` facts are folded in.
+            target: index.measured_target.clone(),
         },
         structure,
         contracts,

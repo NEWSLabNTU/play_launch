@@ -134,6 +134,13 @@ fn measure_emits_a_budget_from_a_recorded_run() {
     // reporting both, so it has to be visible.
     assert!(stdout.contains("response"), "{stdout}");
     assert!(stdout.contains("NOT a WCET"), "{stdout}");
+    // Registers K19, K33: the response's worst and best case reach the
+    // platform file's `measured.paths`.
+    assert!(stdout.contains("measured:\n  paths:\n"), "{stdout}");
+    assert!(
+        stdout.contains("{ max: 20.00ms, min: 20.00ms, n: 3"),
+        "{stdout}"
+    );
 }
 
 #[test]

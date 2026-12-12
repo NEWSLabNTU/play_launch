@@ -1,6 +1,5 @@
 # Phase 94: evaluated once per include scope. `cam_hz` is 30 where the left
 # camera is included and `fast` where the right one is.
-version: 1
 nodes:
   driver:
     pub:

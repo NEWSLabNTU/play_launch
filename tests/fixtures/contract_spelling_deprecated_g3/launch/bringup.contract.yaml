@@ -10,7 +10,6 @@
 #   (declared nowhere else: migrate moves the entry under `topics:`).
 # - `input:` on two node paths and the scope path is the legacy spelling of
 #   `trigger: { input }`; the tracker's sits beside the trigger it repeats.
-version: 1
 
 nodes:
   detector:

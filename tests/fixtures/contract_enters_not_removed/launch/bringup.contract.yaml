@@ -5,7 +5,6 @@
 # and the group stands. `radar_loss` enters `active`, which requires only
 # `visibility`: the hazard names a fallback sequence its own fault never
 # starts. Before #22 the two contracts gave identical rows.
-version: 1
 use:
   iso26262: "^1"
 

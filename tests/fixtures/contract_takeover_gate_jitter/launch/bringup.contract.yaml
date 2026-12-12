@@ -10,7 +10,6 @@
 #                          106.00ms of it sampling cost
 #
 # Without the jitter the two read 120 and 326 (no warning).
-version: 1
 rlm: v0.1.49
 use:
   vehicle.braking: "^1"

@@ -1,7 +1,6 @@
 # Phase 102 E1, U5: an infusion pump's occlusion stop (`medical.occlusion`
 # carries the physics, contract_ext_medical). Safe is two facts on two
 # final elements: the pump rate is zero and the alarm is raised.
-version: 1
 use:
   iso26262: "^1"
 

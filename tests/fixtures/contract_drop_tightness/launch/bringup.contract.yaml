@@ -4,7 +4,6 @@
 # on its own: a part looser than the whole. rlm's per-manifest rule cannot
 # see it (the topic's drop is in the other file); the checker's route on
 # the merged graph does. A warning: exit 0.
-version: 1
 
 nodes:
   tracker:

@@ -9,7 +9,6 @@
 # container. No platform file resolves, so `cpus` is reported unchecked.
 # `contract_independence_ok` deploys the same contract apart and is clean
 # but for that info.
-version: 1
 use:
   iso26262: "^1"
 

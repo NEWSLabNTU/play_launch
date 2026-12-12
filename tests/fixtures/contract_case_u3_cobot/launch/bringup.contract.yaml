@@ -3,7 +3,6 @@
 # zones; each zone is its own hazard and level: in the warning zone the
 # joint speed is limited, in the stop zone it is zero. Both levels command
 # the same final element, through the one controller.
-version: 1
 use:
   iso26262: "^1"
 

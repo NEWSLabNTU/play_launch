@@ -5,7 +5,6 @@
 # Expected: `error[call-unbounded]` (no `timeout:`, no `on_timeout:`, no
 # supervised rung) and `warning[call-deadlock]` (a blocking call from a
 # node with no `concurrency:`).
-version: 1
 use:
   iso26262: "^1"
 

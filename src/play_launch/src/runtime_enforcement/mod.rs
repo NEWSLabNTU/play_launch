@@ -263,6 +263,14 @@ pub struct RuleEngine {
     /// the endpoint's init, so a publish or take is judged by its own
     /// endpoint's declaration (register K15).
     handle_owner: HashMap<(u64, u64), u64>,
+    /// Service hash -> FQN, for the services some server's contract states
+    /// a `min_interarrival` on (register K21).
+    service_hash_to_fqn: HashMap<u64, String>,
+    /// (service hash, server handle) -> the server's node hash, from
+    /// `ServiceServerInit`.
+    server_owner: HashMap<(u64, u64), u64>,
+    /// (service hash, server handle) -> its request arrivals.
+    server_arrivals: HashMap<(u64, u64), timing::ArrivalMonitor>,
     /// Node FQNs by hash, from `NodeNameDeclared` chunks (phase 102 M2), so
     /// a finding about an endpoint can name its node.
     node_names: HashMap<u64, String>,
@@ -296,6 +304,8 @@ pub struct RuleEngine {
     chain_jitter: HashMap<String, timing::JitterSpread>,
     /// Event chain name -> its deadline-miss window (register K13).
     chain_miss: HashMap<String, timing::MissMonitor>,
+    /// Event chain name -> its end-to-end drop window (register K21).
+    chain_drop: HashMap<String, timing::MissMonitor>,
     /// Event chain name -> (outputs seen, whether any output carried a
     /// stamp an input publish had). A chain whose output never carries an
     /// input's stamp cannot be judged, which is said once (register K23).
@@ -331,6 +341,12 @@ impl RuleEngine {
         // Include both declared topics and external_topics so the
         // graph-deviation-runtime check (36.5) doesn't flag externally
         // wired channels.
+        let service_hash_to_fqn: HashMap<u64, String> = view
+            .service_servers
+            .iter()
+            .filter(|(_, servers)| servers.iter().any(|s| view.srv_arrival.contains_key(s)))
+            .map(|(fqn, _)| (fnv1a(fqn.as_bytes()), fqn.clone()))
+            .collect();
         let mut topic_hash_to_fqn: HashMap<u64, String> = view
             .topics
             .keys()
@@ -386,6 +402,9 @@ impl RuleEngine {
             contracted_node_hashes,
             endpoint_owner: HashMap::new(),
             handle_owner: HashMap::new(),
+            service_hash_to_fqn,
+            server_owner: HashMap::new(),
+            server_arrivals: HashMap::new(),
             node_names: HashMap::new(),
             node_name_chunks: HashMap::new(),
             publisher_reported: HashSet::new(),
@@ -397,6 +416,7 @@ impl RuleEngine {
             seen: HashMap::new(),
             chain_jitter: HashMap::new(),
             chain_stamps: HashMap::new(),
+            chain_drop: HashMap::new(),
             chain_miss: HashMap::new(),
             topic_name_chunks: HashMap::new(),
             discovered_names: HashMap::new(),
@@ -525,6 +545,7 @@ impl RuleEngine {
                 | EventKind::ServiceResponseSent
                 | EventKind::ServiceResponseTaken
         ) {
+            self.observe_service(event);
             return;
         }
         self.observe_hazards(event);
@@ -1389,6 +1410,74 @@ impl RuleEngine {
         }
     }
 
+    /// A service server's `min_interarrival`, judged on each request it
+    /// takes (register K21). The server is matched to its declaration
+    /// through the node that created it (`ServiceServerInit` carries the
+    /// node hash); with the owner unknown, the weakest bound among the
+    /// service's servers, and none when one of them states none.
+    fn observe_service(&mut self, event: &InterceptionEvent) {
+        let key = (event.topic_hash, event.handle);
+        match event.kind {
+            EventKind::ServiceServerInit => {
+                self.server_owner.insert(key, event.cpu_ns);
+            }
+            EventKind::ServiceRequestTaken => {
+                let Some(fqn) = self.service_hash_to_fqn.get(&event.topic_hash).cloned() else {
+                    return;
+                };
+                let Some(servers) = self.view.service_servers.get(&fqn) else {
+                    return;
+                };
+                let owner = self.server_owner.get(&key).copied();
+                let mine: Vec<&String> = servers
+                    .iter()
+                    .filter(|r| match (owner, r.rsplit_once('/')) {
+                        (Some(o), Some((node, _))) => fnv1a(node.as_bytes()) == o,
+                        _ => true,
+                    })
+                    .collect();
+                let refs = if mine.is_empty() {
+                    servers.iter().collect()
+                } else {
+                    mine
+                };
+                let bounds: Vec<u64> = refs
+                    .iter()
+                    .filter_map(|r| self.view.srv_arrival.get(*r)?.min_interarrival_ns)
+                    .collect();
+                if bounds.is_empty() || bounds.len() < refs.len() {
+                    return;
+                }
+                let curve = timing::ArrivalCurve {
+                    min_interarrival_ns: bounds.into_iter().min(),
+                    ..Default::default()
+                };
+                let found = self
+                    .server_arrivals
+                    .entry(key)
+                    .or_default()
+                    .arrive(event.monotonic_ns, &curve);
+                for v in found {
+                    if let timing::ArrivalViolation::Interarrival { gap_ns, min_ns } = v {
+                        self.emit(
+                            "arrival-curve-runtime".to_string(),
+                            Severity::Error,
+                            fqn.clone(),
+                            format!(
+                                "service '{fqn}': two requests taken {:.2} ms apart, under \
+                                 the server's declared min_interarrival ({:.2} ms)",
+                                gap_ns as f64 / 1e6,
+                                min_ns as f64 / 1e6
+                            ),
+                            event.monotonic_ns,
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// `miss` over an event chain's activations (register K13, dynamic.md):
     /// each stamped publish on an input topic is an activation; it misses
     /// when no output carrying its stamp is published within
@@ -1426,6 +1515,33 @@ impl RuleEngine {
             let found = mon.settle(ts, max_ns, &bound);
             self.emit_chain_misses(&name, found, ts);
         }
+        // An event chain's `drop` (register K21): the same activations,
+        // lost when no output carries the stamp within the drop settle.
+        let drops: Vec<(String, bool, bool, drop::DropBound)> = self
+            .view
+            .scope_paths
+            .iter()
+            .filter_map(|sp| {
+                Some((
+                    sp.name.clone(),
+                    sp.input_topics.iter().any(|t| t == &fqn),
+                    sp.output_topics.iter().any(|t| t == &fqn),
+                    sp.drop?,
+                ))
+            })
+            .filter(|(_, i, o, _)| *i || *o)
+            .collect();
+        for (name, is_input, is_output, bound) in drops {
+            let mon = self.chain_drop.entry(name.clone()).or_default();
+            if is_output {
+                mon.output(stamp, ts);
+            }
+            if is_input {
+                mon.activate(stamp, ts);
+            }
+            let found = mon.settle(ts, drop::SETTLE_NS, &bound);
+            self.emit_chain_drops(&name, found, ts);
+        }
     }
 
     /// Activations whose deadline passed with no output (from `tick`).
@@ -1442,6 +1558,47 @@ impl RuleEngine {
             };
             let found = mon.settle(now_ns, max_ns, &bound);
             self.emit_chain_misses(&name, found, now_ns);
+        }
+        let drops: Vec<(String, drop::DropBound)> = self
+            .view
+            .scope_paths
+            .iter()
+            .filter_map(|sp| Some((sp.name.clone(), sp.drop?)))
+            .collect();
+        for (name, bound) in drops {
+            let Some(mon) = self.chain_drop.get_mut(&name) else {
+                continue;
+            };
+            let found = mon.settle(now_ns, drop::SETTLE_NS, &bound);
+            self.emit_chain_drops(&name, found, now_ns);
+        }
+    }
+
+    fn emit_chain_drops(&mut self, chain: &str, found: Vec<drop::DropViolation>, ts: u64) {
+        for v in found {
+            let (rule, message) = match v {
+                drop::DropViolation::Window { lost, max, window } => (
+                    "drop-rate-runtime",
+                    format!(
+                        "event chain '{chain}': {lost} of its last {window} activations reached \
+                         no output, over the declared drop of {max} in {window}"
+                    ),
+                ),
+                drop::DropViolation::Consecutive { run, max } => (
+                    "drop-consecutive-runtime",
+                    format!(
+                        "event chain '{chain}': {run} consecutive activations reached no \
+                         output, over the declared drop.max_consecutive of {max}"
+                    ),
+                ),
+            };
+            self.emit(
+                rule.to_string(),
+                Severity::Error,
+                chain.to_string(),
+                message,
+                ts,
+            );
         }
     }
 
@@ -2153,7 +2310,7 @@ impl RuleEngine {
         // `dwell` is static-only on Linux (register K29): no topic carries
         // the system's mode, and this observer infers a level from
         // availability, so it can see neither entering nor leaving one.
-        let mut pending: Vec<(String, String)> = Vec::new();
+        let mut pending: Vec<(Severity, String, String)> = Vec::new();
         for m in &self.view.modes {
             let Some(&entered) = self.levels.active.get(&m.key) else {
                 continue;
@@ -2177,7 +2334,14 @@ impl RuleEngine {
                     .unwrap_or(0)
                     .max(start);
                 let quiet = now.saturating_sub(last);
-                if quiet <= self.levels.silence_ns(topic) {
+                // Register K27: an external consumer's `on_silence.after`
+                // is the silence it tolerates before it is in its safe
+                // state by itself; without one, ten median gaps.
+                let after_ms = self.view.silence_after_ms.get(topic).copied();
+                let bound_ns = after_ms
+                    .map(|ms| (ms * 1e6) as u64)
+                    .unwrap_or_else(|| self.levels.silence_ns(topic));
+                if quiet <= bound_ns {
                     continue;
                 }
                 if !self
@@ -2187,27 +2351,36 @@ impl RuleEngine {
                 {
                     continue;
                 }
-                pending.push((
-                    m.key.clone(),
-                    format!(
-                        "level '{}' commands {topic}, which has been silent {:.2}ms while the \
-                         level holds, and its consumer states nothing it does on silence (a \
-                         subscriber's `max_age` + `fault_reaction`, or `external: {{ side: sub, \
-                         on_silence }}`)",
-                        m.key,
-                        quiet as f64 / 1e6
+                pending.push(match after_ms {
+                    Some(after) => (
+                        Severity::Warning,
+                        m.key.clone(),
+                        format!(
+                            "level '{}' commands {topic}, which has been silent {:.2}ms while \
+                             the level holds, past its external consumer's on_silence.after \
+                             ({after:.2}ms): the consumer is in its own safe state, not the \
+                             level's commanded one",
+                            m.key,
+                            quiet as f64 / 1e6
+                        ),
                     ),
-                ));
+                    None => (
+                        Severity::Error,
+                        m.key.clone(),
+                        format!(
+                            "level '{}' commands {topic}, which has been silent {:.2}ms while \
+                             the level holds, and its consumer states nothing it does on \
+                             silence (a subscriber's `max_age` + `fault_reaction`, or \
+                             `external: {{ side: sub, on_silence }}`)",
+                            m.key,
+                            quiet as f64 / 1e6
+                        ),
+                    ),
+                });
             }
         }
-        for (key, msg) in pending {
-            self.emit_repeatable(
-                "final-element-silent".into(),
-                Severity::Error,
-                key,
-                msg,
-                now,
-            );
+        for (sev, key, msg) in pending {
+            self.emit_repeatable("final-element-silent".into(), sev, key, msg, now);
         }
     }
 
@@ -2771,7 +2944,7 @@ pub fn monotonic_now_ns() -> u64 {
     ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
 }
 
-fn fnv1a(bytes: &[u8]) -> u64 {
+pub(crate) fn fnv1a(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xCBF29CE484222325;
     for b in bytes {
         hash ^= *b as u64;
@@ -3981,18 +4154,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// Phase 102 M2: a value function lost by value takes its mode down;
-    /// the level it falls to commands `/cmd linear.x == 0` from its derived
-    /// bound (10 ms) on. A message before the bound is not judged, one after
-    /// it that breaks the predicate is `safe-state-violated` (once per
-    /// entry), and silence with no declared consumer behaviour is
-    /// `final-element-silent`. The mode coming back leaves the level.
-    #[test]
-    fn a_level_holds_its_commands_from_its_bound() {
-        use crate::{
-            interception::{EventKind, InterceptionEvent},
-            runtime_enforcement::view::{ModeWatch, RequiredFn, TopicView, ValueFn},
-        };
+    /// `s/driving` requires `/avail`'s `ok`; losing it falls to `s/stopped`,
+    /// which commands `/cmd linear.x == 0` from a 10 ms bound.
+    fn level_view() -> ContractView {
+        use crate::runtime_enforcement::view::{ModeWatch, RequiredFn, TopicView, ValueFn};
         use ros_launch_manifest_model::{CompareOp, PredicateContract, PredicateValueContract};
         let mut view = ContractView::default();
         for t in ["/avail", "/cmd"] {
@@ -4044,6 +4209,19 @@ mod tests {
             bound_ms: Some(10.0),
             ..Default::default()
         });
+        view
+    }
+
+    /// Phase 102 M2: a value function lost by value takes its mode down;
+    /// the level it falls to commands `/cmd linear.x == 0` from its derived
+    /// bound (10 ms) on. A message before the bound is not judged, one after
+    /// it that breaks the predicate is `safe-state-violated` (once per
+    /// entry), and silence with no declared consumer behaviour is
+    /// `final-element-silent`. The mode coming back leaves the level.
+    #[test]
+    fn a_level_holds_its_commands_from_its_bound() {
+        use crate::interception::{EventKind, InterceptionEvent};
+        let view = level_view();
         let tmp = std::env::temp_dir().join(format!("play_launch_levels_{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
         let mut re = RuleEngine::new(Arc::new(view), EnforceMode::Warn, &tmp);
@@ -4089,6 +4267,47 @@ mod tests {
         assert_eq!(re.violation_count, 4, "mode-availability: available again");
         re.observe(&field(t0 + 2_200 * ms, 1, 1, 0.5f64.to_bits()));
         assert_eq!(re.violation_count, 4, "no level active, nothing judged");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Register K27: a commanded topic whose external consumer states
+    /// `on_silence.after` is judged against that silence, not ten median
+    /// gaps, and past it the warning says the consumer took its own safe
+    /// state.
+    #[test]
+    fn a_commanded_topics_silence_is_judged_against_on_silence_after() {
+        use crate::interception::{EventKind, InterceptionEvent};
+        let mut view = level_view();
+        view.silence_after_ms.insert("/cmd".into(), 3_000.0);
+        let tmp = std::env::temp_dir().join(format!("play_launch_k27_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut re = RuleEngine::new(Arc::new(view), EnforceMode::Warn, &tmp);
+        let field = |t: u64, index: u8, kind: u8, bits: u64| InterceptionEvent {
+            kind: EventKind::FieldValue,
+            _pad: [index, kind, 0],
+            topic_hash: 0,
+            stamp_sec: 0,
+            stamp_nanosec: 0,
+            handle: 1,
+            monotonic_ns: t,
+            cpu_ns: bits,
+            tid: 0,
+            payload_bytes: 0,
+        };
+        let ms = 1_000_000u64;
+        let t0 = 1_000 * ms;
+        re.observe(&field(t0, 0, 4, 1));
+        re.observe(&field(t0 + ms, 0, 4, 0));
+        assert_eq!(re.violation_count, 1, "mode-availability: driving lost");
+        // 2 s of silence is past the 1 s default, within the 3 s stated.
+        re.tick(t0 + 2_000 * ms);
+        assert_eq!(re.violation_count, 1);
+        re.tick(t0 + 4_000 * ms);
+        assert_eq!(re.violation_count, 2);
+        re.flush();
+        let log = std::fs::read_to_string(tmp.join("runtime_violations.jsonl")).unwrap();
+        assert!(log.contains("final-element-silent"), "{log}");
+        assert!(log.contains("on_silence.after (3000.00ms)"), "{log}");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -4723,6 +4942,7 @@ mod tests {
                             window: *window,
                             max_consecutive: *max_consecutive,
                         }),
+                        drop: None,
                     });
                     let (mut re, tmp) = trace_engine(view, &tag);
                     for (k, lat) in latency_ms.iter().enumerate() {
@@ -4810,6 +5030,7 @@ mod tests {
             max_latency_ms: None,
             max_jitter_ms: Some(5.0),
             miss: None,
+            drop: None,
         });
         let (mut re, tmp) = trace_engine(view, "mj");
         for (k, lat) in [(1u32, 10u64), (2, 14)] {
@@ -4846,6 +5067,7 @@ mod tests {
                 max_latency_ms: Some(50.0),
                 max_jitter_ms: None,
                 miss: None,
+                drop: None,
             });
             view
         };
@@ -5046,6 +5268,96 @@ mod tests {
                 out.contains("reaction-within-runtime"),
                 fires,
                 "reaction at {react_at:?}: {out}"
+            );
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
+    }
+
+    /// Register K21: an event chain's `drop` over its activations. With
+    /// `1 / 10`, one input whose stamp never reaches the output is within
+    /// it; two are not. Settled from `tick` once the drop settle passes.
+    #[test]
+    fn k21_an_event_chains_drop_is_judged_end_to_end() {
+        use crate::interception::EventKind::Publish;
+        for (lost, fires, tag) in [(&[4u32][..], false, "k21a"), (&[4, 7][..], true, "k21b")] {
+            let mut view = ContractView::default();
+            for t in ["/in", "/out"] {
+                view.topics.insert(
+                    t.into(),
+                    view::TopicView {
+                        msg_type: "std_msgs/msg/Header".into(),
+                        ..Default::default()
+                    },
+                );
+            }
+            view.scope_paths.push(view::ScopePathView {
+                name: "e2e".into(),
+                input_topics: vec!["/in".into()],
+                output_topics: vec!["/out".into()],
+                max_latency_ms: None,
+                max_jitter_ms: None,
+                miss: None,
+                drop: Some(drop::DropBound {
+                    window: Some((1, 10)),
+                    max_consecutive: None,
+                }),
+            });
+            let (mut re, tmp) = trace_engine(view, tag);
+            for k in 1..=10u32 {
+                let t = u64::from(k) * 10;
+                re.observe(&ev(Publish, "/in", 1, t, k));
+                if !lost.contains(&k) {
+                    re.observe(&ev(Publish, "/out", 2, t + 3, k));
+                }
+            }
+            re.tick(5_000 * 1_000_000);
+            let out = violations(&mut re, &tmp);
+            assert_eq!(
+                out.contains("drop-rate-runtime"),
+                fires,
+                "lost {lost:?}: {out}"
+            );
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
+    }
+
+    /// Register K21: a service server's `min_interarrival`, judged on the
+    /// requests it takes and matched to its own declaration through its
+    /// node. `/fast` states 10 ms and takes two requests 5 ms apart: a
+    /// violation. `/free` serves the same service, states none, and takes
+    /// requests 1 ms apart: nothing, since another server's bound is not
+    /// its own.
+    #[test]
+    fn k21_a_servers_min_interarrival_is_judged_per_server() {
+        use crate::interception::EventKind::{ServiceRequestTaken, ServiceServerInit};
+        for (who, owner, gap, fires, tag) in [
+            ("fast", "/fast", 5u64, true, "k21s1"),
+            ("fast", "/fast", 15, false, "k21s2"),
+            ("free", "/free", 1, false, "k21s3"),
+        ] {
+            let mut view = ContractView::default();
+            view.service_servers.insert(
+                "/svc".into(),
+                vec!["/fast/serve".into(), "/free/serve".into()],
+            );
+            view.srv_arrival.insert(
+                "/fast/serve".into(),
+                timing::ArrivalCurve {
+                    min_interarrival_ns: Some(10_000_000),
+                    ..Default::default()
+                },
+            );
+            let (mut re, tmp) = trace_engine(view, tag);
+            let mut init = ev(ServiceServerInit, "/svc", 9, 0, 0);
+            init.cpu_ns = fnv1a(owner.as_bytes());
+            re.observe(&init);
+            re.observe(&ev(ServiceRequestTaken, "/svc", 9, 100, 0));
+            re.observe(&ev(ServiceRequestTaken, "/svc", 9, 100 + gap, 0));
+            let out = violations(&mut re, &tmp);
+            assert_eq!(
+                out.contains("arrival-curve-runtime"),
+                fires,
+                "{who}, {gap} ms: {out}"
             );
             let _ = std::fs::remove_dir_all(&tmp);
         }

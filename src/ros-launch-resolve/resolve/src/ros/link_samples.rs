@@ -75,13 +75,20 @@ pub fn observe(events: &str, edges: &[LinkEdge]) -> BTreeMap<String, LinkObserva
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
-        if let Some(t) = v.get("t") {
-            if let (Some(h), Some(n)) = (t["h"].as_u64(), t["n"].as_str()) {
-                topics.insert(h, n.to_string());
+        // One record per line, tagged by `r` (play_launch's
+        // `interception::measure::Record`): `t` names a topic hash, `e` is a
+        // publish or take whose fields sit beside the tag. An event's own `t`
+        // is its time, so the tag, not the presence of a key, decides.
+        let e = match v["r"].as_str() {
+            Some("t") => {
+                if let (Some(h), Some(n)) = (v["h"].as_u64(), v["n"].as_str()) {
+                    topics.insert(h, n.to_string());
+                }
+                continue;
             }
-            continue;
-        }
-        let Some(e) = v.get("e") else { continue };
+            Some("e") => &v,
+            _ => continue,
+        };
         let (Some(h), Some(t), Some(d)) = (e["h"].as_u64(), e["t"].as_u64(), e["d"].as_str())
         else {
             continue;
@@ -271,12 +278,12 @@ pub fn propose_ms(max_ms: f64, margin: f64) -> f64 {
 mod tests {
     use super::*;
 
-    const RUN: &str = r#"{"t":{"h":7,"n":"/t"}}
-{"e":{"n":"/p","d":"pub","h":7,"s":1,"ns":0,"t":1000000000,"c":0,"tid":1}}
-{"e":{"n":"/far","d":"take","h":7,"s":1,"ns":0,"t":1030000000,"c":0,"tid":2}}
-{"e":{"n":"/near","d":"take","h":7,"s":1,"ns":0,"t":1001000000,"c":0,"tid":3}}
-{"e":{"n":"/p","d":"pub","h":7,"s":2,"ns":0,"t":1100000000,"c":0,"tid":1}}
-{"e":{"n":"/far","d":"take","h":7,"s":2,"ns":0,"t":1160000000,"c":0,"tid":2}}
+    const RUN: &str = r#"{"r":"t","h":7,"n":"/t"}
+{"r":"e","n":"/p","d":"pub","h":7,"s":1,"ns":0,"t":1000000000,"c":0,"tid":1}
+{"r":"e","n":"/far","d":"take","h":7,"s":1,"ns":0,"t":1030000000,"c":0,"tid":2}
+{"r":"e","n":"/near","d":"take","h":7,"s":1,"ns":0,"t":1001000000,"c":0,"tid":3}
+{"r":"e","n":"/p","d":"pub","h":7,"s":2,"ns":0,"t":1100000000,"c":0,"tid":1}
+{"r":"e","n":"/far","d":"take","h":7,"s":2,"ns":0,"t":1160000000,"c":0,"tid":2}
 "#;
 
     fn edges() -> Vec<LinkEdge> {

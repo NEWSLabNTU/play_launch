@@ -2,7 +2,6 @@
 # report is a timer path: the route monitor stamps the take of a path's
 # first input, so nothing arms a deadline for it, and `supervised-unlowered`
 # refuses the claim that its miss is caught.
-version: 1
 use:
   vehicle.braking: "^1"
   iso26262: "^1"

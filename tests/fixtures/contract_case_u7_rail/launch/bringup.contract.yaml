@@ -1,7 +1,6 @@
 # Phase 102 E1, U7: a train's emergency brake against its supervision
 # (`rail.ebd` carries the braking curve, contract_ext_rail). Safe is two
 # final elements: emergency brake applied, traction cut.
-version: 1
 use:
   iso26262: "^1"
 

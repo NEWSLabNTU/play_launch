@@ -6,7 +6,6 @@
 # the example's number. The reaction is 100 + 7 + 4422.67 = 4529.67 ms
 # against a 10 s interval. The model carries 4422.67 ms on the safe state,
 # with vehicle.braking as its source (E10).
-version: 1
 use: { vehicle.braking: "^1", iso26262: "^1" }
 
 hazards:

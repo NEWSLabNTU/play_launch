@@ -1,7 +1,6 @@
 # Phase 91 E1: the settle derived twice, by the braking profile (decel,
 # jerk) and as a duration an extension derived. `derive-conflict` refuses
 # it: two derivations have no order to compare in.
-version: 1
 use:
   vehicle.braking: "^1"
   iso26262: "^1"

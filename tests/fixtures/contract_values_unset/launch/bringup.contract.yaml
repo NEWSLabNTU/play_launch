@@ -3,7 +3,6 @@
 # `grace` is unset too, and its `default:` is what the contract reads (on a
 # path's budget: a subscriber states no transport of its own since rlm
 # v0.3.17, and a link has no node to read a parameter of).
-version: 1
 nodes:
   source:
     pub:

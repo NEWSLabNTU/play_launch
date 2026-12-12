@@ -6,7 +6,6 @@
 # Expected: `warning[call-rejected-unhandled]`. The success branch is
 # charged the wait, 10 + (1 + 20 + 1) = 32 ms; the failure branch, 100 ms
 # + the emergency stop's 10 ms, is longer and governs.
-version: 1
 use:
   iso26262: "^1"
 

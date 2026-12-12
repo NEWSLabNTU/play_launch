@@ -8,7 +8,6 @@
 # first hop, then the route -- and nothing is an error. No timer of the
 # planner publishes /tor_state, but the tick that reaches the level below
 # declares when the deadline is noticed, so there is no warning either.
-version: 1
 use:
   vehicle.braking: "^1"
   iso26262: "^1"

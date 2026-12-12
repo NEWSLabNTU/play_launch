@@ -18,7 +18,6 @@
 #                                   100 ms tick released up to 18 ms late,
 #                                   118 <= call_mrm's 149: dwell-expiry
 #                                   holds.
-version: 1
 rlm: v0.1.49
 use:
   vehicle.braking: "^1"

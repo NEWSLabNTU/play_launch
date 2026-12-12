@@ -6,7 +6,6 @@
 #
 # Expected: `error[call-retry-unbounded]` and nothing else from phase 95:
 # the route was never bounded, and now the contract says so.
-version: 1
 use:
   iso26262: "^1"
 

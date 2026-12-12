@@ -4,7 +4,6 @@
 # path's `trigger: spontaneous` (now `trigger: aperiodic`). Read with a
 # warning in rlm v0.3.7/v0.3.8, refused since v0.3.9; `migrate --write`
 # rewrites all four. Otherwise contract_spelling_deprecated_n1.
-version: 1
 use: { iso26262: "^1" }
 
 hazards:

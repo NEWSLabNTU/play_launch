@@ -1,6 +1,5 @@
 # Phase 94: param-node-unknown. `handlr` is no node of this contract, and
 # /safety/handler is no node of the launch tree.
-version: 1
 nodes:
   source:
     pub:

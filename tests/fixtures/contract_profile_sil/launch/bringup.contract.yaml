@@ -4,7 +4,6 @@
 # `medium` (lidar_driver feeds the guard, obstacle_detector detects,
 # brake_controller reacts). No `integrity_levels:` is written; the profile
 # states the scale. Otherwise contract_fault: 100 + 7 + 200 = 307ms.
-version: 1
 use: { iec61508: "^1" }
 
 hazards:

@@ -17,7 +17,6 @@
 # consequence one hop earlier (`derivable-min-rate` / `min-rate-mismatch`),
 # and a subscriber's is a requirement the derived rate must meet
 # (`derived-rate-hierarchy`).
-version: 1
 
 nodes:
   sensor:

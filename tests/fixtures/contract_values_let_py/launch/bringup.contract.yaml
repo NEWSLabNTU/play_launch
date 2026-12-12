@@ -6,7 +6,6 @@
 #   - `$(var inner_hz @inner)`: 5, inside the scoped group;
 #   - `$(var inner_hz)`: var-unset, the group popped it;
 #   - `$(var child_hz)`: 20, from the included file's `<let>`.
-version: 1
 nodes:
   gate:
     sub:

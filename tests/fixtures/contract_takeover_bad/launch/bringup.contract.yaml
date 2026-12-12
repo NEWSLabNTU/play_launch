@@ -12,7 +12,6 @@
 #                           ladder
 #   mode-exit-unwired       hold's exit reads /control_mode, which no node
 #                           publishing its output takes on a trigger
-version: 1
 use:
   vehicle.braking: "^1"
   iso26262: "^1"

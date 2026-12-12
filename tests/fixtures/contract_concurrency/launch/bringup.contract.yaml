@@ -6,7 +6,6 @@
 # The two detector paths share a callback group, so a route through `boxes`
 # can wait for `to_masks` — which `path-exclusion` reports and the critical
 # path does not include.
-version: 1
 
 nodes:
   detector:

@@ -436,7 +436,7 @@ mod tests {
         assert_eq!(run_with(true, false), 0);
         assert_eq!(
             std::fs::read_to_string(&c).unwrap(),
-            "version: 1\nmodes:\n  d:\n    fallback: [s]\n  s:\n    reaction: x.stop\n\
+            "modes:\n  d:\n    fallback: [s]\n  s:\n    reaction: x.stop\n\
              hazards:\n  h:\n    leaves: d   # the ladder\n"
         );
         assert_eq!(run_with(false, true), 0);

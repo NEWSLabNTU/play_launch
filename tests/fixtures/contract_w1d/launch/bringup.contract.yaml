@@ -1,5 +1,4 @@
 # Every field W1.d gave a consumer, declared so that it FAILS.
-version: 1
 
 nodes:
   sensor:

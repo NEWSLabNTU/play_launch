@@ -480,6 +480,8 @@ priority_assignment: rate_monotonic
 measured:
   links:  { host_serial: { max: 46.42ms, n: 4800, run: play_log/2026-12-10_10-00 } }
   timers: { /control/loop/tick: { jitter: 1.8ms, n: 9000 } }
+  paths:  { /perception/detector/detect: { max: 41.2ms, min: 6.1ms, n: 3000 } }
+  ages:   { /control/loop/scan: { max: 88.0ms, n: 3000 } }
 ```
 
 `check` says which target it judged for on its first line (`Judged for
@@ -488,11 +490,19 @@ target's. A link whose target measured nothing is `link-unsourced` (the
 designed bound is unverified there); one measured over its designed
 `max_transport` is `link-measured-exceeds`. A timer's `jitter` here is the
 tolerance the run-time `min_rate` check reads; with none, that check is
-unverified and only logged. `play_launch measure <run-dir> --model <m.yaml>`
-prints both sections from a run, raw and without a margin. A contract that
-still writes `source: { measured: ... }` or a timer `jitter` gets
-`deprecated-spelling`, and `play_launch migrate` prints the `measured:`
-entry for each.
+unverified and only logged. A path's `max` over its `max_latency` is
+`path-measured-exceeds`, and a subscriber's `max` age over its `max_age` is
+`age-measured-exceeds`; a path's `min` is its best case on this target,
+which `jitter-range` reads in place of a contract's `min_latency`. A link
+may also state `configured:`, the bound its transport is set to, which a
+designed `max_transport` must cover. `play_launch measure <run-dir> --model
+<m.yaml>` prints every section from a run, raw and without a margin; an age
+is timed from the stamp's first publish in the run, so a subscriber whose
+stamps came from outside the run is listed as not measured. A contract that
+still writes `source: { measured: ... }`, a timer `jitter`, a path's
+`min_latency` or a link's `clock` gets `deprecated-spelling`, and `play_launch
+migrate` prints the `measured:` entry for each. The root `version:` key is
+read by nothing and deprecated too; `migrate --write` deletes it.
 
 ## Extensions: names, locks and deprecations
 

@@ -7,7 +7,6 @@
 # floor's route still starts at the handler, and the rule says nothing
 # charges the planner noticing the deadline there (the error), and that no
 # timer of the planner declares when it notices (the warning).
-version: 1
 use:
   vehicle.braking: "^1"
   iso26262: "^1"

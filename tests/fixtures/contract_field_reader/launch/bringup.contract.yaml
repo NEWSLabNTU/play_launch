@@ -1,7 +1,6 @@
 # Phase 102 M0: one value predicate, so the run reads one field.
 # `chatter_live` is lost when the talker sends `stop`, which it never does;
 # what the run must show is that every message's `data` was read.
-version: 1
 
 capabilities:
   chatter_live:

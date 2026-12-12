@@ -805,8 +805,27 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   the derived topic rate. Two things a later change must keep: an
   endpoint whose owner is unknown falls back to the weakest bound on its
   topic, never another endpoint's tighter one; and `final-element-silent`
-  still uses ten median gaps, a constant K27's `on_silence.after` work is
-  meant to replace.
+  still uses ten median gaps where no `on_silence.after` is stated.
+  Also (rlm v0.3.42, registers K18 to K33): the root `version:` key is
+  deprecated and stripped from every fixture; a contract's `min_latency`
+  and a link's `clock` are deprecated. `measure` writes the platform
+  file's `measured.paths` (`max`, `min`) and `measured.ages` (an age timed
+  from the stamp's first publish in the run), the loader folds
+  `measured.paths` (`fold_paths`, the best case `jitter-range` reads) and
+  calls `judge_measured_on_target` (`path-measured-exceeds`,
+  `age-measured-exceeds`), and the model's `meta.target` names the target
+  whose facts were folded. The merged-graph `drop-tightness` composes
+  counts and skips a route through a resampling path (K18). At run time an
+  event chain's `drop` and a server's `min_interarrival` are monitored
+  (K21), and a commanded topic with `on_silence.after` is judged against it
+  (K27, a `final-element-silent` warning past it). Found on the way: three
+  `events.jsonl` readers (`link_samples`, `silence_margins`, `measure`'s
+  timers) parsed a nested `{"e":{...}}` shape the writer never produces
+  (it writes flat lines tagged `"r":"e"`/`"r":"t"`), so on a real run
+  `measure`'s links and timers and `check --against`'s silence margins
+  read nothing, while their unit tests passed on samples in the same wrong
+  shape. A reader of that file parses `interception::measure::Record`'s
+  shape, and a test sample is checked against a real run's line.
 
 - **2026-12-06**: **The phase 107 old spellings are refused** (phase 107
   R+1 and R+2 in one release, by decision, as S3's; rlm v0.3.36). Each is

@@ -269,8 +269,9 @@ a rule with none is comparing the running system against itself.
 | `qos-match-runtime` | error | — (observed QoS on both sides) | an observed publisher's reliability or durability cannot satisfy an observed subscriber's, at endpoint creation; and on every DDS `OFFERED_QOS_INCOMPATIBLE` / `REQUESTED_QOS_INCOMPATIBLE` |
 | `rate-hierarchy-runtime` | error | `nodes.<n>.pub.<e>.min_rate` | a publisher left a gap between two publishes, or has been silent, longer than `1 / min_rate` plus the release jitter of the timer producing it. Without a stated jitter the bound is unverified: logged once as `rate-unverified`, never counted as a violation |
 | `max-age-runtime` | error | `nodes.<n>.sub.<e>.max_age` | `now − header.stamp` at a take exceeds the declared age. Read on the consumer's poll, so it can overstate age by up to the 10 ms poll interval |
-| `drop-rate-runtime` | error / warning | `topics.<t>.drop.max` and `in` | error: a subscriber lost more than `max` of some `in` consecutive messages. Each publish is matched to its takes by `header.stamp` and counts as lost after 1 s untaken; a subscription is charged only from its first take. warning: a DDS `MESSAGE_LOST` event |
-| `drop-consecutive-runtime` | error | `topics.<t>.drop.max_consecutive` | a subscriber lost more consecutive messages than the bound |
+| `drop-rate-runtime` | error / warning | `topics.<t>.drop.max` and `in`, `event_chains.<c>.drop` | error: a subscriber lost more than `max` of some `in` consecutive messages; on an event chain, an activation is lost when no output carries its input's stamp within 1 s. Each publish is matched to its takes by `header.stamp` and counts as lost after 1 s untaken; a subscription is charged only from its first take. warning: a DDS `MESSAGE_LOST` event |
+| `drop-consecutive-runtime` | error | `topics.<t>.drop.max_consecutive`, `event_chains.<c>.drop.max_consecutive` | a subscriber, or an event chain's activations, lost more consecutive messages than the bound |
+| `arrival-curve-runtime` | error | `sub.<e>.arrival_curve`, `sub.<e>.min_interarrival`, `srv.<e>.min_interarrival` | a subscription took more messages in a window than its arrival curve allows, or two takes closer than its `min_interarrival`; a service server took two requests closer than its `min_interarrival` |
 | `drop-unmonitored` | log only | `topics.<t>.drop` | the topic's messages carry no `header.stamp`, so loss cannot be observed; the bound is unverified, never counted as a violation |
 | `max-latency-runtime` | error | `paths.<p>.max_latency` (event chain) | the same `header.stamp` reaches the path's output topic later than the budget allows after its publish on the input topic |
 | `latency-unverified` | log only | `event_chains.<c>.max_latency`, `max_jitter` | 20 outputs of the chain carried no input's `header.stamp` (a node restamps, or the chain crosses a timer), so its latency cannot be observed; the bounds are unverified, never counted as a violation |
@@ -282,7 +283,7 @@ a rule with none is comparing the running system against itself.
 | `hazard-recovered` | warning | — | the guard resumes publishing, with how long it was out |
 | `mode-availability` | warning / error | `modes.<m>.requires` / `fallback`, `functions.<f>` (`m`, `when`) | a mode becomes unavailable because a function it requires has a silent guard, has fewer than `m` live members, or its `when:` predicate holds on the latest value. Warning naming the degradation level it falls to, **error** when no degradation level of the fallback sequence is available either. Reported once per transition, not once per event |
 | `safe-state-violated` | error | `modes.<m>.commands`; the bound from the checker's reaction time for that level | a message on a commanded topic breaks a predicate after the active level's bound, until the mode above it is available again. Once per entry of the level |
-| `final-element-silent` | error | `modes.<m>.commands`, `topics.<t>.external.on_silence` | a commanded topic goes silent (ten median gaps, at least 50 ms) while its level is active, and its consumer states no `on_silence` |
+| `final-element-silent` | error / warning | `modes.<m>.commands`, `topics.<t>.external.on_silence` | error: a commanded topic goes silent (ten median gaps, at least 50 ms) while its level is active, and its consumer states nothing it does on silence. warning: silent past the external consumer's `on_silence.after`, so the consumer is in its own safe state rather than the commanded one |
 | `safe-state-unjudged` | warning | `modes.<m>.commands` | an active level commands a topic no hazard's reaction route reaches, so there is no bound to judge from |
 | `arbiter-bypass` | error | `modes.<m>.commands`, `topics.<t>.pub` | a publisher is created on a commanded topic by a node other than its one declared publisher |
 
@@ -304,7 +305,8 @@ enforceable.
 
 **Each endpoint is judged by its own declaration.** A publish is judged by
 its publisher's `min_rate`, and a take by its subscription's `max_age`,
-`min_rate` and `arrival_curve`. The endpoint is matched to the node that
+`min_rate` and `arrival_curve`, and a request a server takes by that
+server's `min_interarrival`. The endpoint is matched to the node that
 created it. A publisher or subscription the contract does not declare is
 judged by nothing. If the interceptor could not name an endpoint's node, the
 endpoint is judged by the weakest bound any endpoint on that topic declares.

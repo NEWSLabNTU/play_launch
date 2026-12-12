@@ -1,6 +1,5 @@
 # Phase 71 W4 — the stop operator: a nominal hop of the reaction, and the
 # path that commands the safe state.
-version: 1
 
 nodes:
   mrm_emergency_stop_operator:

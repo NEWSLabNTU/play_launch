@@ -7,7 +7,6 @@
 #   mode-advance-unwired  takeover advances on a function no node of the
 #                         level takes
 #   dwell-param           handler.takeover_timeout is 20 s, outside 8-15 s
-version: 1
 use:
   vehicle.braking: "^1"
   iso26262: "^1"

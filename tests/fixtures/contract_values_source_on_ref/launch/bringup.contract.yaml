@@ -1,6 +1,5 @@
 # Phase 94: source-on-reference. A value read from the launch tree has its
 # provenance recorded; a `source:` beside it is a second, competing one.
-version: 1
 nodes:
   source:
     pub:

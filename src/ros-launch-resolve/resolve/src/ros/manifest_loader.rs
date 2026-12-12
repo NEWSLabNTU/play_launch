@@ -104,6 +104,9 @@ impl TargetFacts {
 fn fold_measured(manifest: &mut Manifest, ns: &str, target: &TargetFacts) {
     if let Some(measured) = &target.measured {
         measured.fold_timers(manifest, ns);
+        // Register K19: the target's measured best case is the path's
+        // `min_latency` for `jitter-range`.
+        measured.fold_paths(manifest, ns);
     }
 }
 
@@ -639,6 +642,10 @@ pub struct ManifestIndex {
     /// [`ContractSources::target`] so the model can carry a link's
     /// measured transport for the run-time `sub.min_rate` tolerance.
     pub measured: Option<ros_launch_manifest_types::measured::Measured>,
+    /// The target whose platform file's `measured:` was folded in, `None`
+    /// when no platform file resolved. Written into the model's
+    /// `meta.target` (register K20).
+    pub measured_target: Option<String>,
     /// Cross-scope consistency diagnostics (collected after merge).
     pub merge_diagnostics: Vec<Diagnostic>,
     /// Diagnostics from LOADING a contract, before any rule runs: a file
@@ -742,6 +749,11 @@ pub fn load_manifests(
         process_per_composable: sources.process_per_composable,
         platform_supervision: sources.supervision.clone(),
         measured: sources.target.measured.clone(),
+        measured_target: sources
+            .target
+            .measured
+            .as_ref()
+            .map(|_| sources.target.name().to_string()),
         ..ManifestIndex::default()
     };
     let mut loaded = 0usize;
@@ -993,6 +1005,20 @@ pub fn load_manifests(
                     .measured
                     .as_ref()
                     .unwrap_or(&Default::default()),
+            ));
+        // A measured path response or data age over its designed bound
+        // (register K33).
+        check_result
+            .diagnostics
+            .extend(ros_launch_manifest_check::judge_measured_on_target(
+                &manifest,
+                sources.target.name(),
+                sources
+                    .target
+                    .measured
+                    .as_ref()
+                    .unwrap_or(&Default::default()),
+                &scope.ns,
             ));
 
         // Log diagnostics
@@ -6405,6 +6431,29 @@ fn check_scope_path_drop_tightness(
                 topics.insert(e.topic.clone());
             }
         }
+        // composition-proofs.md theorem 5 composes only over 1:1
+        // forwarding: a route through a resampling path (a timer, or
+        // `sync:`) is not judged, as rlm's per-manifest rule skips it
+        // (register K18).
+        let inputs: HashSet<&String> = sp.input_topics.iter().collect();
+        let resampled = index
+            .node_paths
+            .iter()
+            .filter(|np| np.path.resamples())
+            .any(|np| {
+                np.path.output.iter().any(|ep| {
+                    let r = format!("{}/{ep}", np.node_fqn);
+                    topics.iter().filter(|t| !inputs.contains(t)).any(|t| {
+                        index
+                            .topics
+                            .get(t)
+                            .is_some_and(|rt| rt.publishers.contains(&r))
+                    })
+                })
+            });
+        if resampled {
+            continue;
+        }
         let parts: Vec<(String, ros_launch_manifest_types::DropCount)> = topics
             .into_iter()
             .filter_map(|t| {
@@ -11348,6 +11397,8 @@ mod target_fact_tests {
             "handler_availability".into(),
             Observed {
                 max: ms(80.0),
+                min: None,
+                configured: None,
                 n: Some(100),
                 run: None,
             },
@@ -11356,6 +11407,8 @@ mod target_fact_tests {
             "handler_control_mode".into(),
             Observed {
                 max: ms(100.0),
+                min: None,
+                configured: None,
                 n: Some(100),
                 run: None,
             },

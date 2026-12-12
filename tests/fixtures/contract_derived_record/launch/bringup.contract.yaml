@@ -5,7 +5,6 @@
 # 40 + 100 + route 7 + settle (200 + 150) = 497ms, inside the 500ms FTTI.
 # `--explain` prints `derived by` with each record's inputs and trace, and
 # the hazard's reaction_total.
-version: 1
 use:
   iso26262: "^1"
 

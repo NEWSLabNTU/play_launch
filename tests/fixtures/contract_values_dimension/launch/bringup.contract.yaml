@@ -1,6 +1,5 @@
 # Phase 94: param-dimension. `max_age` is a Time; a rate read in Hz is a
 # Frequency. The inverse is what was meant.
-version: 1
 nodes:
   source:
     pub:

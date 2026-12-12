@@ -2,7 +2,6 @@
 # + full-dump test). Consumer side of /perception/objects lives HERE;
 # the producer side lives in perception.contract.yaml — the resolver
 # must merge both into one topic entry.
-version: 1
 
 nodes:
   planner:

@@ -1,7 +1,6 @@
 # Phase 102 E1, U6: a process plant's overpressure trip (IEC 61511;
 # `process.pst` carries the process safety time, contract_ext_process). The
 # final element is the valve; safe is commanded closed.
-version: 1
 use:
   iso26262: "^1"
 

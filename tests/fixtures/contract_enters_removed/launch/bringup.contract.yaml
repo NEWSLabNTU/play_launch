@@ -5,7 +5,6 @@
 # the group is removed, and with it `active`, the mode the hazard enters.
 # `contract_enters_not_removed` is the same contract with `m: 1`, where the
 # loss of the radar removes nothing `active` requires.
-version: 1
 use:
   iso26262: "^1"
 

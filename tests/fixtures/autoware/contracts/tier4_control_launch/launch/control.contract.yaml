@@ -1,6 +1,5 @@
 # Phase 71 W4 — vehicle_cmd_gate: the last nominal hop, and the second
 # layer (its own heartbeat timeout guards the MRM's output).
-version: 1
 
 nodes:
   vehicle_cmd_gate:

@@ -15,7 +15,6 @@
 #   sys.estop        210 ms  fits 182.33, no chain-latency
 #   sys.estop_tight  180 ms  chain-latency, naming the reaction route
 
-version: 1
 use:
   vehicle.braking: "^1"
   iso26262: "^1"

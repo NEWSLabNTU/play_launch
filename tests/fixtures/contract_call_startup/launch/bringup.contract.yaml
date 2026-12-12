@@ -2,7 +2,6 @@
 # at start-up, blocking, with no timeout. No hazard's reaction crosses the
 # call (the comfortable rung reaches its operator over a topic), so no
 # phase 95 rule applies and the checker prints nothing new.
-version: 1
 use:
   iso26262: "^1"
 

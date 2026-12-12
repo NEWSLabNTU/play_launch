@@ -188,8 +188,10 @@ topics:
     external: { side: sub, on_silence: { after: 500ms } }
 ```
 
-With it, silence is the consumer's to handle; without it, silence at an
-active level is `final-element-silent` at run time.
+With it, silence is the consumer's to handle, and silence past `after` at an
+active level is a `final-element-silent` warning (the consumer took its own
+safe state, not the commanded one); without it, silence at an active level
+is a `final-element-silent` error at run time.
 
 ## Related
 

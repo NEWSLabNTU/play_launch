@@ -9,7 +9,6 @@
 # Safe-ROS's interceptor, its stop path is TRIGGERED by the report, so the
 # stop does not wait for the planner's next command. The `stopped` level
 # commands a zero twist on /cmd_vel_filtered, which only the gate publishes.
-version: 1
 use:
   iso26262: "^1"
 

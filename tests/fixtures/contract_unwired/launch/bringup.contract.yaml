@@ -2,7 +2,6 @@
 # list names control_node/odom, so the endpoint is in no graph edge and no
 # count. `check` warns endpoint-unwired for it, once, and for nothing else:
 # `scan` is wired, and `cmd` is a path output (the `wiring` rule's).
-version: 1
 
 nodes:
   sensor_node:

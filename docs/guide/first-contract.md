@@ -148,8 +148,8 @@ requirements, and the tool has something to say at each step:
   and once they are there the checker derives routes, topic rates and
   end-to-end totals rather than asking you to write them.
 - `play_launch measure <run-dir> --model <m.yaml>` — measured per-path CPU cost
-  as a platform-file fragment, and measured `min_latency` floors as contract
-  comments.
+  as a platform-file fragment, and each path's response and each
+  subscriber's data age as the platform file's `measured:` facts.
 - `play_launch check --emit diagnostics-params` — `diagnostic_updater`
   parameters restated from the bounds you have declared, once you have declared
   some.

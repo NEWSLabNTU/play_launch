@@ -16,7 +16,6 @@
 #                            floor misses 3 s -- 500 + 143.33 + 2525.33 =
 #                            3168.67 ms. (hpc_loss at 3.0 m/s is the island
 #                            contract's assumption, which fits.)
-version: 1
 use:
   vehicle.braking: "^1"
   iso26262: "^1"

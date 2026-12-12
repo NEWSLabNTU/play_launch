@@ -6,7 +6,6 @@
 # Expected: no `call-*` finding. The walk crosses the call, finds the
 # rung's effect supervised and takes no failure branch there; the success
 # route grows by the request leg alone, 10 + 1.5 + 10 = 21.5 ms.
-version: 1
 use:
   iso26262: "^1"
 # supervision: in bringup.system.posix.yaml since rlm v0.3.22

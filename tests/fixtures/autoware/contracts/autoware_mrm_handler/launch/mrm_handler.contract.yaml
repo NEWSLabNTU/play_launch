@@ -1,5 +1,4 @@
 # Phase 71 W4 — mrm_handler: the reaction edge of Autoware's MRM chain.
-version: 1
 
 nodes:
   mrm_handler:

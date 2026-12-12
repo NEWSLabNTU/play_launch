@@ -8,7 +8,6 @@
 #
 # `wiring` stays an ordinary warning. Expected summary:
 # (0 errors, 2 warnings, 1 acknowledged), exit 0.
-version: 1
 rlm: v0.2.3
 
 deviations:

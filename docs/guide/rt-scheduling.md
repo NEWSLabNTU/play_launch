@@ -621,10 +621,10 @@ mapper design](../superpowers/specs/2026-07-17-chain-aware-mapper-design.md).
    Nothing here says which nodes are on the route. Optional requirements
    on the same entry: `max_jitter:` (permitted variation in the end-to-end
    latency — the place jitter belongs, since one publisher's spread does
-   not determine it), `min_latency:` (the best case; declare it so
-   `max_jitter` is falsifiable — `play_launch measure` prints the observed
-   floor for you), and `miss:` (what a missed deadline costs and what to do
-   about it). The full key list is the manifest crate's generated
+   not determine it) and `miss:` (what a missed deadline costs and what to
+   do about it). The best case `max_jitter` is checked against is measured,
+   not written: `play_launch measure` prints it as `measured.paths.<p>.min`
+   for the target's platform file. The full key list is the manifest crate's generated
    [format reference](https://github.com/NEWSLabNTU/ros-launch-manifest/blob/v0.3.6/docs/format-reference.md).
 
 3. **`check`.** The same command validates the event chain alongside

@@ -5,7 +5,6 @@
 # `recovery-unfit` with `check --against <run>`, `recovery-uncredited`
 # without one.
 #
-version: 1
 use:
   iso26262: "^1"
 

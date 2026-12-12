@@ -6,7 +6,6 @@
 #
 # Success alone fits: 500 (lease) + 20 (route) + 500 (settle) = 1020 ms.
 # The failure branch: 500 + 2000 + 10 (emergency_stop route) + 500 = 3010.
-version: 1
 use:
   iso26262: "^1"
 

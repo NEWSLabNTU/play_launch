@@ -16,7 +16,6 @@
 # written out (nine copies of `100`), the census reported each as
 # `derivable-*`, and this file now declares only what cannot be derived —
 # the subscribers' REQUIREMENTS, which are theirs to state.
-version: 1
 
 nodes:
   sensor_node:

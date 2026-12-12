@@ -12,7 +12,6 @@
 # round until its depth limit, charging the acceptor's 500 ms period once
 # per lap on a route no fault takes. It now walks each path at most once on
 # a branch and reports the cycle once (`info[reaction-cycle]`).
-version: 1
 use:
   iso26262: "^1"
 

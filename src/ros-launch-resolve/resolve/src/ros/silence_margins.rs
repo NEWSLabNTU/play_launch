@@ -123,17 +123,22 @@ pub fn observe(events: &str, watched: &[Watched]) -> BTreeMap<(String, String), 
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
-        if let Some(t) = v.get("t") {
-            if let (Some(h), Some(n)) = (t["h"].as_u64(), t["n"].as_str()) {
-                if topics.insert(h, n.to_string()).is_some() {
+        // Tagged by `r` (play_launch's `interception::measure::Record`): an
+        // event's own `t` is its time, so the tag decides what a line is.
+        let e = match v["r"].as_str() {
+            Some("t") => {
+                if let (Some(h), Some(n)) = (v["h"].as_u64(), v["n"].as_str())
+                    && topics.insert(h, n.to_string()).is_some()
+                {
                     // A new recording segment: its gaps start afresh.
                     last.retain(|(th, _), _| *th != h);
                     taken.retain(|(th, _), _| *th != h);
                 }
+                continue;
             }
-            continue;
-        }
-        let Some(e) = v.get("e") else { continue };
+            Some("e") => &v,
+            _ => continue,
+        };
         let (Some(h), Some(t), Some(d)) = (e["h"].as_u64(), e["t"].as_u64(), e["d"].as_str())
         else {
             continue;
@@ -397,12 +402,12 @@ mod tests {
 
     fn ev(n: &str, d: &str, s: i64, t_ms: f64) -> String {
         format!(
-            "{{\"e\":{{\"n\":\"{n}\",\"d\":\"{d}\",\"h\":7,\"s\":{s},\"ns\":0,\"t\":{},\"c\":0,\"tid\":1}}}}\n",
+            "{{\"r\":\"e\",\"n\":\"{n}\",\"d\":\"{d}\",\"h\":7,\"s\":{s},\"ns\":0,\"t\":{},\"c\":0,\"tid\":1}}\n",
             (t_ms * 1e6) as u64
         )
     }
 
-    const NAME: &str = "{\"t\":{\"h\":7,\"n\":\"/hb\"}}\n";
+    const NAME: &str = "{\"r\":\"t\",\"h\":7,\"n\":\"/hb\"}\n";
 
     /// Gaps are between arrivals; a second subscription's take of a stamp
     /// already taken is not one; the age runs from the previous message's

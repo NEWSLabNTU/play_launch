@@ -18,7 +18,6 @@
 # topic's `pub:` list only, so `stop_request` -- a `cli:` endpoint, wired by
 # `services:` -- is reported as unwired. The reaction route is derived
 # regardless; the rule is the next thing to teach about services.
-version: 1
 use:
   iso26262: "^1"
 

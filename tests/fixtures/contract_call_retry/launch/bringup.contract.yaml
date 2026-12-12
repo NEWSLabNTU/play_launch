@@ -3,7 +3,6 @@
 #
 # Expected: `error[call-retry-not-idempotent]` naming the server: a retry
 # after a lost response would run the test twice.
-version: 1
 use:
   iso26262: "^1"
 

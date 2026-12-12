@@ -5,7 +5,6 @@
 # `on_demand: true` on the endpoint, so the image derives no rate monitor
 # for it. The planner's `min_rate_hz: 10` on the only publisher's topic is
 # a requirement nothing can meet: error[rate-hierarchy].
-version: 1
 rlm: v0.1.49
 
 nodes:

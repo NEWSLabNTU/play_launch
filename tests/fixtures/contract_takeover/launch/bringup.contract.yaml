@@ -21,7 +21,6 @@
 #
 # The settles are DERIVED: `settle-derived` prints 2033.33 ms for the
 # emergency profile at 3.0 m/s -- the island contract's own arithmetic.
-version: 1
 use:
   vehicle.braking: "^1"
   iso26262: "^1"

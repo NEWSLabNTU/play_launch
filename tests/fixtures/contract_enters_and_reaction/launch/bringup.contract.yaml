@@ -1,6 +1,5 @@
 # Phase 90 G4 -- a hazard enters a mode or reacts by one scope path, never
 # both: the contract is refused (error[manifest-parse], exit 3).
-version: 1
 use:
   iso26262: "^1"
 

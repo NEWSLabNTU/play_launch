@@ -37,6 +37,10 @@ pub struct ScopePathView {
     /// `miss { max, in, max_consecutive }` as a window over the chain's
     /// activations (register K13); judged only with `max_latency`.
     pub miss: Option<super::drop::DropBound>,
+    /// The chain's end-to-end `drop { max, in, max_consecutive }` over its
+    /// activations: one is lost when no output carries its stamp within the
+    /// drop settle (register K21).
+    pub drop: Option<super::drop::DropBound>,
 }
 
 /// The engine's contract input.
@@ -63,6 +67,11 @@ pub struct ContractView {
     /// `"<node FQN>/<endpoint>"` -> a subscriber's `arrival_curve` and
     /// `min_interarrival` (register K13).
     pub sub_arrival: HashMap<String, super::timing::ArrivalCurve>,
+    /// `"<node FQN>/<endpoint>"` -> a service server's `min_interarrival`,
+    /// judged on each request it takes (register K21).
+    pub srv_arrival: HashMap<String, super::timing::ArrivalCurve>,
+    /// Service FQN -> its declared server endpoints (`"<node>/<ep>"`).
+    pub service_servers: BTreeMap<String, Vec<String>>,
     /// `"<node FQN>/<endpoint>"` → declared subscriber `max_age_ms`.
     pub sub_max_age: HashMap<String, f64>,
     /// Lifecycle (managed) node FQNs — contract checks gate on Active.
@@ -82,6 +91,10 @@ pub struct ContractView {
     /// subscriber's `max_age` + `fault_reaction`, or an external side's
     /// `on_silence`): silence there is not `final-element-silent`.
     pub silence_handled: BTreeSet<String>,
+    /// Commanded topic -> its external consumer's `on_silence.after`, ms
+    /// (register K27): the silence a level's topic is judged against, in
+    /// place of ten median gaps.
+    pub silence_after_ms: HashMap<String, f64>,
     /// Hazard key to the fault classes its `on:` names explicitly (phase
     /// 102 M2). The three communication classes are judged only where a
     /// contract asks for them: a stamp re-sent at rate is right for a state
@@ -359,6 +372,9 @@ impl ContractView {
     pub fn from_manifest_index(index: &ManifestIndex) -> Self {
         let mut view = ContractView::default();
 
+        for (fqn, s) in &index.services {
+            view.service_servers.insert(fqn.clone(), s.servers.clone());
+        }
         for (fqn, t) in &index.topics {
             view.topics.insert(
                 fqn.clone(),
@@ -401,6 +417,17 @@ impl ContractView {
                         *slot = slot.max(jitter);
                     }
                 }
+                for (ep, props) in &node.srv {
+                    if let Some(d) = props.min_interarrival {
+                        view.srv_arrival.insert(
+                            format!("{node_fqn}/{ep}"),
+                            super::timing::ArrivalCurve {
+                                min_interarrival_ns: Some((d.as_millis_f64() * 1e6) as u64),
+                                ..Default::default()
+                            },
+                        );
+                    }
+                }
                 for (ep, props) in &node.subscribers {
                     if let Some(max) = props.max_age.ms() {
                         view.sub_max_age.insert(format!("{node_fqn}/{ep}"), max);
@@ -441,6 +468,13 @@ impl ContractView {
                     let b = super::drop::DropBound {
                         window: m.tolerate.count_per().map(|c| (c.n, c.w)),
                         max_consecutive: m.consecutive.count(),
+                    };
+                    (b.window.is_some() || b.max_consecutive.is_some()).then_some(b)
+                }),
+                drop: sp.path.drop.as_ref().and_then(|d| {
+                    let b = super::drop::DropBound {
+                        window: d.max_count.count_per().map(|c| (c.n, c.w)),
+                        max_consecutive: d.max_consecutive.count(),
                     };
                     (b.window.is_some() || b.max_consecutive.is_some()).then_some(b)
                 }),
@@ -626,6 +660,20 @@ impl ContractView {
         let m_modes = m.contracts.modes.clone();
         let m_functions = m.contracts.functions.clone();
 
+        for (fqn, w) in &m.structure.services {
+            view.service_servers.insert(fqn.clone(), w.server.clone());
+        }
+        for (ep_ref, c) in &m.contracts.srv_endpoints {
+            if let Some(ms) = c.min_interarrival_ms {
+                view.srv_arrival.insert(
+                    ep_ref.clone(),
+                    super::timing::ArrivalCurve {
+                        min_interarrival_ns: Some((ms * 1e6) as u64),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
         for (fqn, w) in &m.structure.topics {
             let contract = m.contracts.topics.get(fqn);
             view.topics.insert(
@@ -731,6 +779,13 @@ impl ContractView {
                     let b = super::drop::DropBound {
                         window: m.tolerate_n.zip(m.tolerate_w),
                         max_consecutive: m.consecutive,
+                    };
+                    (b.window.is_some() || b.max_consecutive.is_some()).then_some(b)
+                }),
+                drop: p.drop.as_ref().and_then(|d| {
+                    let b = super::drop::DropBound {
+                        window: d.max.zip(d.window),
+                        max_consecutive: d.max_consecutive,
                     };
                     (b.window.is_some() || b.max_consecutive.is_some()).then_some(b)
                 }),
@@ -892,18 +947,22 @@ impl ContractView {
                     Some(acc.map_or(v, |a| a.max(v)))
                 });
             for topic in mc.commands.keys() {
-                let handled =
-                    m.contracts
-                        .topics
-                        .get(topic)
-                        .is_some_and(|t| t.on_silence_after_ms.is_some())
-                        || m.structure.topics.get(topic).is_some_and(|w| {
-                            w.subscribers.iter().any(|ep| {
-                                m.contracts.sub_endpoints.get(ep).is_some_and(|s| {
-                                    s.max_age_ms.is_some() && s.on_violation.is_some()
-                                })
-                            })
-                        });
+                if let Some(after) = m
+                    .contracts
+                    .topics
+                    .get(topic)
+                    .and_then(|t| t.on_silence_after_ms)
+                {
+                    view.silence_after_ms.insert(topic.clone(), after);
+                }
+                let handled = m.structure.topics.get(topic).is_some_and(|w| {
+                    w.subscribers.iter().any(|ep| {
+                        m.contracts
+                            .sub_endpoints
+                            .get(ep)
+                            .is_some_and(|s| s.max_age_ms.is_some() && s.on_violation.is_some())
+                    })
+                });
                 if handled {
                     view.silence_handled.insert(topic.clone());
                 }

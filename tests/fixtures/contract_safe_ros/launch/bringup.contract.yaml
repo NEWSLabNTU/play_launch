@@ -10,7 +10,6 @@
 #
 # Timing is not stated anywhere in Safe-ROS; the numbers here are ours: a
 # 10 Hz LiDAR, a 10 Hz planner, a 1 s FTTI, 300 ms for the base to stop.
-version: 1
 use:
   iso26262: "^1"
 

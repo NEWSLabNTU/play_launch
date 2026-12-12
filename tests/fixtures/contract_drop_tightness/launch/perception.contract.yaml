@@ -1,6 +1,5 @@
 # The child scope (/perception): the detector and the hop it publishes on,
 # which may lose 1 of every 20 messages (5%).
-version: 1
 
 nodes:
   detector:

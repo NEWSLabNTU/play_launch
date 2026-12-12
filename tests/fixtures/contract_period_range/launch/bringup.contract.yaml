@@ -12,7 +12,6 @@
 # brake/on_timer (50 ms): one period in the row (the sampling hop), so the
 #   FTTI allows 354; its own promise, `min_rate_hz: 15` on brake_cmd, binds
 #   first at 66.67. Work 10 (its own measured max_latency).
-version: 1
 use:
   iso26262: "^1"
 

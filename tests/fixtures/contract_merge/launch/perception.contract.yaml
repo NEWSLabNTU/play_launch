@@ -1,6 +1,5 @@
 # Child-scope contract: the producer side of objects (relative name,
 # resolved against the /perception scope namespace).
-version: 1
 
 nodes:
   detector:

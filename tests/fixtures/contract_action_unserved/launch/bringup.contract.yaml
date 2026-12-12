@@ -19,7 +19,6 @@
 # The two clean rows are what makes the rule falsifiable in both directions --
 # a loop that reported every action with a client would pass a test that only
 # asserted the first row.
-version: 1
 
 nodes:
   mission_planner:

@@ -3,7 +3,6 @@
 # brake's 10 Hz (100 ms) outside its range [10, 66.67] (its own min_rate_hz
 # 15 promise). `period-range` refuses the second, not the first.
 # Otherwise contract_period_range, which states the arithmetic.
-version: 1
 use:
   iso26262: "^1"
 

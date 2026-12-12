@@ -15,7 +15,6 @@
 #   one topic only the decision module publishes (`arbiter-bypass`);
 # - the safety controller and the monitor share nothing with the advanced
 #   controller (`independence`).
-version: 1
 use:
   iso26262: "^1"
 

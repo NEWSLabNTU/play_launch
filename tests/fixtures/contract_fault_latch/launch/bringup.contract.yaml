@@ -22,7 +22,6 @@
 # ros-launch-manifest) looks for a path's `output:` endpoint in a topic's
 # `pub:` list only, so `stop_request` -- a `cli:` endpoint, wired by
 # `services:` -- is reported as unwired.
-version: 1
 use:
   iso26262: "^1"
 

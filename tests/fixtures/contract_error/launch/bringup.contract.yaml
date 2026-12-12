@@ -14,7 +14,6 @@
 # Keep it wrong. If you "fix" this file the test that pins `check`'s exit
 # code (tests/tests/migrated_verbs.rs) goes vacuously green and stops
 # guarding anything.
-version: 1
 
 nodes:
   sensor_node:

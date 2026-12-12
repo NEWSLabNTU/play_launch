@@ -1,7 +1,6 @@
 # Phase 90 G4 -- `enters:` must name a mode of the hazard's scope. Here it
 # names the scope path `safety.stop`, which a hazard reacts by with
 # `reaction:` -> error[enters-unknown-mode]; the name is never read as a path.
-version: 1
 use:
   iso26262: "^1"
 

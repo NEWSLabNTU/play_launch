@@ -6,7 +6,6 @@
 # is checked against the DECLARED costs, not the measured ones: a contract
 # claiming 8 ms for a node that burns 40 would pass the checker and miss every
 # deadline at runtime.
-version: 1
 use:
   iso26262: "^1"
 

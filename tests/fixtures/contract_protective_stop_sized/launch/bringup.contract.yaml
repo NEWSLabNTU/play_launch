@@ -1,6 +1,5 @@
 # Phase 100 F5: `contract_protective_stop` with the field sized by the
 # formula: 0.9 m >= 0.84 m. PASSES.
-version: 1
 use:
   iso26262: "^1"
   mobile.protective_stop: "^0.1"

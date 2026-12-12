@@ -5,7 +5,6 @@
 # of the route below the window, still declares 110 ms. The handler may
 # notice the deadline up to 200 ms after it, and only 110 ms of that is
 # charged: the rule names the 90 ms charged nowhere.
-version: 1
 use:
   vehicle.braking: "^1"
   iso26262: "^1"

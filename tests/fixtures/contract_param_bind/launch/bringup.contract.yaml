@@ -9,7 +9,6 @@
 # A timer's `param:`/`period_param:` binding is refused since rlm v0.3.36
 # (phase 107 A4); the read form takes the launch value itself and cannot
 # disagree with it, so only the staleness bound can fail here.
-version: 1
 
 nodes:
   source:

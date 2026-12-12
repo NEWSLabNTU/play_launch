@@ -2,7 +2,6 @@
 # key `window:`. Read with a warning in rlm v0.3.3-v0.3.5, refused since
 # v0.3.6 naming `min_dwell:`; `migrate --write` rewrites it to
 # contract_takeover's text below this header.
-version: 1
 use:
   vehicle.braking: "^1"
   iso26262: "^1"

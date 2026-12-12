@@ -17,7 +17,6 @@
 # `guard`. Everything below the timer is a CONSEQUENCE (phase 70 W3): the
 # per-topic `rate_hz` copies and the publishers' `min_rate_hz` promises are
 # gone, the subscribers keep theirs because a requirement is theirs to state.
-version: 1
 
 nodes:
   # The chain's source clock. A boundary path carries a period and no latency

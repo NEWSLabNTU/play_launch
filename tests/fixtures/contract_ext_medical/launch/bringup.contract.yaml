@@ -4,7 +4,6 @@
 # 100ms the detectors take, so the reaction cannot fit the 1800s ftti:
 # fault-reaction-time is an error. `alarm_threshold` names a parameter
 # of the node that publishes the guard (lidar_driver: 300, in mmHg).
-version: 1
 use: { medical.occlusion: "^0.1", iso26262: "^1" }
 
 hazards:

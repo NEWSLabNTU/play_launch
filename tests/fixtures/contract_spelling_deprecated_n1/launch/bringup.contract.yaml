@@ -3,7 +3,6 @@
 # since v0.3.6 naming `integrity:`/`integrity_levels:`; `migrate --write`
 # rewrites both. Otherwise contract_profile_sil on ISO 26262's scale:
 # ASIL_B derives `medium`.
-version: 1
 severity_levels: [QM, ASIL_A, ASIL_B, ASIL_C, ASIL_D]
 
 hazards:

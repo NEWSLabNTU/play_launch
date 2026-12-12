@@ -8,7 +8,6 @@
 # provider) except control_node's max_age_ms is tightened from 50ms to
 # 20ms — demonstrating a downstream integrator patching a contract without
 # touching (or rebuilding) rt_demo.
-version: 1
 
 nodes:
   sensor_node:

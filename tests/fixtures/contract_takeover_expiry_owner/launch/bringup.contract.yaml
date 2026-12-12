@@ -5,7 +5,6 @@
 # call_mrm, the guard's detector). Nothing on that route charges the planner
 # noticing the deadline, and no timer of the planner publishes the rung's
 # output either, so the rule says both.
-version: 1
 use:
   vehicle.braking: "^1"
   iso26262: "^1"

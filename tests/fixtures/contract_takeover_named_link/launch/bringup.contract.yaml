@@ -21,7 +21,6 @@
 # and the request ends within 10000 + 149 = 10149 ms of going on.
 # control_mode's 143 ms is on no hazard's guard edge (the driver's answer is
 # an exit, not a guard), so it stays `declared-not-charged`.
-version: 1
 use:
   vehicle.braking: "^1"
   iso26262: "^1"

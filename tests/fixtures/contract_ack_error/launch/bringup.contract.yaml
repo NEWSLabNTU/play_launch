@@ -13,7 +13,6 @@
 #
 # Keep it wrong: the test pins exit 1 and `--expect rate-hierarchy` failing
 # on the unexpected ack-error.
-version: 1
 
 deviations:
   - rule: rate-hierarchy

@@ -5,7 +5,6 @@
 # PX4's modes so). E1 found that a mode spelled LAND cannot be written: a
 # predicate value in upper snake case is read as a message constant name,
 # quoted or not (rlm `PredicateValue::from_text`).
-version: 1
 use:
   iso26262: "^1"
 
