@@ -1148,6 +1148,12 @@ fn endpoint_ref_node_fqn(ep_ref: &str) -> Option<&str> {
 /// consequence of a timer rather than something an author declared, and the
 /// timer it was propagated from is already in `MapperNode.rate_hz` at its
 /// source.
+///
+/// rlm register K17 records this as a decision, not a deviation from 4.1
+/// ("a written consequence is never an input"): the scan's subject is the
+/// author's promise itself, compared with an override's priority, and it
+/// feeds no derivation. A written rate that disagrees with the graph is
+/// judged separately, by `rate-mismatch`.
 fn declared_rate_facts(index: Option<&ManifestIndex>) -> BTreeMap<String, f64> {
     use crate::ros::manifest_loader::resolve_node_fqn;
 

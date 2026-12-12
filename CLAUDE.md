@@ -792,6 +792,21 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   writes it into each `--platform <file>` (rlm's
   `merge_platform_entries`), else prints it; it used to only report
   them, leaving a contract that still did not parse.
+  Also (F6, rlm register K15, K17, K23, K28, K29, K31): the runtime
+  monitors judge each endpoint by its own declaration. A publish or take
+  is matched to its declared endpoint through the node that created it
+  (`handle_owner`, from `EndpointOwner`), and an undeclared endpoint is
+  judged by nothing. An event chain whose outputs never carry an input's
+  stamp logs `latency-unverified`. A guard with no stated detector logs
+  `detection-unverified` instead of being judged against ten median
+  gaps. `fault_reaction.within` is monitored (`reaction-within-runtime`).
+  `dwell-runtime` is deleted: `dwell` is static-only on Linux, since no
+  topic carries the system's mode. Supervision's observation period reads
+  the derived topic rate. Two things a later change must keep: an
+  endpoint whose owner is unknown falls back to the weakest bound on its
+  topic, never another endpoint's tighter one; and `final-element-silent`
+  still uses ten median gaps, a constant K27's `on_silence.after` work is
+  meant to replace.
 
 - **2026-12-06**: **The phase 107 old spellings are refused** (phase 107
   R+1 and R+2 in one release, by decision, as S3's; rlm v0.3.36). Each is

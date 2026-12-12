@@ -273,10 +273,12 @@ a rule with none is comparing the running system against itself.
 | `drop-consecutive-runtime` | error | `topics.<t>.drop.max_consecutive` | a subscriber lost more consecutive messages than the bound |
 | `drop-unmonitored` | log only | `topics.<t>.drop` | the topic's messages carry no `header.stamp`, so loss cannot be observed; the bound is unverified, never counted as a violation |
 | `max-latency-runtime` | error | `paths.<p>.max_latency` (event chain) | the same `header.stamp` reaches the path's output topic later than the budget allows after its publish on the input topic |
+| `latency-unverified` | log only | `event_chains.<c>.max_latency`, `max_jitter` | 20 outputs of the chain carried no input's `header.stamp` (a node restamps, or the chain crosses a timer), so its latency cannot be observed; the bounds are unverified, never counted as a violation |
 | `deadline-runtime` | warning | `qos.deadline` (applied to the node as a `qos_overrides.*` parameter — phase 74) | DDS reports a missed deadline on either side |
 | `liveliness-runtime` | error / warning | `qos.liveliness`, `qos.lease_duration` | error: DDS `LIVELINESS_LOST` on a publisher. warning: `LIVELINESS_CHANGED` on a subscription — the topic's publisher set changed shape |
-| `hazard-detected` | error | `hazards.<h>.monitors`, `hazards.<h>.on`; threshold from the reacting subscriber's `sub.<e>.max_age` or `qos.lease_duration` | a guard topic goes silent past the threshold — or DDS reports it lost liveliness or missed its deadline first. Absent a declared detector the threshold is 10× the guard's own median period, at least 50 ms. Silence produces no event, so it is judged on the consumer's 10 ms tick. With `repetition`, `resequencing` or `insertion` in `on:`, also a message whose stamp repeats or goes back from the same publisher, or a publisher the contract does not name |
+| `hazard-detected` | error | `hazards.<h>.monitors`, `hazards.<h>.on`; threshold from the reacting subscriber's `sub.<e>.max_age` or `qos.lease_duration` | a guard topic goes silent past the threshold — or DDS reports it lost liveliness or missed its deadline first. Absent a declared detector, silence is not judged: `detection-unverified` is logged once per guard, never counted as a violation (no constant stands in for the missing detector). Silence produces no event, so it is judged on the consumer's 10 ms tick. With `repetition`, `resequencing` or `insertion` in `on:`, also a message whose stamp repeats or goes back from the same publisher, or a publisher the contract does not name |
 | `hazard-reaction` | warning / error | `hazards.<h>.ftti`, `paths.<p>.safe_state.settle` | the first publish on the reaction path's output topic that carries no provenance from the dead guard. Warning when `reaction + settle` fits the FTTI (with the slack named), **error** when it exceeds it. The message also reports when the observer itself noticed, which is usually later than the node's own watchdog |
+| `reaction-within-runtime` | error | `nodes.<n>.sub.<e>.fault_reaction.within` | the reaction came later than `within` after the violation (the guard's last publish plus the subscriber's `max_age` or lease), or no reaction came in that time. The tightest `within` among a guard's reacting subscribers is used |
 | `hazard-recovered` | warning | — | the guard resumes publishing, with how long it was out |
 | `mode-availability` | warning / error | `modes.<m>.requires` / `fallback`, `functions.<f>` (`m`, `when`) | a mode becomes unavailable because a function it requires has a silent guard, has fewer than `m` live members, or its `when:` predicate holds on the latest value. Warning naming the degradation level it falls to, **error** when no degradation level of the fallback sequence is available either. Reported once per transition, not once per event |
 | `safe-state-violated` | error | `modes.<m>.commands`; the bound from the checker's reaction time for that level | a message on a commanded topic breaks a predicate after the active level's bound, until the mode above it is available again. Once per entry of the level |
@@ -299,6 +301,14 @@ transition in the system.
 skip an endpoint whose node declares `lifecycle: true` unless a transition
 event has been observed putting it in `Active`. Ordinary nodes are always
 enforceable.
+
+**Each endpoint is judged by its own declaration.** A publish is judged by
+its publisher's `min_rate`, and a take by its subscription's `max_age`,
+`min_rate` and `arrival_curve`. The endpoint is matched to the node that
+created it. A publisher or subscription the contract does not declare is
+judged by nothing. If the interceptor could not name an endpoint's node, the
+endpoint is judged by the weakest bound any endpoint on that topic declares.
+That way no endpoint is held to another's promise.
 
 ## `runtime_violations.jsonl`
 

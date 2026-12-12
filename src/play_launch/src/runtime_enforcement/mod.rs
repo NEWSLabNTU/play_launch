@@ -146,6 +146,10 @@ struct HazardRuntime {
     /// rlm v0.3.18 (#6): levels whose own deadline was judged for the fault
     /// in progress.
     levels_judged: std::collections::HashSet<String>,
+    /// When the reaction to the fault in progress was seen, ns, and whether
+    /// `fault_reaction.within` was judged for it (register K31).
+    reaction_ns: Option<u64>,
+    within_judged: bool,
 }
 
 /// Per-topic aggregated state used by the runtime rules.
@@ -255,6 +259,10 @@ pub struct RuleEngine {
     /// Endpoint handle -> owning node's hash, from the `EndpointOwner`
     /// event that precedes the endpoint's init; taken at the init.
     endpoint_owner: HashMap<u64, u64>,
+    /// (topic hash, endpoint handle) -> its owning node's hash, kept from
+    /// the endpoint's init, so a publish or take is judged by its own
+    /// endpoint's declaration (register K15).
+    handle_owner: HashMap<(u64, u64), u64>,
     /// Node FQNs by hash, from `NodeNameDeclared` chunks (phase 102 M2), so
     /// a finding about an endpoint can name its node.
     node_names: HashMap<u64, String>,
@@ -288,6 +296,10 @@ pub struct RuleEngine {
     chain_jitter: HashMap<String, timing::JitterSpread>,
     /// Event chain name -> its deadline-miss window (register K13).
     chain_miss: HashMap<String, timing::MissMonitor>,
+    /// Event chain name -> (outputs seen, whether any output carried a
+    /// stamp an input publish had). A chain whose output never carries an
+    /// input's stamp cannot be judged, which is said once (register K23).
+    chain_stamps: HashMap<String, (u32, bool)>,
     /// Buffer for in-flight `TopicNameDeclared` chunks keyed by
     /// topic_hash. Each entry holds the expected `total_chunks` and the
     /// chunks received so far. On completion the assembled FQN is
@@ -373,6 +385,7 @@ impl RuleEngine {
             violation_count: 0,
             contracted_node_hashes,
             endpoint_owner: HashMap::new(),
+            handle_owner: HashMap::new(),
             node_names: HashMap::new(),
             node_name_chunks: HashMap::new(),
             publisher_reported: HashSet::new(),
@@ -383,6 +396,7 @@ impl RuleEngine {
             absent_topics: AbsentTopics::default(),
             seen: HashMap::new(),
             chain_jitter: HashMap::new(),
+            chain_stamps: HashMap::new(),
             chain_miss: HashMap::new(),
             topic_name_chunks: HashMap::new(),
             discovered_names: HashMap::new(),
@@ -549,7 +563,7 @@ impl RuleEngine {
                     .map(|last| event.monotonic_ns.saturating_sub(last));
                 if let Some(gap) = gap {
                     drop_borrow(&mut self.state);
-                    self.check_rate_gap(event.topic_hash, gap, event.monotonic_ns);
+                    self.check_rate_gap(event.topic_hash, event.handle, gap, event.monotonic_ns);
                 }
                 // max-latency-runtime: on every publish, check any
                 // scope path whose output is this topic.
@@ -576,7 +590,18 @@ impl RuleEngine {
                 if let Some(curve) = self
                     .topic_hash_to_fqn
                     .get(&event.topic_hash)
-                    .and_then(|fqn| arrival_bound(&self.view, fqn))
+                    .and_then(|fqn| {
+                        let topic = self.view.topics.get(fqn)?;
+                        arrival_bound(
+                            &self.view,
+                            &refs_of(
+                                &self.handle_owner,
+                                &topic.subscribers,
+                                event.topic_hash,
+                                event.handle,
+                            ),
+                        )
+                    })
                 {
                     let found = entry
                         .arrivals
@@ -653,7 +678,12 @@ impl RuleEngine {
 
                 if let Some(gap) = take_gap {
                     drop_borrow(&mut self.state);
-                    self.check_sub_rate_gap(event.topic_hash, gap, event.monotonic_ns);
+                    self.check_sub_rate_gap(
+                        event.topic_hash,
+                        event.handle,
+                        gap,
+                        event.monotonic_ns,
+                    );
                 }
 
                 // drop: settle publishes old enough to have been taken.
@@ -771,6 +801,10 @@ impl RuleEngine {
                 // from nothing. An unknown owner (an interceptor that sends
                 // no `EndpointOwner`) is still judged, as before.
                 let owner = self.endpoint_owner.remove(&event.handle);
+                if let Some(o) = owner {
+                    self.handle_owner
+                        .insert((event.topic_hash, event.handle), o);
+                }
                 if matches!(event.kind, EventKind::PublisherInit)
                     && let Some(o) = owner
                     && let Some(fqn) = self.topic_hash_to_fqn.get(&event.topic_hash).cloned()
@@ -900,11 +934,11 @@ impl RuleEngine {
     /// register K9). `None`: nothing declares a `min_rate`, or a publisher
     /// node is not enforceable now. `Some(Err(min_rate))`: the tolerance
     /// fact is missing, so the bound is unverified at run time.
-    fn rate_gap_bound(&self, fqn: &str) -> Option<Result<u64, f64>> {
+    fn rate_gap_bound(&self, fqn: &str, topic_hash: u64, handle: u64) -> Option<Result<u64, f64>> {
         let topic = self.view.topics.get(fqn)?;
         let mut min_rate: Option<f64> = None;
         let mut tol_ms: Option<f64> = Some(0.0);
-        for pub_ref in &topic.publishers {
+        for pub_ref in refs_of(&self.handle_owner, &topic.publishers, topic_hash, handle) {
             let Some(&rate) = self.view.pub_min_rate.get(pub_ref) else {
                 continue;
             };
@@ -912,8 +946,9 @@ impl RuleEngine {
             if !self.is_node_enforceable(&node_fqn) {
                 return None;
             }
-            // Several publishers: the weakest bound, so no publisher is
-            // judged by another's promise.
+            // Several refs (an unattributed handle, or one node declaring
+            // several publishers on the topic): the weakest bound, so no
+            // publisher is judged by another's promise.
             min_rate = Some(min_rate.map_or(rate, |m: f64| m.min(rate)));
             tol_ms = match (tol_ms, self.view.pub_rate_tolerance_ms.get(pub_ref)) {
                 (Some(t), Some(&j)) => Some(t.max(j)),
@@ -929,11 +964,11 @@ impl RuleEngine {
 
     /// `rate-hierarchy-runtime` — a gap between two publishes of one
     /// publisher longer than `1 / min_rate + tolerance`.
-    fn check_rate_gap(&mut self, topic_hash: u64, gap_ns: u64, ts: u64) {
+    fn check_rate_gap(&mut self, topic_hash: u64, handle: u64, gap_ns: u64, ts: u64) {
         let Some(fqn) = self.topic_hash_to_fqn.get(&topic_hash).cloned() else {
             return;
         };
-        match self.rate_gap_bound(&fqn) {
+        match self.rate_gap_bound(&fqn, topic_hash, handle) {
             None => {}
             Some(Err(rate)) => self.note_rate_unverified(&fqn, rate, ts),
             Some(Ok(bound)) if gap_ns > bound => self.emit(
@@ -972,20 +1007,20 @@ impl RuleEngine {
     /// A publisher that went quiet: its last publish is older than the gap
     /// bound. Called from `tick`, since silence produces no event.
     fn tick_rate_gaps(&mut self, now_ns: u64) {
-        let mut overdue: Vec<(u64, u64)> = Vec::new();
+        let mut overdue: Vec<(u64, u64, u64)> = Vec::new();
         for (&topic_hash, st) in &self.state {
-            if let Some(oldest) = st.pub_last_ns.values().min() {
-                overdue.push((topic_hash, now_ns.saturating_sub(*oldest)));
+            for (&handle, &last) in &st.pub_last_ns {
+                overdue.push((topic_hash, handle, now_ns.saturating_sub(last)));
             }
         }
-        for (topic_hash, gap) in overdue {
+        for (topic_hash, handle, gap) in overdue {
             let Some(fqn) = self.topic_hash_to_fqn.get(&topic_hash) else {
                 continue;
             };
-            if let Some(Ok(bound)) = self.rate_gap_bound(fqn)
+            if let Some(Ok(bound)) = self.rate_gap_bound(fqn, topic_hash, handle)
                 && gap > bound
             {
-                self.check_rate_gap(topic_hash, gap, now_ns);
+                self.check_rate_gap(topic_hash, handle, gap, now_ns);
             }
         }
     }
@@ -994,10 +1029,16 @@ impl RuleEngine {
     /// K13, dynamic.md): `1 / min_rate` plus rlm's
     /// `consequence::sub_rate_tolerance_ms` (the producing timers' jitter
     /// plus the link's measured transport, which bounds its variation).
-    /// A take is not mapped to a declared subscriber yet, so a topic is
-    /// judged by the most permissive bound among its declared subscribers,
-    /// as `arrival_curve` is; `Err(rate)` when any of them lacks a fact.
-    fn sub_rate_gap_bound(&self, fqn: &str) -> Option<Result<u64, f64>> {
+    /// A take is judged by its own subscription's bound (register K15,
+    /// [`refs_of`]); one whose owner is unknown, by the most permissive
+    /// among the topic's declared subscribers. `Err(rate)` when any of them
+    /// lacks a fact.
+    fn sub_rate_gap_bound(
+        &self,
+        fqn: &str,
+        topic_hash: u64,
+        handle: u64,
+    ) -> Option<Result<u64, f64>> {
         let topic = self.view.topics.get(fqn)?;
         let jitters: Vec<Option<f64>> = topic
             .publishers
@@ -1007,7 +1048,7 @@ impl RuleEngine {
         let mut bound_ms: Option<f64> = None;
         let mut weakest_rate: Option<f64> = None;
         let mut unverified = false;
-        for sub_ref in &topic.subscribers {
+        for sub_ref in refs_of(&self.handle_owner, &topic.subscribers, topic_hash, handle) {
             let Some(&rate) = self.view.sub_min_rate.get(sub_ref) else {
                 continue;
             };
@@ -1039,11 +1080,11 @@ impl RuleEngine {
 
     /// `sub-rate-runtime` — a gap between two takes of one subscription
     /// longer than its `min_rate` gap bound.
-    fn check_sub_rate_gap(&mut self, topic_hash: u64, gap_ns: u64, ts: u64) {
+    fn check_sub_rate_gap(&mut self, topic_hash: u64, handle: u64, gap_ns: u64, ts: u64) {
         let Some(fqn) = self.topic_hash_to_fqn.get(&topic_hash).cloned() else {
             return;
         };
-        match self.sub_rate_gap_bound(&fqn) {
+        match self.sub_rate_gap_bound(&fqn, topic_hash, handle) {
             None => {}
             Some(Err(rate)) => {
                 if self
@@ -1079,20 +1120,20 @@ impl RuleEngine {
     /// A subscription that stopped taking: its last take is older than the
     /// gap bound. Called from `tick`.
     fn tick_sub_rate_gaps(&mut self, now_ns: u64) {
-        let mut overdue: Vec<(u64, u64)> = Vec::new();
+        let mut overdue: Vec<(u64, u64, u64)> = Vec::new();
         for (&topic_hash, st) in &self.state {
-            if let Some(oldest) = st.take_last_ns.values().min() {
-                overdue.push((topic_hash, now_ns.saturating_sub(*oldest)));
+            for (&handle, &last) in &st.take_last_ns {
+                overdue.push((topic_hash, handle, now_ns.saturating_sub(last)));
             }
         }
-        for (topic_hash, gap) in overdue {
+        for (topic_hash, handle, gap) in overdue {
             let Some(fqn) = self.topic_hash_to_fqn.get(&topic_hash) else {
                 continue;
             };
-            if let Some(Ok(bound)) = self.sub_rate_gap_bound(fqn)
+            if let Some(Ok(bound)) = self.sub_rate_gap_bound(fqn, topic_hash, handle)
                 && gap > bound
             {
-                self.check_sub_rate_gap(topic_hash, gap, now_ns);
+                self.check_sub_rate_gap(topic_hash, handle, gap, now_ns);
             }
         }
     }
@@ -1102,18 +1143,21 @@ impl RuleEngine {
     /// Lifecycle-gated: skips if the consumer node isn't currently
     /// enforceable.
     fn check_max_age(&mut self, topic_hash: u64, sub_handle: u64, age_ms: f64, ts: u64) {
-        let _ = sub_handle; // handle map not yet wired to manifest sub refs
         let Some(fqn) = self.topic_hash_to_fqn.get(&topic_hash).cloned() else {
             return;
         };
         let Some(topic) = self.view.topics.get(&fqn) else {
             return;
         };
-        // For each subscriber endpoint, look up its declared `max_age_ms`
-        // and report if exceeded. Without per-endpoint runtime
-        // identity, fire one violation per (topic, declared sub) pair.
+        // The taking subscription's own `max_age` (register K15); a take
+        // whose owner is unknown is judged against every declared one.
         let mut to_emit: Vec<String> = Vec::new();
-        for sub_ref in &topic.subscribers {
+        for sub_ref in refs_of(
+            &self.handle_owner,
+            &topic.subscribers,
+            topic_hash,
+            sub_handle,
+        ) {
             let (node_fqn, _ep_name) = match split_endpoint_ref(sub_ref) {
                 Some(v) => v,
                 None => continue,
@@ -1194,6 +1238,59 @@ impl RuleEngine {
         }
     }
 
+    /// Register K23: `max-latency-runtime` and `max-jitter-runtime` judge
+    /// a chain only through an output that carries an input's
+    /// `header.stamp`. A chain whose nodes restamp, or that crosses a
+    /// timer, never offers one, and its bounds would pass in silence. So
+    /// after [`STAMP_EVIDENCE_OUTPUTS`] outputs with no match, the bounds
+    /// are said unverified once, as `rate-unverified` says of a rate: a
+    /// log line, not a violation. The count decides only whether the
+    /// chain is observable; it judges no bound.
+    fn note_chain_stamps(
+        &mut self,
+        output_fqn: &str,
+        unstamped: bool,
+        stamp_sec: i32,
+        stamp_nanosec: u32,
+        ts: u64,
+    ) {
+        let stamp_key = pack_stamp(stamp_sec, stamp_nanosec);
+        let mut unverified: Vec<String> = Vec::new();
+        for sp in &self.view.scope_paths {
+            if !sp.output_topics.iter().any(|t| t == output_fqn)
+                || (sp.max_latency_ms.is_none() && sp.max_jitter_ms.is_none())
+            {
+                continue;
+            }
+            let matched = !unstamped
+                && sp.input_topics.iter().any(|i| {
+                    self.state
+                        .get(&fnv1a(i.as_bytes()))
+                        .is_some_and(|st| st.last_pub_for_stamp.contains_key(&stamp_key))
+                });
+            let entry = self.chain_stamps.entry(sp.name.clone()).or_default();
+            entry.0 = entry.0.saturating_add(1);
+            entry.1 |= matched;
+            if entry.0 >= STAMP_EVIDENCE_OUTPUTS && !entry.1 {
+                unverified.push(sp.name.clone());
+            }
+        }
+        for name in unverified {
+            if self
+                .seen
+                .insert(("latency-unverified".to_string(), name.clone()), ts)
+                .is_none()
+            {
+                warn!(
+                    "[runtime] event chain '{name}': {STAMP_EVIDENCE_OUTPUTS} outputs carried \
+                     no input's header.stamp (a node restamps, or the chain crosses a timer), \
+                     so its max_latency and max_jitter are unverified at run time \
+                     (latency-unverified)"
+                );
+            }
+        }
+    }
+
     /// `max-latency-runtime` — for every scope path whose output topic
     /// is `topic_hash` and whose declared `max_latency_ms` is set,
     /// look up the most recent publish on the input topic that carried
@@ -1205,12 +1302,14 @@ impl RuleEngine {
         stamp_nanosec: u32,
         ts: u64,
     ) {
-        if stamp_sec == 0 && stamp_nanosec == 0 {
-            return;
-        }
         let Some(output_fqn) = self.topic_hash_to_fqn.get(&output_topic_hash).cloned() else {
             return;
         };
+        let unstamped = stamp_sec == 0 && stamp_nanosec == 0;
+        self.note_chain_stamps(&output_fqn, unstamped, stamp_sec, stamp_nanosec, ts);
+        if unstamped {
+            return;
+        }
         let stamp_key = pack_stamp(stamp_sec, stamp_nanosec);
 
         // Collect candidate scope paths whose output matches this topic
@@ -1646,6 +1745,8 @@ impl RuleEngine {
                         rt.detected_ns = None;
                         rt.reacted = false;
                         rt.levels_judged.clear();
+                        rt.reaction_ns = None;
+                        rt.within_judged = false;
                     }
                 }
                 EventKind::Publish if is_sink => {
@@ -2049,43 +2150,9 @@ impl RuleEngine {
     /// Phase 102 M2: a commanded topic gone silent while its level holds,
     /// and its consumer states nothing it does on silence.
     fn tick_levels(&mut self, now: u64) {
-        // `dwell.max` (register K13): a level that should have handed over
-        // to the next is still active. Only the ceiling: `advance` and a loss
-        // of availability legitimately end a level before its least time.
-        let mut overstayed: Vec<(String, String)> = Vec::new();
-        for m in &self.view.modes {
-            let (Some(&entered), Some(max_ms)) = (self.levels.active.get(&m.key), m.dwell_max_ms)
-            else {
-                continue;
-            };
-            let dwell = timing::Dwell {
-                min_ns: None,
-                max_ns: Some((max_ms * 1e6) as u64),
-            };
-            if let Some(timing::DwellViolation::TooLong { stayed_ns, max_ns }) =
-                dwell.judge(entered, now, false)
-            {
-                overstayed.push((
-                    m.key.clone(),
-                    format!(
-                        "level '{}' has been active {:.1} ms, past its dwell of at most {:.1} ms: \
-                     the next level of the fallback sequence was not taken",
-                        m.key,
-                        stayed_ns as f64 / 1e6,
-                        max_ns as f64 / 1e6
-                    ),
-                ));
-            }
-        }
-        for (key, message) in overstayed {
-            self.emit(
-                "dwell-runtime".to_string(),
-                Severity::Error,
-                key,
-                message,
-                now,
-            );
-        }
+        // `dwell` is static-only on Linux (register K29): no topic carries
+        // the system's mode, and this observer infers a level from
+        // availability, so it can see neither entering nor leaving one.
         let mut pending: Vec<(String, String)> = Vec::new();
         for m in &self.view.modes {
             let Some(&entered) = self.levels.active.get(&m.key) else {
@@ -2169,6 +2236,10 @@ impl RuleEngine {
         }
         let mut pending: Vec<Pending> = Vec::new();
         for (i, watch) in self.view.hazards.iter().enumerate() {
+            pending.extend(within_of(&mut self.hazards[i], watch, now_ns));
+        }
+        let mut unverified: Vec<(String, String)> = Vec::new();
+        for (i, watch) in self.view.hazards.iter().enumerate() {
             let rt = &mut self.hazards[i];
             if rt.fault.is_some() {
                 continue;
@@ -2193,10 +2264,15 @@ impl RuleEngine {
                 if gaps.is_none_or(|g| g.len() < 4) {
                     continue; // not enough cadence to judge silence against
                 }
-                let threshold_ns = match watch.silence_ms {
-                    Some(ms) => (ms * 1e6) as u64,
-                    None => (median_gap(gaps) * 10).max(50_000_000),
+                // Register K28: silence is judged only against a stated
+                // detector (a reacting subscriber's max_age or a lease). With
+                // none, the detection is unverified, said once; no constant
+                // stands in for the missing fact.
+                let Some(ms) = watch.silence_ms else {
+                    unverified.push((watch.key.clone(), guard.clone()));
+                    continue;
                 };
+                let threshold_ns = (ms * 1e6) as u64;
                 if now_ns.saturating_sub(last) > threshold_ns {
                     rt.fault = Some((guard.clone(), last));
                     rt.detected_ns = Some(now_ns);
@@ -2210,11 +2286,7 @@ impl RuleEngine {
                             watch.key,
                             now_ns.saturating_sub(last) as f64 / 1e6,
                             threshold_ns as f64 / 1e6,
-                            if watch.silence_ms.is_some() {
-                                "the declared lease / max_age"
-                            } else {
-                                "10x the topic's median period"
-                            }
+"the declared lease / max_age"
                         ),
                         None,
                     ));
@@ -2230,6 +2302,22 @@ impl RuleEngine {
                     ));
                     break;
                 }
+            }
+        }
+        for (key, guard) in unverified {
+            if self
+                .seen
+                .insert(
+                    ("detection-unverified".to_string(), format!("{key} {guard}")),
+                    now_ns,
+                )
+                .is_none()
+            {
+                warn!(
+                    "[runtime] hazard '{key}': no reacting subscriber of '{guard}' states a \
+                     max_age or a lease_duration, so its silence has no detection bound: \
+                     detection by silence is unverified at run time (detection-unverified)"
+                );
             }
         }
         for (rule, sev, key, msg, at) in pending {
@@ -2497,6 +2585,59 @@ fn levels_within_of(
     out
 }
 
+/// `fault_reaction.within` (contract-semantics.md 4.3, register K31):
+/// `□ (violation → ◇_[0, within] react)`. The violation is when the stated
+/// detector's bound ran out (the guard's last publish plus its `max_age` or
+/// lease), else when the observer detected it; the reaction is the one
+/// [`reaction_of`] found. Judged once per fault: as soon as the reaction is
+/// seen, or when `within` has passed with none.
+fn within_of(
+    rt: &mut HazardRuntime,
+    watch: &crate::runtime_enforcement::view::HazardWatch,
+    now_ns: u64,
+) -> Option<Pending> {
+    let within = watch.within_ms?;
+    let (guard, fault_ns) = rt.fault.clone()?;
+    if rt.within_judged {
+        return None;
+    }
+    let violation_ns = match watch.silence_ms {
+        Some(ms) => fault_ns + (ms * 1e6) as u64,
+        None => rt.detected_ns?,
+    };
+    let deadline = violation_ns + (within * 1e6) as u64;
+    let message = match rt.reaction_ns {
+        Some(t) => {
+            let after = t.saturating_sub(violation_ns) as f64 / 1e6;
+            rt.within_judged = true;
+            if t <= deadline {
+                return None;
+            }
+            format!(
+                "hazard '{}': the reaction to '{guard}' came {after:.2}ms after the violation, \
+                 past its fault_reaction.within ({within:.2}ms)",
+                watch.key
+            )
+        }
+        None if now_ns > deadline => {
+            rt.within_judged = true;
+            format!(
+                "hazard '{}': no reaction to '{guard}' within its fault_reaction.within \
+                 ({within:.2}ms) of the violation",
+                watch.key
+            )
+        }
+        None => return None,
+    };
+    Some((
+        "reaction-within-runtime".to_string(),
+        Severity::Error,
+        watch.key.clone(),
+        message,
+        None,
+    ))
+}
+
 fn reaction_of(
     rt: &mut HazardRuntime,
     watch: &crate::runtime_enforcement::view::HazardWatch,
@@ -2530,6 +2671,7 @@ fn reaction_of(
     };
     rt.reacted = true;
     let (t, _, sink) = hit;
+    rt.reaction_ns = Some(t);
     let react_ms = (t - fault_ns) as f64 / 1e6;
     let settle = watch.settle_ms.unwrap_or(0.0);
     let total = react_ms + settle;
@@ -2575,6 +2717,10 @@ fn reaction_of(
 /// Median of recorded inter-publish gaps, ns; a generous default when there
 /// is no cadence yet so a sink publish is never mistaken for a reaction on
 /// the strength of no evidence.
+/// Outputs of an event chain seen with no input's stamp before its latency
+/// bounds are said unverified (register K23).
+const STAMP_EVIDENCE_OUTPUTS: u32 = 20;
+
 fn median_gap(gaps: Option<&std::collections::VecDeque<u64>>) -> u64 {
     let Some(g) = gaps.filter(|g| !g.is_empty()) else {
         return 50_000_000;
@@ -2585,18 +2731,16 @@ fn median_gap(gaps: Option<&std::collections::VecDeque<u64>>) -> u64 {
 }
 
 /// `CLOCK_MONOTONIC` in ns, the clock every interception event carries.
-/// The arrival curve a topic's takes are judged by: the most permissive
-/// one among its subscribers that state one, since a take's handle is not
-/// mapped to a declared subscriber and no subscriber may be judged by
-/// another's curve. `None` when none states one.
-fn arrival_bound(view: &ContractView, fqn: &str) -> Option<timing::ArrivalCurve> {
-    let topic = view.topics.get(fqn)?;
-    let curves: Vec<&timing::ArrivalCurve> = topic
-        .subscribers
+/// The arrival curve a take is judged by: its subscription's own (register
+/// K15, `subs` from [`refs_of`]), or for a take whose owner is unknown the
+/// most permissive among the topic's subscribers, so no subscriber is
+/// judged by another's curve. `None` when one of `subs` states none.
+fn arrival_bound(view: &ContractView, subs: &[&String]) -> Option<timing::ArrivalCurve> {
+    let curves: Vec<&timing::ArrivalCurve> = subs
         .iter()
-        .filter_map(|s| view.sub_arrival.get(s))
+        .filter_map(|s| view.sub_arrival.get(*s))
         .collect();
-    if curves.is_empty() || curves.len() < topic.subscribers.len() {
+    if curves.is_empty() || curves.len() < subs.len() {
         // A subscriber with no curve may take anything: judging the
         // topic's takes by another's curve would charge it.
         return None;
@@ -2642,6 +2786,26 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 #[inline]
 fn pack_stamp(sec: i32, nsec: u32) -> u64 {
     (sec as u32 as u64) * 1_000_000_000 + (nsec as u64)
+}
+
+/// Register K15: the declared endpoints a publish or take is. With the
+/// endpoint's owner known (`EndpointOwner` at its init), the refs on the
+/// topic whose node is that owner: possibly none, an undeclared endpoint
+/// that no declaration judges. Without one (an interceptor that sends no
+/// owner), every ref, the topic-wide reading.
+fn refs_of<'a>(
+    owners: &HashMap<(u64, u64), u64>,
+    refs: &'a [String],
+    topic_hash: u64,
+    handle: u64,
+) -> Vec<&'a String> {
+    match owners.get(&(topic_hash, handle)) {
+        Some(&o) => refs
+            .iter()
+            .filter(|r| split_endpoint_ref(r).is_some_and(|(n, _)| fnv1a(n.as_bytes()) == o))
+            .collect(),
+        None => refs.iter().collect(),
+    }
 }
 
 fn split_endpoint_ref(ep_ref: &str) -> Option<(String, String)> {
@@ -3449,6 +3613,7 @@ mod tests {
             settle_ms: Some(200.0),
             silence_ms: Some(100.0),
             via_diagnostics: false,
+            within_ms: None,
             off_host_sinks: vec![],
         });
         let tmp =
@@ -3538,6 +3703,7 @@ mod tests {
             settle_ms: Some(4165.33),
             silence_ms: Some(500.0),
             via_diagnostics: false,
+            within_ms: None,
             off_host_sinks: vec![],
         });
         let tmp =
@@ -3613,6 +3779,7 @@ mod tests {
             settle_ms: None,
             silence_ms: Some(100.0),
             via_diagnostics: false,
+            within_ms: None,
             off_host_sinks: vec![],
         });
         let tmp =
@@ -3677,6 +3844,7 @@ mod tests {
             settle_ms: None,
             silence_ms: Some(100.0),
             via_diagnostics: false,
+            within_ms: None,
             off_host_sinks: vec![],
         });
         let tmp =
@@ -3751,6 +3919,7 @@ mod tests {
             settle_ms: None,
             silence_ms: Some(100.0),
             via_diagnostics: false,
+            within_ms: None,
             off_host_sinks: vec![],
         });
         view.modes.push(ModeWatch {
@@ -3976,6 +4145,7 @@ mod tests {
             settle_ms: None,
             silence_ms: None,
             via_diagnostics: false,
+            within_ms: None,
             off_host_sinks: vec![],
         });
         view.hazard_classes.insert(
@@ -4651,5 +4821,233 @@ mod tests {
         re.observe(&ev(Publish, "/out", 2, 317, 3));
         assert!(violations(&mut re, &tmp).contains("max-jitter-runtime"));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Register K23: a chain whose output never carries an input's stamp
+    /// is said unverified once; one whose output does is not.
+    #[test]
+    fn k23_a_chain_without_carried_stamps_is_unverified() {
+        use crate::interception::EventKind::Publish;
+        let view = || {
+            let mut view = ContractView::default();
+            for t in ["/in", "/out"] {
+                view.topics.insert(
+                    t.into(),
+                    view::TopicView {
+                        msg_type: "std_msgs/msg/Header".into(),
+                        ..Default::default()
+                    },
+                );
+            }
+            view.scope_paths.push(view::ScopePathView {
+                name: "c".into(),
+                input_topics: vec!["/in".into()],
+                output_topics: vec!["/out".into()],
+                max_latency_ms: Some(50.0),
+                max_jitter_ms: None,
+                miss: None,
+            });
+            view
+        };
+        let key = ("latency-unverified".to_string(), "c".to_string());
+        for (restamp, tag) in [(true, "k23a"), (false, "k23b")] {
+            let (mut re, tmp) = trace_engine(view(), tag);
+            for k in 1..=25u32 {
+                let t = u64::from(k) * 100;
+                re.observe(&ev(Publish, "/in", 1, t, k));
+                let out_stamp = if restamp { k + 1000 } else { k };
+                re.observe(&ev(Publish, "/out", 2, t + 5, out_stamp));
+            }
+            assert_eq!(re.seen.contains_key(&key), restamp, "restamp {restamp}");
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
+    }
+
+    /// Register K28: a guard with no stated detector is never judged
+    /// silent by a constant; the detection is said unverified instead.
+    /// With a stated detector the same silence is detected.
+    #[test]
+    fn k28_silence_without_a_detector_is_unverified() {
+        use crate::interception::EventKind::Publish;
+        for (silence_ms, tag) in [(None, "k28a"), (Some(100.0), "k28b")] {
+            let mut view = ContractView::default();
+            view.topics.insert(
+                "/scan".into(),
+                view::TopicView {
+                    msg_type: "std_msgs/msg/Header".into(),
+                    ..Default::default()
+                },
+            );
+            view.hazards.push(view::HazardWatch {
+                key: "s/blind".into(),
+                guards: vec!["/scan".into()],
+                sinks: vec![],
+                ftti_ms: None,
+                settle_ms: None,
+                silence_ms,
+                via_diagnostics: false,
+                within_ms: None,
+                off_host_sinks: vec![],
+            });
+            let (mut re, tmp) = trace_engine(view, tag);
+            for k in 1..=6u32 {
+                re.observe(&ev(Publish, "/scan", 1, u64::from(k) * 10, k));
+            }
+            re.tick(10_000 * 1_000_000);
+            let out = violations(&mut re, &tmp);
+            let unverified = re.seen.contains_key(&(
+                "detection-unverified".to_string(),
+                "s/blind /scan".to_string(),
+            ));
+            assert_eq!(
+                out.contains("hazard-detected"),
+                silence_ms.is_some(),
+                "{out}"
+            );
+            assert_eq!(unverified, silence_ms.is_none());
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
+    }
+
+    /// Register K15: each publisher is judged by its own `min_rate`. A
+    /// 100 Hz publisher `/fast` that stalls for 200 ms beside a 1 Hz
+    /// publisher `/slow` on the same topic is a violation (the old reading
+    /// judged it against 1 Hz); a third, undeclared publisher `/other` that
+    /// goes quiet is judged by nothing. Each handle's owner arrives as
+    /// `EndpointOwner` before its init, as the interceptor sends it.
+    #[test]
+    fn k15_each_publisher_is_judged_by_its_own_min_rate() {
+        use crate::interception::EventKind::{EndpointOwner, Publish, PublisherInit};
+        let mut view = ContractView::default();
+        view.topics.insert(
+            "/r".into(),
+            view::TopicView {
+                msg_type: "std_msgs/msg/Header".into(),
+                publishers: vec!["/fast/out".into(), "/slow/out".into()],
+                subscribers: vec![],
+                drop: None,
+            },
+        );
+        for (p, hz) in [("/fast/out", 100.0), ("/slow/out", 1.0)] {
+            view.pub_min_rate.insert(p.into(), hz);
+            view.pub_rate_tolerance_ms.insert(p.into(), 1.0);
+        }
+        let owned = |re: &mut RuleEngine, node: &str, handle: u64| {
+            let mut o = ev(EndpointOwner, "/r", handle, 0, 0);
+            o.topic_hash = fnv1a(node.as_bytes());
+            re.observe(&o);
+            re.observe(&ev(PublisherInit, "/r", handle, 0, 0));
+        };
+        // `/fast` stalls (200 ms) past its own 11 ms bound.
+        let (mut re, tmp) = trace_engine(view.clone(), "k15a");
+        owned(&mut re, "/fast", 1);
+        owned(&mut re, "/slow", 2);
+        for t in [0u64, 10, 20, 220] {
+            re.observe(&ev(Publish, "/r", 1, t, 0));
+        }
+        re.observe(&ev(Publish, "/r", 2, 0, 0));
+        re.observe(&ev(Publish, "/r", 2, 220, 0));
+        let out = violations(&mut re, &tmp);
+        assert!(
+            out.contains("rate-hierarchy-runtime"),
+            "the fast stall: {out}"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+        // An undeclared publisher's silence is not a violation, and neither
+        // is `/slow` publishing within its own 1 Hz.
+        let (mut re, tmp) = trace_engine(view, "k15b");
+        owned(&mut re, "/slow", 2);
+        owned(&mut re, "/other", 3);
+        for t in [0u64, 900] {
+            re.observe(&ev(Publish, "/r", 2, t, 0));
+        }
+        re.observe(&ev(Publish, "/r", 3, 0, 0));
+        re.observe(&ev(Publish, "/r", 3, 900, 0));
+        re.tick(950 * 1_000_000);
+        let out = violations(&mut re, &tmp);
+        assert!(!out.contains("rate-hierarchy-runtime"), "{out}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Register K15: a take is judged by its own subscription's `max_age`,
+    /// not by another subscriber's tighter one.
+    #[test]
+    fn k15_a_take_is_judged_by_its_own_max_age() {
+        use crate::interception::EventKind::{EndpointOwner, SubscriptionInit, Take};
+        let mut view = ContractView::default();
+        view.topics.insert(
+            "/t".into(),
+            view::TopicView {
+                msg_type: "std_msgs/msg/Header".into(),
+                publishers: vec![],
+                subscribers: vec!["/tight/in".into(), "/loose/in".into()],
+                drop: None,
+            },
+        );
+        view.sub_max_age.insert("/tight/in".into(), 1.0);
+        view.sub_max_age.insert("/loose/in".into(), 1e15);
+        let (mut re, tmp) = trace_engine(view, "k15c");
+        let mut o = ev(EndpointOwner, "/t", 5, 0, 0);
+        o.topic_hash = fnv1a(b"/loose");
+        re.observe(&o);
+        re.observe(&ev(SubscriptionInit, "/t", 5, 0, 0));
+        // A stamp of 1 s past the epoch is decades old: past the tight
+        // bound, within the loose one this subscription declares.
+        re.observe(&ev(Take, "/t", 5, 10, 1));
+        let out = violations(&mut re, &tmp);
+        assert!(!out.contains("max-age-runtime"), "{out}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Register K31: `fault_reaction.within` from the violation (last
+    /// guard publish + the 100 ms lease): a reaction 30 ms after it fits a
+    /// 50 ms `within`; 80 ms after it, or none at all, is a violation.
+    #[test]
+    fn k31_fault_reaction_within_is_judged() {
+        use crate::interception::EventKind::Publish;
+        for (react_at, fires, tag) in [
+            (Some(190u64), false, "k31a"),
+            (Some(240), true, "k31b"),
+            (None, true, "k31c"),
+        ] {
+            let mut view = ContractView::default();
+            for t in ["/scan", "/brake"] {
+                view.topics.insert(
+                    t.into(),
+                    view::TopicView {
+                        msg_type: "std_msgs/msg/Header".into(),
+                        ..Default::default()
+                    },
+                );
+            }
+            view.hazards.push(view::HazardWatch {
+                key: "s/blind".into(),
+                guards: vec!["/scan".into()],
+                sinks: vec!["/brake".into()],
+                ftti_ms: None,
+                settle_ms: None,
+                silence_ms: Some(100.0),
+                via_diagnostics: false,
+                within_ms: Some(50.0),
+                off_host_sinks: vec![],
+            });
+            let (mut re, tmp) = trace_engine(view, tag);
+            for k in 1..=6u32 {
+                re.observe(&ev(Publish, "/scan", 1, u64::from(k) * 10, k));
+            }
+            // The violation is at 60 + 100 = 160 ms.
+            if let Some(t) = react_at {
+                re.observe(&ev(Publish, "/brake", 2, t, 1000));
+            }
+            re.tick(250 * 1_000_000);
+            re.tick(400 * 1_000_000);
+            let out = violations(&mut re, &tmp);
+            assert_eq!(
+                out.contains("reaction-within-runtime"),
+                fires,
+                "reaction at {react_at:?}: {out}"
+            );
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
     }
 }

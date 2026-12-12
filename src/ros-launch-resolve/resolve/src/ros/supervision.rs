@@ -257,10 +257,25 @@ fn observation(
         .iter()
         .find(|(_, t)| t.subscribers.iter().any(|s| s == o));
     let mut rates: Vec<(f64, String)> = Vec::new();
-    if let Some((name, t)) = topic
-        && let Some(hz) = t.rate_hz
-    {
-        rates.push((hz, format!("{name} rate {hz} Hz")));
+    // Register K17: the topic's rate is the derived one where the graph
+    // derives it; a written `rate` is read only where it does not (K10).
+    if let Some((name, t)) = topic {
+        let derived = index
+            .topics
+            .get(&super::manifest_loader::qualify_name(&m.ns, name))
+            .and_then(|r| r.derived_rate_hz)
+            .map(ros_launch_manifest_types::consequence::DerivedRate::Hz);
+        if let Some(hz) = ros_launch_manifest_types::consequence::effective_topic_rate(
+            derived.as_ref(),
+            t.rate_hz,
+        ) {
+            let how = if derived.is_some() {
+                "derived rate"
+            } else {
+                "rate"
+            };
+            rates.push((hz, format!("{name} {how} {hz} Hz")));
+        }
     }
     if let Some(hz) = props.min_rate_hz.as_ref().and_then(Bound::hz) {
         rates.push((hz, format!("{o} min_rate {hz} Hz")));

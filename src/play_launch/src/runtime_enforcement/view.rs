@@ -153,10 +153,6 @@ pub struct ModeWatch {
     /// it (`LevelRoute.route_ms`). `None` when no hazard's walk reached it,
     /// and then the invariant is not judged.
     pub bound_ms: Option<f64>,
-    /// The longest the level may last (`dwell.max`, or a single-duration
-    /// dwell, which is both bounds). Only the ceiling is monitored: a level
-    /// legitimately ends early on `advance` or when it becomes unavailable.
-    pub dwell_max_ms: Option<f64>,
 }
 
 /// A level's own deadline, as the observer judges it (rlm v0.3.18): the
@@ -205,6 +201,10 @@ pub struct HazardWatch {
     pub silence_ms: Option<f64>,
     /// A reacting subscriber reports through `/diagnostics`.
     pub via_diagnostics: bool,
+    /// The tightest `fault_reaction.within` among the guards' reacting
+    /// subscribers, ms: a reaction must follow each violation by this
+    /// much (contract-semantics.md 4.3, register K31).
+    pub within_ms: Option<f64>,
     /// Sinks whose publisher the contract declares external (phase 83 F2):
     /// no host process publishes them, so the reaction is observed at the
     /// first host take. A sink the observer never sees published is treated
@@ -479,6 +479,7 @@ impl ContractView {
                 })
                 .fold(None, |a: Option<f64>, v| Some(a.map_or(v, |x| x.max(v))));
             let (mut silence_ms, mut via_diagnostics) = (None::<f64>, false);
+            let mut within_ms: Option<f64> = None;
             for g in &guards {
                 let Some(t) = index.topics.get(g) else {
                     continue;
@@ -511,6 +512,9 @@ impl ContractView {
                     }
                     via_diagnostics |=
                         ov.mechanism == ros_launch_manifest_types::DetectMechanism::Diagnostics;
+                    if let Some(w) = ov.within.ms() {
+                        within_ms = Some(within_ms.map_or(w, |x: f64| x.min(w)));
+                    }
                 }
             }
             // Phase 83: a derived settle is the checker's own number, per
@@ -545,6 +549,7 @@ impl ContractView {
                 settle_ms,
                 silence_ms,
                 via_diagnostics,
+                within_ms,
                 off_host_sinks,
             });
         }
@@ -586,11 +591,6 @@ impl ContractView {
                 requires,
                 fallback: m.decl.fallback.clone(),
                 requires_lost,
-                dwell_max_ms: m
-                    .decl
-                    .dwell_max
-                    .map(|d| d.as_millis_f64())
-                    .or_else(|| m.decl.min_dwell.ms()),
                 ..ModeWatch::default()
             });
         }
@@ -769,6 +769,7 @@ impl ContractView {
                 })
                 .fold(None, |a: Option<f64>, v| Some(a.map_or(v, |x| x.max(v))));
             let (mut silence_ms, mut via_diagnostics) = (None::<f64>, false);
+            let mut within_ms: Option<f64> = None;
             for g in &guards {
                 let Some(w) = m.structure.topics.get(g) else {
                     continue;
@@ -790,6 +791,9 @@ impl ContractView {
                         silence_ms = Some(silence_ms.map_or(a, |s: f64| s.min(a)));
                     }
                     via_diagnostics |= ov.mechanism == model::DetectMechanism::Diagnostics;
+                    if let Some(w) = ov.within_ms {
+                        within_ms = Some(within_ms.map_or(w, |x: f64| x.min(w)));
+                    }
                 }
             }
             let off_host_sinks = sinks
@@ -810,6 +814,7 @@ impl ContractView {
                 settle_ms,
                 silence_ms,
                 via_diagnostics,
+                within_ms,
                 off_host_sinks,
             });
         }
@@ -933,10 +938,6 @@ impl ContractView {
                 exit,
                 commands: mc.commands.clone(),
                 bound_ms,
-                dwell_max_ms: mc
-                    .min_dwell
-                    .as_ref()
-                    .map(|d| d.max_ms.unwrap_or(d.duration_ms)),
             });
         }
         view

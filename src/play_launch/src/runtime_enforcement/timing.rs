@@ -88,48 +88,6 @@ impl ArrivalMonitor {
     }
 }
 
-/// `modes.dwell { min, max }`: every visit to a mode lasts at least `min`
-/// and, where stated, at most `max`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Dwell {
-    pub min_ns: Option<u64>,
-    pub max_ns: Option<u64>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-#[allow(dead_code)] // `TooShort`: judged in tests; the engine monitors the ceiling only
-pub enum DwellViolation {
-    /// Left after `stayed_ns`, under `min`.
-    TooShort { stayed_ns: u64, min_ns: u64 },
-    /// Still in the mode, or left, after `stayed_ns`, over `max`.
-    TooLong { stayed_ns: u64, max_ns: u64 },
-}
-
-impl Dwell {
-    /// Judge a visit that ended (`left = true`) or is still going at `now`.
-    pub fn judge(&self, entered_ns: u64, now_ns: u64, left: bool) -> Option<DwellViolation> {
-        let stayed_ns = now_ns.saturating_sub(entered_ns);
-        if let Some(max) = self.max_ns
-            && stayed_ns > max
-        {
-            return Some(DwellViolation::TooLong {
-                stayed_ns,
-                max_ns: max,
-            });
-        }
-        if left
-            && let Some(min) = self.min_ns
-            && stayed_ns < min
-        {
-            return Some(DwellViolation::TooShort {
-                stayed_ns,
-                min_ns: min,
-            });
-        }
-        None
-    }
-}
-
 /// An event chain's activations, for `miss` (register K13): each input
 /// publish waits for an output carrying its stamp; it settles, in input
 /// order, as on time, late, or missed when its deadline passes with none.
@@ -257,27 +215,5 @@ mod tests {
                 min_ns: 10 * MS
             }]
         );
-    }
-
-    #[test]
-    fn dwell_has_a_floor_and_a_ceiling() {
-        let d = Dwell {
-            min_ns: Some(100 * MS),
-            max_ns: Some(500 * MS),
-        };
-        assert_eq!(
-            d.judge(0, 50 * MS, false),
-            None,
-            "still in, under min: not yet"
-        );
-        assert!(matches!(
-            d.judge(0, 50 * MS, true),
-            Some(DwellViolation::TooShort { .. })
-        ));
-        assert_eq!(d.judge(0, 300 * MS, true), None);
-        assert!(matches!(
-            d.judge(0, 600 * MS, false),
-            Some(DwellViolation::TooLong { .. })
-        ));
     }
 }

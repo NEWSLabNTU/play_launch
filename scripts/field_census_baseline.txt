@@ -122,3 +122,11 @@ timer_param        # PathDecl (rlm v0.1.x, phase 10 B1): the parameter a
                    # is deleted. The field is left in rlm's types for code
                    # that builds a `PathDecl`; drop this line when rlm
                    # deletes it.
+
+duration_ms        # DwellContract (model, a mode's `dwell`). Its one reader
+                   # was play_launch's `dwell-runtime`, deleted in F6 (rlm
+                   # register K29): no topic carries the system's mode, so
+                   # `dwell` is static-only on Linux, where the `dwell-*`
+                   # rules read the declaration. The model keeps it for
+                   # nano-ros, which can realize a dwell in the image and does
+                   # not read it yet.

@@ -4313,6 +4313,42 @@ fn supervised_settle(c: String, extra: impl Fn(String) -> String) -> String {
     extra(c)
 }
 
+/// Register K17: a supervised settle's observation period is the observed
+/// topic's DERIVED rate where the graph derives one. `/availability` is
+/// published by `gate`'s 10 Hz timer; its written `rate: 5Hz` is a
+/// consequence (judged by `rate-mismatch`) and must not set the period.
+#[test]
+fn a_supervised_observation_reads_the_derived_rate() {
+    let Some((_, out)) = check_supervised_edited(|c| {
+        supervised_settle(c, |c| {
+            c.replacen(
+                "observes: { input: handler/kinematic_state }",
+                "observes: { input: handler/availability }",
+                1,
+            )
+            .replacen(
+                "        fault_reaction: { on: [omission, reported], reaction: call_mrm }\n",
+                "        fault_reaction: { on: [omission, reported], reaction: call_mrm }\n        \
+                 link: odometry\n",
+                1,
+            )
+            .replacen(
+                "    sub: [handler/availability]\n",
+                "    sub: [handler/availability]\n    rate: 5Hz\n",
+                1,
+            )
+        })
+    }) else {
+        eprintln!("Skipping: ros-launch-resolve not built");
+        return;
+    };
+    assert!(
+        out.contains("period 100.00ms (/availability derived rate 10 Hz)"),
+        "expected the derived 10 Hz period:\n{out}"
+    );
+    assert!(!out.contains("period 200.00ms"), "{out}");
+}
+
 /// rlm v0.1.62: a supervised settle lowers to a standstill deadline. Its
 /// overrun row charges the rung up to the settle's end (the whole settle,
 /// profile + response), how late standstill is seen (the observed input's
