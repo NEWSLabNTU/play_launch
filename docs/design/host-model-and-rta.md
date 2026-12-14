@@ -375,3 +375,18 @@ Joseph and Pandya (1986), Audsley et al. (1993), Tindell and Clark
 (holistic analysis, 1994), Sha, Rajkumar and Lehoczky (priority
 inheritance, 1990), Bertogna and Cirinei (global FP, 2007). Bibliographic
 details are as given in the survey, with the same *unverified* marks.
+
+Chain timing and the ROS 2 executor. These were relayed from the nano-ros
+contract work (2026-12-11; nano-ros records them in its own design docs)
+and are not yet read here, so they carry the same *unverified* mark:
+
+- Günzel et al., ECRTS 2023: for cause-effect chains, the maximum reaction
+  time and the maximum data age are equal under almost any scheduler. If
+  its conditions hold for the chains of section 5.5, one bound can be
+  reported as both; that check has not been made.
+- Günzel et al., ACM TECS 2023: cause-effect chains across hosts whose
+  clocks are not synchronised.
+- Teper et al., models of the ROS 2 executor, bearing on section 5.1's
+  executor entity: the single-threaded executor (RTSS 2022), several
+  executors (RTAS 2024), the events executor (arXiv 2408.03696), and
+  fixed-priority and EDF scheduling over ROS 2 graphs (arXiv 2512.16926).
