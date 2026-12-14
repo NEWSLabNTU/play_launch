@@ -826,6 +826,16 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   read nothing, while their unit tests passed on samples in the same wrong
   shape. A reader of that file parses `interception::measure::Record`'s
   shape, and a test sample is checked against a real run's line.
+  Also (rlm v0.3.43, K26 and K16): rlm's 4.3 defines every key the
+  checker judges. The merged-graph `qos-match` refuses an offered
+  `deadline` longer than the requested one, through rlm's
+  `qos::period_mismatches` (which also carries the lease check), and
+  the merged `rate-hierarchy` judges `max_rate` against the effective
+  topic rate (derived, else written; `check_cross_scope_max_rate`), a
+  publisher's only on a topic it publishes alone. A lower bound still
+  reads a written rate only where nothing derives one. K16: a
+  subscriber's `max_age` is no liveness bound; only a subscriber with a
+  `fault_reaction` judges silence.
 
 - **2026-12-06**: **The phase 107 old spellings are refused** (phase 107
   R+1 and R+2 in one release, by decision, as S3's; rlm v0.3.36). Each is

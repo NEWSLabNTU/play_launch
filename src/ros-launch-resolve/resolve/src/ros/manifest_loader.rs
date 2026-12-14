@@ -6609,6 +6609,7 @@ fn check_cross_scope_rate_hierarchy(
         .collect();
 
     for (fqn, topic) in &topics {
+        check_cross_scope_max_rate(index, graph, fqn, topic);
         // A written rate is an input only where the graph derives none
         // (register K10): there it is the author's assumption about a source
         // the contracts do not describe. A derived rate is judged against
@@ -6689,6 +6690,71 @@ fn check_cross_scope_rate_hierarchy(
                     span: None,
                 });
             }
+        }
+    }
+}
+
+/// `rate-hierarchy`'s ceilings over the merged graph (rlm register K26):
+/// `max_rate` is the endpoint's long-run rate from above, judged against
+/// the rate the topic carries, derived where the graph derives one, else
+/// written. Unlike a floor, no derived rate makes a ceiling loose. A
+/// subscriber above its ceiling is overrun whatever the schedule; a
+/// publisher's own rate is the topic's only when it is the topic's one
+/// publisher, so its ceiling is judged only there.
+fn check_cross_scope_max_rate(
+    index: &mut ManifestIndex,
+    graph: &super::manifest_graph::GlobalDataflowGraph,
+    fqn: &str,
+    topic: &ResolvedTopic,
+) {
+    use ros_launch_manifest_types::consequence::{DerivedRate, effective_topic_rate};
+    let derived = topic.derived_rate_hz.map(DerivedRate::Hz);
+    let Some(rate) = effective_topic_rate(derived.as_ref(), topic.rate_hz) else {
+        return;
+    };
+    let how = if derived.is_some() {
+        "derived rate"
+    } else {
+        "rate"
+    };
+    let single_publisher = topic.publishers.len() == 1;
+    let sides = topic
+        .publishers
+        .iter()
+        .filter(|_| single_publisher)
+        .map(|r| (r, true))
+        .chain(topic.subscribers.iter().map(|r| (r, false)));
+    for (ep_ref, is_pub) in sides {
+        let Some((node_fqn, ep_name)) = split_endpoint_ref_for_check(ep_ref) else {
+            continue;
+        };
+        let Some(node) = graph.nodes.get(&node_fqn) else {
+            continue;
+        };
+        let props = if is_pub {
+            node.publishers.get(&ep_name)
+        } else {
+            node.subscribers.get(&ep_name)
+        };
+        let Some(max) = props.and_then(|p| p.max_rate_hz.hz()) else {
+            continue;
+        };
+        if rate > max {
+            let (side, consequence) = if is_pub {
+                ("publisher", "it publishes faster than it declares")
+            } else {
+                ("subscriber", "it will be overrun regardless of scheduling")
+            };
+            index.merge_diagnostics.push(Diagnostic {
+                rule_id: "rate-hierarchy".to_string(),
+                severity: Severity::Error,
+                message: format!(
+                    "topic '{fqn}' {how} ({rate} Hz) > {side} '{ep_ref}' max_rate \
+                     ({max} Hz) — {consequence}"
+                ),
+                path: format!("topics.{fqn}.rate"),
+                span: None,
+            });
         }
     }
 }
@@ -6961,21 +7027,15 @@ fn check_cross_scope_qos_match(
                         span: None,
                     });
                 }
-                if let (Some(pub_lease), Some(sub_lease)) =
-                    (pub_qos.lease_duration, sub_qos.lease_duration)
-                    && pub_lease.as_millis_f64() > sub_lease.as_millis_f64()
-                {
+                // The QoS periods, `deadline` and `lease_duration`: DDS
+                // matches offered <= requested (rlm register K26). One copy
+                // of the match, rlm's.
+                for m in ros_launch_manifest_types::qos::period_mismatches(pub_qos, sub_qos) {
                     index.merge_diagnostics.push(Diagnostic {
                         rule_id: "qos-match".to_string(),
                         severity: Severity::Error,
-                        message: format!(
-                            "incompatible QoS on topic '{fqn}' field 'lease_duration': \
-                             pub '{pub_ref}' asserts every {:.2}ms, sub '{sub_ref}' \
-                             declares it dead after {:.2}ms",
-                            pub_lease.as_millis_f64(),
-                            sub_lease.as_millis_f64()
-                        ),
-                        path: format!("topics.{fqn}.qos.lease_duration"),
+                        message: m.message(fqn, pub_ref, sub_ref),
+                        path: format!("topics.{fqn}.qos.{}", m.key),
                         span: None,
                     });
                 }
@@ -9996,6 +10056,64 @@ mod tests {
             qos_errors.iter().any(|d| d.message.contains("liveliness")),
             "expected a cross-scope liveliness mismatch, got: {qos_errors:?}"
         );
+    }
+
+    /// rlm K26: an offered deadline longer than the requested one never
+    /// matches, and across scopes it is the merged graph that sees the pair.
+    #[test]
+    fn test_cross_scope_qos_match_deadline_offered_longer() {
+        let pub_yaml = "nodes:\n  p:\n    pub:\n      out: { qos: { deadline: 200ms } }\ntopics:\n  /t:\n    type: T\n    pub: [p/out]\n";
+        let sub_yaml = "nodes:\n  s:\n    sub:\n      in: { qos: { deadline: 100ms } }\ntopics:\n  /t:\n    type: T\n    sub: [s/in]\n";
+        let dump = make_dump(vec![
+            scope(0, "k26_dl_pub", "manifest.launch.xml", "", None),
+            scope(1, "k26_dl_sub", "manifest.launch.xml", "", Some(0)),
+        ]);
+        let index = inline_index(&dump, &[("k26_dl_pub", pub_yaml), ("k26_dl_sub", sub_yaml)]);
+        let diags = qos_match_diags(&index);
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.message.contains("'deadline'") && d.path.ends_with("qos.deadline")),
+            "expected a cross-scope deadline mismatch, got: {diags:?}"
+        );
+
+        // Equal periods match.
+        let pub_eq = pub_yaml.replace("200ms", "100ms");
+        let index = inline_index(&dump, &[("k26_dl_pub", &pub_eq), ("k26_dl_sub", sub_yaml)]);
+        assert!(qos_match_diags(&index).is_empty());
+    }
+
+    /// rlm K26: a subscriber's `max_rate` is judged across scopes against
+    /// the rate the publisher's timer derives, not only a written one.
+    #[test]
+    fn test_cross_scope_max_rate_reads_the_derived_rate() {
+        let pub_yaml = "nodes:\n  src:\n    pub: { out: {} }\n    paths:\n      tick: { trigger: { timer: { rate: 50Hz } }, output: [out] }\ntopics:\n  /data:\n    type: T\n    pub: [src/out]\n";
+        let sub_yaml = "nodes:\n  ekf:\n    sub:\n      in: { max_rate: 20Hz }\ntopics:\n  /data:\n    type: T\n    sub: [ekf/in]\n";
+        let dump = make_dump(vec![
+            scope(0, "k26_mr_pub", "manifest.launch.xml", "", None),
+            scope(1, "k26_mr_sub", "manifest.launch.xml", "", Some(0)),
+        ]);
+        let rate_diags = |index: &ManifestIndex| -> Vec<String> {
+            index
+                .merge_diagnostics
+                .iter()
+                .filter(|d| d.rule_id == "rate-hierarchy")
+                .map(|d| d.message.clone())
+                .collect()
+        };
+        let index = inline_index(&dump, &[("k26_mr_pub", pub_yaml), ("k26_mr_sub", sub_yaml)]);
+        let got = rate_diags(&index);
+        assert!(
+            got.iter()
+                .any(|m| m.contains("max_rate") && m.contains("ekf")),
+            "expected the subscriber's max_rate judged on the derived rate, got: {got:?}"
+        );
+
+        // A bound at the derived rate holds.
+        let sub_ok = sub_yaml.replace("20Hz", "50Hz");
+        let index = inline_index(&dump, &[("k26_mr_pub", pub_yaml), ("k26_mr_sub", &sub_ok)]);
+        let got = rate_diags(&index);
+        assert!(!got.iter().any(|m| m.contains("max_rate")), "{got:?}");
     }
 
     // -- Issue #0083: QoS enum values --
