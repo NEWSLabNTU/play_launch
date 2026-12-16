@@ -3504,6 +3504,52 @@ fn g6_a_written_settle_adds_its_response() {
     }
 }
 
+/// rlm v0.3.46: a settle's duration read from the launch tree (a Velocity
+/// over an Acceleration, both `$(param)`s of the brake controller through
+/// `let:`) is evaluated per scope and charged as a written one: 1.5 m/s /
+/// 10 m/s^2 = 150ms, plus the 150ms response, so 100 + 7 + 300 = 407ms.
+/// `--explain` lists it under the values read from the launch tree. The
+/// bare `settle: <reference>` charges the same number (no response).
+#[test]
+fn a_settle_read_from_the_launch_tree_is_charged() {
+    let launch = fixtures::repo_root()
+        .join("tests/fixtures/contract_settle_read/launch/bringup.launch.xml");
+    let (code, out) = check_launch(&launch, &["--explain"]);
+    assert_eq!(code, 0, "{out}");
+    for needle in [
+        "reaction 307.00ms (reaction route /safety/obstacle_detector/declare_lost -> \
+         /safety/brake_controller/emergency_stop = 7.00ms + settle 300.00ms) = 407.00ms fits \
+         the fault-tolerant time interval 500.00ms",
+        "drive_blind  safety.stop  mrc   100.00    0.00   7.00  300.00 literal  407.00  500.00  93.00",
+        "drive_blind/safety.stop: settle = written 150.00ms + response 150.00ms",
+        "-- Values read from the launch tree (--explain) --",
+        "/safety/brake_controller paths.emergency_stop.safe_state.settle = 150 ms  <- $(let odd_speed) / $(let stop_decel)",
+        "<- /safety/brake_controller max_vel = 1.5 m/s, bringup.launch.xml",
+        "<- /safety/brake_controller emergency_acceleration = -10 m/s^2, bringup.launch.xml",
+    ] {
+        assert!(out.contains(needle), "expected `{needle}`:\n{out}");
+    }
+
+    let (_tmp, dir) = fixture_copy("contract_settle_read");
+    let contract = dir.join("bringup.contract.yaml");
+    let src = std::fs::read_to_string(&contract).unwrap();
+    let bare = src.replacen(
+        "settle: { duration: $(let odd_speed) / $(let stop_decel), response: 150ms }",
+        "settle: $(let odd_speed) / $(let stop_decel)",
+        1,
+    );
+    assert_ne!(bare, src, "the replacement missed");
+    std::fs::write(&contract, bare).unwrap();
+    let (code, out) = check_launch(&dir.join("bringup.launch.xml"), &["--explain"]);
+    assert_eq!(code, 0, "{out}");
+    for needle in [
+        "settle 150.00ms) = 257.00ms fits the fault-tolerant time interval 500.00ms",
+        "/safety/brake_controller paths.emergency_stop.safe_state.settle = 150 ms",
+    ] {
+        assert!(out.contains(needle), "expected `{needle}`:\n{out}");
+    }
+}
+
 /// Phase 91 E1: hand-written derivation records check as if derived. The
 /// hazard's stated `fdti` (40ms) is charged before the detectors'
 /// 100ms, the derived settle as any written one: 40 + 100 + 7 + 350 = 497ms.

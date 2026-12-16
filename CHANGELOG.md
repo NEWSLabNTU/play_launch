@@ -49,6 +49,16 @@ allowance heavily.
   `<arg>`s the root launch file declares, as an included scope's do. A
   contract beside the root launch file that declares such an arg was
   refused `manifest-args` ("has no default and was not provided").
+- **Changed:** ros-launch-manifest v0.3.46 (from v0.3.45). A safe state's
+  settle may read its duration from the launch tree (`settle: { duration:
+  $(let odd_speed) / $(let gate_decel), response: 100ms }`, or the bare
+  `settle: <reference>`): rlm refused it as missing; it is evaluated per
+  scope instance with every other read value, charged in the reaction walk
+  as a written settle, and listed by `check --explain` under the values
+  read from the launch tree (fixture `contract_settle_read`). An
+  extension's worst-case proof can no longer hang `check`: rlm proves each
+  claim in a child process it kills when a Z3 query overruns its timeout
+  (5000 ms), and the claim is `worst-case-unknown` (a warning).
 
 ## 0.44.0 - 2026-12-06
 

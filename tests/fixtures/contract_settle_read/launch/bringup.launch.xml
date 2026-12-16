@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<!-- rlm v0.3.46: contract_settle_written_response's chain; the settle is
+     read from the brake controller's parameters. -->
+<launch>
+  <node pkg="demo_nodes_cpp" exec="talker"   name="lidar_driver"      namespace="/safety"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="obstacle_detector" namespace="/safety"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="brake_controller"  namespace="/safety">
+    <param name="max_vel" value="1.5"/>
+    <param name="emergency_acceleration" value="-10.0"/>
+  </node>
+</launch>

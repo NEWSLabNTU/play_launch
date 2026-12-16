@@ -1,0 +1,95 @@
+# rlm v0.3.46: a settle's duration read from the launch tree. The stop
+# takes as long as the fastest speed over the emergency deceleration, both
+# the brake controller's parameters: 1.5 m/s / (0 - -10 m/s^2) = 150ms, plus
+# the 150ms response, so FRTI = route 7ms + settle 300ms = 307ms and with the
+# 100ms detection 407ms, inside the 500ms FTTI. --explain lists the settle
+# under the values read from the launch tree.
+use:
+  iso26262: "^1"
+
+let:
+  odd_speed: $(param brake_controller max_vel) m/s
+  stop_decel: 0 m/s^2 - $(param brake_controller emergency_acceleration) m/s^2
+
+hazards:
+  drive_blind:
+    integrity: ASIL_D
+    description: vehicle continues with no obstacle data
+    monitors: [/safety/scan]
+    on: omission
+    ftti: 500ms
+    reaction: safety.stop
+
+nodes:
+  lidar_driver:
+    pub:
+      scan: {}
+    paths:
+      sample:
+        trigger: { timer: { rate: 50Hz } }
+        output: [scan]
+        max_latency: 2ms
+
+  obstacle_detector:
+    sub:
+      scan:
+        min_rate: 50Hz
+        qos: { liveliness: manual_by_topic, lease_duration: 100ms }
+        fault_reaction:
+          on: [omission]
+          reaction: declare_lost
+          within: 10ms
+    pub:
+      obstacles: {}
+    paths:
+      detect:
+        trigger: { input: [scan] }
+        output: [obstacles]
+        max_latency: 12ms
+      declare_lost:
+        trigger: { input: [scan] }
+        output: [obstacles]
+        max_latency: 2ms
+
+  brake_controller:
+    sub:
+      obstacles:
+        max_age: 60ms
+        fault_reaction:
+          on: [late, omission]
+          reaction: emergency_stop
+          within: 20ms
+    pub:
+      brake_cmd: {}
+    paths:
+      brake:
+        trigger: { input: [obstacles] }
+        output: [brake_cmd]
+        max_latency: 8ms
+      emergency_stop:
+        trigger: { input: [obstacles] }
+        output: [brake_cmd]
+        max_latency: 5ms
+        safe_state:
+          emits: brake_cmd
+          settle: { duration: $(let odd_speed) / $(let stop_decel), response: 150ms }
+
+event_chains:
+  safety.stop:
+    trigger: { input: [/safety/scan] }
+    output: [/safety/brake_cmd]
+    max_latency: 100ms
+
+topics:
+  /safety/scan:
+    type: std_msgs/msg/String
+    pub: [lidar_driver/scan]
+    sub: [obstacle_detector/scan]
+  /safety/obstacles:
+    type: std_msgs/msg/String
+    pub: [obstacle_detector/obstacles]
+    sub: [brake_controller/obstacles]
+  /safety/brake_cmd:
+    type: std_msgs/msg/String
+    external: sub
+    pub: [brake_controller/brake_cmd]
