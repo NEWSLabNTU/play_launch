@@ -3149,7 +3149,7 @@ RankedPlan {
     items: [
         RankItem {
             node: "/safety/brake_controller",
-            path: "slow_stop",
+            path: "brake",
             fine_group: 0,
             coarse_group: Some(
                 "safety.stop",
@@ -3226,16 +3226,6 @@ RankedPlan {
                 5,
             ),
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
-        },
-        RankItem {
-            node: "/safety/brake_controller",
-            path: "brake",
-            fine_group: 6,
-            coarse_group: None,
-            tie_group: Some(
-                6,
-            ),
-            provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=8)",
         },
     ],
     warnings: [

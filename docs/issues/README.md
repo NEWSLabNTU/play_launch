@@ -26,6 +26,11 @@ frontmatter disagree.
 
 ## Resolved
 
+**#0122** -- a contract beside the root launch file could not read an arg
+the root file declares with a default: the root scope kept only the
+command-line arguments. It takes the configurations its run left now, as an
+include's scope does. See `archived/0122-root-scope-args-miss-defaults.md`.
+
 **#0121** -- `sync-budget` on a fusion that runs on every arrival
 (gyro_odometer): intended for `sync:`, which states a message_filters
 synchroniser; such a node writes no `sync:` and its acceptance window as

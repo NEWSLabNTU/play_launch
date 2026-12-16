@@ -134,6 +134,7 @@ impl LaunchTraverser {
         let path = absolute.as_path();
 
         // Create root scope if the scope table is empty (first file)
+        let mut root_scope = None;
         if self.scope_table.is_empty() {
             let file_name = path
                 .file_name()
@@ -152,8 +153,25 @@ impl LaunchTraverser {
                 None,
             );
             self.current_scope_id = root_id;
+            root_scope = Some(root_id);
         }
 
+        let result = self.traverse_file_body(path);
+        // The root scope's args are the configurations its run left, as an
+        // include's are (`include.rs`, `update_args`): an `<arg>` the root
+        // file declares with a default is a launch configuration, and a
+        // contract beside it that declares the arg reads that value. The
+        // root scope used to keep only the command-line arguments, so such
+        // a contract was refused as "required arg has no default and was not
+        // provided".
+        if let Some(root_id) = root_scope {
+            let final_args = self.context.configurations();
+            self.scope_table.update_args(root_id, final_args);
+        }
+        result
+    }
+
+    fn traverse_file_body(&mut self, path: &Path) -> Result<()> {
         // Check file extension and handle non-XML files
         if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
             match ext {

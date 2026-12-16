@@ -732,7 +732,7 @@ fn dropped_entities(manifest: &Manifest, scope: &ScopeEntry) -> Vec<String> {
         m
     };
     let mut kept = resolved.clone();
-    super::manifest_loader::filter_manifest_keeping_externals(&mut kept);
+    ros_launch_manifest_types::filter_manifest(&mut kept);
     let gone = |section: &str, all: Vec<&String>, has: &dyn Fn(&str) -> bool| {
         all.into_iter()
             .filter(|k| !has(k))

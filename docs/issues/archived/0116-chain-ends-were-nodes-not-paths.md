@@ -51,4 +51,7 @@ defines a sampled input as read by a timer path, and a contract cannot say
 which paths read it. Charging such a read "until the next trigger" needs an
 rlm grammar change (a path-level `reads:`). **rlm:** `derive/src/graph.rs`
 (`subgraph_for_scope_path`, `critical_path`) has the same node-level ends
-and should take this change.
+and should take this change. Done in ros-launch-manifest v0.3.45, with one
+refinement both copies now share: the node's fallback vertex is an end too,
+and where no declared path accounts for an end every path of the node may
+be it. The `reads:` key is rlm design issue 65.

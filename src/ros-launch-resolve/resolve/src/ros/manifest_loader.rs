@@ -970,7 +970,7 @@ pub fn load_manifests(
 
         // Filter entities by if:/unless: conditions (after substitution)
         let mut manifest = manifest;
-        filter_manifest_keeping_externals(&mut manifest);
+        filter_manifest(&mut manifest);
 
         // Phase 107 C (rlm v0.3.34): fold the target's realization in
         // before any rule reads a mechanism, an `early`, a `resume` or a
@@ -2876,13 +2876,27 @@ pub(crate) fn walk_reaction_at(
             // A `state: true` subscriber past the guard triggers nothing: the
             // node caches the message and its timer reads it. That is a
             // sampling hop, the same one a latched request makes.
+            //
+            // At the guard, a reaction that is a timer path (a watchdog,
+            // rlm K34) is released by its next tick, not by the message:
+            // the first hop is a sampling hop too, charged its period and
+            // jitter (`consequence::reaction_start`'s `Polled`).
+            let polled_at_guard = depth == 0
+                && props.is_some_and(|p| p.on_violation.is_some())
+                && !hop_paths.is_empty()
+                && hop_paths.iter().all(|p| {
+                    matches!(
+                        ros_launch_manifest_types::consequence::reaction_start(&p.path, &ep),
+                        ros_launch_manifest_types::consequence::ReactionStart::Polled { .. }
+                    )
+                });
             let (hop_paths, sampled) = if hop_paths.is_empty()
                 && depth > 0
                 && props.is_some_and(|p| p.on_violation.is_none() && p.state == Some(true))
             {
                 (timer_paths(&node_fqn, node_paths), true)
             } else {
-                (hop_paths, false)
+                (hop_paths, polled_at_guard)
             };
             let Some(mut candidate) = advance(
                 &node_fqn, hop_paths, sampled, depth, sinks, topics, services, node_paths, graph,
@@ -4031,32 +4045,47 @@ fn check_fault_reaction(
                 });
                 continue;
             };
-            let triggered_by_sub = match reaction.path.effective_trigger() {
-                ros_launch_manifest_types::EffectiveTrigger::Input(eps) => eps.contains(&ep),
-                _ => false,
+            // rlm K34 (v0.3.44, design issue 60): a reaction is a path the
+            // subscription triggers, or a timer path that polls it (a
+            // watchdog); only a path that is neither is unreachable.
+            use ros_launch_manifest_types::consequence::{
+                ReactionStart, reaction_hop_ms, reaction_start,
             };
-            if !triggered_by_sub {
+            let start = reaction_start(&reaction.path, &ep);
+            if start == ReactionStart::Unreachable {
                 diags.push(Diagnostic {
                     rule_id: "reaction-unreachable".to_string(),
                     severity: Severity::Error,
                     message: format!(
                         "subscriber '{sub_ref}' declares reaction '{}', but that path's trigger \
-                         does not include '{ep}' — the violation would never start it",
+                         does not include '{ep}' and it is not a timer path that polls it — the \
+                         violation would never start it",
                         ov.reaction
                     ),
                     path: format!("{at}.reaction"),
                     span: None,
                 });
             }
-            if let (Some(within), Some(budget)) = (ov.within.ms(), reaction.path.max_latency.ms())
-                && budget > within
+            // The hop `within` bounds: max_latency, plus one period and the
+            // timer's jitter for a polled reaction.
+            if let (Some(within), Some(hop)) =
+                (ov.within.ms(), reaction_hop_ms(&reaction.path, &ep))
+                && hop > within
             {
+                let polled = match start {
+                    ReactionStart::Polled { sampling_ms } => format!(
+                        " (max_latency {:.2}ms + {sampling_ms:.2}ms waiting for its timer's \
+                         next tick)",
+                        hop - sampling_ms
+                    ),
+                    _ => String::new(),
+                };
                 diags.push(Diagnostic {
                     rule_id: "reaction-within".to_string(),
                     severity: Severity::Error,
                     message: format!(
                         "subscriber '{sub_ref}' promises to react within {within:.2}ms, but its \
-                         reaction path '{}' declares max_latency {budget:.2}ms",
+                         reaction path '{}' takes {hop:.2}ms{polled}",
                         ov.reaction
                     ),
                     path: format!("{at}.within"),
@@ -6854,59 +6883,6 @@ fn check_cross_scope_on_demand(
         }
     }
     index.merge_diagnostics.extend(out);
-}
-
-/// [`filter_manifest`], keeping a service or action that names no endpoint
-/// but marks an `external:` side (#0119).
-///
-/// rlm's cleanup drops a service or action with no `client` and no
-/// `server` left, which is right for one whose endpoints a condition
-/// removed, and wrong for `{ type, external: server }`, the one way a
-/// contract says the server lives outside the launch tree: the declaration
-/// was dropped before [`collect_externals`] could read it, and every client
-/// elsewhere was `dangling-entity` "0 servers" (an error). The topic cleanup
-/// keeps an external-marked topic for exactly this reason; this restores the
-/// same rule for services and actions, still honouring the entry's own
-/// `if:`/`unless:`. (rlm `types/src/cond.rs` `cleanup_dangling_refs`
-/// should keep them itself; this stays harmless once it does.)
-pub(crate) fn filter_manifest_keeping_externals(manifest: &mut Manifest) {
-    use ros_launch_manifest_types::evaluate_condition;
-    let kept = |i: Option<&str>, u: Option<&str>| {
-        i.is_none_or(evaluate_condition) && !u.is_some_and(evaluate_condition)
-    };
-    let services: Vec<_> = manifest
-        .services
-        .iter()
-        .filter(|(_, s)| {
-            s.external.is_some()
-                && s.client.is_empty()
-                && s.server.is_empty()
-                && kept(s.if_condition.as_deref(), s.unless_condition.as_deref())
-        })
-        .map(|(k, s)| (k.clone(), s.clone()))
-        .collect();
-    let actions: Vec<_> = manifest
-        .actions
-        .iter()
-        .filter(|(_, a)| {
-            a.external.is_some()
-                && a.client.is_empty()
-                && a.server.is_empty()
-                && kept(a.if_condition.as_deref(), a.unless_condition.as_deref())
-        })
-        .map(|(k, a)| (k.clone(), a.clone()))
-        .collect();
-    filter_manifest(manifest);
-    for (k, mut s) in services {
-        s.if_condition = None;
-        s.unless_condition = None;
-        manifest.services.entry(k).or_insert(s);
-    }
-    for (k, mut a) in actions {
-        a.if_condition = None;
-        a.unless_condition = None;
-        manifest.actions.entry(k).or_insert(a);
-    }
 }
 
 /// Build the merged `externals` map from every loaded manifest's
@@ -11618,6 +11594,94 @@ topics:
         assert!(
             !m.contains("heartbeat_stop") && !m.contains("handler/publish"),
             "{m}"
+        );
+    }
+
+    // -- rlm K34 (v0.3.44, design issue 60): a watchdog reacts on its timer --
+
+    /// A gate that judges its heartbeat's age on a 10 Hz timer and commands
+    /// the stop from that timer. The reaction is the timer path; the hop is
+    /// its 5 ms plus one 100 ms period. `WITHIN` is replaced per test.
+    const WATCHDOG: &str = r#"use: { iso26262: "^1" }
+hazards:
+  lost:
+    integrity: ASIL_B
+    monitors: [/s/heartbeat]
+    on: omission
+    ftti: 3s
+    reaction: stop
+event_chains:
+  stop:
+    trigger: { input: [/s/heartbeat] }
+    output: [/s/final]
+nodes:
+  gate:
+    sub:
+      cmd: {}
+      heartbeat: { qos: { liveliness: manual_by_topic, lease_duration: 500ms }, fault_reaction: { on: [omission], reaction: watchdog, within: WITHIN } }
+    pub: { final: {} }
+    paths:
+      forward: { trigger: { input: [cmd] }, output: [final], max_latency: 2ms }
+      watchdog:
+        trigger: { timer: { rate: 10Hz } }
+        output: [final]
+        max_latency: 5ms
+        safe_state: { emits: final, settle: 1s }
+topics:
+  /s/heartbeat: { type: std_msgs/msg/Empty, external: pub, sub: [gate/heartbeat] }
+  /s/cmd: { type: std_msgs/msg/Empty, external: pub, sub: [gate/cmd] }
+  /s/final: { type: std_msgs/msg/Empty, pub: [gate/final], external: { side: sub, on_silence: { after: 1s } } }
+"#;
+
+    fn watchdog_index(within: &str, reaction: &str) -> ManifestIndex {
+        let yaml = WATCHDOG
+            .replace("WITHIN", within)
+            .replace("reaction: watchdog", &format!("reaction: {reaction}"));
+        inline_index(&walk_reaction_dump(), &[("walk_reaction", yaml.as_str())])
+    }
+
+    fn rule_messages(index: &ManifestIndex, rule: &str) -> Vec<String> {
+        index
+            .merge_diagnostics
+            .iter()
+            .filter(|d| d.rule_id == rule)
+            .map(|d| d.message.clone())
+            .collect()
+    }
+
+    #[test]
+    fn k34_a_timer_path_is_a_reachable_fault_reaction() {
+        let index = watchdog_index("200ms", "watchdog");
+        let unreachable = rule_messages(&index, "reaction-unreachable");
+        assert!(unreachable.is_empty(), "{unreachable:?}");
+        // A path neither triggered by the subscription nor a timer still is.
+        let index = watchdog_index("200ms", "forward");
+        let unreachable = rule_messages(&index, "reaction-unreachable");
+        assert_eq!(unreachable.len(), 1, "{unreachable:?}");
+    }
+
+    #[test]
+    fn k34_reaction_within_covers_the_timer_period() {
+        // 5 ms + 100 ms: within 50 ms is too short although max_latency fits.
+        let index = watchdog_index("50ms", "watchdog");
+        let within = rule_messages(&index, "reaction-within");
+        assert_eq!(within.len(), 1, "{within:?}");
+        assert!(within[0].contains("105.00ms"), "{}", within[0]);
+        // 110 ms covers the hop.
+        let index = watchdog_index("110ms", "watchdog");
+        let within = rule_messages(&index, "reaction-within");
+        assert!(within.is_empty(), "{within:?}");
+    }
+
+    #[test]
+    fn k34_the_walk_charges_the_watchdog_its_period_at_the_guard() {
+        let index = watchdog_index("110ms", "watchdog");
+        let got = frt_messages(&index);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            got[0].contains("/s/gate/watchdog (+100.00ms sampling) = 105.00ms"),
+            "{}",
+            got[0]
         );
     }
 

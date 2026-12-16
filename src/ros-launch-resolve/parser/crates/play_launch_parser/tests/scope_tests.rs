@@ -626,3 +626,41 @@ fn test_scope_args_include_defaults() {
         child.args.get("child_topic_name")
     );
 }
+
+/// The ROOT scope's args include the defaults of the `<arg>`s the root file
+/// declares, as an included scope's do (`test_scope_args_include_defaults`).
+/// A contract beside the root launch file that declares such an arg was
+/// refused `manifest-args` "required arg has no default and was not
+/// provided", because the root scope kept only the command-line arguments.
+#[test]
+fn test_root_scope_args_include_defaults() {
+    use play_launch_parser::parse_launch_file;
+    use std::collections::HashMap;
+
+    let fixture_dir = format!("{}/tests/fixtures/launch", env!("CARGO_MANIFEST_DIR"));
+    let path = std::path::PathBuf::from(format!("{fixture_dir}/test_scope_args.launch.xml"));
+    let record = parse_launch_file(&path, HashMap::new()).unwrap();
+    let root = record
+        .scopes
+        .iter()
+        .find(|s| s.parent.is_none())
+        .expect("a root scope");
+    assert_eq!(
+        root.args.get("parent_arg").map(|s| s.as_str()),
+        Some("parent_value"),
+        "{:?}",
+        root.args
+    );
+
+    // A command-line value still wins over the default.
+    let record = parse_launch_file(
+        &path,
+        HashMap::from([("parent_arg".to_string(), "from_cli".to_string())]),
+    )
+    .unwrap();
+    let root = record.scopes.iter().find(|s| s.parent.is_none()).unwrap();
+    assert_eq!(
+        root.args.get("parent_arg").map(|s| s.as_str()),
+        Some("from_cli")
+    );
+}

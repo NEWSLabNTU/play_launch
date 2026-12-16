@@ -604,11 +604,19 @@ pub fn subgraph_for_scope_path<'a>(
             .filter(|(_, p)| matching(p))
             .map(|(name, _)| (node.to_string(), Some(name.clone())))
             .collect();
-        if hit.is_empty() {
-            vec![(node.to_string(), None)]
+        // rlm v0.3.45 (`derive/src/graph.rs`, the same rule): the fallback
+        // vertex is an end too, and where no declared path accounts for the
+        // end every path of the node may be it, the node-level reading.
+        let mut ends = if hit.is_empty() {
+            n.paths
+                .keys()
+                .map(|name| (node.to_string(), Some(name.clone())))
+                .collect()
         } else {
             hit
-        }
+        };
+        ends.push((node.to_string(), None));
+        ends
     };
     let produces = |ep: &str| {
         let ep = ep.to_string();

@@ -2764,6 +2764,14 @@ fn levels_within_of(
 /// lease), else when the observer detected it; the reaction is the one
 /// [`reaction_of`] found. Judged once per fault: as soon as the reaction is
 /// seen, or when `within` has passed with none.
+///
+/// A reaction that is a timer path (a watchdog, rlm K34, v0.3.44) is
+/// released by its next tick after the violation, so its output can come up
+/// to one period plus jitter after the violation, on top of its
+/// `max_latency`. That wait is inside `within` by definition (the static
+/// `reaction-within` compares `within` with `reaction_hop_ms`), so the
+/// run-time deadline is the same `within` from the violation, with no
+/// further allowance.
 fn within_of(
     rt: &mut HazardRuntime,
     watch: &crate::runtime_enforcement::view::HazardWatch,
@@ -5268,6 +5276,52 @@ mod tests {
                 out.contains("reaction-within-runtime"),
                 fires,
                 "reaction at {react_at:?}: {out}"
+            );
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
+    }
+
+    /// rlm K34: a watchdog's timer path reacts at its next tick. Its 10 Hz
+    /// period and 5 ms are inside a 110 ms `within`: an output 105 ms after
+    /// the violation (a tick just missed) fits, 115 ms does not.
+    #[test]
+    fn k34_a_polled_reaction_is_judged_with_its_period_inside_within() {
+        use crate::interception::EventKind::Publish;
+        for (react_at, fires, tag) in [(265u64, false, "k34a"), (275, true, "k34b")] {
+            let mut view = ContractView::default();
+            for t in ["/hb", "/stop"] {
+                view.topics.insert(
+                    t.into(),
+                    view::TopicView {
+                        msg_type: "std_msgs/msg/Header".into(),
+                        ..Default::default()
+                    },
+                );
+            }
+            view.hazards.push(view::HazardWatch {
+                key: "s/hb_lost".into(),
+                guards: vec!["/hb".into()],
+                sinks: vec!["/stop".into()],
+                ftti_ms: None,
+                settle_ms: None,
+                silence_ms: Some(100.0),
+                via_diagnostics: false,
+                within_ms: Some(110.0),
+                off_host_sinks: vec![],
+            });
+            let (mut re, tmp) = trace_engine(view, tag);
+            for k in 1..=6u32 {
+                re.observe(&ev(Publish, "/hb", 1, u64::from(k) * 10, k));
+            }
+            // The violation is at 60 + 100 = 160 ms.
+            re.observe(&ev(Publish, "/stop", 2, react_at, 1000));
+            re.tick(300 * 1_000_000);
+            re.tick(400 * 1_000_000);
+            let out = violations(&mut re, &tmp);
+            assert_eq!(
+                out.contains("reaction-within-runtime"),
+                fires,
+                "reaction at {react_at}: {out}"
             );
             let _ = std::fs::remove_dir_all(&tmp);
         }

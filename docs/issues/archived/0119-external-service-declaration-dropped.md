@@ -41,3 +41,5 @@ endpoint and survives its own `if:`/`unless:`. Unit test:
 
 **rlm:** `cleanup_dangling_refs` should keep `external`-marked services
 and actions as it keeps topics; the play_launch wrapper is then a no-op.
+Done in ros-launch-manifest v0.3.45; play_launch's wrapper was removed at
+that bump, and the unit test above still holds.

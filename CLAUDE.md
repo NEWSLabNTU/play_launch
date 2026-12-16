@@ -836,6 +836,14 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   reads a written rate only where nothing derives one. K16: a
   subscriber's `max_age` is no liveness bound; only a subscriber with a
   `fault_reaction` judges silence.
+  Also (rlm v0.3.45, K34): `fault_reaction.reaction` may be a timer path
+  (a watchdog). `reaction-unreachable`, `reaction-within` and the
+  reaction walk's first hop all go through rlm's
+  `consequence::reaction_start`/`reaction_hop_ms`: a polled reaction
+  costs one period plus jitter on top of `max_latency`, inside `within`.
+  rlm's condition cleanup keeps an `external:` service or action (the
+  #0119 wrapper is gone), and `manifest_graph.rs` takes the route ends
+  `derive/src/graph.rs` takes (#0116 in both).
 
 - **2026-12-06**: **The phase 107 old spellings are refused** (phase 107
   R+1 and R+2 in one release, by decision, as S3's; rlm v0.3.36). Each is

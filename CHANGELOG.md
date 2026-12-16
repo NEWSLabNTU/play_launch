@@ -30,6 +30,25 @@ allowance heavily.
   action's) is kept when the merge filters conditions; rlm's cleanup
   dropped an entry with no endpoints before `collect_externals` read it,
   so every client of an external server was `dangling-entity` (error).
+  Since ros-launch-manifest v0.3.45 rlm keeps them itself, and the
+  play_launch wrapper is gone.
+- **Changed:** ros-launch-manifest v0.3.45 (from v0.3.43). A watchdog's
+  timer path is a fault reaction (rlm K34, design issue 60):
+  `reaction-unreachable` only for a path that is neither triggered by the
+  subscription nor a timer; `reaction-within` compares `within` with the
+  hop `consequence::reaction_hop_ms` gives (`max_latency`, plus one period
+  and the timer's jitter for a timer reaction); the reaction walk charges
+  that period at the guard; `reaction-within-runtime` keeps `within`
+  from the violation, which covers the tick by definition. A chain's route
+  ends agree with rlm's `derive`: where no declared path accounts for an
+  end, every path of the node may be it (and the node's fallback vertex is
+  an end). The `contract_modes_bad` plan changes with it: `safety.stop`
+  ends at `brake`, which publishes `/safety/brake_cmd`, no longer at
+  `slow_stop`, which publishes only status.
+- **Fixed (#0122):** the root scope's args include the defaults of the
+  `<arg>`s the root launch file declares, as an included scope's do. A
+  contract beside the root launch file that declares such an arg was
+  refused `manifest-args` ("has no default and was not provided").
 
 ## 0.44.0 - 2026-12-06
 
