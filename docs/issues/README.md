@@ -26,6 +26,38 @@ frontmatter disagree.
 
 ## Resolved
 
+**#0121** -- `sync-budget` on a fusion that runs on every arrival
+(gyro_odometer): intended for `sync:`, which states a message_filters
+synchroniser; such a node writes no `sync:` and its acceptance window as
+`max_age`. Wontfix. See `archived/0121-sync-budget-for-fire-on-every-arrival-fusion.md`.
+
+**#0120** -- every `/diagnostics` publisher upstream of a guard takes the
+hazard's integrity: intended (`feeds` is the upstream causal closure,
+contract-theory.md). Wontfix. See
+`archived/0120-diagnostics-publishers-take-hazard-integrity.md`.
+
+**#0119** -- `services.<s>: { type, external: server }` was dropped by
+rlm's empty-entity cleanup before `collect_externals` read it, so its
+clients were `dangling-entity` errors. Kept now. See
+`archived/0119-external-service-declaration-dropped.md`.
+
+**#0118** -- a `$(param)` under a node the contract's `if:`/`unless:`
+drops was evaluated and refused as `param-node-unknown`. Not read now.
+See `archived/0118-dropped-node-param-evaluated.md`.
+
+**#0117** -- a client's `on_timeout: { enters }` could name no mode of an
+enclosing scope. Visible now. See
+`archived/0117-client-enters-mode-of-enclosing-scope.md`.
+
+**#0116** -- an event chain's critical path could start and end at paths
+that neither read its input nor publish its output (a node-level end in a
+path-level DP). See `archived/0116-chain-ends-were-nodes-not-paths.md`.
+
+**#0115** -- the reaction walk left a `safe_state` path through its status
+outputs and charged the longest route round them. It follows `emits`
+now. See
+`archived/0115-reaction-walk-takes-the-longest-route.md`.
+
 **#0112** -- a process's output reached only its `out`/`err` files. What its
 `output` routes to the screen (stderr by default; both streams for
 `screen`/`both`/`full`; nothing for `own_log`; `OVERRIDE_LAUNCH_PROCESS_OUTPUT`

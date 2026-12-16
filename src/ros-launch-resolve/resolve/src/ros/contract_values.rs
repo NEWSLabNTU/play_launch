@@ -678,9 +678,15 @@ pub(crate) fn parse_scope_instance(
         r.resolved = resolution.values.get(&r.path).cloned();
     }
     let tag = instance_tag(instances, &scope.ns);
+    let dropped = dropped_entities(&first, scope);
     let diags = resolution
         .errors
         .iter()
+        .filter(|e| {
+            !dropped
+                .iter()
+                .any(|d| e.path == *d || e.path.starts_with(&format!("{d}.")))
+        })
         .map(|e| Diagnostic {
             rule_id: e.code.to_string(),
             severity: Severity::Error,
@@ -702,6 +708,50 @@ pub(crate) fn parse_scope_instance(
         resolution,
         diags,
     ))
+}
+
+/// The keys (`nodes.<k>`, `topics.<t>`, `services.<s>`, `actions.<a>`) this
+/// scope instance's `if:`/`unless:` drop (#0118). Their values are
+/// evaluated with the rest, before the conditions are, so a `$(param)` of a
+/// node the launch tree does not start was `param-node-unknown` -- an error
+/// about a node the contract itself says is not there. Read the way
+/// `load_manifests` reads the contract: args resolved for this scope, then
+/// substituted, then filtered. An args failure drops nothing here: the load
+/// refuses the file and says why.
+fn dropped_entities(manifest: &Manifest, scope: &ScopeEntry) -> Vec<String> {
+    use ros_launch_manifest_types::{resolve_args, substitute_manifest};
+    let resolved = if manifest.args.is_empty() {
+        manifest.clone()
+    } else {
+        let Ok(args) = resolve_args(&manifest.args, &scope.args) else {
+            return Vec::new();
+        };
+        let Ok(m) = substitute_manifest(manifest, &args) else {
+            return Vec::new();
+        };
+        m
+    };
+    let mut kept = resolved.clone();
+    super::manifest_loader::filter_manifest_keeping_externals(&mut kept);
+    let gone = |section: &str, all: Vec<&String>, has: &dyn Fn(&str) -> bool| {
+        all.into_iter()
+            .filter(|k| !has(k))
+            .map(|k| format!("{section}.{k}"))
+            .collect::<Vec<_>>()
+    };
+    let mut out = gone("nodes", resolved.nodes.keys().collect(), &|k| {
+        kept.nodes.contains_key(k)
+    });
+    out.extend(gone("topics", resolved.topics.keys().collect(), &|k| {
+        kept.topics.contains_key(k)
+    }));
+    out.extend(gone("services", resolved.services.keys().collect(), &|k| {
+        kept.services.contains_key(k)
+    }));
+    out.extend(gone("actions", resolved.actions.keys().collect(), &|k| {
+        kept.actions.contains_key(k)
+    }));
+    out
 }
 
 /// An extension key's value read from the launch tree (`decel: $(param

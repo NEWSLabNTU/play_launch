@@ -6,6 +6,31 @@ allowance heavily.
 
 [semantic versioning]: https://semver.org/
 
+## Unreleased
+
+- **Fixed (#0115):** the reaction walk (`fault-reaction-time`,
+  `degradation-level-time`, criticality's `reacts`) leaves a path that
+  declares a `safe_state` through its `emits` only, not through its status
+  outputs. Autoware 2.1.0's emergency stop was charged a 727 ms route
+  round the status topics, ending in the gate's command watchdog and its
+  settle; it is now the operator's 180 ms route and the operator's settle.
+- **Fixed (#0116):** an event chain's critical path starts at a path that
+  publishes, is triggered by, or (a sampled input) samples on its timer an
+  input topic, and ends at a path that publishes an output topic. Its ends
+  were nodes, so vehicle_cmd_gate's 10 Hz status timer was the 200 ms
+  "route" of the odometry-to-command chain.
+- **Fixed (#0117):** a client's `on_timeout: { enters }` (and
+  `on_rejected`) may name a mode of an enclosing scope, where the hazard
+  that walks the failure branch declares it.
+- **Fixed (#0118):** a `$(param)`/`$(var)` under a node, topic, service or
+  action the contract's own `if:`/`unless:` drops is not evaluated, so it
+  is no longer `param-node-unknown` against a launch tree that rightly
+  lacks the node.
+- **Fixed (#0119):** `services.<s>: { type, external: server }` (and an
+  action's) is kept when the merge filters conditions; rlm's cleanup
+  dropped an entry with no endpoints before `collect_externals` read it,
+  so every client of an external server was `dangling-entity` (error).
+
 ## 0.44.0 - 2026-12-06
 
 - **Removed (phase 107, release R+1):** ros-launch-manifest v0.3.36. The

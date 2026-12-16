@@ -1085,11 +1085,21 @@ fn call_spellings(
     manifest: &ros_launch_manifest_types::Manifest,
     diags: &mut Vec<Diagnostic>,
 ) {
+    // A mode of the client's scope or of an enclosing one (#0117): modes
+    // and the hazards that leave them are declared where the system is
+    // composed, above the subsystem whose client falls to one, and the
+    // failure branch is walked in the hazard's scope (`fallback_route`).
+    // Only the client's own scope was searched, so a client could name no
+    // mode but one beside it, while `reaction:` to an event chain of the
+    // same parent was accepted.
+    let visible: Vec<usize> = std::iter::once(scope_id)
+        .chain(super::manifest_loader::ancestor_chain(index, scope_id))
+        .collect();
     let is_mode = |name: &str| {
         index
             .modes
             .iter()
-            .any(|m| m.scope_id == scope_id && m.name == name)
+            .any(|m| visible.contains(&m.scope_id) && m.name == name)
     };
     for (node, decl) in &manifest.nodes {
         for (ep, props) in &decl.cli {
@@ -1116,8 +1126,8 @@ fn call_spellings(
                         Severity::Error,
                         format!(
                             "{}: client '{node}.cli.{ep}': `{key}` enters '{name}', which is \
-                             not a mode in its scope. A call that runs an event chain writes \
-                             `reaction: {name}`",
+                             not a mode of its scope or an enclosing one. A call that runs an \
+                             event chain writes `reaction: {name}`",
                             site(index, scope_id, &at),
                         ),
                         at,

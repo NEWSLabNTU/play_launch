@@ -970,7 +970,7 @@ pub fn load_manifests(
 
         // Filter entities by if:/unless: conditions (after substitution)
         let mut manifest = manifest;
-        filter_manifest(&mut manifest);
+        filter_manifest_keeping_externals(&mut manifest);
 
         // Phase 107 C (rlm v0.3.34): fold the target's realization in
         // before any rule reads a mechanism, an `early`, a `resume` or a
@@ -2480,7 +2480,8 @@ impl std::fmt::Display for ReactionHop {
 /// real message and downstream nodes forward it the way they forward
 /// anything — Autoware's chain is one reaction edge (`mrm_handler` on the
 /// availability timeout) followed by two nominal hops (the stop operator,
-/// the command gate). A path with a `safe_state` whose `emits` publishes
+/// the command gate). A path that declares a `safe_state` passes the
+/// reaction on through its `emits` alone (#0115). A path with a `safe_state` whose `emits` publishes
 /// onto a sink ends the walk; failing that, any path publishing onto a sink
 /// ends it with no settle. Fork-join takes the longest branch. Depth-bounded
 /// rather than cycle-detected: a reaction that re-triggers itself is a
@@ -2537,6 +2538,22 @@ pub(crate) enum WalkStart<'a> {
     Topics(&'a [String]),
     /// At a node path, `(node FQN, path)`: a supervision's reaction.
     Path(&'a str, &'a str),
+}
+
+/// The outputs a reaction continues on from `path` (#0115). A path that
+/// declares a `safe_state` commands it on `emits`, so the reaction goes on
+/// from there and from nowhere else: its other outputs (a status, a
+/// heartbeat, a diagnostic) are what it also publishes, not the safe state,
+/// and following them let the walk charge the longest route through any
+/// subscriber of a status topic. Every output otherwise, and every output
+/// when `emits` names none of them (`safe_state`'s own rules report that).
+fn reaction_outputs(path: &ros_launch_manifest_types::PathDecl) -> Vec<&String> {
+    match path.safe_state.as_ref() {
+        Some(ss) if path.output.contains(&ss.emits) => {
+            path.output.iter().filter(|o| **o == ss.emits).collect()
+        }
+        _ => path.output.iter().collect(),
+    }
 }
 
 /// [`walk_reaction`] from any [`WalkStart`] (phase 93), by the same rules.
@@ -2664,7 +2681,7 @@ pub(crate) fn walk_reaction_at(
                 let mut longest: Option<ReactionWalk> = None;
                 lap.branch
                     .push((node_fqn.to_string(), path.path_name.clone()));
-                for out_ep in &path.path.output {
+                for out_ep in reaction_outputs(&path.path) {
                     let out_ref = format!("{node_fqn}/{out_ep}");
                     for (t_fqn, t) in topics {
                         if !t.publishers.contains(&out_ref) {
@@ -6839,6 +6856,59 @@ fn check_cross_scope_on_demand(
     index.merge_diagnostics.extend(out);
 }
 
+/// [`filter_manifest`], keeping a service or action that names no endpoint
+/// but marks an `external:` side (#0119).
+///
+/// rlm's cleanup drops a service or action with no `client` and no
+/// `server` left, which is right for one whose endpoints a condition
+/// removed, and wrong for `{ type, external: server }`, the one way a
+/// contract says the server lives outside the launch tree: the declaration
+/// was dropped before [`collect_externals`] could read it, and every client
+/// elsewhere was `dangling-entity` "0 servers" (an error). The topic cleanup
+/// keeps an external-marked topic for exactly this reason; this restores the
+/// same rule for services and actions, still honouring the entry's own
+/// `if:`/`unless:`. (rlm `types/src/cond.rs` `cleanup_dangling_refs`
+/// should keep them itself; this stays harmless once it does.)
+pub(crate) fn filter_manifest_keeping_externals(manifest: &mut Manifest) {
+    use ros_launch_manifest_types::evaluate_condition;
+    let kept = |i: Option<&str>, u: Option<&str>| {
+        i.is_none_or(evaluate_condition) && !u.is_some_and(evaluate_condition)
+    };
+    let services: Vec<_> = manifest
+        .services
+        .iter()
+        .filter(|(_, s)| {
+            s.external.is_some()
+                && s.client.is_empty()
+                && s.server.is_empty()
+                && kept(s.if_condition.as_deref(), s.unless_condition.as_deref())
+        })
+        .map(|(k, s)| (k.clone(), s.clone()))
+        .collect();
+    let actions: Vec<_> = manifest
+        .actions
+        .iter()
+        .filter(|(_, a)| {
+            a.external.is_some()
+                && a.client.is_empty()
+                && a.server.is_empty()
+                && kept(a.if_condition.as_deref(), a.unless_condition.as_deref())
+        })
+        .map(|(k, a)| (k.clone(), a.clone()))
+        .collect();
+    filter_manifest(manifest);
+    for (k, mut s) in services {
+        s.if_condition = None;
+        s.unless_condition = None;
+        manifest.services.entry(k).or_insert(s);
+    }
+    for (k, mut a) in actions {
+        a.if_condition = None;
+        a.unless_condition = None;
+        manifest.actions.entry(k).or_insert(a);
+    }
+}
+
 /// Build the merged `externals` map from every loaded manifest's
 /// top-level `external_topics:` block and per-topic `external:` flag.
 /// Keys are qualified to FQN against the declaring scope's namespace.
@@ -7267,7 +7337,7 @@ fn check_path_budget_overflow(index: &mut ManifestIndex) {
 
 /// Build the ancestor chain for a scope ID by walking parent links.
 /// Returns scope IDs from immediate parent to root (excluding the scope itself).
-fn ancestor_chain(index: &ManifestIndex, scope_id: usize) -> Vec<usize> {
+pub(crate) fn ancestor_chain(index: &ManifestIndex, scope_id: usize) -> Vec<usize> {
     let mut chain = Vec::new();
     let mut current = scope_id;
     while let Some(parent_opt) = index.scope_parents.get(&current) {
@@ -11449,6 +11519,327 @@ actions:
             vec!["/identity_test/talker/navigate".to_string()]
         );
         assert_eq!(action.clients, vec!["/somewhere/else/navigate".to_string()]);
+    }
+
+    // -- Issue #0115: the reaction walk follows the reaction, not every output --
+
+    /// `repro/walk_longest` from the Autoware 2.1.0 contracts: a handler
+    /// reacts to a lost input by requesting a stop, the operator commands it
+    /// on its timer (`safe_state` on `cmd`, 2 s), and the gate forwards it.
+    /// The operator also publishes a status the handler caches, and the
+    /// handler's heartbeat feeds a gate watchdog (10 s settle).
+    const WALK_REACTION: &str = r#"use: { iso26262: "^1" }
+hazards:
+  lost:
+    integrity: ASIL_B
+    monitors: [/s/avail]
+    on: omission
+    ftti: 3s
+    reaction: stop
+event_chains:
+  stop:
+    trigger: { input: [/s/avail] }
+    output: [/s/final]
+nodes:
+  handler:
+    sub:
+      avail: { qos: { liveliness: manual_by_topic, lease_duration: 500ms }, fault_reaction: { on: [omission], reaction: react } }
+      op_status: { sampled: true }
+    pub: { request: {}, heartbeat: {} }
+    concurrency: { exclusive: [[react, publish]] }
+    paths:
+      react: { trigger: { input: [avail] }, output: [request], max_latency: 10ms }
+      publish: { trigger: { timer: { rate: 10Hz } }, output: [heartbeat], max_latency: 1ms }
+  operator:
+    sub: { request: { sampled: true } }
+    pub: { cmd: {}, status: {} }
+    paths:
+      on_timer:
+        trigger: { timer: { rate: 30Hz } }
+        output: [cmd, status]
+        max_latency: 5ms
+        safe_state: { emits: cmd, settle: 2s }
+  gate:
+    sub:
+      cmd: {}
+      heartbeat: { qos: { liveliness: manual_by_topic, lease_duration: 500ms }, fault_reaction: { on: [omission], reaction: heartbeat_stop } }
+    pub: { final: {} }
+    concurrency: { exclusive: [] }
+    paths:
+      forward: { trigger: { input: [cmd] }, output: [final], max_latency: 2ms }
+      heartbeat_stop:
+        trigger: { input: [heartbeat] }
+        output: [final]
+        max_latency: 100ms
+        safe_state: { emits: final, settle: 10s }
+topics:
+  /s/avail: { type: std_msgs/msg/Empty, external: pub, sub: [handler/avail] }
+  /s/request: { type: std_msgs/msg/Empty, pub: [handler/request], sub: [operator/request] }
+  /s/status: { type: std_msgs/msg/Empty, pub: [operator/status], sub: [handler/op_status] }
+  /s/heartbeat: { type: std_msgs/msg/Empty, pub: [handler/heartbeat], sub: [gate/heartbeat] }
+  /s/cmd: { type: std_msgs/msg/Empty, pub: [operator/cmd], sub: [gate/cmd] }
+  /s/final: { type: std_msgs/msg/Empty, pub: [gate/final], external: { side: sub, on_silence: { after: 1s } } }
+"#;
+
+    fn frt_messages(index: &ManifestIndex) -> Vec<String> {
+        index
+            .merge_diagnostics
+            .iter()
+            .filter(|d| d.rule_id == "fault-reaction-time")
+            .map(|d| d.message.clone())
+            .collect()
+    }
+
+    fn walk_reaction_dump() -> LaunchDump {
+        make_dump(vec![scope(
+            0,
+            "walk_reaction",
+            "manifest.launch.xml",
+            "/s",
+            None,
+        )])
+    }
+
+    #[test]
+    fn the_reaction_walk_takes_the_reaction_route_not_the_longest() {
+        let index = inline_index(&walk_reaction_dump(), &[("walk_reaction", WALK_REACTION)]);
+        let got = frt_messages(&index);
+        assert_eq!(got.len(), 1, "{got:?}");
+        let m = &got[0];
+        // handler/react 10 + operator/on_timer (33.33 sampling + 5) + gate/forward 2.
+        assert!(
+            m.contains("/s/handler/react -> /s/operator/on_timer (+33.33ms sampling) -> /s/gate/forward = 50.33ms"),
+            "{m}"
+        );
+        assert!(
+            m.contains("settle 2000.00ms"),
+            "the operator's settle, not the gate watchdog's: {m}"
+        );
+        assert!(
+            !m.contains("heartbeat_stop") && !m.contains("handler/publish"),
+            "{m}"
+        );
+    }
+
+    // -- Issue #0116: a chain's ends are paths, not nodes --
+
+    /// The odometry-to-command shape of Autoware's control: the controller's
+    /// 30 Hz timer reads the odometry it caches and publishes the command,
+    /// the gate forwards each command. The gate also caches the odometry and
+    /// runs a 10 Hz status timer, which reads it but publishes no command.
+    const CHAIN_ENDS: &str = r#"nodes:
+  controller:
+    sub: { odom: { sampled: true } }
+    pub: { cmd: {} }
+    paths:
+      control: { trigger: { timer: { rate: 30Hz } }, output: [cmd], max_latency: 5ms }
+  gate:
+    sub:
+      odom: { sampled: true }
+      cmd: {}
+    pub: { out: {}, status: {} }
+    paths:
+      forward: { trigger: { input: [cmd] }, output: [out], max_latency: 2ms }
+      status: { trigger: { timer: { rate: 10Hz } }, output: [status], max_latency: 100ms }
+event_chains:
+  odom_to_out:
+    trigger: { input: [/odom] }
+    output: [/out]
+    max_latency: 45ms
+topics:
+  /odom: { type: nav_msgs/msg/Odometry, external: pub, sub: [controller/odom, gate/odom] }
+  /cmd: { type: std_msgs/msg/Empty, pub: [controller/cmd], sub: [gate/cmd] }
+  /out: { type: std_msgs/msg/Empty, pub: [gate/out], external: sub }
+  /status: { type: std_msgs/msg/Empty, pub: [gate/status], external: sub }
+"#;
+
+    #[test]
+    fn a_chain_starts_at_a_path_that_reads_its_input_and_ends_at_one_that_publishes_its_output() {
+        let dump = make_dump(vec![scope(
+            0,
+            "chain_ends",
+            "manifest.launch.xml",
+            "",
+            None,
+        )]);
+        let index = inline_index(&dump, &[("chain_ends", CHAIN_ENDS)]);
+        let chain: Vec<&String> = index
+            .merge_diagnostics
+            .iter()
+            .filter(|d| d.rule_id == "chain-latency" || d.rule_id == "chain-sampling-feasibility")
+            .map(|d| &d.message)
+            .collect();
+        // controller/control 33.33 + 5, then gate/forward 2: 40.33 ms. The
+        // gate's status timer neither publishes /out nor is a route to it.
+        assert!(chain.is_empty(), "{chain:?}");
+        // A budget below the real route still fails, on the real route.
+        let tight = CHAIN_ENDS.replace("max_latency: 45ms", "max_latency: 39ms");
+        let index = inline_index(&dump, &[("chain_ends", &tight)]);
+        let chain: Vec<&String> = index
+            .merge_diagnostics
+            .iter()
+            .filter(|d| d.rule_id == "chain-latency")
+            .map(|d| &d.message)
+            .collect();
+        assert_eq!(chain.len(), 1, "{chain:?}");
+        assert!(
+            chain[0].contains("/controller → /gate = 40.33ms"),
+            "{}",
+            chain[0]
+        );
+    }
+
+    // -- Issue #0117: a client may fall to a mode of an enclosing scope --
+
+    const MODE_PARENT: &str = r#"use: { iso26262: "^1" }
+nodes:
+  src:
+    pub: { avail: {} }
+    paths:
+      tick: { trigger: { timer: { rate: 10Hz } }, output: [avail], max_latency: 1ms }
+hazards:
+  lost:
+    integrity: ASIL_B
+    monitors: [/s/avail]
+    on: omission
+    ftti: 3s
+    reaction: stop
+event_chains:
+  stop:
+    trigger: { input: [/s/avail] }
+    output: [/s/final]
+  hard_stop:
+    trigger: { input: [/s/avail] }
+    output: [/s/final]
+modes:
+  stopping:
+    fallback: [stopped]
+  stopped:
+    reaction: hard_stop
+topics:
+  /s/avail: { type: std_msgs/msg/Empty, pub: [src/avail] }
+"#;
+    const MODE_CHILD: &str = r#"nodes:
+  handler:
+    sub:
+      avail: { qos: { liveliness: manual_by_topic, lease_duration: 500ms }, fault_reaction: { on: [omission], reaction: react } }
+    cli:
+      operate: { timeout: 100ms, on_timeout: { enters: stopped } }
+    pub: { final: {} }
+    paths:
+      react: { trigger: { input: [avail] }, output: [operate], max_latency: 10ms }
+  operator:
+    srv: { operate: {} }
+    pub: { cmd: {} }
+    paths:
+      on_req: { trigger: { input: [operate] }, output: [cmd], max_latency: 5ms, safe_state: { emits: cmd, settle: 1s } }
+  stopper:
+    sub: { cmd: {} }
+    pub: { final: {} }
+    paths:
+      fwd: { trigger: { input: [cmd] }, output: [final], max_latency: 2ms }
+topics:
+  /s/avail: { type: std_msgs/msg/Empty, sub: [handler/avail] }
+  /s/cmd: { type: std_msgs/msg/Empty, pub: [operator/cmd], sub: [stopper/cmd] }
+  /s/final: { type: std_msgs/msg/Empty, pub: [stopper/final], external: sub }
+services:
+  /s/operate: { type: std_srvs/srv/Trigger, client: [handler/operate], server: [operator/operate] }
+"#;
+
+    fn enters_diags(index: &ManifestIndex) -> Vec<String> {
+        index
+            .merge_diagnostics
+            .iter()
+            .filter(|d| d.rule_id == "call-enters-unknown-mode")
+            .map(|d| d.message.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_client_enters_a_mode_its_parent_scope_declares() {
+        let dump = make_dump(vec![
+            scope(0, "mode_parent", "manifest.launch.xml", "/s", None),
+            scope(1, "mode_child", "manifest.launch.xml", "/s", Some(0)),
+        ]);
+        let index = inline_index(
+            &dump,
+            &[("mode_parent", MODE_PARENT), ("mode_child", MODE_CHILD)],
+        );
+        assert!(
+            enters_diags(&index).is_empty(),
+            "{:?}",
+            enters_diags(&index)
+        );
+        // A name no visible scope declares is still refused.
+        let typo = MODE_CHILD.replace("enters: stopped", "enters: stoped");
+        let index = inline_index(
+            &dump,
+            &[("mode_parent", MODE_PARENT), ("mode_child", &typo)],
+        );
+        assert_eq!(enters_diags(&index).len(), 1, "{:?}", enters_diags(&index));
+    }
+
+    // -- Issue #0118: a dropped node's values are not read --
+
+    const DROPPED_NODE: &str = r#"args:
+  use_mon: { type: bool, default: false }
+nodes:
+  src:
+    pub: { out: {} }
+    paths:
+      tick: { trigger: { timer: { rate: 10Hz } }, output: [out], max_latency: 1ms }
+  mon:
+    if: $(var use_mon)
+    sub:
+      in: { max_age: $(param timeout) s }
+topics:
+  /s/out: { type: std_msgs/msg/Empty, pub: [src/out], sub: [mon/in], external: sub }
+"#;
+
+    #[test]
+    fn a_node_its_condition_drops_reads_no_parameter() {
+        let unknown = |use_mon: &str| {
+            let mut s = scope(0, "dropped_node", "manifest.launch.xml", "/s", None);
+            s.args.insert("use_mon".to_string(), use_mon.to_string());
+            let index = inline_index(&make_dump(vec![s]), &[("dropped_node", DROPPED_NODE)]);
+            index
+                .merge_diagnostics
+                .iter()
+                .filter(|d| d.rule_id == "param-node-unknown")
+                .count()
+        };
+        assert_eq!(
+            unknown("false"),
+            0,
+            "the contract drops /s/mon: nothing reads its parameter"
+        );
+        // Kept, and absent from the launch tree: still an error.
+        assert_eq!(unknown("true"), 1);
+    }
+
+    // -- Issue #0119: a server declared external in another scope --
+
+    #[test]
+    fn a_server_declared_external_in_another_scope_is_not_dangling() {
+        let client = "nodes:\n  tm:\n    cli:\n      req: { call: async }\nservices:\n  control_mode_request:\n    type: autoware_vehicle_msgs/srv/ControlModeCommand\n    client: [tm/req]\n";
+        let vehicle = "services:\n  /control/control_mode_request:\n    type: autoware_vehicle_msgs/srv/ControlModeCommand\n    external: server\n";
+        let dump = make_dump(vec![
+            scope(0, "p3_root", "manifest.launch.xml", "", None),
+            scope(1, "p3_client", "manifest.launch.xml", "/control", Some(0)),
+            scope(2, "p3_vehicle", "manifest.launch.xml", "", Some(0)),
+        ]);
+        let index = inline_index(&dump, &[("p3_client", client), ("p3_vehicle", vehicle)]);
+        let dangling: Vec<&String> = index
+            .merge_diagnostics
+            .iter()
+            .filter(|d| d.rule_id == "dangling-entity")
+            .map(|d| &d.message)
+            .collect();
+        assert!(
+            dangling.is_empty(),
+            "{dangling:?} externals={:?}",
+            index.endpoint_externals
+        );
     }
 }
 

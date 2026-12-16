@@ -15,7 +15,7 @@ use super::manifest_loader::ManifestIndex;
 // The shared transport precedence, and the only reason this graph knows the
 // manifest crate's `derive` layer at all — see `build_global_graph`.
 use ros_launch_manifest_derive::TopicView;
-use ros_launch_manifest_types::{OptBound, PathDecl};
+use ros_launch_manifest_types::{EffectiveTrigger, OptBound, PathDecl};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// A node in the global dataflow graph (one ROS 2 node).
@@ -250,6 +250,11 @@ pub struct GlobalDataflowGraph {
     pub topic_publishers: HashMap<String, Vec<String>>,
     /// Lookup: topic FQN → set of subscriber node FQNs.
     pub topic_subscribers: HashMap<String, Vec<String>>,
+    /// Lookup: topic FQN → `(node FQN, endpoint)` of every publisher (#0116).
+    pub topic_pub_endpoints: HashMap<String, Vec<(String, String)>>,
+    /// Lookup: topic FQN → `(node FQN, endpoint, sampled)` of every
+    /// subscriber (#0116), whether or not the topic has a publisher.
+    pub topic_sub_endpoints: HashMap<String, Vec<(String, String, bool)>>,
 }
 
 /// Build a global dataflow graph from a merged `ManifestIndex`.
@@ -376,6 +381,28 @@ pub fn build_global_graph(index: &ManifestIndex) -> GlobalDataflowGraph {
             .entry(topic_fqn.clone())
             .or_default()
             .extend(sub_node_eps.iter().map(|(_, n, _)| n.clone()));
+        graph
+            .topic_pub_endpoints
+            .entry(topic_fqn.clone())
+            .or_default()
+            .extend(pub_node_eps.iter().cloned());
+        let sub_eps: Vec<(String, String, bool)> = sub_node_eps
+            .iter()
+            .map(|(_, n, ep)| {
+                let sampled = graph
+                    .nodes
+                    .get(n)
+                    .and_then(|node| node.subscribers.get(ep))
+                    .and_then(|p| p.state)
+                    .unwrap_or(false);
+                (n.clone(), ep.clone(), sampled)
+            })
+            .collect();
+        graph
+            .topic_sub_endpoints
+            .entry(topic_fqn.clone())
+            .or_default()
+            .extend(sub_eps);
 
         // Create one edge per (pub, sub) pair.
         for (pub_node, pub_ep) in &pub_node_eps {
@@ -449,6 +476,15 @@ pub struct ScopeSubgraph<'a> {
     /// Sink node FQNs (subscribers of the path's output topics
     /// that are in the subtree).
     pub sinks: Vec<String>,
+    /// The PATHS of the source nodes a route may start at (#0116): the ones
+    /// that publish an input topic, the ones it triggers, and, for an input
+    /// a node samples, that node's timer paths (rlm's `sampled`: "the node
+    /// caches the message and a timer path reads it"). `None`: every path
+    /// of a source node, the node-level reading.
+    pub source_paths: Option<HashSet<(String, Option<String>)>>,
+    /// The PATHS of the sink nodes a route may end at (#0116): the ones that
+    /// publish an output topic. `None`: every path of a sink node.
+    pub sink_paths: Option<HashSet<(String, Option<String>)>>,
 }
 
 #[allow(dead_code)]
@@ -551,11 +587,68 @@ pub fn subgraph_for_scope_path<'a>(
         }
     }
 
+    // #0116: the ends are PATHS. The DP below runs over paths, and a node
+    // that is a source or a sink also has paths that neither read the input
+    // nor publish the output: vehicle_cmd_gate's 10 Hz status timer is
+    // neither, and as both ends of the odometry-to-command chain it charged
+    // the chain 200 ms for a route that does not exist. A node a hop reaches
+    // through no declared path keeps its fallback vertex, `None`, as
+    // `build_path_graph` does.
+    let paths_or_fallback = |node: &str, matching: &dyn Fn(&PathDecl) -> bool| {
+        let Some(n) = graph.nodes.get(node) else {
+            return Vec::new();
+        };
+        let hit: Vec<(String, Option<String>)> = n
+            .paths
+            .iter()
+            .filter(|(_, p)| matching(p))
+            .map(|(name, _)| (node.to_string(), Some(name.clone())))
+            .collect();
+        if hit.is_empty() {
+            vec![(node.to_string(), None)]
+        } else {
+            hit
+        }
+    };
+    let produces = |ep: &str| {
+        let ep = ep.to_string();
+        move |p: &PathDecl| p.output.contains(&ep)
+    };
+    let mut source_paths: HashSet<(String, Option<String>)> = HashSet::new();
+    for topic in input_topics {
+        for (node, ep) in graph.topic_pub_endpoints.get(topic).into_iter().flatten() {
+            if in_subtree(node) {
+                source_paths.extend(paths_or_fallback(node, &produces(ep)));
+            }
+        }
+        for (node, ep, sampled) in graph.topic_sub_endpoints.get(topic).into_iter().flatten() {
+            if !in_subtree(node) {
+                continue;
+            }
+            let reads = |p: &PathDecl| match p.effective_trigger() {
+                EffectiveTrigger::Input(eps) => !*sampled && eps.iter().any(|e| e == ep),
+                EffectiveTrigger::Timer { .. } => *sampled,
+                _ => false,
+            };
+            source_paths.extend(paths_or_fallback(node, &reads));
+        }
+    }
+    let mut sink_paths: HashSet<(String, Option<String>)> = HashSet::new();
+    for topic in output_topics {
+        for (node, ep) in graph.topic_pub_endpoints.get(topic).into_iter().flatten() {
+            if in_subtree(node) {
+                sink_paths.extend(paths_or_fallback(node, &produces(ep)));
+            }
+        }
+    }
+
     ScopeSubgraph {
         graph,
         scope_subtree,
         sources,
         sinks,
+        source_paths: Some(source_paths),
+        sink_paths: Some(sink_paths),
     }
 }
 
@@ -756,7 +849,11 @@ pub fn critical_path(subgraph: &ScopeSubgraph) -> Option<CriticalPath> {
         // hop that produced its data — dropping every node before it. So a
         // source takes the LARGER of "start here" and "arrive from upstream"
         // rather than skipping its incoming edges.
-        let is_source = source_nodes.contains(node_fqn.as_str());
+        let is_source = source_nodes.contains(node_fqn.as_str())
+            && subgraph
+                .source_paths
+                .as_ref()
+                .is_none_or(|s| s.contains(&vertices[v]));
 
         let mut best: Option<(f64, usize)> = None;
         for &(pred, transport) in &incoming[v] {
@@ -790,7 +887,12 @@ pub fn critical_path(subgraph: &ScopeSubgraph) -> Option<CriticalPath> {
 
     let mut best_sink: Option<(usize, f64)> = None;
     for (v, (node_fqn, _)) in vertices.iter().enumerate() {
-        if !sink_nodes.contains(node_fqn.as_str()) {
+        if !sink_nodes.contains(node_fqn.as_str())
+            || subgraph
+                .sink_paths
+                .as_ref()
+                .is_some_and(|s| !s.contains(&vertices[v]))
+        {
             continue;
         }
         let Some(lat) = latency[v] else { continue };
@@ -1059,6 +1161,8 @@ mod tests {
             scope_subtree: HashSet::from([0usize]),
             sources: vec![source.to_string()],
             sinks: vec![sink.to_string()],
+            source_paths: None,
+            sink_paths: None,
         }
     }
 
@@ -1129,6 +1233,8 @@ mod tests {
             scope_subtree: HashSet::from([0usize]),
             sources: vec!["/lidar".to_string(), "/camera".to_string()],
             sinks: vec!["/fusion".to_string()],
+            source_paths: None,
+            sink_paths: None,
         };
         let cp = critical_path(&sg).expect("fork-join has a critical path");
         assert_eq!(cp.total_ms, 70.0, "max(50,30)+20, not the sum 100");
@@ -1223,6 +1329,8 @@ mod tests {
                 "/perception/filter_component".to_string(),
             ],
             sinks: vec!["/control/control_node".to_string()],
+            source_paths: None,
+            sink_paths: None,
         };
         let cp = critical_path(&sg).expect("the chain has a critical path");
         assert_eq!(
