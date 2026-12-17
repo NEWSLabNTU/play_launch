@@ -54,7 +54,8 @@ const SKIP_DIRS: &[&str] = &[
 
 /// Run the verb. Returns the exit status it intends: 0 done (or nothing to
 /// do), 1 with `check` when a file would change, 2 when a file could not be
-/// read or migrated.
+/// read or migrated, or when a migrated contract is still one this release
+/// refuses (it does not parse; each such file is named with the line).
 pub fn run(inputs: MigrateInputs) -> Result<i32> {
     if inputs.list {
         print!("{}", rewrite_table());
@@ -80,6 +81,7 @@ pub fn run(inputs: MigrateInputs) -> Result<i32> {
     files.dedup();
 
     let (mut changed, mut edits, mut failed) = (0usize, 0usize, 0usize);
+    let mut refused = 0usize;
     let mut moved: Vec<migrate::PlatformEntry> = Vec::new();
     for f in &files {
         let src =
@@ -127,8 +129,31 @@ pub fn run(inputs: MigrateInputs) -> Result<i32> {
         }
         if let Some((_, last)) = passes.last() {
             for s in &last.skipped {
-                eprintln!("warning: {}: not rewritten, edit by hand: {s}", f.display());
+                eprintln!(
+                    "warning: {}{}: {s}",
+                    f.display(),
+                    skip_line(&text, s).map_or(String::new(), |l| format!(":{l}"))
+                );
             }
+        }
+        // nano-ros #7043: whatever rule left it, a contract the release
+        // still refuses after the passes is not migrated. `skipped` alone
+        // cannot say so: it also carries "rewritten, check this" notes.
+        if !is_system_toml(f)
+            && let Err(e) = ros_launch_manifest_types::parse_manifest_str(&text)
+        {
+            let line = match &e {
+                ros_launch_manifest_types::parse::ParseError::Field { path, .. } => {
+                    crate::ros::manifest_loader::contract_line(&text, path)
+                }
+                _ => None,
+            };
+            eprintln!(
+                "error: {}{}: {e}",
+                f.display(),
+                line.map_or(String::new(), |l| format!(":{l}"))
+            );
+            refused += 1;
         }
         if text == src {
             continue;
@@ -194,10 +219,28 @@ pub fn run(inputs: MigrateInputs) -> Result<i32> {
             ""
         }
     );
-    if failed > 0 {
+    if refused > 0 {
+        println!(
+            "{refused} file(s) still refused after migrating{}; edit the lines named above \
+             by hand",
+            if inputs.write {
+                ""
+            } else {
+                " (as they would be written)"
+            }
+        );
+    }
+    if failed > 0 || refused > 0 {
         return Ok(2);
     }
     Ok(if inputs.check && changed > 0 { 1 } else { 0 })
+}
+
+/// The line of the key a `skipped` note names (rlm writes it in backticks,
+/// `` <rewrite>: `<dotted key>` (<why>) ``), when the key is found.
+fn skip_line(text: &str, note: &str) -> Option<usize> {
+    let key = note.split('`').nth(1)?;
+    crate::ros::manifest_loader::contract_line(text, key)
 }
 
 /// Passes of `migrate` per file: enough for every chain of rewrites the

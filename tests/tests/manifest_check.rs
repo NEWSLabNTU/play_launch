@@ -3257,13 +3257,17 @@ fn g3b_a_topic_transport_is_refused_and_migrates_onto_its_subscriber() {
         "{old}"
     );
 
+    // The endpoint's own `max_transport` on /safety/brake_cmd is left for a
+    // hand edit, so the file is still refused and `migrate` says so (exit
+    // 2, nano-ros #7043).
     let (code, out) = migrate(&contract, &["--write"]);
-    assert_eq!(code, 0, "{out}");
+    assert_eq!(code, 2, "{out}");
     assert!(
         out.contains(
             "max-transport-link: `max_transport: 3ms` -> (nothing) \
              (topics./safety/obstacles.max_transport)"
-        ) && out.contains("1 rewritten (3 edit(s))"),
+        ) && out.contains("1 rewritten (3 edit(s))")
+            && out.contains("1 file(s) still refused after migrating"),
         "{out}"
     );
     let migrated = std::fs::read_to_string(&contract).unwrap();
@@ -5960,4 +5964,66 @@ fn an_unrouted_chain_is_reported() {
         ),
         "{out}"
     );
+}
+
+/// nano-ros #7043: `migrate` exits non-zero when a migrated contract is
+/// still one the release refuses, naming the file and line; it used to
+/// print its notes and exit 0. A `source:` beside a launch-tree read is
+/// refused whatever the key is called, so `max_age` -> `max_outage` leaves
+/// it refused. The same contract with a literal migrates and exits 0.
+#[test]
+fn migrate_fails_when_the_migrated_contract_is_still_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let contract = |name: &str, max_age: &str| {
+        let p = tmp.path().join(name);
+        std::fs::write(
+            &p,
+            format!(
+                "nodes:\n  gate:\n    sub:\n      hb:\n        max_age: {max_age}\n    \
+                 paths:\n      tick:\n        trigger: {{ timer: {{ rate: 10Hz }} }}\n        \
+                 output: []\n        max_latency: 5ms\n"
+            ),
+        )
+        .unwrap();
+        p
+    };
+    let run = |p: &std::path::Path, write: bool| {
+        let mut cmd = play_launch_cmd();
+        cmd.arg("migrate");
+        if write {
+            cmd.arg("--write");
+        }
+        let out = cmd.arg(p).output().expect("play_launch migrate runs");
+        (
+            out.status.code().unwrap_or(-1),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
+    };
+    let refused = contract(
+        "refused.contract.yaml",
+        "{ duration: $(param t) s, source: requirement }",
+    );
+    for write in [false, true] {
+        let (code, out) = run(&refused, write);
+        assert_eq!(code, 2, "--write {write}:\n{out}");
+        assert!(
+            out.contains(&format!(
+                "error: {}:5: at 'nodes.gate.sub.hb.max_outage.source'",
+                refused.display()
+            )),
+            "{out}"
+        );
+        assert!(
+            out.contains("1 file(s) still refused after migrating"),
+            "{out}"
+        );
+    }
+    let fine = contract("fine.contract.yaml", "50ms");
+    let (code, out) = run(&fine, true);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("still refused"), "{out}");
 }

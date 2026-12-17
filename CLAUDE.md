@@ -721,6 +721,14 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
 
 ## Key Recent Changes
 
+- **2026-12-18**: **`migrate` fails on a contract it leaves refused**
+  (nano-ros #7043). After the passes, each migrated contract is parsed
+  (`parse_manifest_str`); one that still does not parse is `error:
+  <file>:<line>: <error>` and exit 2, with or without `--write`. The exit
+  code is not taken from rlm's `Migration::skipped`, which also carries
+  "rewritten, check this" notes; those stay warnings, now with a line
+  where the key is found (`skip_line`, `manifest_loader::contract_line`).
+
 - **2026-12-18**: **An event chain is routed between its ends, through
   the fewest sampled reads, or reported unrouted** (autoware-contract #46,
   #47). `critical_path` keeps only the path vertices between the chain's

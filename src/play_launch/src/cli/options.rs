@@ -206,7 +206,8 @@ pub enum Command {
         Exit status:\n  \
         0  done, or nothing to rewrite\n  \
         1  with --check: a file would change\n  \
-        2  a file could not be read or migrated")]
+        2  a file could not be read or migrated, or a migrated contract is still\n     \
+           refused (the line is named; edit it by hand)")]
     Migrate(MigrateArgs),
 
     /// Plot resource usage from execution logs
