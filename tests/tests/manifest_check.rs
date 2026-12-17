@@ -5806,12 +5806,12 @@ fn a_level_is_charged_the_route_of_its_own_safe_state() {
 }
 
 /// A contract of one guard, `k` two-node diamonds and one sink, for
-/// [`the_reaction_walk_is_linear_in_the_graph`]. The source is aperiodic, so
-/// no rate is derived and the walk is what is timed.
+/// [`the_reaction_walk_is_linear_in_the_graph`]. The source is a timer, so
+/// each topic's rate is derived through the diamonds too (rlm v0.3.49).
 fn diamond_ladder(dir: &std::path::Path, k: usize) -> std::path::PathBuf {
     let mut nodes = String::from(
         "  source:\n    pub:\n      scan: {}\n    paths:\n      sample:\n        \
-         trigger: aperiodic\n        output: [scan]\n        max_latency: 2ms\n  \
+         trigger: { timer: { rate: 10Hz } }\n        output: [scan]\n        max_latency: 2ms\n  \
          detector:\n    sub:\n      scan:\n        qos: { liveliness: manual_by_topic, \
          lease_duration: 100ms }\n        fault_reaction: { on: [omission], reaction: lost, \
          within: 10ms }\n    pub:\n      t0: {}\n    paths:\n      lost:\n        \
@@ -5892,8 +5892,9 @@ fn diamond_ladder(dir: &std::path::Path, k: usize) -> std::path::PathBuf {
 
 /// autoware-contract #78: the reaction walk enumerated every route to keep
 /// the longest, so a ladder of K diamonds cost 2^K (K=24 took over five
-/// minutes). Each state is walked once now: 40 diamonds, 2^40 routes, check
-/// in seconds, and the route charged is one of them (42 hops).
+/// minutes), and rlm's rate derivation re-derived each topic per route
+/// (fixed in rlm v0.3.49). Each is linear now: 40 diamonds, 2^40 routes,
+/// check in seconds, and the route charged is one of them (42 hops).
 #[test]
 fn the_reaction_walk_is_linear_in_the_graph() {
     let tmp = tempfile::tempdir().unwrap();
