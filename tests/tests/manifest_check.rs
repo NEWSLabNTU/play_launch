@@ -3512,8 +3512,8 @@ fn g6_a_written_settle_adds_its_response() {
 /// bare `settle: <reference>` charges the same number (no response).
 #[test]
 fn a_settle_read_from_the_launch_tree_is_charged() {
-    let launch = fixtures::repo_root()
-        .join("tests/fixtures/contract_settle_read/launch/bringup.launch.xml");
+    let launch =
+        fixtures::repo_root().join("tests/fixtures/contract_settle_read/launch/bringup.launch.xml");
     let (code, out) = check_launch(&launch, &["--explain"]);
     assert_eq!(code, 0, "{out}");
     for needle in [
