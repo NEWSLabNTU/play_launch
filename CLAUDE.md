@@ -721,6 +721,24 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
 
 ## Key Recent Changes
 
+- **2026-12-18**: **An event chain is routed between its ends, through
+  the fewest sampled reads, or reported unrouted** (autoware-contract #46,
+  #47). `critical_path` keeps only the path vertices between the chain's
+  ends (`between_ends`) and cuts a cycle among them at a depth-first walk's
+  back edges; it used to give up on any cycle in the scope. With no route
+  over triggered hops it searches again with the sampled reads
+  (`build_path_graph_with(.., true)`, a hop into a `state: true`
+  subscriber landing on the reader's timer paths) over the routes with the
+  fewest reads (`fewest_reads`, a 0-1 breadth-first search both ways).
+  The walk a chain falls back to when it crosses a service call
+  (`walk_chain`) prefers the fewest sampled hops too (`keep_by`); a
+  hazard's reaction walk keeps the longest branch, unchanged. A chain
+  neither routes is `chain-unrouted` (warning), and the bounds table no
+  longer says `chain-latency` judged it (`ManifestIndex::unrouted_chains`).
+  Autoware: `lidar_to_control_cmd` routes sensing -> perception ->
+  planning -> control (1044 ms) instead of a 3617 ms walk through the
+  system's state loops; the `system.*` chains fit.
+
 - **2026-12-18**: **The reaction walk is linear, and a level is charged
   its own safe state's route** (autoware-contract #78, #32).
   `walk_reaction_at` enumerated every simple route to keep the longest, so

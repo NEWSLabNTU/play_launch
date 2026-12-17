@@ -1,0 +1,73 @@
+# autoware-contract #47: `s.e2e` routes sensor -> filter -> ctrl, 2 + 10 +
+# 20 = 32ms plus the sensor's 1ms period, 33ms, over its 30ms budget. `ping` and `pong` (the latter in the
+# included child.launch.xml) form a cycle in the scope's subtree, off the
+# chain. The route search used to give up on any cycle in the subtree and
+# leave the chain to the reaction walk, which starts past the sensor (30ms,
+# no finding); it now searches between the chain's ends only.
+nodes:
+  sensor:
+    pub:
+      raw: {}
+    paths:
+      sample:
+        trigger: { timer: { rate: 1000Hz } }
+        output: [raw]
+        max_latency: 2ms
+  filter:
+    sub:
+      raw: {}
+    pub:
+      clean: {}
+    paths:
+      filter:
+        trigger: { input: [raw] }
+        output: [clean]
+        max_latency: 10ms
+  ctrl:
+    sub:
+      clean: {}
+    pub:
+      cmd: {}
+    paths:
+      control:
+        trigger: { input: [clean] }
+        output: [cmd]
+        max_latency: 20ms
+  ping:
+    sub:
+      b: {}
+    pub:
+      a: {}
+    paths:
+      bounce:
+        trigger: { input: [b] }
+        output: [a]
+        max_latency: 500ms
+
+event_chains:
+  s.e2e:
+    trigger: { input: [/s/raw] }
+    output: [/s/cmd]
+    max_latency: 30ms
+
+topics:
+  /s/raw:
+    type: std_msgs/msg/String
+    pub: [sensor/raw]
+    sub: [filter/raw]
+  /s/clean:
+    type: std_msgs/msg/String
+    pub: [filter/clean]
+    sub: [ctrl/clean]
+  /s/cmd:
+    type: std_msgs/msg/String
+    pub: [ctrl/cmd]
+    external: sub
+  /s/a:
+    type: std_msgs/msg/String
+    pub: [ping/a]
+    external: sub
+  /s/b:
+    type: std_msgs/msg/String
+    sub: [ping/b]
+    external: pub

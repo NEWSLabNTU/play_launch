@@ -1,0 +1,116 @@
+# autoware-contract #47: an event chain's route is its data's most direct
+# one. With a cached-state read on the way, every feedback loop offers a
+# longer route through more reads, and the longest of them is not the chain.
+#
+# `s.plan` (/s/raw to /s/cmd): sensor 1ms + 1ms period, planner 10ms, ctrl
+# reading /s/traj on its 10 Hz tick (100 + 5) = 117ms. The detour through
+# `monitor` (a 1 Hz tick reading /s/traj, whose /s/diag ctrl reads too)
+# crosses two reads and 1000ms more, and is not the chain.
+#
+# `s.stop` (/s/raw to /s/stop_cmd) crosses a service call, which the nominal
+# graph does not walk: handler 5ms, the call to operator, operator 5ms =
+# 10ms. The same detour through `monitor` reaches operator's timer path and
+# is not the chain either.
+nodes:
+  sensor:
+    pub:
+      raw: {}
+    paths:
+      sample:
+        trigger: { timer: { rate: 1000Hz } }
+        output: [raw]
+        max_latency: 1ms
+  planner:
+    sub:
+      raw: {}
+    pub:
+      traj: {}
+    paths:
+      plan:
+        trigger: { input: [raw] }
+        output: [traj]
+        max_latency: 10ms
+  ctrl:
+    sub:
+      traj: { sampled: true }
+      diag: { sampled: true }
+    pub:
+      cmd: {}
+    paths:
+      control:
+        trigger: { timer: { rate: 10Hz } }
+        output: [cmd]
+        max_latency: 5ms
+  monitor:
+    sub:
+      traj: { sampled: true }
+    pub:
+      diag: {}
+    paths:
+      check:
+        trigger: { timer: { rate: 1Hz } }
+        output: [diag]
+        max_latency: 1ms
+  handler:
+    sub:
+      raw: {}
+      diag: {}
+    cli:
+      stop: {}
+    paths:
+      decide:
+        trigger: { input: [raw] }
+        output: [stop]
+        max_latency: 5ms
+      relay:
+        trigger: { input: [diag] }
+        output: [stop]
+        max_latency: 5ms
+  operator:
+    srv:
+      stop: {}
+    pub:
+      stop_cmd: {}
+    paths:
+      operate:
+        trigger: { input: [stop] }
+        output: [stop_cmd]
+        max_latency: 5ms
+
+services:
+  /s/stop:
+    type: std_srvs/srv/Trigger
+    client: [handler/stop]
+    server: [operator/stop]
+
+event_chains:
+  s.plan:
+    trigger: { input: [/s/raw] }
+    output: [/s/cmd]
+    max_latency: 110ms
+  s.stop:
+    trigger: { input: [/s/raw] }
+    output: [/s/stop_cmd]
+    max_latency: 5ms
+
+topics:
+  /s/raw:
+    type: std_msgs/msg/String
+    pub: [sensor/raw]
+    sub: [planner/raw, handler/raw]
+  /s/traj:
+    type: std_msgs/msg/String
+    pub: [planner/traj]
+    sub: [ctrl/traj, monitor/traj]
+  /s/diag:
+    type: std_msgs/msg/String
+    pub: [monitor/diag]
+    sub: [ctrl/diag, handler/diag]
+  /s/cmd:
+    type: std_msgs/msg/String
+    pub: [ctrl/cmd]
+    external: sub
+  /s/stop_cmd:
+    type: std_msgs/msg/String
+    pub: [operator/stop_cmd]
+    external: sub

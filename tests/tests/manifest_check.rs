@@ -5910,3 +5910,53 @@ fn the_reaction_walk_is_linear_in_the_graph() {
     );
     assert!(out.contains("-> /s/brake/stop = 87.00ms"), "{out}");
 }
+
+/// autoware-contract #47: a chain beside a cycle in its scope subtree gets
+/// its route. The search used to give up on any cycle in the subtree, which
+/// left this chain to a walk that started past the sensor and found it
+/// within budget.
+#[test]
+fn a_chain_is_routed_beside_a_cycle_elsewhere_in_its_scope() {
+    let (_, out) = check_fixture_out("contract_chain_cycle_elsewhere");
+    assert!(
+        out.contains(
+            "event chain 's.e2e' (scope 0) max_latency_ms (30) is less than critical path: \
+             /s/sensor -> /s/filter -> /s/ctrl = 33.00ms"
+        ),
+        "{out}"
+    );
+}
+
+/// autoware-contract #47: a chain's route crosses the fewest sampled reads.
+/// Through one read, `s.plan` is 117ms; a detour through a 1 Hz monitor's
+/// read is not the chain (1116ms before). Across a service call, `s.stop` is
+/// the handler and the operator (10ms), not the detour that reaches the
+/// handler's relay through the monitor (1021ms before).
+#[test]
+fn a_chain_takes_the_route_with_the_fewest_sampled_reads() {
+    let (_, out) = check_fixture_out("contract_chain_sampled_route");
+    for want in [
+        "event chain 's.plan' (scope 0) max_latency_ms (110) is less than critical path: \
+         /s/sensor -> /s/planner -> /s/ctrl = 117.00ms",
+        "event chain 's.stop' (scope 0) max_latency_ms (5) is less than its reaction route: \
+         /s/handler/decide -> /s/operator/operate = 10.00ms",
+    ] {
+        assert!(out.contains(want), "expected `{want}`:\n{out}");
+    }
+    assert!(!out.contains("/s/monitor/check"), "{out}");
+}
+
+/// autoware-contract #46: a chain whose route crosses a node with no
+/// contract is reported, where it used to pass in silence.
+#[test]
+fn an_unrouted_chain_is_reported() {
+    let (code, out) = check_fixture_out("contract_chain_unrouted");
+    assert_eq!(code, 0, "a warning, not an error:\n{out}");
+    assert!(
+        out.contains(
+            "warning[chain-unrouted]: event chain 's.e2e' (scope 0) has no route in the contract \
+             graph: no contract node of its scope publishes its output /s/cmd"
+        ),
+        "{out}"
+    );
+}

@@ -571,6 +571,10 @@ pub struct ManifestIndex {
     /// The fault-reaction arithmetic per (hazard, rung), for `--explain`
     /// (phase 83).
     pub budgets: Vec<LevelBudget>,
+    /// `(scope, event chain)` with no route in the merged graph
+    /// (`chain-unrouted`, autoware-contract #46): nothing judged its
+    /// `max_latency`, which the bounds table says.
+    pub unrouted_chains: BTreeSet<(usize, String)>,
     /// The extensions each scope's contract uses (phase 91 E4), by scope.
     pub extensions: BTreeMap<usize, Vec<super::extensions::LoadedExt>>,
     /// The profile each scope's contract uses, if any (phase 91 E6).
@@ -2387,7 +2391,29 @@ impl CallCross {
 /// Keep the longer of `best` and `cand` (fork-join: the worst branch), and
 /// the calls of both: every branch that reaches the sink runs, so a call on
 /// the shorter one is still crossed (phase 95).
-fn keep_longest(best: &mut Option<ReactionWalk>, mut cand: ReactionWalk) {
+fn keep_longest(best: &mut Option<ReactionWalk>, cand: ReactionWalk) {
+    keep_by(best, cand, false)
+}
+
+impl ReactionWalk {
+    /// The sampled hops on the route: the cached-state reads it crosses.
+    fn reads(&self) -> usize {
+        self.hops.iter().filter(|h| h.sampling_ms.is_some()).count()
+    }
+}
+
+/// [`keep_longest`], and with `fewest_reads` the route crossing the fewest
+/// sampled hops first, the longest of those (autoware-contract #47): an
+/// event chain's data takes its most direct route, and every feedback loop
+/// of the system offers a longer one through more cached state.
+fn keep_by(best: &mut Option<ReactionWalk>, mut cand: ReactionWalk, fewest_reads: bool) {
+    let wins = |b: &ReactionWalk, c: &ReactionWalk| {
+        if fewest_reads && c.reads() != b.reads() {
+            c.reads() < b.reads()
+        } else {
+            c.route_ms > b.route_ms
+        }
+    };
     match best {
         None => *best = Some(cand),
         Some(b) => {
@@ -2395,7 +2421,8 @@ fn keep_longest(best: &mut Option<ReactionWalk>, mut cand: ReactionWalk) {
             let cycles: BTreeSet<String> = b.cycles.union(&cand.cycles).cloned().collect();
             b.cycles = cycles.clone();
             cand.cycles = cycles;
-            let (mut winner, loser) = if cand.route_ms > b.route_ms {
+            let cand_wins = wins(b, &cand);
+            let (mut winner, loser) = if cand_wins {
                 (
                     std::mem::take(&mut cand.calls),
                     std::mem::take(&mut b.calls),
@@ -2415,7 +2442,7 @@ fn keep_longest(best: &mut Option<ReactionWalk>, mut cand: ReactionWalk) {
                     winner.push(c);
                 }
             }
-            if cand.route_ms > b.route_ms {
+            if cand_wins {
                 cand.calls = winner;
                 *best = Some(cand);
             } else {
@@ -2673,6 +2700,9 @@ struct WalkCtx<'a> {
     /// whose `safe_state` commands one of them is that level's reaction, not
     /// this one's, so the walk does not pass through it.
     foreign: &'a HashSet<&'a str>,
+    /// Route an event chain rather than a hazard's reaction: keep the route
+    /// with the fewest sampled hops ([`keep_by`]).
+    fewest_reads: bool,
     topics: &'a BTreeMap<String, ResolvedTopic>,
     services: &'a BTreeMap<String, ResolvedService>,
     node_paths: &'a [ResolvedNodePath],
@@ -2691,6 +2721,45 @@ pub(crate) fn walk_level_at(
     start: WalkStart<'_>,
     sinks: &HashSet<&str>,
     foreign: &HashSet<&str>,
+    topics: &BTreeMap<String, ResolvedTopic>,
+    services: &BTreeMap<String, ResolvedService>,
+    node_paths: &[ResolvedNodePath],
+    graph: &super::manifest_graph::GlobalDataflowGraph,
+) -> Option<ReactionWalk> {
+    walk_with(
+        start, sinks, foreign, false, topics, services, node_paths, graph,
+    )
+}
+
+/// The route of an event chain the nominal graph cannot route (it crosses a
+/// service call): the walk from the chain's inputs, keeping the route with
+/// the fewest sampled hops (autoware-contract #47).
+fn walk_chain(
+    inputs: &[String],
+    sinks: &HashSet<&str>,
+    topics: &BTreeMap<String, ResolvedTopic>,
+    services: &BTreeMap<String, ResolvedService>,
+    node_paths: &[ResolvedNodePath],
+    graph: &super::manifest_graph::GlobalDataflowGraph,
+) -> Option<ReactionWalk> {
+    walk_with(
+        WalkStart::Topics(inputs),
+        sinks,
+        &HashSet::new(),
+        true,
+        topics,
+        services,
+        node_paths,
+        graph,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_with(
+    start: WalkStart<'_>,
+    sinks: &HashSet<&str>,
+    foreign: &HashSet<&str>,
+    fewest_reads: bool,
     topics: &BTreeMap<String, ResolvedTopic>,
     services: &BTreeMap<String, ResolvedService>,
     node_paths: &[ResolvedNodePath],
@@ -2740,7 +2809,7 @@ pub(crate) fn walk_level_at(
                 }
             };
             if let Some(c) = candidate {
-                keep_longest(&mut best, c);
+                keep_by(&mut best, c, cx.fewest_reads);
             }
         }
         best
@@ -2860,7 +2929,7 @@ pub(crate) fn walk_level_at(
                     continuing(&mut w);
                     w.route_ms += hop_ms;
                     w.hops.insert(0, hop.clone());
-                    keep_longest(&mut longest, w);
+                    keep_by(&mut longest, w, cx.fewest_reads);
                 }
             }
             // A request is a message too: the client endpoint on this
@@ -2875,7 +2944,7 @@ pub(crate) fn walk_level_at(
                     w.route_ms += hop_ms + c.transport_ms;
                     w.calls.insert(0, c);
                     w.hops.insert(0, hop.clone());
-                    keep_longest(&mut longest, w);
+                    keep_by(&mut longest, w, cx.fewest_reads);
                 }
             }
         }
@@ -3083,7 +3152,7 @@ pub(crate) fn walk_level_at(
                     });
                 }
             }
-            keep_longest(&mut best, candidate);
+            keep_by(&mut best, candidate, cx.fewest_reads);
         }
         best
     }
@@ -3132,7 +3201,7 @@ pub(crate) fn walk_level_at(
                 (hop_paths, false)
             };
             if let Some(candidate) = advance(&node_fqn, hop_paths, sampled, commanded, cx, lap) {
-                keep_longest(&mut best, candidate);
+                keep_by(&mut best, candidate, cx.fewest_reads);
             }
         }
         lap.services.insert(key, best.clone());
@@ -3142,6 +3211,7 @@ pub(crate) fn walk_level_at(
     let cx = WalkCtx {
         sinks,
         foreign,
+        fewest_reads,
         topics,
         services,
         node_paths,
@@ -3163,7 +3233,7 @@ pub(crate) fn walk_level_at(
     let mut best: Option<ReactionWalk> = None;
     for g in starts {
         if let Some(w) = from_topic(g, at_guard, false, &cx, &mut lap) {
-            keep_longest(&mut best, w);
+            keep_by(&mut best, w, cx.fewest_reads);
         }
     }
     best.map(|w| lap.onto(w))
@@ -6444,14 +6514,23 @@ fn check_scope_path_critical_path(
                 .iter()
                 .map(String::as_str)
                 .collect();
-            let Some(w) = walk_reaction_at(
-                WalkStart::Topics(&scope_path.input_topics),
+            let Some(w) = walk_chain(
+                &scope_path.input_topics,
                 &sinks,
                 &index.topics,
                 &index.services,
                 &index.node_paths,
                 graph,
             ) else {
+                // autoware-contract #46: no route at all. Say so, naming the
+                // end the graph has nothing at, rather than move on in
+                // silence while the bounds table lists the budget as judged.
+                index
+                    .merge_diagnostics
+                    .push(chain_unrouted(scope_path, &subgraph, graph));
+                index
+                    .unrouted_chains
+                    .insert((scope_path.scope_id, scope_path.path_name.clone()));
                 continue;
             };
             superseded.push((scope_path.scope_id, scope_path.path_name.clone()));
@@ -6602,6 +6681,74 @@ fn check_scope_path_critical_path(
             let dropped = before - m.diagnostics.len();
             index.total_warnings = index.total_warnings.saturating_sub(dropped);
         }
+    }
+}
+
+/// `chain-unrouted` (warning, autoware-contract #46): an event chain with a
+/// `max_latency` that neither the nominal route search nor the reaction walk
+/// can route in the merged graph. Its budget is judged by nothing; usually
+/// the route crosses a scope with no contract, so an end has no producer
+/// (or no consumer) the checker can see.
+fn chain_unrouted(
+    sp: &ResolvedScopePath,
+    sub: &super::manifest_graph::ScopeSubgraph<'_>,
+    graph: &super::manifest_graph::GlobalDataflowGraph,
+) -> Diagnostic {
+    let unpublished: Vec<&str> = sp
+        .output_topics
+        .iter()
+        .filter(|t| {
+            graph
+                .topic_publishers
+                .get(*t)
+                .is_none_or(|p| !p.iter().any(|n| sub.contains_node(n)))
+        })
+        .map(String::as_str)
+        .collect();
+    let unread: Vec<&str> = sp
+        .input_topics
+        .iter()
+        .filter(|t| {
+            graph
+                .topic_subscribers
+                .get(*t)
+                .is_none_or(|s| !s.iter().any(|n| sub.contains_node(n)))
+        })
+        .map(String::as_str)
+        .collect();
+    let mut why: Vec<String> = Vec::new();
+    if !unpublished.is_empty() {
+        why.push(format!(
+            "no contract node of its scope publishes its output {}",
+            unpublished.join(", ")
+        ));
+    }
+    if !unread.is_empty() {
+        why.push(format!(
+            "no contract node of its scope reads its input {}",
+            unread.join(", ")
+        ));
+    }
+    if why.is_empty() {
+        why.push(format!(
+            "no declared path leads from {} to {}",
+            sp.input_topics.join(", "),
+            sp.output_topics.join(", ")
+        ));
+    }
+    Diagnostic {
+        rule_id: "chain-unrouted".to_string(),
+        severity: Severity::Warning,
+        message: format!(
+            "event chain '{}' (scope {}) has no route in the contract graph: {}. Its \
+             max_latency is judged by nothing until the route's nodes have contracts \
+             (a scope with no contract on the way is the usual cause)",
+            sp.path_name,
+            sp.scope_id,
+            why.join("; ")
+        ),
+        path: format!("event_chains.{}", sp.path_name),
+        span: None,
     }
 }
 
@@ -12235,5 +12382,84 @@ mod target_fact_tests {
             .timer_jitter()
             .and_then(ros_launch_manifest_types::Bound::ms);
         assert_eq!(j, Some(7.0));
+    }
+}
+
+/// autoware-contract #46: a chain with no route is reported, and the bounds
+/// table does not list its budget as judged by `chain-latency`.
+#[cfg(test)]
+mod chain_route_tests {
+    use super::*;
+
+    fn index_of(fixture: &str) -> ManifestIndex {
+        let launch = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(3)
+            .expect("the repository root")
+            .join("tests/fixtures")
+            .join(fixture)
+            .join("launch/bringup.launch.xml");
+        let record = crate::verbs::parse_launch_file(&launch, Default::default())
+            .unwrap_or_else(|e| panic!("parse {}: {e}", launch.display()));
+        let dump: LaunchDump =
+            serde_json::from_str(&serde_json::to_string(&record).expect("json")).expect("a dump");
+        load_manifests(
+            &dump,
+            &ContractSources {
+                provider: true,
+                ..Default::default()
+            },
+        )
+        .expect("load")
+    }
+
+    #[test]
+    fn an_unrouted_chain_is_reported_and_judged_by_nothing() {
+        let index = index_of("contract_chain_unrouted");
+        let d: Vec<&Diagnostic> = index
+            .merge_diagnostics
+            .iter()
+            .filter(|d| d.rule_id == "chain-unrouted")
+            .collect();
+        assert_eq!(d.len(), 1, "{:?}", index.merge_diagnostics);
+        assert!(
+            d[0].message
+                .contains("no contract node of its scope publishes its output /s/cmd"),
+            "{}",
+            d[0].message
+        );
+        let b = index
+            .stated
+            .iter()
+            .find(|b| b.key == "event_chains.s.e2e.max_latency")
+            .expect("the chain's budget is stated");
+        assert!(
+            !b.checked_by.iter().any(|c| c == "chain-latency"),
+            "{:?}",
+            b.checked_by
+        );
+    }
+
+    #[test]
+    fn a_routed_chain_is_judged_by_chain_latency() {
+        let index = index_of("contract_chain_cycle_elsewhere");
+        assert!(
+            !index
+                .merge_diagnostics
+                .iter()
+                .any(|d| d.rule_id == "chain-unrouted"),
+            "{:?}",
+            index.merge_diagnostics
+        );
+        let b = index
+            .stated
+            .iter()
+            .find(|b| b.key == "event_chains.s.e2e.max_latency")
+            .expect("the chain's budget is stated");
+        assert!(
+            b.checked_by.iter().any(|c| c == "chain-latency"),
+            "{:?}",
+            b.checked_by
+        );
     }
 }

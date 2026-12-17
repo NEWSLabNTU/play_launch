@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<!-- autoware-contract #47: chains whose route crosses a sampled read. -->
+<launch>
+  <node pkg="demo_nodes_cpp" exec="talker"   name="sensor"   namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="planner"  namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="ctrl"     namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="monitor"  namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="handler"  namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="operator" namespace="/s"/>
+</launch>

@@ -1,0 +1,22 @@
+# The other half of the cycle in contract_chain_cycle_elsewhere.
+nodes:
+  pong:
+    sub:
+      a: {}
+    pub:
+      b: {}
+    paths:
+      bounce:
+        trigger: { input: [a] }
+        output: [b]
+        max_latency: 500ms
+
+topics:
+  /s/a:
+    type: std_msgs/msg/String
+    sub: [pong/a]
+    external: pub
+  /s/b:
+    type: std_msgs/msg/String
+    pub: [pong/b]
+    external: sub

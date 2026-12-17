@@ -593,7 +593,7 @@ pub fn subgraph_for_scope_path<'a>(
     // neither, and as both ends of the odometry-to-command chain it charged
     // the chain 200 ms for a route that does not exist. A node a hop reaches
     // through no declared path keeps its fallback vertex, `None`, as
-    // `build_path_graph` does.
+    // `build_path_graph_with` does.
     let paths_or_fallback = |node: &str, matching: &dyn Fn(&PathDecl) -> bool| {
         let Some(n) = graph.nodes.get(node) else {
             return Vec::new();
@@ -705,7 +705,15 @@ type PathVertex = (String, Option<String>);
 ///
 /// Returns the vertex list (deterministically ordered) and the edges as
 /// `(from_index, to_index, transport_ms)`.
-fn build_path_graph(sg: &ScopeSubgraph) -> (Vec<PathVertex>, Vec<(usize, usize, f64)>) {
+///
+/// With `sampled`, also the hops into a sampled
+/// (`state: true`) subscriber: each lands on the timer paths of the node
+/// that read it on their tick (#47). The third list says which edges are
+/// such reads.
+fn build_path_graph_with(
+    sg: &ScopeSubgraph,
+    sampled: bool,
+) -> (Vec<PathVertex>, Vec<(usize, usize, f64)>, Vec<bool>) {
     use std::collections::BTreeSet;
 
     let mut vset: BTreeSet<PathVertex> = BTreeSet::new();
@@ -723,9 +731,12 @@ fn build_path_graph(sg: &ScopeSubgraph) -> (Vec<PathVertex>, Vec<(usize, usize, 
     }
 
     // Resolve each node-level hop into the path pair(s) it actually connects.
-    let mut raw: Vec<(PathVertex, PathVertex, f64)> = Vec::new();
+    let mut raw: Vec<(PathVertex, PathVertex, f64, bool)> = Vec::new();
     for edge in &sg.graph.edges {
-        if edge.is_state || !sg.contains_node(&edge.from) || !sg.contains_node(&edge.to) {
+        if (edge.is_state && !sampled)
+            || !sg.contains_node(&edge.from)
+            || !sg.contains_node(&edge.to)
+        {
             continue;
         }
         let (Some(from_node), Some(to_node)) =
@@ -745,7 +756,21 @@ fn build_path_graph(sg: &ScopeSubgraph) -> (Vec<PathVertex>, Vec<(usize, usize, 
             }
         };
         let consumers: Vec<Option<String>> = {
-            let c = to_node.paths_consuming(&edge.sub_endpoint);
+            let c = if edge.is_state {
+                to_node
+                    .paths
+                    .iter()
+                    .filter(|(_, p)| {
+                        matches!(
+                            p.effective_trigger(),
+                            ros_launch_manifest_types::EffectiveTrigger::Timer { .. }
+                        )
+                    })
+                    .map(|(name, _)| name.as_str())
+                    .collect()
+            } else {
+                to_node.paths_consuming(&edge.sub_endpoint)
+            };
             if c.is_empty() {
                 vec![None]
             } else {
@@ -760,7 +785,7 @@ fn build_path_graph(sg: &ScopeSubgraph) -> (Vec<PathVertex>, Vec<(usize, usize, 
                 let b = (edge.to.clone(), c.clone());
                 vset.insert(a.clone());
                 vset.insert(b.clone());
-                raw.push((a, b, transport));
+                raw.push((a, b, transport, edge.is_state));
             }
         }
     }
@@ -768,12 +793,81 @@ fn build_path_graph(sg: &ScopeSubgraph) -> (Vec<PathVertex>, Vec<(usize, usize, 
     let vertices: Vec<PathVertex> = vset.into_iter().collect();
     let index: HashMap<&PathVertex, usize> =
         vertices.iter().enumerate().map(|(i, v)| (v, i)).collect();
-    let edges: Vec<(usize, usize, f64)> = raw
+    let (edges, reads): (Vec<(usize, usize, f64)>, Vec<bool>) = raw
         .iter()
-        .filter_map(|(a, b, t)| Some((*index.get(a)?, *index.get(b)?, *t)))
-        .collect();
+        .filter_map(|(a, b, t, s)| Some(((*index.get(a)?, *index.get(b)?, *t), *s)))
+        .unzip();
 
-    (vertices, edges)
+    (vertices, edges, reads)
+}
+
+/// The edges on the routes from a start to an end that cross the fewest
+/// sampled reads (#47): with a cached-state read allowed, every feedback
+/// loop of the system offers a longer route through more reads, and the
+/// longest of all of them is not the chain. The chain's data takes the
+/// most direct route, so the search keeps the routes with the fewest reads
+/// and judges the longest of those. A 0-1 breadth-first search from the
+/// starts and back from the ends; an edge is kept when a fewest-read route
+/// runs through it.
+fn fewest_reads(
+    vertices: &[PathVertex],
+    edges: &[(usize, usize, f64)],
+    reads: &[bool],
+    is_start: &dyn Fn(&PathVertex) -> bool,
+    is_end: &dyn Fn(&PathVertex) -> bool,
+) -> Vec<(usize, usize, f64)> {
+    let n = vertices.len();
+    let bfs = |seeds: Vec<usize>, forward: bool| {
+        let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+        for (i, &(a, b, _)) in edges.iter().enumerate() {
+            let w = usize::from(reads[i]);
+            if forward {
+                adj[a].push((b, w));
+            } else {
+                adj[b].push((a, w));
+            }
+        }
+        let mut dist = vec![usize::MAX; n];
+        let mut dq: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
+        for s in seeds {
+            dist[s] = 0;
+            dq.push_back(s);
+        }
+        while let Some(v) = dq.pop_front() {
+            for &(w, c) in &adj[v] {
+                let d = dist[v] + c;
+                if d < dist[w] {
+                    dist[w] = d;
+                    if c == 0 {
+                        dq.push_front(w);
+                    } else {
+                        dq.push_back(w);
+                    }
+                }
+            }
+        }
+        dist
+    };
+    let from = bfs((0..n).filter(|v| is_start(&vertices[*v])).collect(), true);
+    let to = bfs((0..n).filter(|v| is_end(&vertices[*v])).collect(), false);
+    let Some(best) = (0..n)
+        .filter(|v| is_end(&vertices[*v]))
+        .map(|v| from[v])
+        .min()
+        .filter(|d| *d != usize::MAX)
+    else {
+        return Vec::new();
+    };
+    edges
+        .iter()
+        .enumerate()
+        .filter(|&(i, &(a, b, _))| {
+            from[a] != usize::MAX
+                && to[b] != usize::MAX
+                && from[a] + usize::from(reads[i]) + to[b] == best
+        })
+        .map(|(_, e)| *e)
+        .collect()
 }
 
 /// Kahn's algorithm over the path graph. `None` on a cycle.
@@ -799,6 +893,81 @@ fn topo_sort_paths(n: usize, edges: &[(usize, usize, f64)]) -> Option<Vec<usize>
     (order.len() == n).then_some(order)
 }
 
+/// The edges of the path graph that lie between a start and an end (#47):
+/// both ends of the edge are reached from a start and reach an end. Cycles
+/// among them are cut at the edges a depth-first walk from the starts (in
+/// vertex order, so deterministically) meets as back edges.
+fn between_ends(
+    vertices: &[PathVertex],
+    edges: &[(usize, usize, f64)],
+    is_start: &dyn Fn(&PathVertex) -> bool,
+    is_end: &dyn Fn(&PathVertex) -> bool,
+) -> Vec<(usize, usize, f64)> {
+    let n = vertices.len();
+    let mut out: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut inc: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for &(a, b, _) in edges {
+        out[a].push(b);
+        inc[b].push(a);
+    }
+    let reach = |seeds: Vec<usize>, next: &Vec<Vec<usize>>| {
+        let mut seen = vec![false; n];
+        let mut stack = seeds;
+        while let Some(v) = stack.pop() {
+            if std::mem::replace(&mut seen[v], true) {
+                continue;
+            }
+            stack.extend(next[v].iter().copied());
+        }
+        seen
+    };
+    let starts: Vec<usize> = (0..n).filter(|v| is_start(&vertices[*v])).collect();
+    let fwd = reach(starts.clone(), &out);
+    let bwd = reach((0..n).filter(|v| is_end(&vertices[*v])).collect(), &inc);
+    let kept: Vec<(usize, usize, f64)> = edges
+        .iter()
+        .copied()
+        .filter(|&(a, b, _)| fwd[a] && bwd[a] && fwd[b] && bwd[b])
+        .collect();
+    // Back edges of an iterative depth-first walk over the kept edges.
+    let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+    for (i, &(a, b, _)) in kept.iter().enumerate() {
+        adj[a].push((b, i));
+    }
+    // 0 unvisited, 1 on the stack, 2 done.
+    let mut state = vec![0u8; n];
+    let mut back = vec![false; kept.len()];
+    let roots = starts.into_iter().chain(0..n);
+    for root in roots {
+        if state[root] != 0 {
+            continue;
+        }
+        let mut stack: Vec<(usize, usize)> = vec![(root, 0)];
+        state[root] = 1;
+        while let Some(&mut (v, ref mut i)) = stack.last_mut() {
+            if let Some(&(w, e)) = adj[v].get(*i) {
+                *i += 1;
+                match state[w] {
+                    0 => {
+                        state[w] = 1;
+                        stack.push((w, 0));
+                    }
+                    1 => back[e] = true,
+                    _ => {}
+                }
+            } else {
+                state[v] = 2;
+                stack.pop();
+            }
+        }
+    }
+    kept.into_iter()
+        .enumerate()
+        .filter(|(i, _)| !back[*i])
+        .map(|(_, e)| e)
+        .collect()
+}
+
 /// Compute the worst-case (longest) latency from any source to any sink
 /// in the subgraph using forward DP. Returns `None` if there is no path.
 ///
@@ -810,30 +979,59 @@ fn topo_sort_paths(n: usize, edges: &[(usize, usize, f64)]) -> Option<Vec<usize>
 /// - State edges (`state: true`) don't propagate latency.
 ///
 /// **Granularity:** the DP runs over PATHS, not nodes (see
-/// [`build_path_graph`]). A route through a node is charged the latency of the
+/// [`build_path_graph_with`]). A route through a node is charged the latency of the
 /// path that actually produced the traversed topic, so an unrelated sibling
 /// output — a second extraction from the same input, say — no longer inflates
 /// it. Where a hop matches no declared path the node-wide maximum still
 /// applies, so this is never less conservative than charging by node.
+///
+/// A chain whose data crosses a cached-state read has no route over the
+/// triggered hops alone. Then the route is searched again with the sampled
+/// reads (a hop into a `state: true` subscriber, charged the reading
+/// timer's period), over the routes that cross the fewest of them (#47).
 #[allow(dead_code)]
 pub fn critical_path(subgraph: &ScopeSubgraph) -> Option<CriticalPath> {
+    critical_path_with(subgraph, false).or_else(|| critical_path_with(subgraph, true))
+}
+
+fn critical_path_with(subgraph: &ScopeSubgraph, sampled: bool) -> Option<CriticalPath> {
     if subgraph.sources.is_empty() || subgraph.sinks.is_empty() {
         return None;
     }
 
-    let (vertices, edges) = build_path_graph(subgraph);
+    let (vertices, edges, reads) = build_path_graph_with(subgraph, sampled);
     if vertices.is_empty() {
         return None;
     }
+    let source_nodes: HashSet<&str> = subgraph.sources.iter().map(|s| s.as_str()).collect();
+    let sink_nodes: HashSet<&str> = subgraph.sinks.iter().map(|s| s.as_str()).collect();
+    let is_start = |v: &PathVertex| {
+        source_nodes.contains(v.0.as_str())
+            && subgraph.source_paths.as_ref().is_none_or(|s| s.contains(v))
+    };
+    let is_end = |v: &PathVertex| {
+        sink_nodes.contains(v.0.as_str())
+            && subgraph.sink_paths.as_ref().is_none_or(|s| s.contains(v))
+    };
+    // autoware-contract #47: the route lies between the chain's ends. A
+    // scope's graph holds every node of the scope, and a cycle anywhere in
+    // it (a state loop of the operation-mode manager, a diagnostics round)
+    // used to fail the whole search, after which a fallback strung unrelated
+    // timers together. Keep only the paths a start reaches that reach an
+    // end, and cut a cycle left among them where a depth-first walk from the
+    // starts first meets it.
+    let edges = if sampled {
+        fewest_reads(&vertices, &edges, &reads, &is_start, &is_end)
+    } else {
+        edges
+    };
+    let edges = between_ends(&vertices, &edges, &is_start, &is_end);
     let order = topo_sort_paths(vertices.len(), &edges)?;
 
     let mut incoming: Vec<Vec<(usize, f64)>> = vec![Vec::new(); vertices.len()];
     for &(a, b, t) in &edges {
         incoming[b].push((a, t));
     }
-
-    let source_nodes: HashSet<&str> = subgraph.sources.iter().map(|s| s.as_str()).collect();
-    let sink_nodes: HashSet<&str> = subgraph.sinks.iter().map(|s| s.as_str()).collect();
 
     let mut latency: Vec<Option<f64>> = vec![None; vertices.len()];
     let mut prev: Vec<Option<usize>> = vec![None; vertices.len()];
@@ -1681,5 +1879,32 @@ mod tests {
             DerivedRate::Unknown(why) => assert!(why.contains("aperiodic"), "{why}"),
             other => panic!("expected Unknown, got {other:?}"),
         }
+    }
+}
+
+/// autoware-contract #47: the route search keeps the paths between the
+/// chain's ends and cuts a cycle among them, rather than giving up.
+#[cfg(test)]
+mod between_ends_tests {
+    use super::*;
+
+    #[test]
+    fn a_cycle_between_the_ends_is_cut_and_one_elsewhere_is_dropped() {
+        let v = |n: &str| -> PathVertex { (n.to_string(), None) };
+        // s -> a -> b -> e, with b -> a closing a cycle on the way, and
+        // x <-> y a cycle off the route.
+        let vertices = vec![v("s"), v("a"), v("b"), v("e"), v("x"), v("y")];
+        let edges = vec![
+            (0, 1, 0.0),
+            (1, 2, 0.0),
+            (2, 1, 0.0),
+            (2, 3, 0.0),
+            (4, 5, 0.0),
+            (5, 4, 0.0),
+        ];
+        let kept = between_ends(&vertices, &edges, &|p| p.0 == "s", &|p| p.0 == "e");
+        let pairs: Vec<(usize, usize)> = kept.iter().map(|&(a, b, _)| (a, b)).collect();
+        assert_eq!(pairs, vec![(0, 1), (1, 2), (2, 3)]);
+        assert!(topo_sort_paths(vertices.len(), &kept).is_some());
     }
 }

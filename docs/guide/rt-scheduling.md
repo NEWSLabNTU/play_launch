@@ -667,9 +667,17 @@ mapper design](../superpowers/specs/2026-07-17-chain-aware-mapper-design.md).
    |---|---|---|
    | `chain-sampling-feasibility` | warning | sampling cost **alone** meets or exceeds the budget — structurally infeasible; no priority assignment can fix it, only a period or architecture change can. Emitted first, so the structural verdict reads before the budget one |
    | `chain-latency` | warning | the derived route's total (event segments + sampling cost) exceeds `max_latency` |
+   | `chain-unrouted` | warning | no route from the chain's inputs to its outputs can be found among the contract nodes (usually a scope with no contract on the way); the warning names the end nothing reads or publishes, and nothing judges the budget until the route is described |
    | `latency-bound-overflow` | error | a child scope's path over the same two ends declares a larger budget than its parent's |
    | `jitter-feasibility` | warning | a declared `max_jitter` is below the sampling jitter the route's boundaries already carry |
    | `jitter-range` | error / info | `max_latency − min_latency` exceeds `max_jitter` when both bounds are declared (error); with no `min_latency` the requirement is reported unverifiable (info) — an absent floor is unknown, not zero |
+
+   The route is searched between the chain's ends only, so a cycle
+   elsewhere in the scope does not stop it. When the data crosses a node
+   that reads its input as cached state (`sampled: true`) or a service
+   call, the route taken is the one with the fewest such reads: every
+   feedback loop in a system offers a longer route through more of them,
+   and the longest of those is not the chain.
 
    Shrink the budget to `20ms` (an overlay is the right place, §1.5) and
    the real warning names every term:

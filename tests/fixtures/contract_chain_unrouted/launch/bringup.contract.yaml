@@ -1,0 +1,37 @@
+# autoware-contract #46: `s.e2e` runs from /s/raw to /s/cmd through
+# `hidden`, a node no contract describes, so nothing the checker sees
+# publishes /s/cmd. The chain cannot be routed, and `check` says so
+# (`chain-unrouted`) instead of passing it over in silence.
+nodes:
+  sensor:
+    pub:
+      raw: {}
+    paths:
+      sample:
+        trigger: { timer: { rate: 10Hz } }
+        output: [raw]
+        max_latency: 2ms
+  actuator:
+    sub:
+      cmd: {}
+    paths:
+      act:
+        trigger: { input: [cmd] }
+        output: []
+        max_latency: 2ms
+
+event_chains:
+  s.e2e:
+    trigger: { input: [/s/raw] }
+    output: [/s/cmd]
+    max_latency: 50ms
+
+topics:
+  /s/raw:
+    type: std_msgs/msg/String
+    pub: [sensor/raw]
+    external: sub
+  /s/cmd:
+    type: std_msgs/msg/String
+    sub: [actuator/cmd]
+    external: pub

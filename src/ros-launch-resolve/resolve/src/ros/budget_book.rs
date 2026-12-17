@@ -265,7 +265,18 @@ fn checks_of(
     // A scope path's name may hold dots (`island.tor`).
     if key.starts_with("event_chains.") {
         if key.ends_with(".max_latency") {
-            out.push("chain-latency".to_string());
+            // autoware-contract #46: a chain with no route is judged by
+            // nothing at build time.
+            let name = key
+                .strip_prefix("event_chains.")
+                .and_then(|k| k.strip_suffix(".max_latency"))
+                .unwrap_or_default();
+            if !index
+                .unrouted_chains
+                .contains(&(m.scope_id, name.to_string()))
+            {
+                out.push("chain-latency".to_string());
+            }
             out.push("runtime monitor (max-latency-runtime)".to_string());
         } else if key.ends_with(".max_jitter") {
             out.push("jitter-feasibility".to_string());

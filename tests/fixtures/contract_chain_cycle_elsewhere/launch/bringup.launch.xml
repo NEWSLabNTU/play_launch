@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<!-- autoware-contract #47: a chain beside a cycle in its scope subtree. -->
+<launch>
+  <node pkg="demo_nodes_cpp" exec="talker"   name="sensor" namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="filter" namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="ctrl"   namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="ping"   namespace="/s"/>
+  <include file="$(dirname)/child.launch.xml"/>
+</launch>

@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<!-- autoware-contract #46: a chain whose route crosses a node with no contract. -->
+<launch>
+  <node pkg="demo_nodes_cpp" exec="talker"   name="sensor"  namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="hidden"  namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="actuator" namespace="/s"/>
+</launch>
