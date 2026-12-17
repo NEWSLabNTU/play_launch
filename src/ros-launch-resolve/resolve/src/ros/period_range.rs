@@ -11,9 +11,10 @@
 //!   over the rows, cross-checked by re-running the checks a period reaches
 //!   on a probe with that period (as `check_each_mode` does for a mode). A
 //!   rule the probe trips first (a subscriber's `min_rate_hz`, a window's
-//!   expiry, ...) bounds it instead, and so does a `max_age` the node
-//!   evaluates on its own tick: an age limit checked once a period is not
-//!   honoured by a tick slower than the limit.
+//!   expiry, ...) bounds it instead, and so does a `max_outage` (rlm
+//!   v0.3.48, `max_age` before) the node evaluates on its own tick: a
+//!   silence limit checked once a period is not honoured by a tick slower
+//!   than the limit.
 //! - **lower bound**: the executor that runs the timer must keep up, `sum of
 //!   work / period <= 1` over the timers it runs, with each timer's work
 //!   taken from its measured `work` term (the terms beside a `tick` term of
@@ -438,8 +439,8 @@ fn fmt_ms(v: f64) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
-/// The `max_age` limits a node evaluates on its own clock: an age checked
-/// once a period is not honoured by a slower tick. The clock is `t` when the
+/// The `max_outage` limits a node evaluates on its own clock: a silence
+/// checked once a period is not honoured by a slower tick. The clock is `t` when the
 /// node has no other timer, or when the reaction's budget holds a tick of
 /// `t`'s period (the reaction is served on that tick).
 fn age_limits(index: &ManifestIndex, t: &Timer) -> Vec<Limit> {
@@ -473,12 +474,12 @@ fn age_limits(index: &ManifestIndex, t: &Timer) -> Vec<Limit> {
             ) {
                 return None;
             }
-            let age = props.max_age.ms()?;
+            let age = props.max_outage.ms()?;
             Some(Limit {
                 ms: age,
                 why: format!(
-                    "max_age detection: nodes.{}.sub.{ep}.max_age {}ms is evaluated by the \
-                     node on its own tick (detection up to max_age + one period)",
+                    "max_outage detection: nodes.{}.sub.{ep}.max_outage {}ms is evaluated by \
+                     the node on its own tick (detection up to max_outage + one period)",
                     t.local,
                     fmt_ms(age)
                 ),
@@ -800,11 +801,11 @@ mod tests {
     }
 
     /// The watchdog's tick enters the row once, through the tick term of the
-    /// reaction's measured budget; the FTTI allows 404, and the `max_age`
+    /// reaction's measured budget; the FTTI allows 404, and the `max_outage`
     /// it checks on that tick binds first at 300. Its work (24, beside the
     /// tick) over the 90 % `report` leaves gives 26.67.
     #[test]
-    fn a_tick_term_counts_once_and_max_age_binds_first() {
+    fn a_tick_term_counts_once_and_max_outage_binds_first() {
         let index = index_of("contract_period_range");
         let r = range(&index, "/safety/watchdog/on_timer");
         assert!(close(r.period_ms, 100.0));
@@ -818,7 +819,7 @@ mod tests {
         );
         let max = r.upper.first().expect("an upper limit");
         assert!(close(max.ms, 300.0), "{r:#?}");
-        assert!(max.why.starts_with("max_age detection"), "{}", max.why);
+        assert!(max.why.starts_with("max_outage detection"), "{}", max.why);
         assert!(
             r.upper
                 .iter()
@@ -940,7 +941,7 @@ mod tests {
         let out = crate::verbs::check::render_periods(&index);
         assert!(out.contains("-- Timer periods (--explain, ms) --"), "{out}");
         assert!(
-            out.contains("/safety/watchdog/on_timer: MAX 300.00 <- max_age detection"),
+            out.contains("/safety/watchdog/on_timer: MAX 300.00 <- max_outage detection"),
             "{out}"
         );
         assert!(out.contains("/safety/brake/on_timer: MAX 66.67"), "{out}");

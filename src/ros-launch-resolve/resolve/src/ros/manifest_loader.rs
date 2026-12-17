@@ -88,6 +88,10 @@ pub struct TargetFacts {
     /// The platform file's `measured:`; `None` when no platform file
     /// resolves, so every fact-dependent finding is unverified.
     pub measured: Option<ros_launch_manifest_types::measured::Measured>,
+    /// The platform file's `discovery: { allowance }` (rlm v0.3.48), ms:
+    /// added to the FIRST interval of every subscriber's `max_outage`.
+    /// `None`: none stated, and the first interval is judged from creation.
+    pub discovery_allowance_ms: Option<f64>,
 }
 
 impl TargetFacts {
@@ -243,8 +247,12 @@ pub struct ResolvedTopic {
     /// when the rate is not derivable (`once`, `spontaneous`, an external
     /// publisher, a cycle) — never zero, which would be a claim.
     pub derived_rate_hz: Option<f64>,
-    /// Drop tolerance (must agree across all declaring scopes if declared).
-    pub drop: Option<ros_launch_manifest_types::DropSpec>,
+    /// `lossless: true` (rlm v0.3.48): no sample of this topic may be lost.
+    pub lossless: bool,
+    /// `depends_on` (rlm v0.3.48), resolved to an FQN in the declaring
+    /// scope: this topic's samples are usable only after the latest sample
+    /// of that one.
+    pub depends_on: Option<String>,
     /// All scope IDs that declared this topic.
     pub scope_ids: Vec<usize>,
     /// An external consumer's silence behaviour (rlm v0.3.13): it is in its
@@ -646,6 +654,9 @@ pub struct ManifestIndex {
     /// when no platform file resolved. Written into the model's
     /// `meta.target` (register K20).
     pub measured_target: Option<String>,
+    /// The target's discovery allowance (rlm v0.3.48), copied from
+    /// [`ContractSources::target`] into the model's `meta`.
+    pub discovery_allowance_ms: Option<f64>,
     /// Cross-scope consistency diagnostics (collected after merge).
     pub merge_diagnostics: Vec<Diagnostic>,
     /// Diagnostics from LOADING a contract, before any rule runs: a file
@@ -754,6 +765,7 @@ pub fn load_manifests(
             .measured
             .as_ref()
             .map(|_| sources.target.name().to_string()),
+        discovery_allowance_ms: sources.target.discovery_allowance_ms,
         ..ManifestIndex::default()
     };
     let mut loaded = 0usize;
@@ -987,10 +999,15 @@ pub fn load_manifests(
         // cross-scope-served entries, and a manifest's own rate derivation
         // cannot see a publisher another scope adds to its topic.
         let mut check_result = run_checks_with_spans(&manifest, parsed.spans);
+        // `depends-on-unknown` / `depends-on-cycle` (rlm v0.3.48) likewise:
+        // a `depends_on` may name a topic another contract of the tree
+        // declares, which one manifest cannot see (`check_depends_on`).
         check_result.diagnostics.retain(|d| {
             d.rule_id != "dangling-entity"
                 && d.rule_id != "service-wiring"
                 && d.rule_id != "sync-feasibility"
+                && d.rule_id != "depends-on-unknown"
+                && d.rule_id != "depends-on-cycle"
         });
         check_result.diagnostics.extend(realization_diags);
         // Links are judged per target (register K11): the designed bound is
@@ -1245,7 +1262,61 @@ fn fold_realization(
 ///   and reports if declared latency is less than the critical path.
 /// - Rate hierarchy on merged topics (Phase 35.5): publisher
 ///   `min_rate_hz` from one scope vs subscriber `min_rate_hz` in another.
+/// `depends-on-unknown` and `depends-on-cycle` (rlm v0.3.48) on the merged
+/// index: a topic's `depends_on` must name a topic some contract of the tree
+/// declares, and following `depends_on` must not lead back to the topic.
+/// rlm's per-manifest rules of the same ids see one manifest, so a topic
+/// declared in another contract read as unknown; `load_manifests` drops
+/// theirs and this is the authoritative copy.
+fn check_depends_on(index: &mut ManifestIndex) {
+    let mut out = Vec::new();
+    for (fqn, t) in &index.topics {
+        let Some(dep) = &t.depends_on else {
+            continue;
+        };
+        if !index.topics.contains_key(dep) {
+            out.push(Diagnostic {
+                rule_id: "depends-on-unknown".to_string(),
+                severity: Severity::Error,
+                message: format!(
+                    "topic '{fqn}' depends on '{dep}', which no contract of the launch tree \
+                     declares: declare it under `topics:`"
+                ),
+                path: format!("topics.{fqn}.depends_on"),
+                span: None,
+            });
+            continue;
+        }
+        let mut seen = std::collections::BTreeSet::from([fqn.as_str()]);
+        let mut at = dep.as_str();
+        loop {
+            if !seen.insert(at) {
+                if at == fqn {
+                    out.push(Diagnostic {
+                        rule_id: "depends-on-cycle".to_string(),
+                        severity: Severity::Error,
+                        message: format!(
+                            "topic '{fqn}' depends on '{dep}', and following `depends_on` \
+                             from there leads back to '{fqn}': no sample of either is ever \
+                             usable"
+                        ),
+                        path: format!("topics.{fqn}.depends_on"),
+                        span: None,
+                    });
+                }
+                break;
+            }
+            match index.topics.get(at).and_then(|t| t.depends_on.as_deref()) {
+                Some(next) => at = next,
+                None => break,
+            }
+        }
+    }
+    index.merge_diagnostics.extend(out);
+}
+
 fn run_cross_scope_checks(index: &mut ManifestIndex) {
+    check_depends_on(index);
     // Phase 91 E4: load the extensions each contract uses, check the keys
     // written for them, and derive the hazard-level bounds FIRST, so every
     // rule below reads a derived `ftti` or `fdti` as a written one.
@@ -1435,7 +1506,7 @@ fn run_cross_scope_checks(index: &mut ManifestIndex) {
 
     // Critical-path latency check via the global dataflow graph.
     check_scope_path_critical_path(index, &graph);
-    check_scope_path_drop_tightness(index, &graph);
+    check_scope_path_outage_tightness(index, &graph);
     check_route_exclusion_blocking(index, &graph);
     check_lifespan_against_age(index, &graph);
 
@@ -1939,8 +2010,10 @@ fn check_sync_feasibility_on_derived_rates(index: &mut ManifestIndex) {
 ///   when samples stop. Under `qos`, the default, only DDS liveliness and
 ///   deadline events fire, and nothing evaluates an age limit while no message
 ///   arrives (#0046).
-/// - `late`: the effective QoS `deadline` and `max_age`.
-/// - `loss`: `drop.max_consecutive x period` on the guard topic.
+/// - `late`: the effective QoS `deadline` and `max_latency` (a sample later
+///   than it counts as lost, judged on arrival).
+/// - `loss`: `max_outage`, under the same condition as `omission` (rlm
+///   v0.3.48 states loss in time: no on-time sample for `max_outage`).
 /// - `reported` is accounted on the detector's OUTPUT topic by the caller,
 ///   so it is `None` here.
 ///
@@ -1951,8 +2024,6 @@ fn check_sync_feasibility_on_derived_rates(index: &mut ManifestIndex) {
 fn detector_interval_ms(
     props: &ros_launch_manifest_types::EndpointProps,
     topic_qos: Option<&ros_launch_manifest_types::QosDecl>,
-    topic_drop: Option<&ros_launch_manifest_types::DropSpec>,
-    topic_period_ms: Option<f64>,
     kind: ros_launch_manifest_types::FaultKind,
 ) -> Option<f64> {
     use ros_launch_manifest_types::{FaultKind as F, QosDecl};
@@ -1966,21 +2037,16 @@ fn detector_interval_ms(
     };
     match kind {
         F::Omission => {
-            let age = if max_age_evaluated(props) {
-                ms(props.max_age.duration())
+            let outage = if max_outage_evaluated(props) {
+                ms(props.max_outage.duration())
             } else {
                 None
             };
-            min(ms(qos.lease_duration), age)
+            min(ms(qos.lease_duration), outage)
         }
-        F::Late => min(ms(qos.deadline), ms(props.max_age.duration())),
-        F::Loss => match (
-            topic_drop.and_then(|d| d.max_consecutive.count()),
-            topic_period_ms,
-        ) {
-            (Some(n), Some(period)) => Some(n as f64 * period).filter(|v| *v > 0.0),
-            _ => None,
-        },
+        F::Late => min(ms(qos.deadline), ms(props.max_latency.duration())),
+        F::Loss if max_outage_evaluated(props) => ms(props.max_outage.duration()),
+        F::Loss => None,
         // A supervision's verdict (phase 93), never a subscriber's class:
         // the parser refuses it in an `on:` list.
         F::Reported | F::Overrun => None,
@@ -1995,13 +2061,15 @@ fn detector_interval_ms(
     }
 }
 
-/// Phase 82 W3: whether something evaluates this subscriber's `max_age` on
-/// its own clock. `diagnostics` and `application` mean the node does (a
-/// `diagnostic_updater` or its own watchdog reads the age of its newest
-/// sample periodically); `qos`, the default, means only middleware events
-/// fire, and an age limit checked on arrival never fires while nothing
-/// arrives.
-fn max_age_evaluated(props: &ros_launch_manifest_types::EndpointProps) -> bool {
+/// Phase 82 W3: whether something in the node evaluates this subscriber's
+/// `max_outage` (rlm v0.3.48; `max_age` before) on its own clock.
+/// `diagnostics` and `application` mean the node does (a `diagnostic_updater`
+/// or its own watchdog reads the time since its newest sample periodically);
+/// `qos`, the default, means only middleware events fire, and a bound
+/// checked on arrival never fires while nothing arrives. play_launch's own
+/// run-time monitor judges `max_outage` either way; this is about whether the
+/// NODE detects, which is what a fault reaction starts from.
+fn max_outage_evaluated(props: &ros_launch_manifest_types::EndpointProps) -> bool {
     use ros_launch_manifest_types::DetectMechanism as M;
     matches!(
         props.on_violation.as_ref().map(|ov| ov.mechanism),
@@ -2074,9 +2142,13 @@ fn fault_kind_name(kind: ros_launch_manifest_types::FaultKind) -> &'static str {
 fn detectors_that_count(kind: ros_launch_manifest_types::FaultKind) -> &'static str {
     use ros_launch_manifest_types::FaultKind as F;
     match kind {
-        F::Omission => "a QoS `lease_duration` on the subscriber or the topic",
-        F::Late => "a QoS `deadline`, or `max_age` on the subscriber",
-        F::Loss => "`drop.max_consecutive` on the guard topic, whose rate is known",
+        F::Omission => {
+            "a QoS `lease_duration` on the subscriber or the topic, or `max_outage` on a subscriber whose fault-reaction mechanism is `diagnostics` or `application`"
+        }
+        F::Late => "a QoS `deadline`, or `max_latency` on the subscriber",
+        F::Loss => {
+            "`max_outage` on a subscriber whose fault-reaction mechanism is `diagnostics` or `application`"
+        }
         F::Reported => "a publisher of the guard topic whose rate is known",
         F::Overrun => "a `supervise:` on the budget (not a guard's class)",
         F::Repetition | F::Resequencing | F::Insertion => {
@@ -2114,20 +2186,28 @@ fn declared_detectors_not_counting(
             ms(d)
         ));
     }
-    if let Some(d) = props.max_age.duration() {
+    if let Some(d) = props.max_outage.duration() {
         match kind {
-            F::Late => {}
-            F::Omission if max_age_evaluated(props) => {}
-            F::Omission => out.push(format!(
-                "`max_age: {}ms` is declared on '{sub_ref}' but counts only for `on: late`: under \
-                 a `qos` fault-reaction mechanism nothing evaluates it while no message arrives",
+            F::Omission | F::Loss if max_outage_evaluated(props) => {}
+            F::Omission | F::Loss => out.push(format!(
+                "`max_outage: {}ms` is declared on '{sub_ref}' but under a `qos` fault-reaction \
+                 mechanism nothing in the node evaluates it while no message arrives",
                 ms(d)
             )),
             _ => out.push(format!(
-                "`max_age: {}ms` is declared on '{sub_ref}' but counts only for `on: late`",
+                "`max_outage: {}ms` is declared on '{sub_ref}' but counts only for `on: omission` \
+                 and `on: loss`",
                 ms(d)
             )),
         }
+    }
+    if kind != F::Late
+        && let Some(d) = props.max_latency.duration()
+    {
+        out.push(format!(
+            "`max_latency: {}ms` is declared on '{sub_ref}' but counts only for `on: late`",
+            ms(d)
+        ));
     }
     out
 }
@@ -2184,8 +2264,11 @@ fn hazard_unguarded(
                 if let Some(v) = qos.deadline {
                     d.push(format!("`deadline: {}ms`", v.as_millis_f64()));
                 }
-                if let Some(v) = props.max_age.duration() {
-                    d.push(format!("`max_age: {}ms`", v.as_millis_f64()));
+                if let Some(v) = props.max_outage.duration() {
+                    d.push(format!("`max_outage: {}ms`", v.as_millis_f64()));
+                }
+                if let Some(v) = props.max_latency.duration() {
+                    d.push(format!("`max_latency: {}ms`", v.as_millis_f64()));
                 }
                 (!d.is_empty()).then(|| {
                     format!(
@@ -4254,23 +4337,23 @@ fn check_fault_reaction(
                             if props.on_violation.is_none() {
                                 continue;
                             }
-                            if let Some(v) = detector_interval_ms(
-                                props,
-                                topic.qos.as_ref(),
-                                topic.drop.as_ref(),
-                                period_ms,
-                                kind,
-                            ) && best.as_ref().is_none_or(|(b, _, _)| v < *b)
+                            if let Some(v) = detector_interval_ms(props, topic.qos.as_ref(), kind)
+                                && best.as_ref().is_none_or(|(b, _, _)| v < *b)
                             {
                                 // Phase 10 B7: the stated key, when the
-                                // interval is the subscriber's `max_age`.
-                                let keys: Vec<TermKey> = props
-                                    .max_age
-                                    .ms()
-                                    .filter(|a| (a - v).abs() < 1e-9)
-                                    .and_then(|_| {
+                                // interval is the subscriber's `max_outage`
+                                // or `max_latency` (rlm v0.3.48).
+                                let stated = [
+                                    ("max_outage", props.max_outage.ms()),
+                                    ("max_latency", props.max_latency.ms()),
+                                ]
+                                .into_iter()
+                                .find(|(_, a)| a.is_some_and(|a| (a - v).abs() < 1e-9))
+                                .map(|(key, _)| key);
+                                let keys: Vec<TermKey> = stated
+                                    .and_then(|key| {
                                         let (n, ep) = split_endpoint_ref_for_check(sub_ref)?;
-                                        node_term(index, &n, &format!("sub.{ep}.max_age"))
+                                        node_term(index, &n, &format!("sub.{ep}.{key}"))
                                     })
                                     .into_iter()
                                     .collect();
@@ -5351,7 +5434,7 @@ pub(crate) fn recheck_period_probe(probe: &mut ManifestIndex) {
     derive_and_check_endpoint_rates(probe, &graph);
     check_sync_feasibility_on_derived_rates(probe);
     check_scope_path_critical_path(probe, &graph);
-    check_scope_path_drop_tightness(probe, &graph);
+    check_scope_path_outage_tightness(probe, &graph);
     check_sync_window_budget(probe);
     check_cross_scope_rate_hierarchy(probe, &graph);
     check_cross_scope_on_demand(probe, &graph);
@@ -5535,8 +5618,12 @@ fn set_endpoint_field(
             Some(v) => set_bound(&mut e.max_rate_hz, Context::Endpoint, "max_rate", v),
             None => return false,
         },
-        "max_age" => match dur() {
-            Some(v) => set_bound(&mut e.max_age, Context::Endpoint, "max_age", v),
+        "max_outage" => match dur() {
+            Some(v) => set_bound(&mut e.max_outage, Context::Endpoint, "max_outage", v),
+            None => return false,
+        },
+        "max_latency" => match dur() {
+            Some(v) => set_bound(&mut e.max_latency, Context::Endpoint, "max_latency", v),
             None => return false,
         },
         "max_transport" => match dur() {
@@ -5744,7 +5831,8 @@ fn endpoint_field_declared(e: &ros_launch_manifest_types::EndpointProps, field: 
     match field {
         "min_rate" => e.min_rate_hz.is_some(),
         "max_rate" => e.max_rate_hz.is_some(),
-        "max_age" => e.max_age.is_some(),
+        "max_outage" => e.max_outage.is_some(),
+        "max_latency" => e.max_latency.is_some(),
         "max_transport" => e.max_transport.is_some(),
         _ => false,
     }
@@ -6413,30 +6501,55 @@ fn check_scope_path_critical_path(
     }
 }
 
-/// `drop-tightness` (phase 90 G3) on the global graph: no topic on a scope
-/// path's route permits a larger drop rate (`drop.max`, `n / w`) than the
-/// scope path's end-to-end `drop:` -- a hop that may lose more than the whole
-/// is a part larger than its whole. The route is the path's input and
-/// output topics and every causal edge between a node reachable from the
-/// inputs and one that reaches the outputs, within the path's scope
-/// subtree, so a topic declared in another contract of the tree is compared
-/// too. rlm's per-manifest rule of the same id sees one manifest; where a
-/// route is traced here, its findings are this check's and the per-manifest
-/// ones are dropped (as `chain-latency`'s are).
-fn check_scope_path_drop_tightness(
+/// `outage-tightness` (rlm v0.3.48, `drop-tightness`'s successor) on the
+/// global graph: an event chain's loss is stated in time, as the
+/// `max_outage` of its last subscribers (the subscribers of its outputs). A
+/// hop subscriber on the route that states its own `max_outage` may stay
+/// silent that long, and its silence reaches an end after the latency from
+/// the hop's take to the end's take (each node left adds the largest
+/// `max_latency` of its paths, each hop its transport), so rlm's clause
+/// `judge_outage_hop` must hold for every hop that leads to an end. The route
+/// is the chain's input and output topics and every causal edge between a
+/// node reachable from the inputs and one that reaches the outputs, within
+/// the chain's scope subtree, so a subscriber declared in another contract
+/// of the tree is judged too. rlm's per-manifest rule of the same id sees one
+/// manifest; where a route is traced here, its findings are this check's
+/// and the per-manifest ones are dropped (as `chain-latency`'s are).
+fn check_scope_path_outage_tightness(
     index: &mut ManifestIndex,
     graph: &super::manifest_graph::GlobalDataflowGraph,
 ) {
     use super::manifest_graph::{subgraph_for_scope_path, subtree_scope_ids};
     use std::collections::{BTreeSet, HashSet, VecDeque};
 
+    // `(node FQN, endpoint, max_outage ms)` of each subscriber of `topics`
+    // that states one.
+    let outage_subs = |topics: &mut dyn Iterator<Item = &String>| {
+        let mut out: Vec<(String, String, f64)> = Vec::new();
+        for t in topics {
+            for (node, ep, _) in graph.topic_sub_endpoints.get(t).into_iter().flatten() {
+                if let Some(ms) = graph
+                    .nodes
+                    .get(node)
+                    .and_then(|n| n.subscribers.get(ep))
+                    .and_then(|p| p.max_outage.ms())
+                    && !out.iter().any(|(n, e, _)| n == node && e == ep)
+                {
+                    out.push((node.clone(), ep.clone(), ms));
+                }
+            }
+        }
+        out
+    };
+
     let scope_paths = index.scope_paths.clone();
     let mut traced: Vec<(usize, String)> = Vec::new();
     let mut out: Vec<Diagnostic> = Vec::new();
     for sp in &scope_paths {
-        let Some(whole) = sp.path.drop.as_ref().and_then(|d| d.max_count.count_per()) else {
+        let ends = outage_subs(&mut sp.output_topics.iter());
+        if ends.is_empty() {
             continue;
-        };
+        }
         let subtree = subtree_scope_ids(index, sp.scope_id);
         let sub = subgraph_for_scope_path(graph, subtree, &sp.input_topics, &sp.output_topics);
         if sub.sources.is_empty() || sub.sinks.is_empty() {
@@ -6477,72 +6590,102 @@ fn check_scope_path_drop_tightness(
                 topics.insert(e.topic.clone());
             }
         }
-        // composition-proofs.md theorem 5 composes only over 1:1
-        // forwarding: a route through a resampling path (a timer, or
-        // `sync:`) is not judged, as rlm's per-manifest rule skips it
-        // (register K18).
-        let inputs: HashSet<&String> = sp.input_topics.iter().collect();
-        let resampled = index
-            .node_paths
-            .iter()
-            .filter(|np| np.path.resamples())
-            .any(|np| {
-                np.path.output.iter().any(|ep| {
-                    let r = format!("{}/{ep}", np.node_fqn);
-                    topics.iter().filter(|t| !inputs.contains(t)).any(|t| {
-                        index
-                            .topics
-                            .get(t)
-                            .is_some_and(|rt| rt.publishers.contains(&r))
-                    })
-                })
-            });
-        if resampled {
-            continue;
-        }
-        let parts: Vec<(String, ros_launch_manifest_types::DropCount)> = topics
+        let hops: Vec<_> = outage_subs(&mut topics.iter())
             .into_iter()
-            .filter_map(|t| {
-                let part = index
-                    .topics
-                    .get(&t)
-                    .and_then(|rt| rt.drop.as_ref())
-                    .and_then(|d| d.max_count.count_per())?
-                    .clone();
-                Some((t, part))
-            })
+            .filter(|(n, e, _)| !ends.iter().any(|(en, ee, _)| en == n && ee == e))
             .collect();
-        // rlm's one clause set (register K5), the same the per-manifest rule
-        // runs.
-        for finding in ros_launch_manifest_check::judge_drop_route(whole, &parts) {
-            out.push(Diagnostic {
-                rule_id: "drop-tightness".to_string(),
-                severity: Severity::Warning,
-                message: format!(
-                    "{}: event chain '{}' {finding}",
-                    super::value_rules::site(
-                        index,
-                        sp.scope_id,
-                        &format!("event_chains.{}.drop", sp.path_name)
+        for (end_node, end_ep, end_ms) in &ends {
+            for (hop_node, hop_ep, hop_ms) in &hops {
+                let Some(lat) = route_latency_ms(graph, hop_node, end_node, &on) else {
+                    continue; // the hop does not lead to this end
+                };
+                let Some(finding) =
+                    ros_launch_manifest_check::judge_outage_hop(*end_ms, *hop_ms, lat)
+                else {
+                    continue;
+                };
+                out.push(Diagnostic {
+                    rule_id: "outage-tightness".to_string(),
+                    severity: Severity::Warning,
+                    message: format!(
+                        "{}: event chain '{}': its end '{end_node}/{end_ep}' {finding} at hop \
+                         '{hop_node}/{hop_ep}'. Tighten the hop's `max_outage` or relax the end's",
+                        super::value_rules::site(
+                            index,
+                            sp.scope_id,
+                            &format!("event_chains.{}", sp.path_name)
+                        ),
+                        sp.path_name,
                     ),
-                    sp.path_name,
-                ),
-                path: format!("event_chains.{}.drop", sp.path_name),
-                span: None,
-            });
+                    path: format!("event_chains.{}", sp.path_name),
+                    span: None,
+                });
+            }
         }
     }
     for (scope_id, path_name) in traced {
-        let key = format!("event_chains.{path_name}.drop");
+        let key = format!("event_chains.{path_name}");
         if let Some(m) = index.manifests.get_mut(&scope_id) {
             let before = m.diagnostics.len();
             m.diagnostics
-                .retain(|d| !(d.rule_id == "drop-tightness" && d.path == key));
+                .retain(|d| !(d.rule_id == "outage-tightness" && d.path == key));
             let dropped = before - m.diagnostics.len();
             index.total_warnings = index.total_warnings.saturating_sub(dropped);
         }
     }
     index.merge_diagnostics.extend(out);
+}
+
+/// The longest latency from a take at `from` to a take at `to` on the
+/// global graph, over causal edges between nodes `on` the route: each node
+/// left adds the largest `max_latency` of its paths and each hop its
+/// transport, the terms rlm's `outage-tightness` charges. `None` when `to`
+/// is not reachable; a cycle is walked once.
+fn route_latency_ms(
+    graph: &super::manifest_graph::GlobalDataflowGraph,
+    from: &str,
+    to: &str,
+    on: &dyn Fn(&str) -> bool,
+) -> Option<f64> {
+    fn walk(
+        graph: &super::manifest_graph::GlobalDataflowGraph,
+        v: &str,
+        to: &str,
+        on: &dyn Fn(&str) -> bool,
+        on_path: &mut std::collections::HashSet<String>,
+    ) -> Option<f64> {
+        if v == to {
+            return Some(0.0);
+        }
+        if !on_path.insert(v.to_string()) {
+            return None;
+        }
+        let here = graph
+            .nodes
+            .get(v)
+            .map(|n| {
+                n.paths
+                    .values()
+                    .filter_map(|p| p.max_latency.ms())
+                    .fold(0.0, f64::max)
+            })
+            .unwrap_or(0.0);
+        let best = graph
+            .out_edges
+            .get(v)
+            .into_iter()
+            .flatten()
+            .map(|&i| &graph.edges[i])
+            .filter(|e| !e.is_state && (e.to == to || on(&e.to)))
+            .filter_map(|e| {
+                let rest = walk(graph, &e.to, to, on, on_path)?;
+                Some(here + e.max_transport_ms.unwrap_or(0.0) + rest)
+            })
+            .reduce(f64::max);
+        on_path.remove(v);
+        best
+    }
+    walk(graph, from, to, on, &mut std::collections::HashSet::new())
 }
 
 /// `path-exclusion` — report that a route's total omits blocking it is
@@ -6668,15 +6811,6 @@ fn check_cross_scope_rate_hierarchy(
             continue;
         };
 
-        // Effective delivery after the drop window's loss fraction
-        let drop_rate = topic
-            .drop
-            .as_ref()
-            .and_then(|d| d.max_count.count_per())
-            .map(|c| c.drop_rate())
-            .unwrap_or(0.0);
-        let effective_delivery = rate * (1.0 - drop_rate);
-
         // Check each publisher endpoint's min_rate_hz against rate_hz
         for pub_ref in &topic.publishers {
             let Some((node_fqn, ep_name)) = split_endpoint_ref_for_check(pub_ref) else {
@@ -6723,14 +6857,15 @@ fn check_cross_scope_rate_hierarchy(
             let Some(sub_min) = props.min_rate_hz.hz() else {
                 continue;
             };
-            if effective_delivery < sub_min {
+            // rlm v0.3.48 states loss in time (`max_outage`), not as a
+            // fraction of the rate, so the delivered rate is the topic's.
+            if rate < sub_min {
                 index.merge_diagnostics.push(Diagnostic {
                     rule_id: "rate-hierarchy".to_string(),
                     severity: Severity::Error,
                     message: format!(
-                        "topic '{fqn}' effective delivery rate ({effective_delivery:.2} \
-                         = {rate} × (1 - {drop_rate:.3})) < subscriber '{sub_ref}' \
-                         min_rate ({sub_min} Hz)"
+                        "topic '{fqn}' rate ({rate} Hz) < subscriber '{sub_ref}' min_rate \
+                         ({sub_min} Hz)"
                     ),
                     path: format!("topics.{fqn}.rate"),
                     span: None,
@@ -7180,25 +7315,28 @@ fn check_lifespan_against_age(
             else {
                 continue;
             };
-            let Some(max_age) = props.max_age.ms() else {
+            // rlm v0.3.48: a sample's age at take is bounded by the
+            // subscriber's `max_latency` (`max_age` before).
+            let Some(max_latency) = props.max_latency.ms() else {
                 continue;
             };
             let effective = QosDecl::effective(topic_qos.as_ref(), props.qos.as_ref());
             let Some(lifespan) = effective.lifespan.map(|d| d.as_millis_f64()) else {
                 continue;
             };
-            if max_age > lifespan {
-                findings.push((ep_ref.clone(), topic_fqn.clone(), max_age, lifespan));
+            if max_latency > lifespan {
+                findings.push((ep_ref.clone(), topic_fqn.clone(), max_latency, lifespan));
             }
         }
     }
 
-    for (ep_ref, topic, max_age, lifespan) in findings {
+    for (ep_ref, topic, max_latency, lifespan) in findings {
         index.merge_diagnostics.push(Diagnostic {
             rule_id: "lifespan-age".to_string(),
             severity: Severity::Warning,
             message: format!(
-                "subscriber '{ep_ref}' accepts data up to {max_age:.2}ms old, but topic \
+                "subscriber '{ep_ref}' accepts data up to {max_latency:.2}ms old (its \
+                 `max_latency`), but topic \
                  '{topic}' has lifespan {lifespan:.2}ms — DDS discards a sample once it is \
                  older than its lifespan, so the data this endpoint is willing to use no \
                  longer exists to deliver"
@@ -7485,7 +7623,8 @@ fn resolve_topics(manifest: &Manifest, scope: &ScopeEntry, index: &mut ManifestI
                     // whole tree is merged — a rate propagates across scopes,
                     // so it cannot be known while one scope is being read.
                     derived_rate_hz: None,
-                    drop: topic_decl.drop.clone(),
+                    lossless: topic_decl.lossless == Some(true),
+                    depends_on: topic_decl.depends_on.as_ref().map(|t| qualify_name(&ns, t)),
                     scope_ids: vec![scope.id],
                     on_silence_after_ms: topic_decl
                         .on_silence
@@ -7596,7 +7735,8 @@ fn derive_topics_from_remaps(dump: &LaunchDump, index: &mut ManifestIndex) {
                     subscribers: Vec::new(),
                     rate_hz: None,
                     derived_rate_hz: None,
-                    drop: None,
+                    lossless: false,
+                    depends_on: None,
                     scope_ids: record.scope_id.into_iter().collect(),
                     on_silence_after_ms: None,
                 });
@@ -7709,32 +7849,11 @@ fn merge_topic(
         existing.qos = decl.qos.clone();
     }
 
-    // Merge drop budget: fill when only one side declares; both declared
-    // must agree (same N/W count + max_consecutive) — mismatched loss
-    // budgets are a consistency error like rate_hz/qos.
-    match (existing.drop.as_ref(), decl.drop.as_ref()) {
-        (Some(a), Some(b)) => {
-            let same = a.max_consecutive.count() == b.max_consecutive.count()
-                && a.max_count.count_per().map(|c| (c.n, c.w))
-                    == b.max_count.count_per().map(|c| (c.n, c.w));
-            if !same {
-                diagnostics.push(Diagnostic {
-                    rule_id: "consistency".to_string(),
-                    severity: Severity::Error,
-                    message: format!(
-                        "topic '{}' drop budget mismatch in scope {} ({}/{})",
-                        existing.fqn,
-                        scope.id,
-                        scope.pkg().unwrap_or("?"),
-                        scope.file().unwrap_or("?"),
-                    ),
-                    path: format!("topics.{topic_name}.drop"),
-                    span: None,
-                });
-            }
-        }
-        (None, Some(_)) => existing.drop = decl.drop.clone(),
-        _ => {}
+    // `lossless` (rlm v0.3.48) is a requirement: one declaring scope makes
+    // the merged topic lossless.
+    existing.lossless |= decl.lossless == Some(true);
+    if existing.depends_on.is_none() {
+        existing.depends_on = decl.depends_on.as_ref().map(|t| qualify_name(&scope.ns, t));
     }
 
     // Merge endpoint lists (deduplicated)
@@ -10388,67 +10507,64 @@ mod tests {
 
     /// W1: the interval is PER CLASS, the min over that class's mechanisms
     /// only. The L4 heartbeat's lease (30ms) is its omission detector and
-    /// its age limit (20ms) its late detector; neither leaks into the other.
+    /// its latency bound (20ms) its late detector; neither leaks into the
+    /// other.
     #[test]
     fn detector_interval_is_per_fault_class() {
         use ros_launch_manifest_types::FaultKind as F;
         let props = fdti_sub(
-            "        min_rate: 100Hz\n        max_age: 20ms\n        \
+            "        min_rate: 100Hz\n        max_latency: 20ms\n        max_outage: 40ms\n        \
              qos: { liveliness: manual_by_topic, lease_duration: 30ms, deadline: 25ms }\n        \
              fault_reaction: { on: [omission], reaction: r }\n",
         );
-        let at = |k| detector_interval_ms(&props, None, None, Some(10.0), k);
+        let at = |k| detector_interval_ms(&props, None, k);
+        // Under `qos`, the default mechanism, nothing in the node evaluates
+        // `max_outage`, so the lease is the omission detector.
         assert_eq!(at(F::Omission), Some(30.0));
-        // Late: min over the deadline and the age limit.
+        // Late: min over the deadline and `max_latency`.
         assert_eq!(at(F::Late), Some(20.0));
-        // No drop spec, so nothing counts for loss; `reported` is the
-        // caller's (publisher side). `min_rate_hz` counts for nothing.
+        // Loss is `max_outage` (rlm v0.3.48), unevaluated here; `reported`
+        // is the caller's (publisher side). `min_rate_hz` counts for nothing.
         assert_eq!(at(F::Loss), None);
         assert_eq!(at(F::Reported), None);
 
         let bare = fdti_sub("        min_rate: 100Hz\n        fault_reaction: { reaction: r }\n");
         for k in [F::Omission, F::Late, F::Loss] {
             assert_eq!(
-                detector_interval_ms(&bare, None, None, Some(10.0), k),
+                detector_interval_ms(&bare, None, k),
                 None,
                 "a rate floor is not a detector ({k:?})"
             );
         }
     }
 
-    /// W3: `max_age` counts toward an omission only where the node
-    /// evaluates it on its own clock -- `diagnostics` or `application` --
-    /// and never under `qos`, the default.
+    /// W3: `max_outage` (rlm v0.3.48, `max_age` before) counts toward an
+    /// omission or a loss only where the node evaluates it on its own clock
+    /// -- `diagnostics` or `application` -- and never under `qos`, the
+    /// default. It never counts for `late`, which is `max_latency`'s.
     #[test]
-    fn max_age_detects_an_omission_only_when_something_evaluates_it() {
+    fn max_outage_detects_an_omission_only_when_something_evaluates_it() {
         use ros_launch_manifest_types::FaultKind as F;
         let with = |mechanism: &str| {
             fdti_sub(&format!(
-                "        max_age: 20ms\n        \
+                "        max_outage: 20ms\n        \
                  fault_reaction: {{ on: [omission], reaction: r{mechanism} }}\n"
             ))
         };
-        let omission = |p: &ros_launch_manifest_types::EndpointProps| {
-            detector_interval_ms(p, None, None, None, F::Omission)
-        };
-        assert_eq!(omission(&with("")), None, "qos is the default");
-        assert_eq!(omission(&with(", mechanism: qos")), None);
-        assert_eq!(omission(&with(", mechanism: diagnostics")), Some(20.0));
-        assert_eq!(omission(&with(", mechanism: application")), Some(20.0));
-        // Late reads the age limit whatever the mechanism.
-        assert_eq!(
-            detector_interval_ms(&with(""), None, None, None, F::Late),
-            Some(20.0)
-        );
-        // Evaluated, the age limit and the lease race: the faster wins.
+        let at = |p: &ros_launch_manifest_types::EndpointProps, k| detector_interval_ms(p, None, k);
+        for k in [F::Omission, F::Loss] {
+            assert_eq!(at(&with(""), k), None, "qos is the default ({k:?})");
+            assert_eq!(at(&with(", mechanism: qos"), k), None);
+            assert_eq!(at(&with(", mechanism: diagnostics"), k), Some(20.0));
+            assert_eq!(at(&with(", mechanism: application"), k), Some(20.0));
+        }
+        assert_eq!(at(&with(", mechanism: application"), F::Late), None);
+        // Evaluated, the outage bound and the lease race: the faster wins.
         let both = fdti_sub(
-            "        max_age: 20ms\n        qos: { lease_duration: 30ms }\n        \
+            "        max_outage: 20ms\n        qos: { lease_duration: 30ms }\n        \
              fault_reaction: { reaction: r, mechanism: application }\n",
         );
-        assert_eq!(
-            detector_interval_ms(&both, None, None, None, F::Omission),
-            Some(20.0)
-        );
+        assert_eq!(at(&both, F::Omission), Some(20.0));
     }
 
     /// W1: across the classes a hazard claims, the MAX governs, and saying
@@ -10495,7 +10611,7 @@ mod tests {
     fn hazard_unguarded_names_what_counts_and_what_is_declared_in_vain() {
         use ros_launch_manifest_types::FaultKind as F;
         let props = fdti_sub(
-            "        min_rate: 100Hz\n        max_age: 20ms\n        \
+            "        min_rate: 100Hz\n        max_outage: 20ms\n        \
              fault_reaction: { on: [omission], reaction: r }\n",
         );
         let sub_ref = "/n/s".to_string();
@@ -10517,16 +10633,17 @@ mod tests {
             "{m}"
         );
         assert!(
-            m.contains("`max_age: 20ms` is declared on '/n/s' but counts only for `on: late`"),
+            m.contains(
+                "`max_outage: 20ms` is declared on '/n/s' but under a `qos` fault-reaction \
+                 mechanism nothing in the node evaluates it"
+            ),
             "{m}"
         );
         assert!(!m.contains("min_rate_hz"), "{m}");
-        // `max_age` appears only in the declared-in-vain clause.
-        assert_eq!(m.matches("max_age").count(), 1, "{m}");
 
-        // Under `application` the age limit counts, so it is not in vain.
+        // Under `application` the outage bound counts, so it is not in vain.
         let evaluated = fdti_sub(
-            "        max_age: 20ms\n        fault_reaction: { reaction: r, mechanism: application }\n",
+            "        max_outage: 20ms\n        fault_reaction: { reaction: r, mechanism: application }\n",
         );
         assert!(declared_detectors_not_counting("/n/s", &evaluated, None, F::Omission).is_empty());
     }
@@ -10542,7 +10659,7 @@ mod tests {
     /// arithmetic, so the two cannot drift apart again.
     #[test]
     fn every_recommended_detector_counts_for_the_class_it_is_recommended_for() {
-        use ros_launch_manifest_types::{DropSpec, FaultKind as F};
+        use ros_launch_manifest_types::FaultKind as F;
         let keys = |s: &str| -> Vec<String> {
             s.split('`')
                 .skip(1)
@@ -10557,36 +10674,25 @@ mod tests {
                 "a rate floor is not a detector for any class, but {kind:?} recommends it: {text}"
             );
             for key in keys(text) {
-                let (props, drop, period) = match key.as_str() {
-                    "lease_duration" => (
-                        fdti_sub("        qos: { lease_duration: 30ms }\n"),
-                        None,
-                        None,
+                let props = match key.as_str() {
+                    "lease_duration" => fdti_sub("        qos: { lease_duration: 30ms }\n"),
+                    "deadline" => fdti_sub("        qos: { deadline: 25ms }\n"),
+                    "max_latency" => fdti_sub("        max_latency: 20ms\n"),
+                    // Recommended only with the mechanism that evaluates
+                    // it, so it is checked with that mechanism; the
+                    // mechanism names themselves are that qualifier.
+                    "max_outage" => fdti_sub(
+                        "        max_outage: 20ms\n        \
+                         fault_reaction: { reaction: r, mechanism: application }\n",
                     ),
-                    "deadline" => (fdti_sub("        qos: { deadline: 25ms }\n"), None, None),
-                    // Bare: counts for `late` on its own, and for `omission`
-                    // only under a mechanism that evaluates it -- so the
-                    // omission recommendation may not name it unqualified.
-                    "max_age" => (fdti_sub("        max_age: 20ms\n"), None, None),
-                    "drop.max_consecutive" => (
-                        fdti_sub("        min_rate: 50Hz\n"),
-                        Some(DropSpec {
-                            max_count: None,
-                            max_consecutive: Some(ros_launch_manifest_types::spelled(
-                                Context::Drop,
-                                "max_consecutive",
-                                3u32,
-                            )),
-                        }),
-                        Some(20.0),
-                    ),
+                    "diagnostics" | "application" => continue,
                     other => panic!(
                         "{kind:?} recommends `{other}`, which this test cannot check -- teach it \
                          the declaration that satisfies the key, or stop recommending the key"
                     ),
                 };
                 assert!(
-                    detector_interval_ms(&props, None, drop.as_ref(), period, kind).is_some(),
+                    detector_interval_ms(&props, None, kind).is_some(),
                     "{kind:?} recommends `{key}`, but declaring it alone detects nothing for \
                      {kind:?} -- the message would send an author to a key this arithmetic \
                      ignores"
@@ -11855,7 +11961,7 @@ nodes:
   mon:
     if: $(var use_mon)
     sub:
-      in: { max_age: $(param timeout) s }
+      in: { max_outage: $(param timeout) s }
 topics:
   /s/out: { type: std_msgs/msg/Empty, pub: [src/out], sub: [mon/in], external: sub }
 "#;
@@ -11953,6 +12059,7 @@ mod target_fact_tests {
     fn without_measurements_every_link_is_unverified_on_the_target() {
         let index = index_with(TargetFacts {
             name: Some("nucleo".into()),
+            discovery_allowance_ms: None,
             measured: None,
         });
         let d = link_diags(&index);
@@ -11988,6 +12095,7 @@ mod target_fact_tests {
         );
         let index = index_with(TargetFacts {
             name: Some("nucleo".into()),
+            discovery_allowance_ms: None,
             measured: Some(measured),
         });
         let d = link_diags(&index);
@@ -12011,6 +12119,7 @@ mod target_fact_tests {
         );
         let target = TargetFacts {
             name: Some("nucleo".into()),
+            discovery_allowance_ms: None,
             measured: Some(measured),
         };
         let mut m = ros_launch_manifest_types::parse::parse_manifest_str(

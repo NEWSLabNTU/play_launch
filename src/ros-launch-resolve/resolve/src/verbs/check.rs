@@ -1508,7 +1508,7 @@ pub fn emit_diagnostics_params(index: &manifest_loader::ManifestIndex) -> String
         "# diagnostic_updater parameters, DERIVED from the contract's endpoint bounds by\n\
          # `play_launch check --emit diagnostics-params`. Do not edit: change the contract.\n\
          #   frequency.min / max      <- sub.<ep>.min_rate_hz / max_rate_hz\n\
-         #   timestamp.max_acceptable <- sub.<ep>.max_age (seconds)\n",
+         #   timestamp.max_acceptable <- sub.<ep>.max_latency (seconds)\n",
     );
     let mut nodes: Vec<(String, String)> = Vec::new();
     let mut manifests: Vec<&manifest_loader::ResolvedManifest> = index.manifests.values().collect();
@@ -1520,7 +1520,7 @@ pub fn emit_diagnostics_params(index: &manifest_loader::ManifestIndex) -> String
             for (ep, props) in &decl.subscribers {
                 if props.min_rate_hz.is_none()
                     && props.max_rate_hz.is_none()
-                    && props.max_age.is_none()
+                    && props.max_latency.is_none()
                 {
                     continue;
                 }
@@ -1535,7 +1535,10 @@ pub fn emit_diagnostics_params(index: &manifest_loader::ManifestIndex) -> String
                     }
                     body.push_str("          tolerance: 0.1\n          window_size: 10\n");
                 }
-                if let Some(age) = props.max_age.duration() {
+                // diagnostic_updater's TimeStampStatus judges a sample's age
+                // (now - header.stamp), which the subscriber's `max_latency`
+                // bounds (rlm v0.3.48; `max_age` before).
+                if let Some(age) = props.max_latency.duration() {
                     body.push_str(&format!(
                         "        timestamp:\n          min_acceptable: 0.0\n          max_acceptable: {}\n",
                         age.as_millis_f64() / 1000.0

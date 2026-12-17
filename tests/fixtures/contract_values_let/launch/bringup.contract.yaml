@@ -8,12 +8,12 @@
 nodes:
   gate:
     sub:
-      cmd: { max_age: $(var timeout @gate) s }
+      cmd: { max_outage: $(var timeout @gate) s }
   other:
     sub:
       cmd:
         min_rate: 1 / $(var timeout @other) s
-        max_age: $(var timeout) s
+        max_outage: $(var timeout) s
   inner:
     pub:
       status:

@@ -68,7 +68,7 @@ pub fn handle_measure(args: &MeasureArgs) -> eyre::Result<()> {
     let timers = render_timers(&body, &model, &events_path);
     let mut opened = links.contains("\nmeasured:\n");
     print!("{}", under_measured(&timers, "timers", &mut opened));
-    // Register K33: the data age each subscriber with a `max_age` saw, for
+    // Register K33: the data age each subscriber with a `max_latency` saw, for
     // the platform file's `measured.ages`.
     let ages = render_ages(&run, &model, &events_path);
     print!("{}", under_measured(&ages, "ages", &mut opened));
@@ -647,7 +647,7 @@ fn render_measured_paths(results: &[PathResult], events_path: &Path) -> String {
 }
 
 /// `measured.ages.<node>/<subscriber>: { max, n, run }` for every subscriber
-/// with a `max_age` (register K33). A take's age is timed from the first
+/// with a `max_latency` (register K33; `max_age` before rlm v0.3.48). A take's age is timed from the first
 /// publish of its stamp in this run, on the one monotonic clock every event
 /// carries, so it covers stamps carried along a route; a stamp whose first
 /// publish the run did not see (an external source) gives no sample, and a
@@ -667,7 +667,9 @@ fn render_ages(run: &Run, model: &SystemModel, events_path: &Path) -> String {
     let mut rows: Vec<String> = Vec::new();
     let mut none: Vec<String> = Vec::new();
     for (sub_ref, c) in &model.contracts.sub_endpoints {
-        if c.max_age_ms.is_none() {
+        // rlm v0.3.48: `age-measured-exceeds` judges an age against the
+        // subscriber's `max_latency` (`max_age` before).
+        if c.max_latency_ms.is_none() {
             continue;
         }
         let Some((node, _)) = sub_ref.rsplit_once('/') else {
@@ -704,7 +706,7 @@ fn render_ages(run: &Run, model: &SystemModel, events_path: &Path) -> String {
     if !rows.is_empty() {
         out.push_str(&format!(
             "\n# ages: each subscriber's data age at the take, timed from its stamp's first \
-             publish in this run;\n# judged against its `max_age` (`age-measured-exceeds`). \
+             publish in this run;\n# judged against its `max_latency` (`age-measured-exceeds`). \
              Merge under the platform file's `measured:`.\nmeasured:\n  ages:\n{}",
             rows.concat()
         ));
@@ -964,7 +966,7 @@ mod tests {
             m.contracts.sub_endpoints.insert(
                 ep.into(),
                 SubContract {
-                    max_age_ms: Some(20.0),
+                    max_latency_ms: Some(20.0),
                     ..SubContract::default()
                 },
             );

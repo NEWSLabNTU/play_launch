@@ -375,7 +375,11 @@ mod tests {
             .filter(|r| r.stage == Stage::Retired)
             .map(|r| (r.old.into(), r.new.into(), "p".into(), "p".into()))
             .collect();
-        assert_eq!(cases.len(), 16, "the S1-S5 ids, the M3 ids and S3's two");
+        assert_eq!(
+            cases.len(),
+            17,
+            "the S1-S5 ids, the M3 ids, S3's two and rlm v0.3.48's `max-age-param`"
+        );
         cases.push((
             "reaction-unguarded".into(),
             "reaction-unguarded".into(),

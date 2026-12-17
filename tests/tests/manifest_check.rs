@@ -1722,12 +1722,13 @@ fn the_model_carries_the_safety_facts() {
 ///   the omitted-key spelling read the 40ms minimum.
 /// - `scan_unnamed`, the same guard with `on:` omitted: the same 100ms, so
 ///   saying less about the fault buys no slack.
-/// - `imu_age_under_qos`, `on: omission` with only `max_age` under the
-///   default `mechanism: qos`: unguarded, and the message neither
-///   recommends `max_age` nor lists `min_rate_hz`; it says the age limit is
-///   declared but counts only for `on: late` (issue #0046, run 4).
-/// - `odom_age_evaluated`, the same age limit under `mechanism:
-///   application`: the node evaluates it, so it notices silence in 30ms.
+/// - `imu_age_under_qos`, `on: omission` with only `max_outage` (rlm
+///   v0.3.48, `max_age` before) under the default `mechanism: qos`:
+///   unguarded, and the message lists no `min_rate_hz`; it says the
+///   outage bound is declared but nothing in the node evaluates it under
+///   `qos` (issue #0046, run 4).
+/// - `odom_age_evaluated`, the same bound under `mechanism: application`:
+///   the node evaluates it, so it notices silence in 30ms.
 #[test]
 fn a_hazard_is_timed_by_the_slowest_fault_class_it_claims() {
     let out = check_fixture("contract_fault_kinds");
@@ -1739,8 +1740,8 @@ fn a_hazard_is_timed_by_the_slowest_fault_class_it_claims() {
         "hazard 'odom_age_evaluated': detection 30.00ms",
         "= 237.00ms fits",
         "error[hazard-unguarded]: hazard 'imu_age_under_qos' guards '/safety/imu' `on: omission`",
-        "`max_age: 30ms` is declared on '/safety/obstacle_detector/imu' but counts only for \
-         `on: late`",
+        "`max_outage: 30ms` is declared on '/safety/obstacle_detector/imu' but under a `qos` \
+         fault-reaction mechanism nothing in the node evaluates it",
     ] {
         assert!(
             out.contains(needle),
@@ -1752,15 +1753,18 @@ fn a_hazard_is_timed_by_the_slowest_fault_class_it_claims() {
         .find(|l| l.contains("error[hazard-unguarded]"))
         .expect("the imu hazard is unguarded");
     assert!(!unguarded.contains("min_rate_hz"), "{unguarded}");
-    // What it recommends is the lease alone; `max_age` appears only in the
-    // declared-in-vain clause after it.
+    // What it recommends is the lease, and `max_outage` only with the
+    // mechanism that evaluates it; the declared-in-vain clause follows.
     let counts = unguarded
         .split("What counts: ")
         .nth(1)
         .and_then(|r| r.split(". ").next())
         .expect("the message names what counts");
     assert!(counts.contains("lease_duration"), "{unguarded}");
-    assert!(!counts.contains("max_age"), "{unguarded}");
+    assert!(
+        counts.contains("`max_outage` on a subscriber whose fault-reaction mechanism is"),
+        "{unguarded}"
+    );
     assert_eq!(
         out.matches("error[hazard-unguarded]").count(),
         1,
@@ -1988,10 +1992,10 @@ fn a_mode_overrides_target_is_resolved_to_the_models_keys() {
             "max_latency",
         ),
         (
-            "nodes.brake_controller.sub.obstacles.max_age",
+            "nodes.brake_controller.sub.obstacles.max_outage",
             T::SubEndpoints,
             "/safety/brake_controller/obstacles",
-            "max_age",
+            "max_outage",
         ),
         (
             "topics./safety/scan.rate",
@@ -2767,8 +2771,9 @@ fn an_action_with_no_server_anywhere_is_reported() {
     assert!(out.contains("0 clean, 1 with errors"), "{out}");
 }
 
-/// Phase 10 B1: a staleness bound is the number the image runs. The binding
-/// that disagrees with its launch value fails `max-age-param` once, with
+/// Phase 10 B1: a silence bound is the number the image runs. The binding
+/// that disagrees with its launch value fails `max-outage-param` (rlm
+/// v0.3.48, `max-age-param` before) once, with
 /// the file and line; the one that agrees says nothing. The timers read
 /// their parameters (`rate: $(param p) Hz`), so they cannot disagree, and
 /// `timer-param` (which judged the refused `param:` binding) is gone.
@@ -2777,15 +2782,15 @@ fn param_bindings_fail_on_disagreement() {
     let (code, out) = check_takeover("contract_param_bind", &[]);
     assert_eq!(code, 1, "{out}");
     for needle in [
-        "error[max-age-param]: bringup.contract.yaml:29: /handler/in declares `max_age: \
+        "error[max-outage-param]: bringup.contract.yaml:29: /handler/in declares `max_outage: \
          400.00ms`, bound to `param: timeout`, and 'timeout' resolves to 0.5 s = 500.00ms, not \
-         the 400.00ms `max_age` declares",
+         the 400.00ms `max_outage` declares",
         "(1 errors, 0 warnings)",
     ] {
         assert!(out.contains(needle), "expected `{needle}`:\n{out}");
     }
     assert!(!out.contains("timer-param"), "{out}");
-    assert_eq!(out.matches("error[max-age-param]").count(), 1, "{out}");
+    assert_eq!(out.matches("error[max-outage-param]").count(), 1, "{out}");
 }
 
 /// Phase 10 B2: a written response beside a braking profile is added to the
@@ -3410,9 +3415,10 @@ fn a_platform_file_mapper_key_is_refused_naming_priority_assignment() {
     assert!(!out_new.contains("renamed"), "{out_new}");
 }
 
-/// Phase 90 G3: a node path's `drop:` refuses the contract (exit 3) naming
-/// the topic form; `migrate` moves it to the path's one output topic and
-/// the contract loads.
+/// Phase 90 G3: a node path's `drop:` refuses the contract (exit 3).
+/// `migrate` moves it to the path's one output topic, and since rlm v0.3.48
+/// deletes it there on the next pass (`topic-drop-max-outage`: loss is
+/// stated in time, on the subscribers), so the contract loads.
 #[test]
 fn g3b_a_node_path_drop_is_refused_and_migrates_to_its_topic() {
     let (_tmp, dir) = fixture_copy("contract_node_path_drop_removed");
@@ -3423,51 +3429,88 @@ fn g3b_a_node_path_drop_is_refused_and_migrates_to_its_topic() {
     for needle in [
         "error[manifest-parse]",
         "at 'nodes.obstacle_detector.paths.detect.drop': Removed in v0.1.60",
-        "`topics: { <t>: { drop: ... } }`; `play_launch migrate` moves it",
+        "`play_launch migrate` deletes it, naming the subscribers",
     ] {
         assert!(out.contains(needle), "expected `{needle}`:\n{out}");
     }
     let (code, out) = migrate(&contract, &["--write"]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("node-path-drop-topic"), "{out}");
+    assert!(out.contains("topic-drop-max-outage"), "{out}");
     let migrated = std::fs::read_to_string(&contract).unwrap();
-    assert!(
-        migrated.contains("    sub: [brake_controller/obstacles]\n    drop: 1 / 100\n"),
-        "{migrated}"
-    );
+    assert!(!migrated.contains("drop: 1 / 100"), "{migrated}");
     let (code, out) = check_launch(&launch, &[]);
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("manifest-parse"), "{out}");
 }
 
-/// Phase 90 G3: `drop-tightness` on the merged graph. The scope path's
-/// 1 / 25 is tighter than the 1 / 20 the child contract states for a topic
-/// on its route; only the checker's cross-scope route sees both.
+/// rlm v0.3.48: `outage-tightness` on the merged graph (`drop-tightness`
+/// before). The event chain's end, tracker/objects, tolerates 100ms; the hop
+/// detector/raw, stated in the child contract, may be silent 90ms and its
+/// silence arrives 15ms later. Only the checker's cross-scope route sees
+/// both.
 #[test]
-fn g3b_drop_tightness_compares_a_scope_path_with_a_topic_of_another_contract() {
-    let out = check_fixture("contract_drop_tightness");
+fn outage_tightness_compares_an_end_with_a_hop_of_another_contract() {
+    let out = check_fixture("contract_outage_tightness");
     let hits: Vec<&str> = out
         .lines()
-        .filter(|l| l.contains("warning[drop-tightness]"))
+        .filter(|l| l.contains("warning[outage-tightness]"))
         .collect();
     assert_eq!(hits.len(), 1, "{out}");
     assert!(
         hits[0].contains(
-            "event chain 'e2e' permits a loss of 1 / 25 end to end, but topic \
-             '/perception/objects' on its route permits 1 / 20, which may lose 2 of any 25 \
-             consecutive messages on one hop"
+            "event chain 'e2e': its end '/perception/tracker/objects' tolerates an outage of \
+             100ms, but a hop may be silent 90ms and its silence arrives 15ms later: 105ms, \
+             past the end's bound, at hop '/perception/detector/raw'"
         ),
         "{out}"
     );
 }
 
-/// Register K18 (rlm v0.3.42): a route through a resampling path is not
-/// judged on the merged graph either. The same fixture, with the tracker
-/// on a timer reading the latest detection: a loss on `/perception/objects`
-/// is then not a loss on `/perception/tracks`.
+/// rlm v0.3.48: `depends_on` is judged on the merged tree. A topic in the
+/// root contract depending on one only the child contract declares is
+/// clean (rlm's per-manifest rule reads it as unknown, so its finding is
+/// dropped); one naming a topic no contract declares is `depends-on-unknown`.
 #[test]
-fn k18_drop_tightness_skips_a_route_through_a_resampling_path() {
-    let src = fixtures::repo_root().join("tests/fixtures/contract_drop_tightness/launch");
+fn depends_on_is_judged_on_the_merged_tree() {
+    let src = fixtures::repo_root().join("tests/fixtures/contract_outage_tightness/launch");
+    for (dep, unknown) in [("/sensing/raw", false), ("/sensing/nowhere", true)] {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let dir = tmp.path().join("launch");
+        std::fs::create_dir_all(&dir).unwrap();
+        for e in std::fs::read_dir(&src).unwrap() {
+            let e = e.unwrap();
+            std::fs::copy(e.path(), dir.join(e.file_name())).unwrap();
+        }
+        let contract = dir.join("bringup.contract.yaml");
+        let text = std::fs::read_to_string(&contract).unwrap();
+        let edited = text.replacen(
+            "    sub: [tracker/objects]\n",
+            &format!("    sub: [tracker/objects]\n    depends_on: {dep}\n"),
+            1,
+        );
+        assert_ne!(text, edited, "the fixture's topic moved");
+        std::fs::write(&contract, edited).unwrap();
+        let (_, out) = check_launch(&dir.join("bringup.launch.xml"), &[]);
+        assert_eq!(
+            out.matches("error[depends-on-unknown]").count(),
+            usize::from(unknown),
+            "{dep}: {out}"
+        );
+        if unknown {
+            assert!(
+                out.contains("which no contract of the launch tree declares"),
+                "{out}"
+            );
+        }
+    }
+}
+
+/// The same fixture with the hop's `max_outage` at 80ms: 80 + 15 fits the
+/// end's 100, so nothing is reported (the rule is not always on).
+#[test]
+fn outage_tightness_is_quiet_when_the_hop_fits() {
+    let src = fixtures::repo_root().join("tests/fixtures/contract_outage_tightness/launch");
     let tmp = tempfile::TempDir::new().expect("temp dir");
     let dir = tmp.path().join("launch");
     std::fs::create_dir_all(&dir).unwrap();
@@ -3475,17 +3518,13 @@ fn k18_drop_tightness_skips_a_route_through_a_resampling_path() {
         let e = e.unwrap();
         std::fs::copy(e.path(), dir.join(e.file_name())).unwrap();
     }
-    let contract = dir.join("bringup.contract.yaml");
+    let contract = dir.join("perception.contract.yaml");
     let text = std::fs::read_to_string(&contract).unwrap();
-    let edited = text.replacen(
-        "        trigger: { input: [objects] }",
-        "        trigger: { timer: { rate: 10Hz } }",
-        1,
-    );
-    assert_ne!(text, edited, "the fixture's tracker trigger moved");
+    let edited = text.replacen("max_outage: 90ms", "max_outage: 80ms", 1);
+    assert_ne!(text, edited, "the fixture's hop outage moved");
     std::fs::write(&contract, edited).unwrap();
     let (_, out) = check_launch(&dir.join("bringup.launch.xml"), &[]);
-    assert!(!out.contains("warning[drop-tightness]"), "{out}");
+    assert!(!out.contains("warning[outage-tightness]"), "{out}");
 }
 
 /// Phase 90 G6: a written settle's `response` is added to it, as to a
@@ -5208,7 +5247,7 @@ fn each_unreadable_contract_value_names_its_rule() {
             "contract_values_dimension",
             "param-dimension",
             vec![
-                "error[param-dimension]: bringup.contract.yaml:9: `max_age` is a Time, and \
+                "error[param-dimension]: bringup.contract.yaml:9: `max_outage` is a Time, and \
                  `$(param update_rate) Hz` is a Frequency (10 Hz, bringup.launch.xml). Did you \
                  mean `1 / $(param update_rate) Hz`?",
             ],
@@ -5248,7 +5287,7 @@ fn each_unreadable_contract_value_names_its_rule() {
     assert_ne!(code, 0, "{out}");
     assert!(
         out.contains(
-            "at 'nodes.handler.sub.in.max_age.source': source-on-reference: a value read from \
+            "at 'nodes.handler.sub.in.max_outage.source': source-on-reference: a value read from \
              the launch tree has its provenance recorded automatically"
         ),
         "{out}"
@@ -5369,7 +5408,7 @@ fn a_contract_reads_the_configuration_where_a_node_was_declared() {
         "error[var-unset]: bringup.contract.yaml:21: `$(var inner_hz) Hz`: no launch \
          configuration `inner_hz` is in force where bringup.launch.xml finishes (it is \
          assigned at <let> bringup.launch.xml:12, out of scope here)",
-        "/gate sub.cmd.max_age = 500 ms",
+        "/gate sub.cmd.max_outage = 500 ms",
         "<- timeout = 0.5 s, <let> bringup.launch.xml:7\n",
         "/other sub.cmd.min_rate = 0.5 Hz",
         "<- timeout = 2 s, <let> bringup.launch.xml:9\n",

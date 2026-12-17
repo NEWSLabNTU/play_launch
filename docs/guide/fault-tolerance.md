@@ -125,7 +125,7 @@ fault. That is a false trip, and it starts the reaction anyway. Before you
 rely on a detector, check how close a real run came to its bound. Record
 the run with `--interception on --record-events`, then give it to
 `check --against`. For each subscriber whose contract states a QoS
-`deadline`, a QoS `lease_duration` or a `max_age`, it reports:
+`deadline`, a QoS `lease_duration` or a `max_outage`, it reports:
 
 - the largest gap between messages;
 - the 99.9th percentile gap;
@@ -141,10 +141,11 @@ warning[silence-margin]: /availability into /handler: the run's worst gap
 20% asked for (`--silence-margin`)
 ```
 
-`deadline` and `lease_duration` are judged on the gap. `max_age` is judged
-on the age a message reached before the next one arrived, measured from its
-publish. When the run did not record the publish, the gap is used instead,
-and the report says that the age is a lower bound.
+`deadline` and `lease_duration` are judged on the gap. `max_outage` is
+judged on the outage: the time between on-time takes, a take being on time
+when it comes within the subscriber's `max_latency` of its publish. A take
+whose publish the run did not record counts as on time, and the report says
+that the outage is then a lower bound.
 
 A gap past its bound is `silence-exceeded`: the detector would have
 tripped. `--silence-margin <PCT>` sets how much of each bound must be left

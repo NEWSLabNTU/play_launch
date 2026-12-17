@@ -2468,12 +2468,15 @@ pub fn platform_target(
     provider: bool,
     target: &str,
 ) -> crate::ros::manifest_loader::TargetFacts {
-    let measured = resolve_platform_file(dump, explicit, overlay_root, provider, target)
-        .and_then(|r| ros_launch_manifest_sched::parse_platform_file(&r.path).ok())
-        .map(|p| p.measured);
+    let platform = resolve_platform_file(dump, explicit, overlay_root, provider, target)
+        .and_then(|r| ros_launch_manifest_sched::parse_platform_file(&r.path).ok());
     crate::ros::manifest_loader::TargetFacts {
         name: Some(target.to_string()),
-        measured,
+        discovery_allowance_ms: platform
+            .as_ref()
+            .and_then(|p| p.discovery)
+            .map(|d| d.allowance.as_millis_f64()),
+        measured: platform.map(|p| p.measured),
     }
 }
 
@@ -2728,7 +2731,8 @@ mod tests {
                     subscribers: vec![],
                     rate_hz: Some(rate),
                     derived_rate_hz: None,
-                    drop: None,
+                    lossless: false,
+                    depends_on: None,
                     scope_ids: vec![0],
                     on_silence_after_ms: None,
                 },
@@ -2824,7 +2828,8 @@ mod tests {
                 subscribers: vec!["/slow_node/react_in".to_string()],
                 rate_hz: None,
                 derived_rate_hz: None,
-                drop: None,
+                lossless: false,
+                depends_on: None,
                 scope_ids: vec![0],
                 on_silence_after_ms: None,
             },
@@ -2841,7 +2846,8 @@ mod tests {
                 subscribers: vec![],
                 rate_hz: None,
                 derived_rate_hz: None,
-                drop: None,
+                lossless: false,
+                depends_on: None,
                 scope_ids: vec![0],
                 on_silence_after_ms: None,
             },
@@ -3453,6 +3459,7 @@ overrides:
     ) -> ros_launch_manifest_sched::PlatformFile {
         ros_launch_manifest_sched::PlatformFile {
             measured: Default::default(),
+            discovery: None,
             target: "posix".to_string(),
             priority_assignment: "chain_aware".to_string(),
             reservations,
@@ -3904,7 +3911,8 @@ overrides:
                     subscribers: vec![],
                     rate_hz: None,
                     derived_rate_hz: None,
-                    drop: None,
+                    lossless: false,
+                    depends_on: None,
                     scope_ids: vec![0],
                     on_silence_after_ms: None,
                 },
@@ -4223,7 +4231,8 @@ overrides:
                     subscribers: vec![],
                     rate_hz: Some(rate),
                     derived_rate_hz: None,
-                    drop: None,
+                    lossless: false,
+                    depends_on: None,
                     scope_ids: vec![scope_id],
                     on_silence_after_ms: None,
                 },

@@ -145,7 +145,13 @@ fn resolve_merges_launch_and_contracts_into_full_model() {
     );
     let sub = &c["sub_endpoints"]["/planning/planner/objects"];
     assert_eq!(sub["min_rate_hz"], 5.0);
-    assert_eq!(sub["max_age_ms"], 200.0);
+    // `migrate` split the old `max_age: 200ms` over the link's 5 ms transport
+    // (rlm v0.3.48).
+    assert_eq!(sub["max_latency_ms"], 5.0);
+    assert_eq!(sub["max_outage_ms"], 195.0);
+    // The creation count reaches the model as written (nano-ros #7030).
+    assert_eq!(sub["count"], 1);
+    assert_eq!(sub["created"], "init");
     assert_eq!(sub["required"], true);
     assert_eq!(c["sub_endpoints"]["/planning/planner/map"]["state"], true);
     assert_eq!(
@@ -184,12 +190,11 @@ fn resolve_merges_launch_and_contracts_into_full_model() {
     // asserted here; both are gone from the contract and the model, the
     // second being `sync.max_interval` under another name.
     assert!(e2e["tolerance_ms"].is_null(), "{e2e}");
-    // rlm v0.3.38: `drop` is the window bound itself, `max` of `window`.
-    assert_eq!(e2e["drop"]["max"], 2);
-    assert_eq!(e2e["drop"]["window"], 25);
-    assert_eq!(e2e["drop"]["max_consecutive"], 5);
+    // rlm v0.3.48: an event chain's `drop` is gone; its loss is the
+    // `max_outage` of its last subscribers (`migrate` deleted the block).
+    assert!(e2e["drop"].is_null(), "{e2e}");
     // topic channel contract: fields merged from BOTH scopes' declarations
-    // (qos from the root decl; rate/drop from the child decl). The 5ms
+    // (qos from the root decl; rate from the child decl). The 5ms
     // transport was the child's topic-level default until phase 90 G3; it is
     // the root's subscriber's own now.
     let tc = &c["topics"]["/perception/objects"];
@@ -201,9 +206,8 @@ fn resolve_merges_launch_and_contracts_into_full_model() {
         .map(|(_, v)| v.clone())
         .expect("the planner's objects subscriber");
     assert_eq!(planner_objects["max_transport_ms"], 5.0);
-    assert_eq!(tc["drop"]["max"], 1);
-    assert_eq!(tc["drop"]["window"], 20);
-    assert_eq!(tc["drop"]["max_consecutive"], 3);
+    // rlm v0.3.48: a topic's `drop` is gone too.
+    assert!(tc["drop"].is_null(), "{tc}");
     assert_eq!(tc["qos"]["reliability"], "reliable");
     assert_eq!(tc["qos"]["depth"], 5);
     // externals

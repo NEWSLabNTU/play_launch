@@ -721,6 +721,36 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
 
 ## Key Recent Changes
 
+- **2026-12-17**: **Transmission quality stated in time** (rlm v0.3.48,
+  nano-ros #6880, register K35). A subscriber's `max_age` is gone: it
+  split into `max_latency` (one hop, publish to take; a later take counts
+  as lost) and `max_outage` (the longest time with no on-time take), and a
+  topic's and an event chain's `drop` are gone for `max_outage`,
+  `availability: { min, over }` and `topics.<t>.lossless`. Static: the
+  merged-graph `drop-tightness` is `outage-tightness`
+  (`check_scope_path_outage_tightness`, rlm's `judge_outage_hop` with the
+  route latency charged from the hop's take to the end's); the FDTI's
+  omission and loss read `max_outage` (only where the node evaluates it,
+  `diagnostics` or `application`) and late reads `max_latency`;
+  `lifespan-age`, `measure`'s `measured.ages` and `--emit
+  diagnostics-params` read `max_latency`; `max-age-param` is
+  `max-outage-param`; `check --against`'s silence margins time the gap
+  between on-time takes. Run time (`runtime_enforcement/outage.rs`):
+  `outage-runtime` and `availability-runtime` per subscription, from its
+  CREATION (`SubscriptionInit`), the platform file's `discovery: {
+  allowance }` widening the first interval only; `lossless-runtime`
+  settles each publish per subscription (`drop.rs::LossMonitor`).
+  `max-age-runtime`, `drop-rate-runtime`, `drop-consecutive-runtime` and
+  the chain `drop` monitor are deleted. Three things a later change must
+  keep: a take whose publish has not been read yet is held, and the
+  monitor is advanced no further than it, so no outage is reported that a
+  pending take ends; a take is on time with no `max_latency`, over a link
+  whose clocks are not synced, or with no stamp (logged once as
+  `max-latency-unverified`); and "the publisher is expected to send" (the
+  current mode has a path publishing the topic) is not derivable from the
+  model yet, so every subscriber is expected from creation and only the
+  conformance traces drive `RuleEngine::set_expected`.
+
 - **2026-12-10**: **Contract semantics: the first register fixes, and
   facts per target** (rlm v0.3.37; design rlm
   `docs/design/contract-semantics.md`, register K1, K2, K4, K9, K10, K11,

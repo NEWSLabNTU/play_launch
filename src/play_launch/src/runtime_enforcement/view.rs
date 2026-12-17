@@ -20,9 +20,26 @@ pub struct TopicView {
     /// Endpoint refs (`"<node FQN>/<endpoint>"`).
     pub publishers: Vec<String>,
     pub subscribers: Vec<String>,
-    /// Declared `drop` bound (contract-semantics.md 4.3): `None` when the
-    /// topic declares none.
-    pub drop: Option<super::drop::DropBound>,
+    /// `lossless: true` (rlm v0.3.48): no sample may be lost, never taken
+    /// or taken past the subscriber's `max_latency`.
+    pub lossless: bool,
+}
+
+/// A subscriber's transmission bounds (rlm v0.3.48, contract-semantics.md
+/// 4.3).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SubTransmission {
+    /// `max_latency`: a take later than this after its publish is not on
+    /// time (and, on a `lossless` topic, lost).
+    pub max_latency_ms: Option<f64>,
+    /// `max_outage`: the longest time with no on-time take.
+    pub max_outage_ms: Option<f64>,
+    /// `availability`: (`min`, `over` in ms).
+    pub availability: Option<(f64, f64)>,
+    /// The link the hop crosses shares one clock at both ends (or names
+    /// no link: one host's `CLOCK_MONOTONIC`). Where it does not, only
+    /// arrivals can be timed and every take counts as on time.
+    pub synced: bool,
 }
 
 /// What the engine needs of one scope path.
@@ -37,10 +54,6 @@ pub struct ScopePathView {
     /// `miss { max, in, max_consecutive }` as a window over the chain's
     /// activations (register K13); judged only with `max_latency`.
     pub miss: Option<super::drop::DropBound>,
-    /// The chain's end-to-end `drop { max, in, max_consecutive }` over its
-    /// activations: one is lost when no output carries its stamp within the
-    /// drop settle (register K21).
-    pub drop: Option<super::drop::DropBound>,
 }
 
 /// The engine's contract input.
@@ -72,8 +85,13 @@ pub struct ContractView {
     pub srv_arrival: HashMap<String, super::timing::ArrivalCurve>,
     /// Service FQN -> its declared server endpoints (`"<node>/<ep>"`).
     pub service_servers: BTreeMap<String, Vec<String>>,
-    /// `"<node FQN>/<endpoint>"` → declared subscriber `max_age_ms`.
-    pub sub_max_age: HashMap<String, f64>,
+    /// `"<node FQN>/<endpoint>"` → the subscriber's transmission bounds,
+    /// for every subscriber that states `max_latency`, `max_outage` or
+    /// `availability` (rlm v0.3.48; `max_age` before).
+    pub sub_transmission: HashMap<String, SubTransmission>,
+    /// The target's `discovery.allowance`, ms (rlm v0.3.48): added to the
+    /// first interval of every `max_outage`.
+    pub discovery_allowance_ms: Option<f64>,
     /// Lifecycle (managed) node FQNs — contract checks gate on Active.
     pub lifecycle_nodes: HashSet<String>,
     pub scope_paths: Vec<ScopePathView>,
@@ -88,7 +106,7 @@ pub struct ContractView {
     /// Value functions by function key (phase 102 M2).
     pub value_fns: BTreeMap<String, ValueFn>,
     /// Commanded topics whose consumer states what it does on silence (a
-    /// subscriber's `max_age` + `fault_reaction`, or an external side's
+    /// subscriber's `max_outage` + `fault_reaction`, or an external side's
     /// `on_silence`): silence there is not `final-element-silent`.
     pub silence_handled: BTreeSet<String>,
     /// Commanded topic -> its external consumer's `on_silence.after`, ms
@@ -382,14 +400,12 @@ impl ContractView {
                     msg_type: t.msg_type.clone(),
                     publishers: t.publishers.clone(),
                     subscribers: t.subscribers.clone(),
-                    drop: t.drop.as_ref().map(|d| super::drop::DropBound {
-                        window: d.max_count.count_per().map(|c| (c.n, c.w)),
-                        max_consecutive: d.max_consecutive.count(),
-                    }),
+                    lossless: t.lossless,
                 },
             );
         }
         view.externals = index.externals.keys().cloned().collect();
+        view.discovery_allowance_ms = index.discovery_allowance_ms;
 
         for resolved in index.manifests.values() {
             for (node_name, node) in &resolved.manifest.nodes {
@@ -429,8 +445,23 @@ impl ContractView {
                     }
                 }
                 for (ep, props) in &node.subscribers {
-                    if let Some(max) = props.max_age.ms() {
-                        view.sub_max_age.insert(format!("{node_fqn}/{ep}"), max);
+                    let t = SubTransmission {
+                        max_latency_ms: props.max_latency.ms(),
+                        max_outage_ms: props.max_outage.ms(),
+                        availability: props.availability.map(|a| (a.min, a.over.as_millis_f64())),
+                        synced: props.link.as_deref().is_none_or(|l| {
+                            index.manifests.values().all(|m| {
+                                m.manifest.links.get(l).is_none_or(|d| {
+                                    d.clock == ros_launch_manifest_types::LinkClock::Synced
+                                })
+                            })
+                        }),
+                    };
+                    if t.max_latency_ms.is_some()
+                        || t.max_outage_ms.is_some()
+                        || t.availability.is_some()
+                    {
+                        view.sub_transmission.insert(format!("{node_fqn}/{ep}"), t);
                     }
                     if let Some(min) = props.min_rate_hz.hz() {
                         view.sub_min_rate.insert(format!("{node_fqn}/{ep}"), min);
@@ -468,13 +499,6 @@ impl ContractView {
                     let b = super::drop::DropBound {
                         window: m.tolerate.count_per().map(|c| (c.n, c.w)),
                         max_consecutive: m.consecutive.count(),
-                    };
-                    (b.window.is_some() || b.max_consecutive.is_some()).then_some(b)
-                }),
-                drop: sp.path.drop.as_ref().and_then(|d| {
-                    let b = super::drop::DropBound {
-                        window: d.max_count.count_per().map(|c| (c.n, c.w)),
-                        max_consecutive: d.max_consecutive.count(),
                     };
                     (b.window.is_some() || b.max_consecutive.is_some()).then_some(b)
                 }),
@@ -538,7 +562,7 @@ impl ContractView {
                     )
                     .lease_duration
                     .map(|d| d.as_millis_f64());
-                    for a in [props.and_then(|p| p.max_age.ms()), lease]
+                    for a in [props.and_then(|p| p.max_outage.ms()), lease]
                         .into_iter()
                         .flatten()
                     {
@@ -682,15 +706,7 @@ impl ContractView {
                     msg_type: w.msg_type.clone(),
                     publishers: w.publishers.clone(),
                     subscribers: w.subscribers.clone(),
-                    drop: contract.and_then(|c| c.drop.as_ref()).map(|d| {
-                        super::drop::DropBound {
-                            // A model older than the window fields carries
-                            // only the ratio, which is not the bound: the
-                            // window is then unmonitored.
-                            window: d.max.zip(d.window),
-                            max_consecutive: d.max_consecutive,
-                        }
-                    }),
+                    lossless: contract.is_some_and(|c| c.lossless),
                 },
             );
         }
@@ -740,9 +756,20 @@ impl ContractView {
                 *slot = slot.max(jitter);
             }
         }
+        view.discovery_allowance_ms = m.meta.discovery_allowance_ms;
         for (ep_ref, c) in &m.contracts.sub_endpoints {
-            if let Some(max) = c.max_age_ms {
-                view.sub_max_age.insert(ep_ref.clone(), max);
+            let t = SubTransmission {
+                max_latency_ms: c.max_latency_ms,
+                max_outage_ms: c.max_outage_ms,
+                availability: c.availability.map(|a| (a.min, a.over_ms)),
+                synced: c
+                    .link
+                    .as_ref()
+                    .and_then(|l| m.contracts.links.get(l))
+                    .is_none_or(|l| l.synced),
+            };
+            if t.max_latency_ms.is_some() || t.max_outage_ms.is_some() || t.availability.is_some() {
+                view.sub_transmission.insert(ep_ref.clone(), t);
             }
             if let Some(min) = c.min_rate_hz {
                 view.sub_min_rate.insert(ep_ref.clone(), min);
@@ -779,13 +806,6 @@ impl ContractView {
                     let b = super::drop::DropBound {
                         window: m.tolerate_n.zip(m.tolerate_w),
                         max_consecutive: m.consecutive,
-                    };
-                    (b.window.is_some() || b.max_consecutive.is_some()).then_some(b)
-                }),
-                drop: p.drop.as_ref().and_then(|d| {
-                    let b = super::drop::DropBound {
-                        window: d.max.zip(d.window),
-                        max_consecutive: d.max_consecutive,
                     };
                     (b.window.is_some() || b.max_consecutive.is_some()).then_some(b)
                 }),
@@ -837,7 +857,7 @@ impl ContractView {
                         continue;
                     };
                     for a in [
-                        c.max_age_ms,
+                        c.max_outage_ms,
                         c.qos.as_ref().and_then(|q| q.lease_duration_ms),
                     ]
                     .into_iter()
@@ -960,7 +980,7 @@ impl ContractView {
                         m.contracts
                             .sub_endpoints
                             .get(ep)
-                            .is_some_and(|s| s.max_age_ms.is_some() && s.on_violation.is_some())
+                            .is_some_and(|s| s.max_outage_ms.is_some() && s.on_violation.is_some())
                     })
                 });
                 if handled {
@@ -1093,18 +1113,8 @@ mod tests {
                 subscribers: vec!["/a/filter/points".to_string()],
                 rate_hz: Some(10.0),
                 derived_rate_hz: None,
-                drop: Some(ros_launch_manifest_types::DropSpec {
-                    max_count: Some(ros_launch_manifest_types::spelled(
-                        ros_launch_manifest_types::field_table::Context::Drop,
-                        "max",
-                        ros_launch_manifest_types::DropCount { n: 1, w: 20 },
-                    )),
-                    max_consecutive: Some(ros_launch_manifest_types::spelled(
-                        ros_launch_manifest_types::field_table::Context::Drop,
-                        "max_consecutive",
-                        3u32,
-                    )),
-                }),
+                lossless: true,
+                depends_on: None,
                 scope_ids: vec![0],
                 on_silence_after_ms: None,
             },
@@ -1130,9 +1140,14 @@ mod tests {
         sub_node.subscribers.insert(
             "points".to_string(),
             ros_launch_manifest_types::EndpointProps {
-                max_age: Some(ros_launch_manifest_types::spelled(
+                max_latency: Some(ros_launch_manifest_types::spelled(
                     ros_launch_manifest_types::field_table::Context::Endpoint,
-                    "max_age",
+                    "max_latency",
+                    ros_launch_manifest_types::duration::Duration::from_millis_f64(5.0),
+                )),
+                max_outage: Some(ros_launch_manifest_types::spelled(
+                    ros_launch_manifest_types::field_table::Context::Endpoint,
+                    "max_outage",
                     ros_launch_manifest_types::duration::Duration::from_millis_f64(50.0),
                 )),
                 ..Default::default()
@@ -1168,11 +1183,7 @@ mod tests {
             "/a/points".to_string(),
             ros_launch_manifest_model::TopicContract {
                 rate_hz: Some(10.0),
-                drop: Some(ros_launch_manifest_model::DropContract {
-                    max: Some(1),
-                    window: Some(20),
-                    max_consecutive: Some(3),
-                }),
+                lossless: true,
                 ..Default::default()
             },
         );
@@ -1186,7 +1197,8 @@ mod tests {
         model.contracts.sub_endpoints.insert(
             "/a/filter/points".to_string(),
             ros_launch_manifest_model::SubContract {
-                max_age_ms: Some(50.0),
+                max_latency_ms: Some(5.0),
+                max_outage_ms: Some(50.0),
                 ..Default::default()
             },
         );
@@ -1210,15 +1222,16 @@ mod tests {
             vi.topics["/a/points"].publishers,
             vm.topics["/a/points"].publishers
         );
-        assert_eq!(vi.topics["/a/points"].drop, vm.topics["/a/points"].drop);
+        assert!(vi.topics["/a/points"].lossless && vm.topics["/a/points"].lossless);
         assert_eq!(
             vi.pub_min_rate.get("/a/sensor/points"),
             vm.pub_min_rate.get("/a/sensor/points")
         );
         assert_eq!(
-            vi.sub_max_age.get("/a/filter/points"),
-            vm.sub_max_age.get("/a/filter/points")
+            vi.sub_transmission.get("/a/filter/points"),
+            vm.sub_transmission.get("/a/filter/points")
         );
+        assert!(vm.sub_transmission.contains_key("/a/filter/points"));
         assert!(vi.lifecycle_nodes.contains("/a/sensor"));
         assert!(vm.lifecycle_nodes.contains("/a/sensor"));
     }

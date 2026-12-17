@@ -17,7 +17,3 @@ topics:
     type: std_msgs/msg/String
     pub: [detector/objects]
     rate: 10Hz
-    drop:
-      max: 1
-      in: 20
-      max_consecutive: 3

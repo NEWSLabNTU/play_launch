@@ -15,7 +15,7 @@ use std::{
 
 use ros_launch_manifest_model as model;
 use ros_launch_manifest_sched::{DEFAULT_TASK, EffectiveTrigger, TaskDef, TaskPlatformSpec};
-use ros_launch_manifest_types::{Bound, DropSpec, EndpointProps, OptBound, ParamBinding, QosDecl};
+use ros_launch_manifest_types::{Bound, EndpointProps, OptBound, ParamBinding, QosDecl};
 use sha2::{Digest, Sha256};
 
 use crate::ros::{
@@ -316,10 +316,18 @@ fn pub_contract(p: &EndpointProps, topic_qos: Option<&QosDecl>) -> Option<model:
     // Phase 85 D3: `aperiodic` is a statement of its own -- the endpoint
     // promises no rate, so a consumer derives no rate monitor for it.
     let aperiodic = p.aperiodic == Some(true);
-    if p.min_rate_hz.is_none() && p.max_rate_hz.is_none() && qos.is_none() && !aperiodic {
+    if p.min_rate_hz.is_none()
+        && p.max_rate_hz.is_none()
+        && qos.is_none()
+        && !aperiodic
+        && p.count.is_none()
+        && p.created.is_none()
+    {
         return None;
     }
     Some(model::PubContract {
+        count: p.count,
+        created: p.created.map(created_contract),
         min_rate_hz: p.min_rate_hz.hz(),
         max_rate_hz: p.max_rate_hz.hz(),
         qos,
@@ -443,7 +451,9 @@ fn sub_contract(
     let qos = effective_qos(topic_qos, p.qos.as_ref());
     if p.min_rate_hz.is_none()
         && p.max_rate_hz.is_none()
-        && p.max_age.is_none()
+        && p.max_latency.is_none()
+        && p.max_outage.is_none()
+        && p.availability.is_none()
         && p.on_violation.is_none()
         && qos.is_none()
         && !state
@@ -455,13 +465,22 @@ fn sub_contract(
         && p.min_interarrival.is_none()
         && p.budget.is_none()
         && p.budget_period.is_none()
+        && p.count.is_none()
+        && p.created.is_none()
     {
         return None;
     }
     Some(model::SubContract {
+        count: p.count,
+        created: p.created.map(created_contract),
         min_rate_hz: p.min_rate_hz.hz(),
         max_rate_hz: p.max_rate_hz.hz(),
-        max_age_ms: p.max_age.ms(),
+        max_latency_ms: p.max_latency.ms(),
+        max_outage_ms: p.max_outage.ms(),
+        availability: p.availability.map(|a| model::AvailabilityContract {
+            min: a.min,
+            over_ms: a.over.as_millis_f64(),
+        }),
         state,
         required,
         qos,
@@ -513,6 +532,10 @@ pub(crate) fn link_contract(l: &ros_launch_manifest_types::LinkDecl) -> model::L
             .and_then(|s| s.measured.as_ref())
             .and_then(|m| m.run.clone()),
         measured_max_ms: None,
+        loss: l.loss.count_per().map(|c| model::LossContract {
+            max: c.n,
+            window: c.w,
+        }),
     }
 }
 
@@ -521,6 +544,8 @@ pub(crate) fn link_contract(l: &ros_launch_manifest_types::LinkDecl) -> model::L
 /// `budget_period`). `None` when it states none of them.
 fn srv_contract(p: &ros_launch_manifest_types::SrvEndpointProps) -> Option<model::SrvContract> {
     let c = model::SrvContract {
+        count: p.count,
+        created: p.created.map(created_contract),
         max_response_ms: p.max_response.ms(),
         min_interarrival_ms: p.min_interarrival.map(|d| d.as_millis_f64()),
         budget_ms: p.budget.map(|d| d.as_millis_f64()),
@@ -540,6 +565,8 @@ fn srv_contract(p: &ros_launch_manifest_types::SrvEndpointProps) -> Option<model
 /// stated.
 fn cli_contract(p: &ros_launch_manifest_types::EndpointProps) -> Option<model::CliContract> {
     let c = model::CliContract {
+        count: p.count,
+        created: p.created.map(created_contract),
         call: p.call.map(call_mode),
         timeout_ms: p.timeout.as_ref().and_then(|t| t.ms()),
         on_timeout: p.on_timeout.as_ref().map(|o| model::OnTimeoutContract {
@@ -558,19 +585,20 @@ fn cli_contract(p: &ros_launch_manifest_types::EndpointProps) -> Option<model::C
     (c != model::CliContract::default()).then_some(c)
 }
 
+/// rlm v0.3.48 (nano-ros #7030): when an endpoint is created, grammar to
+/// model.
+fn created_contract(c: ros_launch_manifest_types::Created) -> model::CreatedContract {
+    match c {
+        ros_launch_manifest_types::Created::Init => model::CreatedContract::Init,
+        ros_launch_manifest_types::Created::Deferred => model::CreatedContract::Deferred,
+    }
+}
+
 /// rlm v0.1.69: a client's call mode, grammar to model.
 fn call_mode(c: ros_launch_manifest_types::CallMode) -> model::CallMode {
     match c {
         ros_launch_manifest_types::CallMode::Blocking => model::CallMode::Blocking,
         ros_launch_manifest_types::CallMode::Async => model::CallMode::Async,
-    }
-}
-
-fn drop_contract(d: &DropSpec) -> model::DropContract {
-    model::DropContract {
-        max: d.max_count.count_per().map(|c| c.n),
-        window: d.max_count.count_per().map(|c| c.w),
-        max_consecutive: d.max_consecutive.count(),
     }
 }
 
@@ -588,11 +616,11 @@ fn qos_contract(q: &QosDecl) -> model::Qos {
 }
 
 /// The model field a value read from the launch tree fills, from its
-/// contract path below the entry (`max_age.duration` -> `max_age_ms`,
+/// contract path below the entry (`max_outage.duration` -> `max_outage_ms`,
 /// `trigger.timer.rate_hz` -> `rate_hz`).
 fn model_field(rest: &str) -> String {
     const MS: &[&str] = &[
-        "max_age",
+        "max_outage",
         "max_transport",
         "max_latency",
         "min_latency",
@@ -624,6 +652,8 @@ fn model_field(rest: &str) -> String {
         "max_rate" => return "max_rate_hz".to_string(),
         "rate" => return "rate_hz".to_string(),
         "arrival_curve.rate" => return "arrival_curve.rate_hz".to_string(),
+        // rlm v0.3.48: `availability: { min, over }`, the window in ms.
+        "availability.over" => return "availability.over_ms".to_string(),
         "trigger.timer.jitter" => return "timer_jitter_ms".to_string(),
         // rlm v0.3.33 (phase 107 D): `dwell: { min, max }` is `min_dwell`'s
         // new spelling; the model keeps the old field names.
@@ -821,7 +851,6 @@ fn path_contract(
         }),
         max_latency_ms: decl.max_latency.ms(),
         min_latency_ms: decl.min_latency.ms(),
-        drop: decl.drop.as_ref().map(drop_contract),
         // Phase 67 added these to the contract and to the sched crate's
         // `MapperPath`, but not here — and the model is the only thing a
         // second toolchain reads. nano-ros builds its `MapperPath` from the
@@ -1494,7 +1523,8 @@ pub fn build_system_model(
         );
         let tc = model::TopicContract {
             rate_hz: t.rate_hz,
-            drop: t.drop.as_ref().map(drop_contract),
+            lossless: t.lossless,
+            depends_on: t.depends_on.clone(),
             qos: t.qos.as_ref().map(qos_contract),
             on_silence_after_ms: t.on_silence_after_ms,
             sources: index
@@ -2273,6 +2303,7 @@ pub fn build_system_model(
             diagnostics,
             // Register K20: whose `measured:` facts are folded in.
             target: index.measured_target.clone(),
+            discovery_allowance_ms: index.discovery_allowance_ms,
         },
         structure,
         contracts,

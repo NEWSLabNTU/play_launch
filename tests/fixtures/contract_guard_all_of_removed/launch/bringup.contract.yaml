@@ -8,8 +8,8 @@ use:
 nodes:
   localizer:
     sub:
-      ndt: { max_age: 200ms }
-      gnss: { max_age: 200ms }
+      ndt: { max_outage: 200ms }
+      gnss: { max_outage: 200ms }
 
 topics:
   /loc/ndt:

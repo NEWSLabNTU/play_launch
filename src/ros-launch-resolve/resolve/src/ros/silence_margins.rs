@@ -2,17 +2,20 @@
 //! (issue #0097, GitHub #25).
 //!
 //! A subscriber that states a QoS `deadline`, a QoS `lease_duration` or a
-//! `max_age` trips when its input goes quiet for longer. Before a detector
-//! is relied on, a run under load should show it would not have tripped
-//! falsely, and by how much. `interception/events.jsonl` holds every take
-//! with `CLOCK_MONOTONIC`, so for each such subscriber this measures:
+//! `max_outage` (rlm v0.3.48, `max_age` before) trips when its input goes
+//! quiet for longer. Before a detector is relied on, a run under load
+//! should show it would not have tripped falsely, and by how much.
+//! `interception/events.jsonl` holds every take with `CLOCK_MONOTONIC`, so
+//! for each such subscriber this measures:
 //!
 //! - the gap between consecutive takes (what a `deadline` or a lease
 //!   watches at the reader), its maximum and 99.9th percentile; and
-//! - the age a message reached before the next one arrived (what a
-//!   `max_age` watches): the next take minus that message's PUBLISH, when
-//!   the run recorded the publish (same stamp, same topic), else the gap,
-//!   which is then a lower bound and reported as one.
+//! - the longest outage (what `max_outage` bounds): the interval between
+//!   consecutive ON-TIME takes, a take being on time when its publish to
+//!   take is within the subscriber's `max_latency` (contract-semantics.md
+//!   4.3). A take whose publish the run did not record, or of a subscriber
+//!   with no `max_latency`, counts as on time, and the count of the first
+//!   kind is reported, since the outage is then a lower bound.
 //!
 //! Three details keep the numbers honest. A take of a stamp the process
 //! already took is the same message reaching a second subscription and is
@@ -45,19 +48,22 @@ pub struct Watched {
     pub endpoint: String,
     pub deadline_ms: Option<f64>,
     pub lease_ms: Option<f64>,
-    pub max_age_ms: Option<f64>,
+    pub max_outage_ms: Option<f64>,
+    /// Not a silence bound: what makes a take on time for `max_outage`.
+    pub max_latency_ms: Option<f64>,
 }
 
 impl Watched {
-    /// Each declared bound: (key, ms, judged on the age rather than the gap).
+    /// Each declared bound: (key, ms, judged on the outage rather than the
+    /// gap).
     fn bounds(&self) -> Vec<(&'static str, f64, bool)> {
         [
             ("qos.deadline", self.deadline_ms, false),
             ("qos.lease_duration", self.lease_ms, false),
-            ("max_age", self.max_age_ms, true),
+            ("max_outage", self.max_outage_ms, true),
         ]
         .into_iter()
-        .filter_map(|(k, v, age)| v.map(|v| (k, v, age)))
+        .filter_map(|(k, v, outage)| v.map(|v| (k, v, outage)))
         .collect()
     }
 }
@@ -71,18 +77,20 @@ pub struct Arrivals {
     pub gaps_ms: Vec<f64>,
     /// When the largest gap ended, ms after the subscriber's first take.
     pub worst_gap_at_ms: Option<f64>,
-    /// Per gap, the age the previous message reached, ms.
-    pub ages_ms: Vec<f64>,
-    /// How many of `ages_ms` had no recorded publish and are the gap.
-    pub ages_from_gap: usize,
+    /// Intervals between consecutive on-time takes within a segment, ms.
+    pub outages_ms: Vec<f64>,
+    /// Takes later than the subscriber's `max_latency` (not on time).
+    pub late_takes: usize,
+    /// Takes whose publish the run did not record, read as on time.
+    pub latency_unknown: usize,
 }
 
 impl Arrivals {
     pub fn max_gap(&self) -> Option<f64> {
         self.gaps_ms.iter().copied().reduce(f64::max)
     }
-    pub fn max_age(&self) -> Option<f64> {
-        self.ages_ms.iter().copied().reduce(f64::max)
+    pub fn max_outage(&self) -> Option<f64> {
+        self.outages_ms.iter().copied().reduce(f64::max)
     }
     /// The nearest-rank 99.9th percentile gap.
     pub fn p999_gap(&self) -> Option<f64> {
@@ -108,17 +116,21 @@ pub fn observe(events: &str, watched: &[Watched]) -> BTreeMap<(String, String), 
         .iter()
         .map(|w| ((w.topic.clone(), w.node.clone()), Arrivals::default()))
         .collect();
+    let latency: HashMap<(String, String), f64> = watched
+        .iter()
+        .filter_map(|w| Some(((w.topic.clone(), w.node.clone()), w.max_latency_ms?)))
+        .collect();
     let mut topics: HashMap<u64, String> = HashMap::new();
     // (topic hash, stamp) -> earliest publish, ns
     let mut published: HashMap<(u64, u64), u64> = HashMap::new();
     // (topic hash, node) -> stamps taken in this segment
     let mut taken: HashMap<(u64, String), HashSet<u64>> = HashMap::new();
-    // (topic hash, node) -> (previous arrival ns, its stamp, first arrival ns)
-    let mut last: HashMap<(u64, String), (u64, u64, u64)> = HashMap::new();
-    // Takes are paired with a publish once the whole file is read: rings
-    // drain in turn, so a publish is often recorded after its take.
-    // (key, topic hash, gap ns, arrival ns, previous stamp, first arrival ns)
-    let mut pending: Vec<((String, String), u64, u64, u64, u64, u64)> = Vec::new();
+    // topic hash -> recording segment, so a re-emitted name starts afresh
+    let mut segment: HashMap<u64, u32> = HashMap::new();
+    // Takes are judged once the whole file is read: rings drain in turn, so
+    // a publish is often recorded after its take.
+    // key -> (topic hash, segment, take ns, stamp), in file order
+    let mut takes: BTreeMap<(String, String), Vec<(u64, u32, u64, u64)>> = BTreeMap::new();
     for line in events.lines() {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
@@ -131,7 +143,7 @@ pub fn observe(events: &str, watched: &[Watched]) -> BTreeMap<(String, String), 
                     && topics.insert(h, n.to_string()).is_some()
                 {
                     // A new recording segment: its gaps start afresh.
-                    last.retain(|(th, _), _| *th != h);
+                    *segment.entry(h).or_default() += 1;
                     taken.retain(|(th, _), _| *th != h);
                 }
                 continue;
@@ -162,43 +174,60 @@ pub fn observe(events: &str, watched: &[Watched]) -> BTreeMap<(String, String), 
                 };
                 let node = e["n"].as_str().unwrap_or("").to_string();
                 let key = (topic.clone(), node.clone());
-                let Some(arr) = out.get_mut(&key) else {
+                if !out.contains_key(&key) {
                     continue;
-                };
-                if stamp != 0 && !taken.entry((h, node.clone())).or_default().insert(stamp) {
+                }
+                if stamp != 0 && !taken.entry((h, node)).or_default().insert(stamp) {
                     continue; // a second subscription's take of one message
                 }
-                arr.takes += 1;
-                match last.get(&(h, node.clone())).copied() {
-                    Some((prev_t, prev_stamp, first)) if t >= prev_t => {
-                        pending.push((key, h, t - prev_t, t, prev_stamp, first));
-                        last.insert((h, node), (t, stamp, first));
-                    }
-                    Some(_) => {} // out of order within a ring: not an arrival gap
-                    None => {
-                        last.insert((h, node), (t, stamp, t));
-                    }
-                }
+                let seg = segment.get(&h).copied().unwrap_or(0);
+                takes.entry(key).or_default().push((h, seg, t, stamp));
             }
             _ => {}
         }
     }
-    for (key, h, gap, at, prev_stamp, first) in pending {
+    for (key, list) in takes {
         let arr = out.get_mut(&key).expect("keyed above");
-        let gap_ms = gap as f64 / 1e6;
-        if arr.max_gap().is_none_or(|m| gap_ms > m) {
-            arr.worst_gap_at_ms = Some((at - first) as f64 / 1e6);
-        }
-        arr.gaps_ms.push(gap_ms);
-        let publish = (prev_stamp != 0)
-            .then(|| published.get(&(h, prev_stamp)))
-            .flatten()
-            .filter(|p| **p <= at);
-        match publish {
-            Some(p) => arr.ages_ms.push((at - p) as f64 / 1e6),
-            None => {
-                arr.ages_ms.push(gap_ms);
-                arr.ages_from_gap += 1;
+        let bound_ns = latency.get(&key).map(|ms| ms * 1e6);
+        // (previous take ns, first take ns, last on-time take ns) per segment
+        let mut prev: Option<(u32, u64, u64, Option<u64>)> = None;
+        for (h, seg, t, stamp) in list {
+            arr.takes += 1;
+            let publish = (stamp != 0)
+                .then(|| published.get(&(h, stamp)))
+                .flatten()
+                .filter(|p| **p <= t);
+            let on_time = match (bound_ns, publish) {
+                (None, _) => true,
+                (Some(_), None) => {
+                    arr.latency_unknown += 1;
+                    true
+                }
+                (Some(b), Some(p)) => (t - p) as f64 <= b,
+            };
+            if !on_time {
+                arr.late_takes += 1;
+            }
+            match prev {
+                Some((pseg, prev_t, first, last_on)) if pseg == seg && t >= prev_t => {
+                    let gap_ms = (t - prev_t) as f64 / 1e6;
+                    if arr.max_gap().is_none_or(|m| gap_ms > m) {
+                        arr.worst_gap_at_ms = Some((t - first) as f64 / 1e6);
+                    }
+                    arr.gaps_ms.push(gap_ms);
+                    let last_on = match (on_time, last_on) {
+                        (true, Some(l)) => {
+                            arr.outages_ms.push((t - l) as f64 / 1e6);
+                            Some(t)
+                        }
+                        (true, None) => Some(t),
+                        (false, l) => l,
+                    };
+                    prev = Some((seg, t, first, last_on));
+                }
+                // Out of order within a ring: not an arrival gap.
+                Some((pseg, ..)) if pseg == seg => {}
+                _ => prev = Some((seg, t, t, on_time.then_some(t))),
             }
         }
     }
@@ -238,7 +267,8 @@ pub fn watched(index: &super::manifest_loader::ManifestIndex) -> Vec<Watched> {
                 endpoint: ep.to_string(),
                 deadline_ms: ms(qos.deadline),
                 lease_ms: ms(qos.lease_duration),
-                max_age_ms: ms(props.max_age.duration()),
+                max_outage_ms: ms(props.max_outage.duration()),
+                max_latency_ms: ms(props.max_latency.duration()),
             };
             if !w.bounds().is_empty() && !out.contains(&w) {
                 out.push(w);
@@ -287,7 +317,7 @@ pub fn judge(
             ));
             continue;
         };
-        let max_age = a.max_age().unwrap_or(max_gap);
+        let max_outage = a.max_outage().unwrap_or(max_gap);
         let mut line = format!(
             "{} into {}: {} take(s), max gap {max_gap:.2}ms ({:.2}s in), p99.9 gap {p999:.2}ms",
             w.topic,
@@ -295,14 +325,22 @@ pub fn judge(
             a.takes,
             a.worst_gap_at_ms.unwrap_or(0.0) / 1e3
         );
-        for (key, bound, on_age) in w.bounds() {
-            let (worst, what) = if on_age {
-                let lower = if a.ages_from_gap > 0 {
-                    " (a lower bound: some publishes were not recorded)"
-                } else {
-                    ""
-                };
-                (max_age, format!("age {max_age:.2}ms{lower}"))
+        for (key, bound, on_outage) in w.bounds() {
+            let (worst, what) = if on_outage {
+                let mut note = String::new();
+                if a.late_takes > 0 {
+                    note.push_str(&format!(
+                        ", {} take(s) later than max_latency not counted as on time",
+                        a.late_takes
+                    ));
+                }
+                if a.latency_unknown > 0 {
+                    note.push_str(
+                        " (a lower bound: some publishes were not recorded, so their takes \
+                         count as on time)",
+                    );
+                }
+                (max_outage, format!("outage {max_outage:.2}ms{note}"))
             } else {
                 (max_gap, format!("gap {max_gap:.2}ms"))
             };
@@ -389,14 +427,19 @@ pub fn check_against(
 mod tests {
     use super::*;
 
-    fn w(max_age: Option<f64>) -> Watched {
+    fn w(max_outage: Option<f64>) -> Watched {
+        wl(max_outage, None)
+    }
+
+    fn wl(max_outage: Option<f64>, max_latency: Option<f64>) -> Watched {
         Watched {
             topic: "/hb".into(),
             node: "/island".into(),
             endpoint: "hb".into(),
             deadline_ms: Some(30.0),
             lease_ms: None,
-            max_age_ms: max_age,
+            max_outage_ms: max_outage,
+            max_latency_ms: max_latency,
         }
     }
 
@@ -410,10 +453,10 @@ mod tests {
     const NAME: &str = "{\"r\":\"t\",\"h\":7,\"n\":\"/hb\"}\n";
 
     /// Gaps are between arrivals; a second subscription's take of a stamp
-    /// already taken is not one; the age runs from the previous message's
-    /// publish, recorded after its take or not.
+    /// already taken is not one. With no `max_latency` every take is on
+    /// time, so the outages are the gaps.
     #[test]
-    fn gaps_and_ages_from_the_takes_and_publishes() {
+    fn gaps_and_outages_from_the_takes() {
         let mut run = NAME.to_string();
         run += &ev("/island", "take", 1, 1002.0);
         run += &ev("/hpc", "pub", 1, 1000.0); // recorded after its take
@@ -424,10 +467,29 @@ mod tests {
         let a = &observe(&run, &[w(Some(40.0))])[&("/hb".into(), "/island".into())];
         assert_eq!(a.takes, 3);
         assert_eq!(a.gaps_ms, vec![10.0, 25.0]);
-        assert_eq!(a.ages_ms, vec![12.0, 27.0]);
-        assert_eq!(a.ages_from_gap, 0);
+        assert_eq!(a.outages_ms, vec![10.0, 25.0]);
+        assert_eq!((a.late_takes, a.latency_unknown), (0, 0));
         assert_eq!(a.max_gap(), Some(25.0));
         assert_eq!(a.worst_gap_at_ms, Some(35.0));
+    }
+
+    /// A take later than `max_latency` is not on time, so the outage runs
+    /// from the last on-time take across it (contract-semantics.md 4.3); a
+    /// take whose publish was not recorded counts as on time and is noted.
+    #[test]
+    fn a_late_take_extends_the_outage() {
+        let mut run = NAME.to_string();
+        run += &ev("/hpc", "pub", 1, 1000.0);
+        run += &ev("/island", "take", 1, 1002.0); // 2 ms: on time
+        run += &ev("/hpc", "pub", 2, 1010.0);
+        run += &ev("/island", "take", 2, 1020.0); // 10 ms: late
+        run += &ev("/hpc", "pub", 3, 1028.0);
+        run += &ev("/island", "take", 3, 1030.0); // 2 ms: on time
+        run += &ev("/island", "take", 4, 1040.0); // publish not recorded
+        let a = &observe(&run, &[wl(Some(40.0), Some(5.0))])[&("/hb".into(), "/island".into())];
+        assert_eq!(a.gaps_ms, vec![18.0, 10.0, 10.0]);
+        assert_eq!(a.outages_ms, vec![28.0, 10.0]);
+        assert_eq!((a.late_takes, a.latency_unknown), (1, 1));
     }
 
     /// A repeated topic name opens a new recording segment, and the pause
@@ -460,7 +522,7 @@ mod tests {
             run += &ev("/hpc", "pub", i as i64 + 1, 1000.0 + t);
             run += &ev("/island", "take", i as i64 + 1, 1001.0 + t);
         }
-        // gap 26 vs deadline 30: 13% left, under 20%. Age 27 vs 100: fine.
+        // gap 26 vs deadline 30: 13% left, under 20%. Outage 26 vs 100: fine.
         let (d, lines) = judge(&run, Path::new("e"), &[w(Some(100.0))], 20.0);
         assert_eq!(d.len(), 1, "{d:?}");
         assert_eq!(d[0].rule_id, "silence-margin");
@@ -468,14 +530,14 @@ mod tests {
         assert!(
             lines[0].contains("max gap 26.00ms")
                 && lines[0].contains("qos.deadline 30.00ms, margin 4.00ms (13%)")
-                && lines[0].contains("max_age 100.00ms, margin 73.00ms (73%)"),
+                && lines[0].contains("max_outage 100.00ms, margin 74.00ms (74%)"),
             "{lines:?}"
         );
-        // Age 27 past a 25 ms max_age.
+        // Outage 26 past a 25 ms max_outage.
         let (d, _) = judge(&run, Path::new("e"), &[w(Some(25.0))], 10.0);
         let rules: Vec<_> = d.iter().map(|d| d.rule_id.as_str()).collect();
         assert_eq!(rules, vec!["silence-exceeded"], "{d:?}");
-        assert!(d[0].message.contains("age 27.00ms"), "{}", d[0].message);
+        assert!(d[0].message.contains("outage 26.00ms"), "{}", d[0].message);
     }
 
     #[test]

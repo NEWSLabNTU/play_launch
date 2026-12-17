@@ -1,4 +1,4 @@
-# Phase 94: param-dimension. `max_age` is a Time; a rate read in Hz is a
+# Phase 94: param-dimension. `max_outage` is a Time; a rate read in Hz is a
 # Frequency. The inverse is what was meant.
 nodes:
   source:
@@ -6,7 +6,7 @@ nodes:
       out: {}
   handler:
     sub:
-      in: { max_age: $(param update_rate) Hz }
+      in: { max_outage: $(param update_rate) Hz }
 
 topics:
   /in:

@@ -19,7 +19,7 @@ nodes:
   watchdog:
     sub:
       heartbeat:
-        max_age: 300ms
+        max_outage: 300ms
         fault_reaction:
           on: [omission]
           reaction: react

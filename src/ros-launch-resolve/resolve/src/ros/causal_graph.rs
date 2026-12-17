@@ -265,8 +265,13 @@ pub struct SubEdgeOut {
     pub required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_rate_hz: Option<f64>,
+    /// rlm v0.3.48: one hop's latency bound (a later take counts as lost).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_age_ms: Option<f64>,
+    pub max_latency_ms: Option<f64>,
+    /// rlm v0.3.48 (`max_age_ms` before): the longest silence with no
+    /// on-time take.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_outage_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_transport_ms: Option<f64>,
     /// The reaction this subscriber owes (version 2): a detector.
@@ -445,7 +450,8 @@ pub fn build_export(index: &ManifestIndex) -> GraphExport {
                 state,
                 required,
                 min_rate_hz: props.and_then(|p| p.min_rate_hz.hz()),
-                max_age_ms: props.and_then(|p| p.max_age.ms()),
+                max_latency_ms: props.and_then(|p| p.max_latency.ms()),
+                max_outage_ms: props.and_then(|p| p.max_outage.ms()),
                 max_transport_ms: props.and_then(|p| p.max_transport.ms()),
                 on_violation: props.and_then(|p| p.on_violation.as_ref()).map(|ov| {
                     OnViolationOut {

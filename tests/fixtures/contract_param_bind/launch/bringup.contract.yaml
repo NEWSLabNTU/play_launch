@@ -1,10 +1,10 @@
 # Phase 10 B1: a timer reads the parameter that sets its period, and a
-# subscriber's `max_age` names the parameter that sets it.
+# subscriber's `max_outage` names the parameter that sets it.
 #
 #   handler/fast  rate: $(param update_rate) Hz (10)          -> reads it
 #   handler/slow  period: $(param slow_period) s (0.5 s)      -> reads it
-#   handler/in    max_age 400ms, param timeout (0.5 s)      -> max-age-param
-#   handler/in2   max_age 200ms, param ok_timeout (0.2 s)   -> agrees
+#   handler/in    max_outage 400ms, param timeout (0.5 s)      -> max-outage-param
+#   handler/in2   max_outage 200ms, param ok_timeout (0.2 s)   -> agrees
 #
 # A timer's `param:`/`period_param:` binding is refused since rlm v0.3.36
 # (phase 107 A4); the read form takes the launch value itself and cannot
@@ -26,8 +26,8 @@ nodes:
       timeout: { type: double }
       ok_timeout: { type: double }
     sub:
-      in: { max_age: { duration: 400ms, param: timeout } }
-      in2: { max_age: { duration: 200ms, param: ok_timeout } }
+      in: { max_outage: { duration: 400ms, param: timeout } }
+      in2: { max_outage: { duration: 200ms, param: ok_timeout } }
     pub:
       status: {}
     paths:

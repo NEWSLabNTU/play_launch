@@ -52,7 +52,7 @@ node's ROS name (issue #0017). Only the model can tell the two apart.
 and `topics:` with the message type and both sides of the wiring.
 
 **It emits no requirements.** No `rate`, no `min_rate`, no
-`max_latency`, no `max_age`, no `max_jitter`, no `event_chains:`, no `criticality`.
+`max_latency`, no `max_outage`, no `max_jitter`, no `event_chains:`, no `criticality`.
 Not because they are hard to guess but because they are not observable. A run
 can tell you a topic published at 9.97 Hz; it cannot tell you whether 10 Hz was
 *required*, and that difference is the whole of what a contract is for. The
@@ -180,7 +180,7 @@ nodes:
       scan:
         min_rate: $(let lidar_rate)
         qos: { liveliness: manual_by_topic, lease_duration: $(param watchdog_ms) ms }
-        max_age: 3 / $(let lidar_rate)
+        max_outage: 3 / $(let lidar_rate)
 ```
 
 `check bringup.launch.xml lidar_hz:=100` then checks the system at 100 Hz,

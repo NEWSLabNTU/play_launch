@@ -37,6 +37,7 @@ use crate::{
 };
 mod drop;
 mod levels;
+mod outage;
 mod timing;
 pub mod view;
 
@@ -163,9 +164,9 @@ struct TopicRuntimeState {
     /// Highest header.stamp seen on a publish (for max-age check).
     latest_stamp_sec: i32,
     latest_stamp_nanosec: u32,
-    /// Per-message delivery, settled per subscription, for the `drop`
-    /// bound (`drop-rate-runtime`, `drop-consecutive-runtime`).
-    drop: drop::DropMonitor,
+    /// Per-message delivery, settled per subscription, for a `lossless`
+    /// topic (`lossless-runtime`, rlm v0.3.48).
+    loss: drop::LossMonitor,
     /// Observed runtime msg-type identifier per endpoint
     /// (FNV1A of "pkg/msg/Name" — derived from rosidl introspection
     /// when init events ship `type_hash` in their overloaded slots).
@@ -183,6 +184,22 @@ struct TopicRuntimeState {
     take_last_ns: HashMap<u64, u64>,
     /// Subscription handle -> its arrival-curve monitor (register K13).
     arrivals: HashMap<u64, timing::ArrivalMonitor>,
+}
+
+/// One subscription's outage monitor and the takes it waits on.
+#[derive(Debug)]
+struct SubOutage {
+    /// The declared endpoint whose bounds it judges (`"<node>/<ep>"`).
+    sub_ref: String,
+    topic: String,
+    monitor: outage::OutageMonitor,
+    /// `max_latency`, when a take can be timed against it (a synced link).
+    max_latency_ns: Option<u64>,
+    /// Takes whose on-time verdict waits on their publish being read:
+    /// (stamp, take time, verdict once known), in take order. The monitor
+    /// is advanced no further than the oldest, so no silence is reported
+    /// that a pending take ends.
+    pending: std::collections::VecDeque<(u64, u64, Option<bool>)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -304,8 +321,10 @@ pub struct RuleEngine {
     chain_jitter: HashMap<String, timing::JitterSpread>,
     /// Event chain name -> its deadline-miss window (register K13).
     chain_miss: HashMap<String, timing::MissMonitor>,
-    /// Event chain name -> its end-to-end drop window (register K21).
-    chain_drop: HashMap<String, timing::MissMonitor>,
+    /// (topic hash, subscription handle) -> its `max_outage` /
+    /// `availability` monitor (rlm v0.3.48, register K35), from the
+    /// subscription's creation.
+    outages: HashMap<(u64, u64), SubOutage>,
     /// Event chain name -> (outputs seen, whether any output carried a
     /// stamp an input publish had). A chain whose output never carries an
     /// input's stamp cannot be judged, which is said once (register K23).
@@ -416,7 +435,7 @@ impl RuleEngine {
             seen: HashMap::new(),
             chain_jitter: HashMap::new(),
             chain_stamps: HashMap::new(),
-            chain_drop: HashMap::new(),
+            outages: HashMap::new(),
             chain_miss: HashMap::new(),
             topic_name_chunks: HashMap::new(),
             discovered_names: HashMap::new(),
@@ -553,7 +572,7 @@ impl RuleEngine {
         let entry = self.state.entry(event.topic_hash).or_default();
         match event.kind {
             EventKind::Publish => {
-                entry.drop.publish(
+                entry.loss.publish(
                     (event.stamp_sec != 0 || event.stamp_nanosec != 0)
                         .then(|| pack_stamp(event.stamp_sec, event.stamp_nanosec)),
                     event.monotonic_ns,
@@ -574,6 +593,22 @@ impl RuleEngine {
                     entry
                         .last_pub_for_stamp
                         .insert(stamp_key, event.monotonic_ns);
+                    // A take of this stamp read before its publish waits
+                    // for it: its on-time verdict is known now.
+                    for (_, o) in self
+                        .outages
+                        .iter_mut()
+                        .filter(|((th, _), _)| *th == event.topic_hash)
+                    {
+                        for p in o
+                            .pending
+                            .iter_mut()
+                            .filter(|p| p.0 == stamp_key && p.2.is_none())
+                        {
+                            let latency = p.1.saturating_sub(event.monotonic_ns);
+                            p.2 = Some(o.max_latency_ns.is_none_or(|max| latency <= max));
+                        }
+                    }
                 }
                 // rate-hierarchy-runtime: the gap since this publisher's
                 // previous publish, on every publish; a publisher that
@@ -664,38 +699,26 @@ impl RuleEngine {
                     .take_last_ns
                     .insert(event.handle, event.monotonic_ns)
                     .map(|last| event.monotonic_ns.saturating_sub(last));
-                entry.drop.take(
+                entry.loss.take(
                     event.handle,
                     (event.stamp_sec != 0 || event.stamp_nanosec != 0)
                         .then(|| pack_stamp(event.stamp_sec, event.stamp_nanosec)),
                     event.monotonic_ns,
                 );
+                let published = (event.stamp_sec != 0 || event.stamp_nanosec != 0).then(|| {
+                    let key = pack_stamp(event.stamp_sec, event.stamp_nanosec);
+                    (key, entry.last_pub_for_stamp.get(&key).copied())
+                });
 
-                // max-age-runtime: compute now - header.stamp on the
-                // system clock and check against the subscriber's
-                // declared `max_age_ms`. Approximation: SystemTime::now()
-                // is read here rather than at the in-kernel take
-                // moment, so we may overstate age by the listener's
-                // poll lag (default 10ms). Acceptable for warn-only
-                // monitoring on budgets typically ≥100ms.
-                if (event.stamp_sec != 0 || event.stamp_nanosec != 0)
-                    && let Ok(now) =
-                        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                {
-                    let stamp_ns =
-                        (event.stamp_sec as i128) * 1_000_000_000 + (event.stamp_nanosec as i128);
-                    let now_ns = now.as_nanos() as i128;
-                    let age_ns = now_ns - stamp_ns;
-                    if age_ns > 0 {
-                        drop_borrow(&mut self.state);
-                        self.check_max_age(
-                            event.topic_hash,
-                            event.handle,
-                            (age_ns / 1_000_000) as f64,
-                            event.monotonic_ns,
-                        );
-                    }
-                }
+                // max_outage / availability (rlm v0.3.48): an on-time take
+                // ends the subscription's current interval.
+                drop_borrow(&mut self.state);
+                self.outage_take(
+                    event.topic_hash,
+                    event.handle,
+                    published,
+                    event.monotonic_ns,
+                );
 
                 if let Some(gap) = take_gap {
                     drop_borrow(&mut self.state);
@@ -707,9 +730,9 @@ impl RuleEngine {
                     );
                 }
 
-                // drop: settle publishes old enough to have been taken.
+                // lossless: settle publishes old enough to have been taken.
                 drop_borrow(&mut self.state);
-                self.check_drop(event.topic_hash, event.monotonic_ns);
+                self.check_lossless(event.topic_hash, event.monotonic_ns);
             }
             EventKind::QosDeclaredPub => {
                 let snap = QosSnapshot {
@@ -825,6 +848,10 @@ impl RuleEngine {
                 if let Some(o) = owner {
                     self.handle_owner
                         .insert((event.topic_hash, event.handle), o);
+                }
+                if matches!(event.kind, EventKind::SubscriptionInit) {
+                    drop_borrow(&mut self.state);
+                    self.subscription_created(event.topic_hash, event.handle, event.monotonic_ns);
                 }
                 if matches!(event.kind, EventKind::PublisherInit)
                     && let Some(o) = owner
@@ -1159,103 +1186,277 @@ impl RuleEngine {
         }
     }
 
-    /// `max-age-runtime` — observed `now - header.stamp` vs declared
-    /// `EndpointProps.max_age_ms` on the consuming subscriber endpoint.
-    /// Lifecycle-gated: skips if the consumer node isn't currently
-    /// enforceable.
-    fn check_max_age(&mut self, topic_hash: u64, sub_handle: u64, age_ms: f64, ts: u64) {
+    /// A subscription was created: start its outage clock (rlm v0.3.48,
+    /// contract-semantics.md 4.3), from creation and not from its first
+    /// take, and charge it for a `lossless` topic's samples from creation
+    /// plus the target's discovery allowance. Its bounds are its own
+    /// declaration's (register K15); with the owner unknown and several
+    /// declared subscribers, the weakest (largest `max_outage`).
+    fn subscription_created(&mut self, topic_hash: u64, handle: u64, ts: u64) {
         let Some(fqn) = self.topic_hash_to_fqn.get(&topic_hash).cloned() else {
             return;
         };
         let Some(topic) = self.view.topics.get(&fqn) else {
             return;
         };
-        // The taking subscription's own `max_age` (register K15); a take
-        // whose owner is unknown is judged against every declared one.
-        let mut to_emit: Vec<String> = Vec::new();
-        for sub_ref in refs_of(
-            &self.handle_owner,
-            &topic.subscribers,
-            topic_hash,
-            sub_handle,
-        ) {
-            let (node_fqn, _ep_name) = match split_endpoint_ref(sub_ref) {
-                Some(v) => v,
-                None => continue,
-            };
-            if !self.is_node_enforceable(&node_fqn) {
-                continue;
+        let allowance_ns = self
+            .view
+            .discovery_allowance_ms
+            .map_or(0, |ms| (ms * 1e6) as u64);
+        if topic.lossless {
+            self.state
+                .entry(topic_hash)
+                .or_default()
+                .loss
+                .subscribe(handle, ts + allowance_ns);
+        }
+        let ns = |ms: f64| (ms * 1e6) as u64;
+        let chosen = refs_of(&self.handle_owner, &topic.subscribers, topic_hash, handle)
+            .into_iter()
+            .filter_map(|r| Some((r.clone(), *self.view.sub_transmission.get(r)?)))
+            .filter(|(_, t)| t.max_outage_ms.is_some() || t.max_latency_ms.is_some())
+            .max_by(|a, b| {
+                a.1.max_outage_ms
+                    .unwrap_or(f64::INFINITY)
+                    .total_cmp(&b.1.max_outage_ms.unwrap_or(f64::INFINITY))
+            });
+        let Some((sub_ref, t)) = chosen else {
+            return;
+        };
+        let bound = outage::OutageBound {
+            max_outage_ns: t.max_outage_ms.map(ns),
+            allowance_ns,
+            availability: t.availability.map(|(min, over)| (min, ns(over))),
+        };
+        self.outages.insert(
+            (topic_hash, handle),
+            SubOutage {
+                sub_ref,
+                topic: fqn,
+                monitor: outage::OutageMonitor::new(bound, ts),
+                max_latency_ns: t.max_latency_ms.filter(|_| t.synced).map(ns),
+                pending: Default::default(),
+            },
+        );
+    }
+
+    /// A take by a subscription with an outage monitor: on time when its
+    /// publish is within `max_latency` (or no latency bound applies), and
+    /// held until its publish is read when that is not known yet.
+    fn outage_take(
+        &mut self,
+        topic_hash: u64,
+        handle: u64,
+        published: Option<(u64, Option<u64>)>,
+        ts: u64,
+    ) {
+        let Some(o) = self.outages.get_mut(&(topic_hash, handle)) else {
+            return;
+        };
+        let verdict = match (o.max_latency_ns, published) {
+            (None, _) => Some(true),
+            // No stamp: a take cannot be timed against its publish.
+            (Some(_), None) => {
+                let key = ("max-latency-unverified".to_string(), o.sub_ref.clone());
+                if self.seen.insert(key, ts).is_none() {
+                    warn!(
+                        "[runtime] subscriber '{}' on '{}' states `max_latency`, but the \
+                         topic's messages carry no header.stamp, so a take cannot be timed \
+                         against its publish: every take counts as on time for its \
+                         max_outage (max-latency-unverified)",
+                        o.sub_ref, o.topic
+                    );
+                }
+                Some(true)
             }
-            if let Some(&max) = self.view.sub_max_age.get(sub_ref)
-                && age_ms > max
-            {
-                to_emit.push(format!(
-                    "topic '{fqn}' subscriber '{sub_ref}' observed age {:.1} ms \
-                     > declared max_age_ms ({max})",
-                    age_ms
-                ));
+            (Some(max), Some((_, Some(pub_ns)))) => Some(ts.saturating_sub(pub_ns) <= max),
+            (Some(_), Some((_, None))) => None,
+        };
+        let stamp = published.map_or(0, |(k, _)| k);
+        o.pending.push_back((stamp, ts, verdict));
+        self.drain_outage(topic_hash, handle, ts);
+    }
+
+    /// Apply the settled takes of one subscription in take order, then
+    /// account its silence up to `now_ns`, or up to its oldest unsettled
+    /// take.
+    fn drain_outage(&mut self, topic_hash: u64, handle: u64, now_ns: u64) {
+        let Some(o) = self.outages.get_mut(&(topic_hash, handle)) else {
+            return;
+        };
+        let mut found = Vec::new();
+        while let Some(&(_, at, verdict)) = o.pending.front() {
+            // A publish never read in the settle window: the take counts as
+            // on time, as the trace cannot say otherwise.
+            let verdict = match verdict {
+                Some(v) => v,
+                None if now_ns.saturating_sub(at) >= drop::SETTLE_NS => true,
+                None => break,
+            };
+            o.pending.pop_front();
+            if verdict {
+                found.extend(o.monitor.on_time_take(at));
+            } else {
+                found.extend(o.monitor.advance(at));
             }
         }
-        for message in to_emit {
+        let upto = o.pending.front().map_or(now_ns, |p| p.1.min(now_ns));
+        found.extend(o.monitor.advance(upto));
+        let (sub_ref, topic) = (o.sub_ref.clone(), o.topic.clone());
+        self.emit_outages(&sub_ref, &topic, found);
+    }
+
+    fn tick_outages(&mut self, now_ns: u64) {
+        let keys: Vec<(u64, u64)> = self.outages.keys().copied().collect();
+        for (topic_hash, handle) in keys {
+            self.drain_outage(topic_hash, handle, now_ns);
+        }
+    }
+
+    /// The publisher of `topic` is (or is no longer) expected to send: the
+    /// current mode's contract has a path publishing it active (contract-
+    /// semantics.md 4.3). Outside such a time no outage accrues. Nothing
+    /// derives this from the model yet, which names no mode's paths, so every
+    /// subscriber is expected from its creation; the conformance traces
+    /// drive it directly.
+    #[allow(dead_code)]
+    pub(crate) fn set_expected(&mut self, topic: &str, expected: bool, now_ns: u64) {
+        let keys: Vec<(u64, u64)> = self
+            .outages
+            .iter()
+            .filter(|(_, o)| o.topic == topic)
+            .map(|(k, _)| *k)
+            .collect();
+        for (topic_hash, handle) in keys {
+            self.drain_outage(topic_hash, handle, now_ns);
+            let Some(o) = self.outages.get_mut(&(topic_hash, handle)) else {
+                continue;
+            };
+            let found = o.monitor.set_expected(expected, now_ns);
+            let (sub_ref, topic) = (o.sub_ref.clone(), o.topic.clone());
+            self.emit_outages(&sub_ref, &topic, found);
+        }
+    }
+
+    fn emit_outages(&mut self, sub_ref: &str, topic: &str, found: Vec<outage::OutageFinding>) {
+        let node = split_endpoint_ref(sub_ref).map(|(n, _)| n);
+        if node
+            .as_deref()
+            .is_some_and(|n| !self.is_node_enforceable(n))
+        {
+            return;
+        }
+        let ms = |ns: u64| ns as f64 / 1e6;
+        for f in found {
+            let (rule, message, at) = match f {
+                outage::OutageFinding::Outage {
+                    bound_ns,
+                    first,
+                    at_ns,
+                } => (
+                    "outage-runtime",
+                    if first {
+                        format!(
+                            "topic '{topic}': subscriber '{sub_ref}' had no on-time take for \
+                             {:.2} ms from its creation, past its max_outage plus the discovery \
+                             allowance",
+                            ms(bound_ns)
+                        )
+                    } else {
+                        format!(
+                            "topic '{topic}': subscriber '{sub_ref}' had no on-time take for \
+                             {:.2} ms, past its max_outage",
+                            ms(bound_ns)
+                        )
+                    },
+                    at_ns,
+                ),
+                outage::OutageFinding::Availability {
+                    down_ns,
+                    budget_ns,
+                    over_ns,
+                    at_ns,
+                } => (
+                    "availability-runtime",
+                    format!(
+                        "topic '{topic}': subscriber '{sub_ref}' was past its max_outage for \
+                         {:.2} ms of the last {:.2} ms, over the {:.2} ms its availability \
+                         allows",
+                        ms(down_ns),
+                        ms(over_ns),
+                        ms(budget_ns)
+                    ),
+                    at_ns,
+                ),
+            };
             self.emit(
-                "max-age-runtime".to_string(),
+                rule.to_string(),
                 Severity::Error,
-                fqn.clone(),
+                topic.to_string(),
                 message,
-                ts,
+                at,
             );
         }
     }
 
-    /// `drop-rate-runtime` and `drop-consecutive-runtime` — the declared
-    /// `drop` bound as rlm defines it (contract-semantics.md 4.3): at most
-    /// N lost in every window of W consecutive messages, no run of more
-    /// than K lost, per subscription. Messages are matched by stamp; a
+    /// `lossless-runtime` (rlm v0.3.48): on a `lossless` topic any sample
+    /// settled as lost, never taken or taken past the subscriber's
+    /// `max_latency`, is a violation. Messages are matched by stamp; a
     /// topic that publishes without one is reported unmonitored once.
-    fn check_drop(&mut self, topic_hash: u64, ts: u64) {
+    fn check_lossless(&mut self, topic_hash: u64, ts: u64) {
         let Some(fqn) = self.topic_hash_to_fqn.get(&topic_hash).cloned() else {
             return;
         };
-        let Some(bound) = self.view.topics.get(&fqn).and_then(|t| t.drop) else {
+        if !self.view.topics.get(&fqn).is_some_and(|t| t.lossless) {
             return;
-        };
+        }
+        // The tightest `max_latency` a declared subscriber of the topic
+        // states over a synced link: what a late take is judged against.
+        let late_ns = self.view.topics[&fqn]
+            .subscribers
+            .iter()
+            .filter_map(|r| self.view.sub_transmission.get(r))
+            .filter(|t| t.synced)
+            .filter_map(|t| t.max_latency_ms)
+            .reduce(f64::min)
+            .map(|ms| (ms * 1e6) as u64);
         let Some(st) = self.state.get_mut(&topic_hash) else {
             return;
         };
-        let unstamped = st.drop.unstamped;
-        let found = st.drop.settle(ts, &bound);
+        let unstamped = st.loss.unstamped;
+        let found = st.loss.settle(ts, late_ns);
         // Not a violation: the bound is unverified, which strict mode must
         // not treat as broken. Said once per topic.
         if unstamped
             && self
                 .seen
-                .insert(("drop-unmonitored".to_string(), fqn.clone()), ts)
+                .insert(("lossless-unmonitored".to_string(), fqn.clone()), ts)
                 .is_none()
         {
             warn!(
-                "[runtime] topic '{fqn}' declares `drop` but its messages carry no \
+                "[runtime] topic '{fqn}' is `lossless` but its messages carry no \
                  header.stamp, so a lost message cannot be told from a delivered one: the \
-                 bound is unverified at run time (drop-unmonitored)"
+                 bound is unverified at run time (lossless-unmonitored)"
             );
         }
-        for (_sub, v) in found {
-            let (rule, message) = match v {
-                drop::DropViolation::Window { lost, max, window } => (
-                    "drop-rate-runtime",
-                    format!(
-                        "topic '{fqn}': a subscriber lost {lost} of {window} consecutive \
-                         messages, over the declared drop.max of {max} in {window}"
-                    ),
+        for (_sub, _stamp, how) in found {
+            let message = match how {
+                drop::Lost::Never => format!(
+                    "topic '{fqn}' is lossless, but a subscriber never took one of its samples"
                 ),
-                drop::DropViolation::Consecutive { run, max } => (
-                    "drop-consecutive-runtime",
-                    format!(
-                        "topic '{fqn}': a subscriber lost {run} consecutive messages, over \
-                         the declared drop.max_consecutive of {max}"
-                    ),
+                drop::Lost::Late { latency_ns } => format!(
+                    "topic '{fqn}' is lossless, but a subscriber took a sample {:.2} ms after \
+                     its publish, past its max_latency, which counts as lost",
+                    latency_ns as f64 / 1e6
                 ),
             };
-            self.emit(rule.to_string(), Severity::Error, fqn.clone(), message, ts);
+            self.emit(
+                "lossless-runtime".to_string(),
+                Severity::Error,
+                fqn.clone(),
+                message,
+                ts,
+            );
         }
     }
 
@@ -1515,33 +1716,6 @@ impl RuleEngine {
             let found = mon.settle(ts, max_ns, &bound);
             self.emit_chain_misses(&name, found, ts);
         }
-        // An event chain's `drop` (register K21): the same activations,
-        // lost when no output carries the stamp within the drop settle.
-        let drops: Vec<(String, bool, bool, drop::DropBound)> = self
-            .view
-            .scope_paths
-            .iter()
-            .filter_map(|sp| {
-                Some((
-                    sp.name.clone(),
-                    sp.input_topics.iter().any(|t| t == &fqn),
-                    sp.output_topics.iter().any(|t| t == &fqn),
-                    sp.drop?,
-                ))
-            })
-            .filter(|(_, i, o, _)| *i || *o)
-            .collect();
-        for (name, is_input, is_output, bound) in drops {
-            let mon = self.chain_drop.entry(name.clone()).or_default();
-            if is_output {
-                mon.output(stamp, ts);
-            }
-            if is_input {
-                mon.activate(stamp, ts);
-            }
-            let found = mon.settle(ts, drop::SETTLE_NS, &bound);
-            self.emit_chain_drops(&name, found, ts);
-        }
     }
 
     /// Activations whose deadline passed with no output (from `tick`).
@@ -1558,47 +1732,6 @@ impl RuleEngine {
             };
             let found = mon.settle(now_ns, max_ns, &bound);
             self.emit_chain_misses(&name, found, now_ns);
-        }
-        let drops: Vec<(String, drop::DropBound)> = self
-            .view
-            .scope_paths
-            .iter()
-            .filter_map(|sp| Some((sp.name.clone(), sp.drop?)))
-            .collect();
-        for (name, bound) in drops {
-            let Some(mon) = self.chain_drop.get_mut(&name) else {
-                continue;
-            };
-            let found = mon.settle(now_ns, drop::SETTLE_NS, &bound);
-            self.emit_chain_drops(&name, found, now_ns);
-        }
-    }
-
-    fn emit_chain_drops(&mut self, chain: &str, found: Vec<drop::DropViolation>, ts: u64) {
-        for v in found {
-            let (rule, message) = match v {
-                drop::DropViolation::Window { lost, max, window } => (
-                    "drop-rate-runtime",
-                    format!(
-                        "event chain '{chain}': {lost} of its last {window} activations reached \
-                         no output, over the declared drop of {max} in {window}"
-                    ),
-                ),
-                drop::DropViolation::Consecutive { run, max } => (
-                    "drop-consecutive-runtime",
-                    format!(
-                        "event chain '{chain}': {run} consecutive activations reached no \
-                         output, over the declared drop.max_consecutive of {max}"
-                    ),
-                ),
-            };
-            self.emit(
-                rule.to_string(),
-                Severity::Error,
-                chain.to_string(),
-                message,
-                ts,
-            );
         }
     }
 
@@ -2398,11 +2531,12 @@ impl RuleEngine {
         self.tick_rate_gaps(now_ns);
         self.tick_sub_rate_gaps(now_ns);
         self.tick_chain_misses(now_ns);
-        // A subscriber that stopped taking still owes the settle: without a
-        // take nothing else would call it.
-        let drop_topics: Vec<u64> = self.state.keys().copied().collect();
-        for topic_hash in drop_topics {
-            self.check_drop(topic_hash, now_ns);
+        // A subscriber that stopped taking still owes the settle and its
+        // outage: without a take nothing else would call them.
+        self.tick_outages(now_ns);
+        let topics: Vec<u64> = self.state.keys().copied().collect();
+        for topic_hash in topics {
+            self.check_lossless(topic_hash, now_ns);
         }
         if self.view.hazards.is_empty() {
             return;
@@ -3097,7 +3231,8 @@ mod tests {
                 rate_hz: None,
                 derived_rate_hz: None,
                 qos: None,
-                drop: None,
+                lossless: false,
+                depends_on: None,
                 scope_ids: vec![0],
                 on_silence_after_ms: None,
             },
@@ -3305,7 +3440,8 @@ mod tests {
                 rate_hz: None,
                 derived_rate_hz: None,
                 qos: None,
-                drop: None,
+                lossless: false,
+                depends_on: None,
                 scope_ids: vec![0],
                 on_silence_after_ms: None,
             },
@@ -3383,7 +3519,8 @@ mod tests {
                 rate_hz: None,
                 derived_rate_hz: None,
                 qos: None,
-                drop: None,
+                lossless: false,
+                depends_on: None,
                 scope_ids: vec![0],
                 on_silence_after_ms: None,
             },
@@ -3442,18 +3579,18 @@ mod tests {
     }
 
     #[test]
-    fn max_age_runtime_fires_when_stamp_too_old() {
+    fn outage_runtime_fires_from_a_contract_on_a_silent_subscription() {
         use crate::interception::{EventKind, InterceptionEvent};
         use ros_launch_manifest_types::{Manifest, NodeDecl};
         use ros_launch_resolve::ros::manifest_loader::{ResolvedManifest, ResolvedTopic};
 
-        // Build manifest: subscriber declares max_age_ms=10.
+        // Build manifest: subscriber declares max_outage: 10ms.
         let mut nodes = std::collections::BTreeMap::new();
         let mut sub_node = NodeDecl::default();
         let sub_props = ros_launch_manifest_types::EndpointProps {
-            max_age: Some(ros_launch_manifest_types::spelled(
+            max_outage: Some(ros_launch_manifest_types::spelled(
                 ros_launch_manifest_types::field_table::Context::Endpoint,
-                "max_age",
+                "max_outage",
                 ros_launch_manifest_types::duration::Duration::from_millis_f64(10.0),
             )),
             ..Default::default()
@@ -3491,14 +3628,15 @@ mod tests {
                 rate_hz: None,
                 derived_rate_hz: None,
                 qos: None,
-                drop: None,
+                lossless: false,
+                depends_on: None,
                 scope_ids: vec![0],
                 on_silence_after_ms: None,
             },
         );
 
         let tmp =
-            std::env::temp_dir().join(format!("play_launch_max_age_test_{}", std::process::id()));
+            std::env::temp_dir().join(format!("play_launch_outage_test_{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
         let mut re = RuleEngine::new(
             Arc::new(ContractView::from_manifest_index(&index)),
@@ -3506,18 +3644,14 @@ mod tests {
             &tmp,
         );
 
-        // Take event carrying a stamp 1 second in the past — older
-        // than max_age_ms=10ms.
-        let one_second_ago = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .saturating_sub(std::time::Duration::from_secs(1));
+        // The subscription is created at 1 ms and never takes: past its
+        // 10 ms max_outage from creation (no discovery allowance stated).
         let event = InterceptionEvent {
-            kind: EventKind::Take,
+            kind: EventKind::SubscriptionInit,
             _pad: [0; 3],
             topic_hash: fnv1a(fqn.as_bytes()),
-            stamp_sec: one_second_ago.as_secs() as i32,
-            stamp_nanosec: one_second_ago.subsec_nanos(),
+            stamp_sec: 0,
+            stamp_nanosec: 0,
             handle: 0x1,
             monotonic_ns: 1_000_000,
             cpu_ns: 0,
@@ -3525,11 +3659,12 @@ mod tests {
             payload_bytes: 0,
         };
         re.observe(&event);
+        re.tick(20_000_000);
         re.flush();
 
         assert!(re.violation_count >= 1);
         let contents = std::fs::read_to_string(tmp.join("runtime_violations.jsonl")).unwrap();
-        assert!(contents.contains("max-age-runtime"), "{contents}");
+        assert!(contents.contains("outage-runtime"), "{contents}");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -3606,7 +3741,8 @@ mod tests {
                 rate_hz: None,
                 derived_rate_hz: None,
                 qos: None,
-                drop: None,
+                lossless: false,
+                depends_on: None,
                 scope_ids: vec![0],
                 on_silence_after_ms: None,
             },
@@ -4692,7 +4828,8 @@ mod tests {
         std::fs::read_to_string(tmp.join("runtime_violations.jsonl")).unwrap_or_default()
     }
 
-    fn drop_view(window: Option<(u32, u32)>, max_consecutive: Option<u32>) -> ContractView {
+    /// Topic `/t`, published by `/p/out`, taken by `/s/in` with `t`.
+    fn sub_view(t: view::SubTransmission, lossless: bool) -> ContractView {
         let mut view = ContractView::default();
         view.topics.insert(
             "/t".into(),
@@ -4700,56 +4837,86 @@ mod tests {
                 msg_type: "std_msgs/msg/Header".into(),
                 publishers: vec!["/p/out".into()],
                 subscribers: vec!["/s/in".into()],
-                drop: Some(drop::DropBound {
-                    window,
-                    max_consecutive,
-                }),
+                lossless,
             },
         );
+        view.sub_transmission.insert("/s/in".into(), t);
         view
     }
 
-    /// Run 20 stamped publishes 10 ms apart; the subscriber (handle 9)
-    /// takes all but the indices in `lost`. Then settle.
-    fn run_drop(view: ContractView, lost: &[u32], tag: &str) -> String {
-        use crate::interception::EventKind::{Publish, Take};
+    fn transmission(latency_ms: Option<f64>, outage_ms: Option<f64>) -> view::SubTransmission {
+        view::SubTransmission {
+            max_latency_ms: latency_ms,
+            max_outage_ms: outage_ms,
+            availability: None,
+            synced: true,
+        }
+    }
+
+    /// Feed one subscription (handle 9, created at 0) a publish each
+    /// `(at, latency)`, taken `latency` later when `Some`, then tick to
+    /// `end_ms`.
+    fn run_sub(
+        view: ContractView,
+        samples: &[(u64, Option<u64>)],
+        end_ms: u64,
+        tag: &str,
+    ) -> String {
+        use crate::interception::EventKind::{Publish, SubscriptionInit, Take};
         let (mut re, tmp) = trace_engine(view, tag);
-        for i in 1..=20u32 {
-            let t = u64::from(i) * 10;
-            re.observe(&ev(Publish, "/t", 1, t, i));
-            if !lost.contains(&i) {
-                re.observe(&ev(Take, "/t", 9, t + 1, i));
+        re.observe(&ev(SubscriptionInit, "/t", 9, 0, 0));
+        for (k, &(at, latency)) in samples.iter().enumerate() {
+            let stamp = k as u32 + 1;
+            re.observe(&ev(Publish, "/t", 1, at, stamp));
+            if let Some(l) = latency {
+                re.observe(&ev(Take, "/t", 9, at + l, stamp));
             }
         }
-        re.tick(10_000_000_000);
+        re.tick(end_ms * 1_000_000);
         let out = violations(&mut re, &tmp);
         let _ = std::fs::remove_dir_all(&tmp);
         out
     }
 
-    /// drop { max: 1, in: 5 }: two losses five messages apart are within
-    /// the bound; two inside one window are not.
+    /// max_outage 50 ms: takes 40 ms apart hold; a 70 ms gap does not.
     #[test]
-    fn f4_drop_window_bound() {
-        assert!(
-            !run_drop(drop_view(Some((1, 5)), None), &[5, 10], "dw1").contains("drop-rate-runtime")
-        );
-        assert!(
-            run_drop(drop_view(Some((1, 5)), None), &[5, 8], "dw2").contains("drop-rate-runtime")
-        );
+    fn outage_runtime_judges_the_gap_between_on_time_takes() {
+        let v = || sub_view(transmission(None, Some(50.0)), false);
+        let steady: Vec<_> = (0..5).map(|k| (k * 40, Some(1))).collect();
+        assert!(!run_sub(v(), &steady, 200, "o1").contains("outage-runtime"));
+        let gap = [(0, Some(1)), (40, Some(1)), (110, Some(1))];
+        assert!(run_sub(v(), &gap, 120, "o2").contains("outage-runtime"));
     }
 
-    /// drop { max_consecutive: 1 }: two losses in a row break it, two
-    /// apart do not.
+    /// The clock starts at the subscription's creation, not its first take.
     #[test]
-    fn f4_drop_consecutive_bound() {
-        assert!(
-            !run_drop(drop_view(None, Some(1)), &[4, 6], "dc1")
-                .contains("drop-consecutive-runtime")
-        );
-        assert!(
-            run_drop(drop_view(None, Some(1)), &[4, 5], "dc2").contains("drop-consecutive-runtime")
-        );
+    fn outage_runtime_charges_a_missing_first_sample() {
+        let v = sub_view(transmission(None, Some(50.0)), false);
+        assert!(run_sub(v, &[], 100, "o3").contains("outage-runtime"));
+    }
+
+    /// A take later than max_latency is not on time, so it does not end
+    /// the outage it falls in.
+    #[test]
+    fn outage_runtime_a_late_take_does_not_end_an_outage() {
+        let v = || sub_view(transmission(Some(5.0), Some(50.0)), false);
+        let late = [(0, Some(1)), (30, Some(20)), (70, Some(1))];
+        assert!(run_sub(v(), &late, 75, "o4").contains("outage-runtime"));
+        let on_time = [(0, Some(1)), (30, Some(2)), (70, Some(1))];
+        assert!(!run_sub(v(), &on_time, 75, "o5").contains("outage-runtime"));
+    }
+
+    /// lossless: one sample never taken, or taken past max_latency, is a
+    /// violation; all taken on time is not.
+    #[test]
+    fn lossless_runtime_counts_never_and_late_takes() {
+        let v = || sub_view(transmission(Some(5.0), None), true);
+        let all: Vec<_> = (0..5).map(|k| (k * 10, Some(1))).collect();
+        assert!(!run_sub(v(), &all, 5_000, "l1").contains("lossless-runtime"));
+        let one = [(0, Some(1)), (10, None), (20, Some(1))];
+        assert!(run_sub(v(), &one, 5_000, "l2").contains("lossless-runtime"));
+        let late = [(0, Some(1)), (10, Some(9)), (20, Some(1))];
+        assert!(run_sub(v(), &late, 5_000, "l3").contains("lossless-runtime"));
     }
 
     fn rate_view(tolerance_ms: Option<f64>) -> ContractView {
@@ -4760,7 +4927,7 @@ mod tests {
                 msg_type: "std_msgs/msg/Header".into(),
                 publishers: vec!["/p/out".into()],
                 subscribers: vec![],
-                drop: None,
+                lossless: false,
             },
         );
         view.pub_min_rate.insert("/p/out".into(), 10.0);
@@ -4814,6 +4981,75 @@ mod tests {
         );
     }
 
+    /// Feed one rlm run-time trace (rlm v0.3.48, register K35) to the engine
+    /// as subscription `/s/in` (handle 9) of `/t`, created at 0: each publish,
+    /// its take `latency` later, and the times the publisher is expected to
+    /// send, in time order. An outage or availability case ticks to the
+    /// trace's end; a lossless case ticks past the settle so every sample is
+    /// judged.
+    fn run_sub_trace(
+        t: &ros_launch_manifest_check::conformance::SubTrace,
+        availability: Option<(f64, f64)>,
+        lossless: bool,
+        tag: &str,
+    ) -> String {
+        use crate::interception::EventKind::{Publish, SubscriptionInit, Take};
+        enum Step {
+            Expect(bool),
+            Publish(u32),
+            Take(u32),
+        }
+        let mut view = sub_view(
+            view::SubTransmission {
+                max_latency_ms: t.max_latency_ms,
+                max_outage_ms: t.max_outage_ms,
+                availability,
+                synced: t.synced,
+            },
+            lossless,
+        );
+        view.discovery_allowance_ms = t.allowance_ms;
+        let (mut re, tmp) = trace_engine(view, tag);
+        re.observe(&ev(SubscriptionInit, "/t", 9, 0, 0));
+        // (time, order within a time, step): a transition before the
+        // publish and take at the same instant.
+        let mut steps: Vec<(u64, u8, Step)> = Vec::new();
+        let active_at = |x: u64| t.active_ms.iter().any(|&(a, b)| a <= x && x < b);
+        if !active_at(0) {
+            steps.push((0, 0, Step::Expect(false)));
+        }
+        for &(a, b) in &t.active_ms {
+            steps.push((a, 0, Step::Expect(true)));
+            steps.push((b, 0, Step::Expect(false)));
+        }
+        for (k, (&p, l)) in t.publish_at_ms.iter().zip(&t.latency_ms).enumerate() {
+            let stamp = k as u32 + 1;
+            steps.push((p, 1, Step::Publish(stamp)));
+            if let Some(l) = l
+                && p + l <= t.end_ms
+            {
+                steps.push((p + l, 2, Step::Take(stamp)));
+            }
+        }
+        steps.sort_by_key(|(at, order, _)| (*at, *order));
+        for (at, _, step) in steps {
+            match step {
+                Step::Expect(on) => re.set_expected("/t", on, at * 1_000_000),
+                Step::Publish(s) => re.observe(&ev(Publish, "/t", 1, at, s)),
+                Step::Take(s) => re.observe(&ev(Take, "/t", 9, at, s)),
+            }
+        }
+        let end = if lossless {
+            t.end_ms * 1_000_000 + 2 * drop::SETTLE_NS
+        } else {
+            t.end_ms * 1_000_000
+        };
+        re.tick(end);
+        let out = violations(&mut re, &tmp);
+        let _ = std::fs::remove_dir_all(&tmp);
+        out
+    }
+
     /// rlm's run-time conformance cases (contract-semantics.md 5.2), at the
     /// pinned tag: each trace goes through this engine, and what it reports
     /// must be the verdict rlm's definition gives. rlm resolves each bound
@@ -4828,29 +5064,29 @@ mod tests {
         for (i, case) in cases.iter().enumerate() {
             let tag = format!("conf{i}");
             let got = match &case.check {
-                TraceCheck::Drop {
-                    window,
-                    max_consecutive,
-                    publish_at_ms,
-                    lost,
-                    ..
-                } => {
-                    use crate::interception::EventKind::{Publish, Take};
-                    let (mut re, tmp) = trace_engine(drop_view(*window, *max_consecutive), &tag);
-                    for (k, &t) in publish_at_ms.iter().enumerate() {
-                        let stamp = k as u32 + 1;
-                        re.observe(&ev(Publish, "/t", 1, t, stamp));
-                        if !lost.contains(&stamp) {
-                            re.observe(&ev(Take, "/t", 9, t + 1, stamp));
-                        }
+                TraceCheck::Outage(t) => {
+                    let out = run_sub_trace(t, None, false, &tag);
+                    if out.contains("outage-runtime") {
+                        Verdict::Violated
+                    } else {
+                        Verdict::Holds
                     }
-                    re.tick(
-                        10_000_000_000 + publish_at_ms.last().copied().unwrap_or(0) * 1_000_000,
-                    );
-                    let out = violations(&mut re, &tmp);
-                    let _ = std::fs::remove_dir_all(&tmp);
-                    if out.contains("drop-rate-runtime") || out.contains("drop-consecutive-runtime")
-                    {
+                }
+                TraceCheck::Availability {
+                    trace,
+                    min,
+                    over_ms,
+                } => {
+                    let out = run_sub_trace(trace, Some((*min, *over_ms)), false, &tag);
+                    if out.contains("availability-runtime") {
+                        Verdict::Violated
+                    } else {
+                        Verdict::Holds
+                    }
+                }
+                TraceCheck::Lossless(t) => {
+                    let out = run_sub_trace(t, None, true, &tag);
+                    if out.contains("lossless-runtime") {
                         Verdict::Violated
                     } else {
                         Verdict::Holds
@@ -4892,7 +5128,7 @@ mod tests {
                 } => {
                     // rlm resolved the tolerance to one number; carry it as
                     // the publisher's jitter over a link measured at 0 ms.
-                    let mut view = drop_view(None, None);
+                    let mut view = sub_view(view::SubTransmission::default(), false);
                     view.sub_min_rate.insert("/s/in".into(), *min_rate_hz);
                     if let Some(t) = tolerance_ms {
                         view.pub_rate_tolerance_ms.insert("/p/out".into(), *t);
@@ -4950,7 +5186,6 @@ mod tests {
                             window: *window,
                             max_consecutive: *max_consecutive,
                         }),
-                        drop: None,
                     });
                     let (mut re, tmp) = trace_engine(view, &tag);
                     for (k, lat) in latency_ms.iter().enumerate() {
@@ -4991,7 +5226,7 @@ mod tests {
     fn f4_min_interarrival_at_the_subscriber() {
         use crate::interception::EventKind::Take;
         let view = || {
-            let mut v = drop_view(None, None);
+            let mut v = sub_view(view::SubTransmission::default(), false);
             v.sub_arrival.insert(
                 "/s/in".into(),
                 timing::ArrivalCurve {
@@ -5038,7 +5273,6 @@ mod tests {
             max_latency_ms: None,
             max_jitter_ms: Some(5.0),
             miss: None,
-            drop: None,
         });
         let (mut re, tmp) = trace_engine(view, "mj");
         for (k, lat) in [(1u32, 10u64), (2, 14)] {
@@ -5075,7 +5309,6 @@ mod tests {
                 max_latency_ms: Some(50.0),
                 max_jitter_ms: None,
                 miss: None,
-                drop: None,
             });
             view
         };
@@ -5155,7 +5388,7 @@ mod tests {
                 msg_type: "std_msgs/msg/Header".into(),
                 publishers: vec!["/fast/out".into(), "/slow/out".into()],
                 subscribers: vec![],
-                drop: None,
+                lossless: false,
             },
         );
         for (p, hz) in [("/fast/out", 100.0), ("/slow/out", 1.0)] {
@@ -5199,10 +5432,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// Register K15: a take is judged by its own subscription's `max_age`,
-    /// not by another subscriber's tighter one.
+    /// Register K15: a subscription is judged by its own `max_outage`, not
+    /// by another subscriber's tighter one on the same topic.
     #[test]
-    fn k15_a_take_is_judged_by_its_own_max_age() {
+    fn k15_a_subscription_is_judged_by_its_own_max_outage() {
         use crate::interception::EventKind::{EndpointOwner, SubscriptionInit, Take};
         let mut view = ContractView::default();
         view.topics.insert(
@@ -5211,21 +5444,25 @@ mod tests {
                 msg_type: "std_msgs/msg/Header".into(),
                 publishers: vec![],
                 subscribers: vec!["/tight/in".into(), "/loose/in".into()],
-                drop: None,
+                lossless: false,
             },
         );
-        view.sub_max_age.insert("/tight/in".into(), 1.0);
-        view.sub_max_age.insert("/loose/in".into(), 1e15);
+        view.sub_transmission
+            .insert("/tight/in".into(), transmission(None, Some(1.0)));
+        view.sub_transmission
+            .insert("/loose/in".into(), transmission(None, Some(1e9)));
         let (mut re, tmp) = trace_engine(view, "k15c");
         let mut o = ev(EndpointOwner, "/t", 5, 0, 0);
         o.topic_hash = fnv1a(b"/loose");
         re.observe(&o);
         re.observe(&ev(SubscriptionInit, "/t", 5, 0, 0));
-        // A stamp of 1 s past the epoch is decades old: past the tight
-        // bound, within the loose one this subscription declares.
+        // 100 ms between takes: past the tight bound, within the loose one
+        // this subscription declares.
         re.observe(&ev(Take, "/t", 5, 10, 1));
+        re.observe(&ev(Take, "/t", 5, 110, 2));
+        re.tick(120 * 1_000_000);
         let out = violations(&mut re, &tmp);
-        assert!(!out.contains("max-age-runtime"), "{out}");
+        assert!(!out.contains("outage-runtime"), "{out}");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -5322,54 +5559,6 @@ mod tests {
                 out.contains("reaction-within-runtime"),
                 fires,
                 "reaction at {react_at}: {out}"
-            );
-            let _ = std::fs::remove_dir_all(&tmp);
-        }
-    }
-
-    /// Register K21: an event chain's `drop` over its activations. With
-    /// `1 / 10`, one input whose stamp never reaches the output is within
-    /// it; two are not. Settled from `tick` once the drop settle passes.
-    #[test]
-    fn k21_an_event_chains_drop_is_judged_end_to_end() {
-        use crate::interception::EventKind::Publish;
-        for (lost, fires, tag) in [(&[4u32][..], false, "k21a"), (&[4, 7][..], true, "k21b")] {
-            let mut view = ContractView::default();
-            for t in ["/in", "/out"] {
-                view.topics.insert(
-                    t.into(),
-                    view::TopicView {
-                        msg_type: "std_msgs/msg/Header".into(),
-                        ..Default::default()
-                    },
-                );
-            }
-            view.scope_paths.push(view::ScopePathView {
-                name: "e2e".into(),
-                input_topics: vec!["/in".into()],
-                output_topics: vec!["/out".into()],
-                max_latency_ms: None,
-                max_jitter_ms: None,
-                miss: None,
-                drop: Some(drop::DropBound {
-                    window: Some((1, 10)),
-                    max_consecutive: None,
-                }),
-            });
-            let (mut re, tmp) = trace_engine(view, tag);
-            for k in 1..=10u32 {
-                let t = u64::from(k) * 10;
-                re.observe(&ev(Publish, "/in", 1, t, k));
-                if !lost.contains(&k) {
-                    re.observe(&ev(Publish, "/out", 2, t + 3, k));
-                }
-            }
-            re.tick(5_000 * 1_000_000);
-            let out = violations(&mut re, &tmp);
-            assert_eq!(
-                out.contains("drop-rate-runtime"),
-                fires,
-                "lost {lost:?}: {out}"
             );
             let _ = std::fs::remove_dir_all(&tmp);
         }

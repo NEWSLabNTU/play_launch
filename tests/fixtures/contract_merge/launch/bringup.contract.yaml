@@ -9,13 +9,18 @@ nodes:
     sub:
       objects:
         min_rate: 5Hz
-        max_age: 200ms
+        max_outage: 195ms
         required: true
+        # rlm v0.3.48 (nano-ros #7030): one subscription, made before the
+        # node's first spin.
+        count: 1
+        created: init
         # The hop's 5ms, on the link it crosses (phase 90 G3: it was the
         # topic-level default in perception.contract.yaml, which this
         # subscriber inherited across the include; v0.3.16: a link, not
         # the subscriber's own key).
         link: planner_objects
+        max_latency: 5ms
       map:
         sampled: true
     srv:
@@ -43,10 +48,6 @@ event_chains:
     trigger: { input: [/sensing/points] }
     output: [/perception/objects]
     max_latency: 80ms
-    drop:
-      max: 2
-      in: 25
-      max_consecutive: 5
 
 links:
   planner_objects: { max_transport: { duration: 5ms, source: requirement } }

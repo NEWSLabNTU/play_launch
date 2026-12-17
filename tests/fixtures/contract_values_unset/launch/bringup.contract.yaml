@@ -12,7 +12,7 @@ nodes:
       grace: { type: double, default: 0.2 }
     sub:
       in:
-        max_age: $(param init_timeout) s
+        max_outage: $(param init_timeout) s
     pub:
       cmd: {}
     paths:

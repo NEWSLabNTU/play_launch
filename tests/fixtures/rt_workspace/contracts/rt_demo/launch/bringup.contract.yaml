@@ -5,7 +5,7 @@
 # Overlay always wins over the provider sidecar (launch/bringup.contract.yaml)
 # for the same scope. This copy is otherwise identical (Phase 44.5:
 # vocabulary v2 explicit triggers + the `points_to_cmd` chain, same as the
-# provider) except control_node's max_age_ms is tightened from 50ms to
+# provider) except control_node's max_outage is tightened from 50ms to
 # 20ms — demonstrating a downstream integrator patching a contract without
 # touching (or rebuilding) rt_demo.
 
@@ -37,7 +37,7 @@ nodes:
     sub:
       points_filtered:
         min_rate: 100Hz
-        max_age: 20ms   # tightened from the provider sidecar's 50ms
+        max_outage: 20ms   # tightened from the provider sidecar's 50ms
     pub:
       cmd:
         min_rate: 100Hz

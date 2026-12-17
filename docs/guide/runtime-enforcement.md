@@ -268,18 +268,19 @@ a rule with none is comparing the running system against itself.
 | `consistency-runtime` | error | `topics.<t>.type` | the runtime message type (from rosidl introspection) disagrees with the declared one |
 | `qos-match-runtime` | error | — (observed QoS on both sides) | an observed publisher's reliability or durability cannot satisfy an observed subscriber's, at endpoint creation; and on every DDS `OFFERED_QOS_INCOMPATIBLE` / `REQUESTED_QOS_INCOMPATIBLE` |
 | `rate-hierarchy-runtime` | error | `nodes.<n>.pub.<e>.min_rate` | a publisher left a gap between two publishes, or has been silent, longer than `1 / min_rate` plus the release jitter of the timer producing it. Without a stated jitter the bound is unverified: logged once as `rate-unverified`, never counted as a violation |
-| `max-age-runtime` | error | `nodes.<n>.sub.<e>.max_age` | `now − header.stamp` at a take exceeds the declared age. Read on the consumer's poll, so it can overstate age by up to the 10 ms poll interval |
-| `drop-rate-runtime` | error / warning | `topics.<t>.drop.max` and `in`, `event_chains.<c>.drop` | error: a subscriber lost more than `max` of some `in` consecutive messages; on an event chain, an activation is lost when no output carries its input's stamp within 1 s. Each publish is matched to its takes by `header.stamp` and counts as lost after 1 s untaken; a subscription is charged only from its first take. warning: a DDS `MESSAGE_LOST` event |
-| `drop-consecutive-runtime` | error | `topics.<t>.drop.max_consecutive`, `event_chains.<c>.drop.max_consecutive` | a subscriber, or an event chain's activations, lost more consecutive messages than the bound |
+| `outage-runtime` | error | `nodes.<n>.sub.<e>.max_outage`, `max_latency`; the platform file's `discovery.allowance` | a subscription went longer than `max_outage` with no on-time take, a take being on time when it comes within `max_latency` of its publish (every take is, with no `max_latency` or over a link whose clocks are not synced). The clock starts when the subscription is created, not at its first take, so a first sample that never arrives counts; the discovery allowance widens the first interval only. Reported once per interval, the moment it passes the bound |
+| `availability-runtime` | error | `nodes.<n>.sub.<e>.availability` | in some window of `over`, the time the subscription spent past its `max_outage` exceeded `(1 - min) × over`. Reported when the budget is spent, and again only after the window recovers |
+| `lossless-runtime` | error / warning | `topics.<t>.lossless`, the subscribers' `max_latency` | error: on a `lossless` topic, a subscriber never took a sample within 1 s of its publish, or took it later than its `max_latency`. Each publish is matched to its takes by `header.stamp`; a subscription is charged from its creation plus the discovery allowance. warning: a DDS `MESSAGE_LOST` event |
 | `arrival-curve-runtime` | error | `sub.<e>.arrival_curve`, `sub.<e>.min_interarrival`, `srv.<e>.min_interarrival` | a subscription took more messages in a window than its arrival curve allows, or two takes closer than its `min_interarrival`; a service server took two requests closer than its `min_interarrival` |
-| `drop-unmonitored` | log only | `topics.<t>.drop` | the topic's messages carry no `header.stamp`, so loss cannot be observed; the bound is unverified, never counted as a violation |
+| `lossless-unmonitored` | log only | `topics.<t>.lossless` | the topic's messages carry no `header.stamp`, so loss cannot be observed; the bound is unverified, never counted as a violation |
+| `max-latency-unverified` | log only | `nodes.<n>.sub.<e>.max_latency` | the topic's messages carry no `header.stamp`, so a take cannot be timed against its publish; every take counts as on time for `max_outage`, never counted as a violation |
 | `max-latency-runtime` | error | `paths.<p>.max_latency` (event chain) | the same `header.stamp` reaches the path's output topic later than the budget allows after its publish on the input topic |
 | `latency-unverified` | log only | `event_chains.<c>.max_latency`, `max_jitter` | 20 outputs of the chain carried no input's `header.stamp` (a node restamps, or the chain crosses a timer), so its latency cannot be observed; the bounds are unverified, never counted as a violation |
 | `deadline-runtime` | warning | `qos.deadline` (applied to the node as a `qos_overrides.*` parameter — phase 74) | DDS reports a missed deadline on either side |
 | `liveliness-runtime` | error / warning | `qos.liveliness`, `qos.lease_duration` | error: DDS `LIVELINESS_LOST` on a publisher. warning: `LIVELINESS_CHANGED` on a subscription — the topic's publisher set changed shape |
-| `hazard-detected` | error | `hazards.<h>.monitors`, `hazards.<h>.on`; threshold from the reacting subscriber's `sub.<e>.max_age` or `qos.lease_duration` | a guard topic goes silent past the threshold — or DDS reports it lost liveliness or missed its deadline first. Absent a declared detector, silence is not judged: `detection-unverified` is logged once per guard, never counted as a violation (no constant stands in for the missing detector). Silence produces no event, so it is judged on the consumer's 10 ms tick. With `repetition`, `resequencing` or `insertion` in `on:`, also a message whose stamp repeats or goes back from the same publisher, or a publisher the contract does not name |
+| `hazard-detected` | error | `hazards.<h>.monitors`, `hazards.<h>.on`; threshold from the reacting subscriber's `sub.<e>.max_outage` or `qos.lease_duration` | a guard topic goes silent past the threshold — or DDS reports it lost liveliness or missed its deadline first. Absent a declared detector, silence is not judged: `detection-unverified` is logged once per guard, never counted as a violation (no constant stands in for the missing detector). Silence produces no event, so it is judged on the consumer's 10 ms tick. With `repetition`, `resequencing` or `insertion` in `on:`, also a message whose stamp repeats or goes back from the same publisher, or a publisher the contract does not name |
 | `hazard-reaction` | warning / error | `hazards.<h>.ftti`, `paths.<p>.safe_state.settle` | the first publish on the reaction path's output topic that carries no provenance from the dead guard. Warning when `reaction + settle` fits the FTTI (with the slack named), **error** when it exceeds it. The message also reports when the observer itself noticed, which is usually later than the node's own watchdog |
-| `reaction-within-runtime` | error | `nodes.<n>.sub.<e>.fault_reaction.within` | the reaction came later than `within` after the violation (the guard's last publish plus the subscriber's `max_age` or lease), or no reaction came in that time. The tightest `within` among a guard's reacting subscribers is used |
+| `reaction-within-runtime` | error | `nodes.<n>.sub.<e>.fault_reaction.within` | the reaction came later than `within` after the violation (the guard's last publish plus the subscriber's `max_outage` or lease), or no reaction came in that time. The tightest `within` among a guard's reacting subscribers is used |
 | `hazard-recovered` | warning | — | the guard resumes publishing, with how long it was out |
 | `mode-availability` | warning / error | `modes.<m>.requires` / `fallback`, `functions.<f>` (`m`, `when`) | a mode becomes unavailable because a function it requires has a silent guard, has fewer than `m` live members, or its `when:` predicate holds on the latest value. Warning naming the degradation level it falls to, **error** when no degradation level of the fallback sequence is available either. Reported once per transition, not once per event |
 | `safe-state-violated` | error | `modes.<m>.commands`; the bound from the checker's reaction time for that level | a message on a commanded topic breaks a predicate after the active level's bound, until the mode above it is available again. Once per entry of the level |
@@ -298,14 +299,14 @@ run. The DDS-sourced rules and the hazard/mode rules are not, because each
 emission represents new occurrences the middleware counted or a new
 transition in the system.
 
-**Lifecycle nodes are gated.** `rate-hierarchy-runtime` and `max-age-runtime`
+**Lifecycle nodes are gated.** `rate-hierarchy-runtime` and `outage-runtime`
 skip an endpoint whose node declares `lifecycle: true` unless a transition
 event has been observed putting it in `Active`. Ordinary nodes are always
 enforceable.
 
 **Each endpoint is judged by its own declaration.** A publish is judged by
-its publisher's `min_rate`, and a take by its subscription's `max_age`,
-`min_rate` and `arrival_curve`, and a request a server takes by that
+its publisher's `min_rate`, and a take by its subscription's `max_outage`,
+`max_latency`, `min_rate` and `arrival_curve`, and a request a server takes by that
 server's `min_interarrival`. The endpoint is matched to the node that
 created it. A publisher or subscription the contract does not declare is
 judged by nothing. If the interceptor could not name an endpoint's node, the
@@ -369,9 +370,16 @@ rcl, and any message that never reaches `rcl_publish`/`rcl_take` are all
 invisible. This is why `graph-deviation-runtime` is a warning: absence of an
 endpoint in the interception stream is not proof the endpoint does not exist.
 
-**A latency or age rule needs a `header.stamp`.** `max-age-runtime` and
-`max-latency-runtime` read the stamp out of the message; a message type
-without a `std_msgs/Header` is counted but never timed.
+**A latency rule needs a `header.stamp`.** `max-latency-runtime`,
+`lossless-runtime` and the on-time test of `outage-runtime` match a take to
+its publish by the stamp; a message type without a `std_msgs/Header` is
+counted but never timed.
+
+**When a publisher is expected to send.** `max_outage` accrues only while
+the current mode's contract has a path publishing the topic active (rlm
+contract-semantics 4.3). The model does not yet say which mode's paths are
+active, so play_launch treats every subscriber as expected from its
+creation.
 
 **A rate rule needs a window.** Nothing fires in the first half second of a
 topic's life, by construction — a measured rate over two messages is not a

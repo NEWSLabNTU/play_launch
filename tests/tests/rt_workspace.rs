@@ -479,7 +479,7 @@ nodes:
     sub:
       points_filtered:
         min_rate: 100Hz
-        max_age: 50ms
+        max_outage: 50ms
     pub:
       cmd:
         min_rate: 100Hz

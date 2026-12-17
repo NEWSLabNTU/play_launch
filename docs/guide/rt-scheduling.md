@@ -745,7 +745,8 @@ chain: the first `via:` topic becomes `trigger: { input: [...] }`, the last
 segment's output topic becomes `output:`, `max_latency:` stays. Drop
 `segments:` entirely (the graph knows the route) and drop `semantics:` with
 it — nothing ever branched on `reaction` versus `age`; a subscriber's
-`max_age:` is what states staleness. A per-publisher `jitter:` is gone for
+`max_latency:` and `max_outage:` state staleness (one `max_age:` before rlm
+v0.3.48). A per-publisher `jitter:` is gone for
 the same reason: put `max_jitter:` on the path whose end-to-end variation
 you actually care about.
 

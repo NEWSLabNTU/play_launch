@@ -1,10 +1,11 @@
-# The child scope (/perception): the detector and the hop it publishes on,
-# which may lose 1 of every 20 messages (5%).
+# The child scope (/perception): the detector, whose input may stay silent
+# 90ms, and the hop it publishes on.
 
 nodes:
   detector:
     sub:
-      raw: {}
+      raw:
+        max_outage: 90ms
     pub:
       objects: {}
     paths:
@@ -17,8 +18,8 @@ topics:
   /sensing/raw:
     type: std_msgs/msg/String
     external: pub
+    rate: 20Hz
     sub: [detector/raw]
   objects:
     type: std_msgs/msg/String
     pub: [detector/objects]
-    drop: 1 / 20

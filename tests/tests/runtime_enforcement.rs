@@ -681,7 +681,7 @@ topics:
                     v["rule_id"].as_str(),
                     Some("rate-hierarchy-runtime")
                         | Some("consistency-runtime")
-                        | Some("max-age-runtime")
+                        | Some("outage-runtime")
                 )
             })
             .collect()

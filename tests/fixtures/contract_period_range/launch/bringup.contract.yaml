@@ -1,12 +1,12 @@
 # Phase 93 S5: a feasible range for each timer's period.
 #
-# hpc_lost: detection 300 (max_age, evaluated by the watchdog on its tick)
+# hpc_lost: detection 300 (max_outage, evaluated by the watchdog on its tick)
 # + route: react 136 (tick 100 + 10 x 1.2 = 112, work 20 x 1.2 = 24)
 #          + brake sampling hop 50 + brake on_timer 10
 # + settle 200 = 696 against an FTTI of 1000: slack 304.
 #
 # watchdog/on_timer (100 ms): one period in the row (the tick term of
-#   react), so the FTTI allows 100 + 304 = 404; max_age 300 is checked on
+#   react), so the FTTI allows 100 + 304 = 404; max_outage 300 is checked on
 #   that tick and binds first. Work 24 (beside the tick) over the 90 % that
 #   `report` (20 / 200) leaves: at least 26.67.
 # brake/on_timer (50 ms): one period in the row (the sampling hop), so the
@@ -28,7 +28,7 @@ nodes:
   watchdog:
     sub:
       heartbeat:
-        max_age: 300ms
+        max_outage: 300ms
         fault_reaction:
           on: [omission]
           reaction: react

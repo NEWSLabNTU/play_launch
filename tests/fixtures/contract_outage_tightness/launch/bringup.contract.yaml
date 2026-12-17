@@ -1,0 +1,36 @@
+# rlm v0.3.48: `outage-tightness` across scopes (`drop-tightness` before).
+# The event chain e2e runs from /sensing/raw to /perception/objects, whose
+# subscriber tracker/objects tolerates an outage of 100ms. The hop
+# subscriber detector/raw, declared in the child contract, may itself stay
+# silent 90ms, and its silence reaches the end 15ms later (the detector's
+# max_latency): 105ms, past the end's bound. rlm's per-manifest rule cannot
+# see it (the hop is in the other file); the checker's route on the merged
+# graph does. A warning: exit 0.
+
+nodes:
+  tracker:
+    sub:
+      objects:
+        max_outage: 100ms
+    pub:
+      tracks: {}
+    paths:
+      main:
+        trigger: { input: [objects] }
+        output: [tracks]
+        max_latency: 20ms
+
+topics:
+  /perception/objects:
+    type: std_msgs/msg/String
+    sub: [tracker/objects]
+  /perception/tracks:
+    type: std_msgs/msg/String
+    external: sub
+    pub: [tracker/tracks]
+
+event_chains:
+  e2e:
+    trigger: { input: [/sensing/raw] }
+    output: [/perception/objects]
+    max_latency: 80ms

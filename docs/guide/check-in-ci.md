@@ -209,7 +209,7 @@ info above the table.
   arithmetic one millisecond longer). The checks a period reaches are then
   re-run with longer periods, and a rule that fires first (a publisher's or
   subscriber's `min_rate`, a dwell's expiry) is a limit of its own; so is
-  a `max_age` the node evaluates on that tick (its fault reaction's mechanism
+  a `max_outage` the node evaluates on that tick (its fault reaction's mechanism
   is `application` or `diagnostics`). A finding about a `source: derived` budget is not a limit:
   the budget is recomputed with the period, and the notes name it. `none`
   when nothing limits the period.
@@ -491,7 +491,7 @@ designed bound is unverified there); one measured over its designed
 `max_transport` is `link-measured-exceeds`. A timer's `jitter` here is the
 tolerance the run-time `min_rate` check reads; with none, that check is
 unverified and only logged. A path's `max` over its `max_latency` is
-`path-measured-exceeds`, and a subscriber's `max` age over its `max_age` is
+`path-measured-exceeds`, and a subscriber's `max` age over its `max_latency` is
 `age-measured-exceeds`; a path's `min` is its best case on this target,
 which `jitter-range` reads in place of a contract's `min_latency`. A link
 may also state `configured:`, the bound its transport is set to, which a

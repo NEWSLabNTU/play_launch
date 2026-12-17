@@ -18,7 +18,7 @@
 //! - `settle-derived`, `settle-entry-missing`, `settle-param-unresolved`,
 //!   `settle-conflict` -- the settle a profile derives, and every reason it
 //!   cannot.
-//! - `max-age-param` (phase 10 B1) -- a subscriber's staleness bound is
+//! - `max-outage-param` (phase 10 B1) -- a subscriber's silence bound is
 //!   the number the image runs, as a window is.
 //!
 //! Every message starts with the contract file and line it is about, since
@@ -1619,7 +1619,8 @@ fn bound_value(
     }
 }
 
-/// `max-age-param` (phase 10 B1): a subscriber whose `max_age` names the
+/// `max-outage-param` (phase 10 B1, `max-age-param` before rlm v0.3.48): a
+/// subscriber whose `max_outage` names the
 /// parameter that sets it must state the number that parameter resolves to
 /// in the launch tree -- the same agreement `dwell-param` asks of a window.
 /// (A timer reads its parameter as `rate: $(param p) Hz`, which takes the
@@ -1643,17 +1644,17 @@ pub(crate) fn check_param_bindings(
             }
             for (ep, props) in &decl.subscribers {
                 let (Some(name), Some(ms)) = (
-                    props.max_age.param().map(ParamBinding::name),
-                    props.max_age.ms(),
+                    props.max_outage.param().map(ParamBinding::name),
+                    props.max_outage.ms(),
                 ) else {
                     continue;
                 };
-                let at = format!("nodes.{node_name}.sub.{ep}.max_age");
+                let at = format!("nodes.{node_name}.sub.{ep}.max_outage");
                 let where_ = site(index, m.scope_id, &at);
                 let problem = match bound_value(params, &fqn, node_name, decl, name) {
                     Err(why) => Some(why),
                     Ok((s, text)) if !close(s * 1000.0, ms) => Some(format!(
-                        "'{name}' resolves to {text} s = {:.2}ms, not the {ms:.2}ms `max_age` \
+                        "'{name}' resolves to {text} s = {:.2}ms, not the {ms:.2}ms `max_outage` \
                          declares",
                         s * 1000.0
                     )),
@@ -1661,10 +1662,10 @@ pub(crate) fn check_param_bindings(
                 };
                 if let Some(problem) = problem {
                     diags.push(diag(
-                        "max-age-param",
+                        "max-outage-param",
                         Severity::Error,
                         format!(
-                            "{where_}: {fqn}/{ep} declares `max_age: {ms:.2}ms`, bound to \
+                            "{where_}: {fqn}/{ep} declares `max_outage: {ms:.2}ms`, bound to \
                              `param: {name}`, and {problem}. The contract and the image must \
                              read one number"
                         ),

@@ -1587,48 +1587,6 @@ RankedPlan {
         },
     ],
 }
-== contract_drop_tightness/launch/bringup.launch.xml
-RankedPlan {
-    items: [
-        RankItem {
-            node: "/perception/tracker",
-            path: "main",
-            fine_group: 0,
-            coarse_group: Some(
-                "e2e",
-            ),
-            tie_group: None,
-            provenance: "derived(chain_aware: e2e segment drain 1/2)",
-        },
-        RankItem {
-            node: "/perception/detector",
-            path: "main",
-            fine_group: 0,
-            coarse_group: Some(
-                "e2e",
-            ),
-            tie_group: None,
-            provenance: "derived(chain_aware: e2e segment drain 2/2)",
-        },
-    ],
-    warnings: [],
-}
-== contract_drop_tightness/launch/perception.launch.xml
-RankedPlan {
-    items: [
-        RankItem {
-            node: "/detector",
-            path: "main",
-            fine_group: 0,
-            coarse_group: None,
-            tie_group: Some(
-                0,
-            ),
-            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=15)",
-        },
-    ],
-    warnings: [],
-}
 == contract_enters_and_reaction/launch/bringup.launch.xml
 RankedPlan {
     items: [],
@@ -3276,6 +3234,48 @@ RankedPlan {
                 0,
             ),
             provenance: "derived(chain_aware: non-chain criticality=None budget_ms=2)",
+        },
+    ],
+    warnings: [],
+}
+== contract_outage_tightness/launch/bringup.launch.xml
+RankedPlan {
+    items: [
+        RankItem {
+            node: "/perception/detector",
+            path: "main",
+            fine_group: 0,
+            coarse_group: Some(
+                "e2e",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: e2e segment drain 1/1)",
+        },
+        RankItem {
+            node: "/perception/tracker",
+            path: "main",
+            fine_group: 1,
+            coarse_group: None,
+            tie_group: Some(
+                1,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=20)",
+        },
+    ],
+    warnings: [],
+}
+== contract_outage_tightness/launch/perception.launch.xml
+RankedPlan {
+    items: [
+        RankItem {
+            node: "/detector",
+            path: "main",
+            fine_group: 0,
+            coarse_group: None,
+            tie_group: Some(
+                0,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=15)",
         },
     ],
     warnings: [],

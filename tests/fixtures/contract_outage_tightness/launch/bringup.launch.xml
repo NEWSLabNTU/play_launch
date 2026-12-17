@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<!-- rlm v0.3.48: outage-tightness across scopes. The child scope's detector
+     subscribes /sensing/raw (its contract states that hop's max_outage) and
+     publishes /perception/objects; the root's tracker consumes it, and its
+     max_outage bounds the event chain's end. -->
+<launch>
+  <node pkg="demo_nodes_cpp" exec="listener" name="tracker" namespace="/perception"/>
+  <group>
+    <push-ros-namespace namespace="perception"/>
+    <include file="perception.launch.xml"/>
+  </group>
+</launch>

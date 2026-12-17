@@ -15,9 +15,10 @@ nodes:
     sub:
       raw:
         min_rate: 10Hz
-        # Wants data up to 500ms old on a topic whose lifespan is 50ms:
-        # DDS has already discarded it. -> lifespan-age
-        max_age: 500ms
+        # Takes data up to 500ms old (its `max_latency`, rlm v0.3.48) on a
+        # topic whose lifespan is 50ms: DDS has already discarded it.
+        # -> lifespan-age
+        max_latency: 500ms
       aux:
         min_rate: 10Hz
     pub:

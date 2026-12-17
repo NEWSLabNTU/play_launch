@@ -6,7 +6,7 @@ nodes:
       out: {}
   handler:
     sub:
-      in: { max_age: { duration: $(param timeout) s, source: requirement } }
+      in: { max_outage: { duration: $(param timeout) s, source: requirement } }
 
 topics:
   /in:

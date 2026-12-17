@@ -1,16 +1,18 @@
-//! `drop` at run time, as rlm defines it (contract-semantics.md 4.3,
-//! register K1 and K2): in every window of W consecutive messages at most N
-//! are lost, and no run of more than K consecutive messages is lost.
+//! Loss at run time, settled per message (contract-semantics.md 4.3).
 //!
-//! A message is identified by its `header.stamp`. Each publish waits
+//! Two users. An event chain's `miss { max, in, max_consecutive }` is a
+//! weakly-hard window over its activations ([`DropBound`], [`LossWindow`],
+//! fed by `timing::MissMonitor`). A `lossless` topic (rlm v0.3.48, register
+//! K35) may lose no sample at all ([`LossMonitor`]): every publish waits
 //! [`SETTLE_NS`] for the takes that deliver it (every process has its own
-//! ring and they drain in turn, so a take may be read after its publish);
-//! then, for each subscription that existed when it was published, it is
-//! settled as taken or lost and fed to that subscription's [`LossWindow`].
-//! A topic whose messages carry no stamp cannot be monitored this way, and
-//! says so once rather than reading as loss-free.
+//! ring and they drain in turn, so a take may be read after its publish),
+//! then, for each subscription charged by then, it is settled as taken on
+//! time, taken late (past the subscriber's `max_latency`, which counts as
+//! lost) or never taken. A sample is identified by its `header.stamp`; a
+//! topic whose messages carry none cannot be monitored this way and says so
+//! once rather than reading as loss-free.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 
 /// How long a publish waits for its takes before it counts as lost.
 pub const SETTLE_NS: u64 = 1_000_000_000;
@@ -77,21 +79,36 @@ impl LossWindow {
     }
 }
 
-/// Per-topic state.
+/// How one sample reached a subscription that should have taken it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lost {
+    /// Never taken within [`SETTLE_NS`].
+    Never,
+    /// Taken this long after its publish, past the bound.
+    Late { latency_ns: u64 },
+}
+
+/// Per-topic state of a `lossless` topic.
 #[derive(Debug, Default)]
-pub struct DropMonitor {
+pub struct LossMonitor {
     /// (stamp, publish time), oldest first.
     pending: VecDeque<(u64, u64)>,
-    /// Subscription handle -> when its first take was seen.
+    /// Subscription handle -> from when it is charged: its creation plus
+    /// the target's discovery allowance, or its first take where its
+    /// creation was not seen.
     subs: HashMap<u64, u64>,
-    /// Subscription handle -> stamps it took that are still pending.
-    taken: HashMap<u64, HashSet<u64>>,
-    windows: HashMap<u64, LossWindow>,
+    /// Subscription handle -> stamp -> take time, for stamps still pending.
+    taken: HashMap<u64, HashMap<u64, u64>>,
     /// A publish without a stamp was seen.
     pub unstamped: bool,
 }
 
-impl DropMonitor {
+impl LossMonitor {
+    /// A subscription created at `from_ns` (allowance included).
+    pub fn subscribe(&mut self, sub: u64, from_ns: u64) {
+        self.subs.insert(sub, from_ns);
+    }
+
     pub fn publish(&mut self, stamp: Option<u64>, now_ns: u64) {
         match stamp {
             Some(s) => self.pending.push_back((s, now_ns)),
@@ -102,13 +119,18 @@ impl DropMonitor {
     pub fn take(&mut self, sub: u64, stamp: Option<u64>, now_ns: u64) {
         self.subs.entry(sub).or_insert(now_ns);
         if let Some(s) = stamp {
-            self.taken.entry(sub).or_default().insert(s);
+            self.taken
+                .entry(sub)
+                .or_default()
+                .entry(s)
+                .or_insert(now_ns);
         }
     }
 
     /// Settle every publish older than [`SETTLE_NS`] (or beyond the pending
-    /// cap) and return the violations, per subscription handle.
-    pub fn settle(&mut self, now_ns: u64, bound: &DropBound) -> Vec<(u64, DropViolation)> {
+    /// cap) and return each loss as (subscription, stamp, how), a take
+    /// later than `late_ns` after its publish counting as lost.
+    pub fn settle(&mut self, now_ns: u64, late_ns: Option<u64>) -> Vec<(u64, u64, Lost)> {
         let mut out = Vec::new();
         while let Some(&(stamp, pub_ns)) = self.pending.front() {
             let due = now_ns.saturating_sub(pub_ns) >= SETTLE_NS;
@@ -116,15 +138,23 @@ impl DropMonitor {
                 break;
             }
             self.pending.pop_front();
-            for (&sub, &first_take_ns) in &self.subs {
-                // A subscription that had taken nothing yet when this was
-                // published may not have been matched: not a loss.
-                if pub_ns < first_take_ns {
+            for (&sub, &from_ns) in &self.subs {
+                // Published before the subscription was charged: not its.
+                if pub_ns < from_ns {
                     continue;
                 }
-                let lost = !self.taken.get_mut(&sub).is_some_and(|t| t.remove(&stamp));
-                for v in self.windows.entry(sub).or_default().record(lost, bound) {
-                    out.push((sub, v));
+                let took = self.taken.get_mut(&sub).and_then(|t| t.remove(&stamp));
+                let lost = match (took, late_ns) {
+                    (None, _) => Some(Lost::Never),
+                    (Some(at), Some(late)) if at.saturating_sub(pub_ns) > late => {
+                        Some(Lost::Late {
+                            latency_ns: at.saturating_sub(pub_ns),
+                        })
+                    }
+                    (Some(_), _) => None,
+                };
+                if let Some(l) = lost {
+                    out.push((sub, stamp, l));
                 }
             }
         }
@@ -177,31 +207,27 @@ mod tests {
     }
 
     #[test]
-    fn monitor_settles_takes_and_losses() {
-        let mut m = DropMonitor::default();
-        let bound = DropBound {
-            window: None,
-            max_consecutive: Some(0),
-        };
-        m.take(7, None, 0); // subscription exists from t=0
+    fn a_lossless_topic_settles_never_and_late_takes_as_lost() {
+        let mut m = LossMonitor::default();
+        m.subscribe(7, 0);
         m.publish(Some(1), 10);
         m.take(7, Some(1), 20);
         m.publish(Some(2), 30); // never taken
-        assert!(m.settle(30 + SETTLE_NS - 1, &bound).is_empty());
-        let v = m.settle(30 + SETTLE_NS, &bound);
-        assert_eq!(v, vec![(7, DropViolation::Consecutive { run: 1, max: 0 })]);
+        m.publish(Some(3), 40);
+        m.take(7, Some(3), 40 + 50); // 50 ns late against a 30 ns bound
+        let v = m.settle(40 + SETTLE_NS, Some(30));
+        assert_eq!(
+            v,
+            vec![(7, 2, Lost::Never), (7, 3, Lost::Late { latency_ns: 50 })]
+        );
     }
 
     #[test]
-    fn a_subscription_created_later_is_not_charged_for_earlier_messages() {
-        let mut m = DropMonitor::default();
-        let bound = DropBound {
-            window: None,
-            max_consecutive: Some(0),
-        };
+    fn a_sample_published_before_the_subscription_is_charged_is_not_its() {
+        let mut m = LossMonitor::default();
         m.publish(Some(1), 0);
-        m.take(9, Some(2), 500);
+        m.subscribe(9, 500);
         m.publish(Some(2), 400);
-        assert!(m.settle(10 * SETTLE_NS, &bound).is_empty());
+        assert!(m.settle(10 * SETTLE_NS, None).is_empty());
     }
 }

@@ -55,7 +55,7 @@ nodes:
       target_jerk: { type: double }
     sub:
       obstacles:
-        max_age: 60ms
+        max_outage: 60ms
         fault_reaction:
           on: [late, omission]
           reaction: emergency_stop

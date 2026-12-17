@@ -346,14 +346,21 @@ fn checks_of(
         ["nodes", _, "sub", _, "fault_reaction", "within"] => {
             out.push("reaction-within".to_string());
         }
-        ["nodes", n, "sub", ep, "max_age"] => {
+        ["nodes", _, "sub", _, "max_latency"] => {
+            out.push("link-exceeds-latency".to_string());
+            out.push("runtime monitor (on-time takes for outage-runtime)".to_string());
+        }
+        ["nodes", _, "sub", _, "availability"] => {
+            out.push("runtime monitor (availability-runtime)".to_string());
+        }
+        ["nodes", n, "sub", ep, "max_outage"] => {
             let props = m
                 .manifest
                 .nodes
                 .get(*n)
                 .and_then(|d| d.subscribers.get(*ep));
-            if props.is_some_and(|p| p.max_age.param().is_some()) {
-                out.push("max-age-param".to_string());
+            if props.is_some_and(|p| p.max_outage.param().is_some()) {
+                out.push("max-outage-param".to_string());
             }
             match props
                 .and_then(|p| p.on_violation.as_ref())
@@ -362,7 +369,7 @@ fn checks_of(
                 Some(DetectMechanism::Application | DetectMechanism::Diagnostics) => {
                     out.push("the node itself (its fault_reaction mechanism)".to_string());
                 }
-                _ => out.push("runtime monitor (max-age-runtime)".to_string()),
+                _ => out.push("runtime monitor (outage-runtime)".to_string()),
             }
         }
         ["nodes", n, "sub", ep, "max_transport"] => {
