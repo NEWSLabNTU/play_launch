@@ -2966,6 +2966,145 @@ RankedPlan {
     ],
     warnings: [],
 }
+== contract_level_route/launch/bringup.launch.xml
+RankedPlan {
+    items: [
+        RankItem {
+            node: "/s/comfort",
+            path: "operate",
+            fine_group: 0,
+            coarse_group: Some(
+                "s.slow",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.slow segment drain 1/2)",
+        },
+        RankItem {
+            node: "/s/handler",
+            path: "decide",
+            fine_group: 0,
+            coarse_group: Some(
+                "s.slow",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.slow segment drain 2/2)",
+        },
+        RankItem {
+            node: "/s/source",
+            path: "sample",
+            fine_group: 1,
+            coarse_group: Some(
+                "s.slow",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.slow boundary RM period=50ms)",
+        },
+        RankItem {
+            node: "/s/gate",
+            path: "forward_auto",
+            fine_group: 2,
+            coarse_group: Some(
+                "s.stop",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.stop segment drain 1/4)",
+        },
+        RankItem {
+            node: "/s/planner",
+            path: "plan",
+            fine_group: 2,
+            coarse_group: Some(
+                "s.stop",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.stop segment drain 2/4)",
+        },
+        RankItem {
+            node: "/s/comfort",
+            path: "operate",
+            fine_group: 2,
+            coarse_group: Some(
+                "s.stop",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.stop segment drain 3/4)",
+        },
+        RankItem {
+            node: "/s/handler",
+            path: "decide",
+            fine_group: 2,
+            coarse_group: Some(
+                "s.stop",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.stop segment drain 4/4)",
+        },
+        RankItem {
+            node: "/s/source",
+            path: "sample",
+            fine_group: 3,
+            coarse_group: Some(
+                "s.stop",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.stop boundary RM period=50ms)",
+        },
+        RankItem {
+            node: "/s/gate",
+            path: "forward_emergency",
+            fine_group: 4,
+            coarse_group: None,
+            tie_group: Some(
+                4,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=Some(Medium) budget_ms=2)",
+        },
+        RankItem {
+            node: "/s/gate",
+            path: "tick",
+            fine_group: 5,
+            coarse_group: None,
+            tie_group: Some(
+                5,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=Some(Medium) budget_ms=100)",
+        },
+        RankItem {
+            node: "/s/estop",
+            path: "operate",
+            fine_group: 6,
+            coarse_group: None,
+            tie_group: Some(
+                6,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=5)",
+        },
+        RankItem {
+            node: "/s/cmd_monitor",
+            path: "check",
+            fine_group: 7,
+            coarse_group: None,
+            tie_group: Some(
+                7,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=100)",
+        },
+    ],
+    warnings: [
+        ChainFeasibleWithoutWcet {
+            chain: "s.slow",
+            boundaries_without_wcet: [
+                "/s/source/sample",
+            ],
+        },
+        ChainFeasibleWithoutWcet {
+            chain: "s.stop",
+            boundaries_without_wcet: [
+                "/s/source/sample",
+            ],
+        },
+    ],
+}
 == contract_merge/launch/bringup.launch.xml
 RankedPlan {
     items: [],

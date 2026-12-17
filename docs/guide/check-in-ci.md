@@ -197,6 +197,16 @@ degradation level), in milliseconds:
 The per-hop breakdown of a ROUTE is in the matching `fault-reaction-time`
 info above the table.
 
+Which route a level is charged: the walk starts at the detecting
+subscriber's `fault_reaction` and follows the paths the reaction triggers to
+the level's output, keeping the longest branch. Two kinds of branch are not
+the level's route and are left out. A path whose `safe_state` commands
+another level's output (a comfortable stop's velocity limit, while the row
+is the emergency stop's) is that level's reaction. And once a path has
+commanded its safe state, the command travels as a message: a node that
+only samples it on a timer (a monitor's diagnostics, a gate's status tick)
+is not carrying it.
+
 ## The `--explain` timer-period table
 
 `--explain` also prints, per timer path, its PERIOD and the range it may take

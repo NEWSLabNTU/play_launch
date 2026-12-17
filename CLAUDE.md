@@ -721,6 +721,23 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
 
 ## Key Recent Changes
 
+- **2026-12-18**: **The reaction walk is linear, and a level is charged
+  its own safe state's route** (autoware-contract #78, #32).
+  `walk_reaction_at` enumerated every simple route to keep the longest, so
+  a ladder of K diamonds cost 2^K and the Autoware planning_simulator
+  check went past 40 minutes; with rlm 7384b7c (rate derivation, same
+  shape) it is 9 s. Each `(node, path, sampled, commanded)` state is
+  walked once per walk (`Lap::paths`, `topics`, `services`), cycles are
+  cut where first met, and the old 16-hop cap is gone. Two route rules:
+  a ladder level is walked with the other levels' outputs excluded
+  (`walk_level_at`, `other_levels`), so a path whose `safe_state` emits
+  onto another level's output ends that branch; and once a path on the
+  branch has commanded its safe state, no further sampling hop is taken.
+  Autoware's `mrm_supervision_lost` went from a 3039 ms route through
+  planning to handler -> emergency stop operator -> gate (180 ms).
+  Fixture `contract_level_route`; `the_reaction_walk_is_linear_in_the_graph`
+  uses an aperiodic source until the rlm fix is tagged.
+
 - **2026-12-17**: **Transmission quality stated in time** (rlm v0.3.48,
   nano-ros #6880, register K35). A subscriber's `max_age` is gone: it
   split into `max_latency` (one hop, publish to take; a later take counts

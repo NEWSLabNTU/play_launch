@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<!-- autoware-contract #78: each degradation level is charged its own route. -->
+<launch>
+  <node pkg="demo_nodes_cpp" exec="talker"   name="source"      namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="handler"     namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="comfort"     namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="planner"     namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="estop"       namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="cmd_monitor" namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="gate"        namespace="/s"/>
+</launch>

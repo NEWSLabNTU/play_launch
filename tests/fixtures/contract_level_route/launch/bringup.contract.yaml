@@ -1,0 +1,179 @@
+# autoware-contract #78: the route charged to a degradation level is the
+# route of the safe state that level commands.
+#
+# `handler` notices the guard and asks both operators. `comfort` commands
+# the comfortable stop on /s/vel_limit (level `slowing`'s output), which the
+# planner carries on, 900ms later, to the gate and /s/cmd, the output of
+# level `stopped`. `estop` commands the emergency stop on /s/estop_cmd, which
+# the gate forwards to /s/cmd; `cmd_monitor` samples /s/estop_cmd on its own
+# 10 Hz timer and publishes a status the gate's tick reads.
+#
+# The emergency stop's route is handler 10 + estop 5 + gate 2 = 17ms. Two
+# longer routes reach /s/cmd and are not it: through the comfortable stop
+# (another level's safe state, 10 + 5 + 900 + 2 = 917ms), and through the
+# monitor's sampling of the command already given (10 + 5 + 100 + 1 + 100
+# + 2 = 218ms, two timer periods). The ftti, 400ms, fits only the true one.
+use:
+  iso26262: "^1"
+
+capabilities:
+  feed: [/s/feed]
+
+modes:
+  running:
+    requires: [feed]
+    fallback: [slowing, stopped]
+  slowing:
+    requires: []
+    reaction: s.slow
+  stopped:
+    requires: []
+    reaction: s.stop
+
+hazards:
+  feed_lost:
+    integrity: ASIL_B
+    description: the feed stops
+    monitors: [feed]
+    on: omission
+    ftti: 400ms
+    leaves: running
+
+nodes:
+  source:
+    pub:
+      feed: {}
+    paths:
+      sample:
+        trigger: { timer: { rate: 20Hz } }
+        output: [feed]
+        max_latency: 2ms
+
+  handler:
+    sub:
+      feed:
+        qos: { liveliness: manual_by_topic, lease_duration: 100ms }
+        fault_reaction:
+          on: [omission]
+          reaction: decide
+          within: 20ms
+    pub:
+      comfort_req: {}
+      estop_req: {}
+    paths:
+      decide:
+        trigger: { input: [feed] }
+        output: [comfort_req, estop_req]
+        max_latency: 10ms
+
+  comfort:
+    sub:
+      req: {}
+    pub:
+      vel_limit: {}
+    paths:
+      operate:
+        trigger: { input: [req] }
+        output: [vel_limit]
+        max_latency: 5ms
+        safe_state: { emits: vel_limit, settle: 100ms }
+
+  planner:
+    sub:
+      vel_limit: {}
+    pub:
+      auto_cmd: {}
+    paths:
+      plan:
+        trigger: { input: [vel_limit] }
+        output: [auto_cmd]
+        max_latency: 900ms
+
+  estop:
+    sub:
+      req: {}
+    pub:
+      cmd: {}
+    paths:
+      operate:
+        trigger: { input: [req] }
+        output: [cmd]
+        max_latency: 5ms
+        safe_state: { emits: cmd, settle: 100ms }
+
+  cmd_monitor:
+    sub:
+      cmd: { sampled: true }
+    pub:
+      status: {}
+    paths:
+      check:
+        trigger: { timer: { rate: 10Hz } }
+        output: [status]
+        max_latency: 1ms
+
+  gate:
+    sub:
+      auto_cmd: {}
+      emergency_cmd: {}
+      status: { sampled: true }
+    pub:
+      cmd: {}
+    paths:
+      forward_auto:
+        trigger: { input: [auto_cmd] }
+        output: [cmd]
+        max_latency: 2ms
+      forward_emergency:
+        trigger: { input: [emergency_cmd] }
+        output: [cmd]
+        max_latency: 2ms
+      tick:
+        trigger: { timer: { rate: 10Hz } }
+        output: [cmd]
+        max_latency: 2ms
+
+event_chains:
+  s.slow:
+    trigger: { input: [/s/feed] }
+    output: [/s/vel_limit]
+    max_latency: 100ms
+  s.stop:
+    trigger: { input: [/s/feed] }
+    output: [/s/cmd]
+    # The nominal route runs through the planner.
+    max_latency: 1000ms
+
+topics:
+  /s/feed:
+    type: std_msgs/msg/String
+    pub: [source/feed]
+    sub: [handler/feed]
+  /s/comfort_req:
+    type: std_msgs/msg/String
+    pub: [handler/comfort_req]
+    sub: [comfort/req]
+  /s/estop_req:
+    type: std_msgs/msg/String
+    pub: [handler/estop_req]
+    sub: [estop/req]
+  /s/vel_limit:
+    type: std_msgs/msg/String
+    pub: [comfort/vel_limit]
+    sub: [planner/vel_limit]
+  /s/auto_cmd:
+    type: std_msgs/msg/String
+    pub: [planner/auto_cmd]
+    sub: [gate/auto_cmd]
+  /s/estop_cmd:
+    type: std_msgs/msg/String
+    pub: [estop/cmd]
+    sub: [gate/emergency_cmd, cmd_monitor/cmd]
+  /s/status:
+    type: std_msgs/msg/String
+    pub: [cmd_monitor/status]
+    sub: [gate/status]
+  /s/cmd:
+    type: std_msgs/msg/String
+    external: sub
+    pub: [gate/cmd]

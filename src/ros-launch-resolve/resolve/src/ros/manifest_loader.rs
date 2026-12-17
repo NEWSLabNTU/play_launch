@@ -2326,6 +2326,7 @@ fn hazard_unguarded(
 }
 
 /// The reaction route a hazard actually runs (phase 71).
+#[derive(Clone)]
 pub(crate) struct ReactionWalk {
     /// Longest-branch sum of the reaction paths' `max_latency`.
     pub(crate) route_ms: f64,
@@ -2566,9 +2567,15 @@ impl std::fmt::Display for ReactionHop {
 /// the command gate). A path that declares a `safe_state` passes the
 /// reaction on through its `emits` alone (#0115). A path with a `safe_state` whose `emits` publishes
 /// onto a sink ends the walk; failing that, any path publishing onto a sink
-/// ends it with no settle. Fork-join takes the longest branch. Depth-bounded
-/// rather than cycle-detected: a reaction that re-triggers itself is a
-/// declaration error worth a wrong number, not a hang.
+/// ends it with no settle. Fork-join takes the longest branch. A path
+/// already on the branch closes a cycle, which is cut there and reported
+/// (#23); each state is walked once per walk (autoware-contract #78).
+///
+/// Once a path on the branch commands its safe state, what travels on is
+/// that command, so the walk takes only the hops it triggers: a node that
+/// SAMPLES the command (a monitor's timer, a gate's tick reading a status)
+/// is not carrying it (#78). A ladder's level is walked with the other
+/// levels' outputs excluded ([`walk_level_at`]).
 ///
 /// A reaction crosses a SERVICE the same way. A path whose `output` names a
 /// `cli:` endpoint hands the reaction to that service's servers, and a
@@ -2648,6 +2655,47 @@ pub(crate) fn walk_reaction_at(
     node_paths: &[ResolvedNodePath],
     graph: &super::manifest_graph::GlobalDataflowGraph,
 ) -> Option<ReactionWalk> {
+    walk_level_at(
+        start,
+        sinks,
+        &HashSet::new(),
+        topics,
+        services,
+        node_paths,
+        graph,
+    )
+}
+
+/// What one reaction walk reads, fixed for the whole walk.
+struct WalkCtx<'a> {
+    sinks: &'a HashSet<&'a str>,
+    /// The other degradation levels' outputs (autoware-contract #78): a path
+    /// whose `safe_state` commands one of them is that level's reaction, not
+    /// this one's, so the walk does not pass through it.
+    foreign: &'a HashSet<&'a str>,
+    topics: &'a BTreeMap<String, ResolvedTopic>,
+    services: &'a BTreeMap<String, ResolvedService>,
+    node_paths: &'a [ResolvedNodePath],
+    graph: &'a super::manifest_graph::GlobalDataflowGraph,
+}
+
+/// [`walk_reaction_at`] for one level of a hazard's ladder: `foreign` is
+/// the outputs of the ladder's other levels (autoware-contract #78). A
+/// level's reaction is the safe state it commands; a branch that reaches
+/// this level's sink only by way of another level's safe state (the
+/// comfortable-stop operator's velocity limit, carried through planning and
+/// control to the command the emergency stop also commands) is the other
+/// level's route, and charging it here charged the emergency stop the whole
+/// planning stack.
+pub(crate) fn walk_level_at(
+    start: WalkStart<'_>,
+    sinks: &HashSet<&str>,
+    foreign: &HashSet<&str>,
+    topics: &BTreeMap<String, ResolvedTopic>,
+    services: &BTreeMap<String, ResolvedService>,
+    node_paths: &[ResolvedNodePath],
+    graph: &super::manifest_graph::GlobalDataflowGraph,
+) -> Option<ReactionWalk> {
     /// Carry the reaction onward through `hop_paths`, the paths of
     /// `node_fqn` that the endpoint just reached triggers. Shared by both
     /// halves of the walk, because what a hop costs and where it goes next
@@ -2657,17 +2705,12 @@ pub(crate) fn walk_reaction_at(
     /// `sampled` says the reaction reached the node as something these
     /// (timer) paths read on their tick rather than as their trigger, so each
     /// hop also costs one period of its timer.
-    #[allow(clippy::too_many_arguments)]
     fn advance(
         node_fqn: &str,
         hop_paths: Vec<&ResolvedNodePath>,
         sampled: bool,
-        depth: usize,
-        sinks: &HashSet<&str>,
-        topics: &BTreeMap<String, ResolvedTopic>,
-        services: &BTreeMap<String, ResolvedService>,
-        node_paths: &[ResolvedNodePath],
-        graph: &super::manifest_graph::GlobalDataflowGraph,
+        commanded: bool,
+        cx: &WalkCtx<'_>,
         lap: &mut Lap,
     ) -> Option<ReactionWalk> {
         let mut best: Option<ReactionWalk> = None;
@@ -2680,155 +2723,173 @@ pub(crate) fn walk_reaction_at(
             if lap.meets(node_fqn, &path.path_name) {
                 continue;
             }
-            // Phase 85 D1: a sampling hop waits one period plus the timer's
-            // release jitter, when the timer states one.
-            let (sampling_ms, jitter_ms) = match path.path.effective_trigger() {
-                ros_launch_manifest_types::EffectiveTrigger::Timer { rate_hz }
-                    if sampled && rate_hz > 0.0 =>
-                {
-                    let jitter = path
-                        .path
-                        .timer_jitter()
-                        .and_then(ros_launch_manifest_types::Bound::ms)
-                        .filter(|j| *j > 0.0);
-                    (Some(1000.0 / rate_hz + jitter.unwrap_or(0.0)), jitter)
-                }
-                _ => (None, None),
-            };
-            let hop_ms = path.path.max_latency.ms().unwrap_or(0.0) + sampling_ms.unwrap_or(0.0);
-            let hop = ReactionHop {
-                node: node_fqn.to_string(),
-                path: path.path_name.clone(),
-                sampling_ms,
-                jitter_ms,
-                ms: hop_ms,
-            };
-            let publishes_sink = |ep_name: &str| {
-                let r = format!("{node_fqn}/{ep_name}");
-                sinks
-                    .iter()
-                    .any(|t| topics.get(*t).is_some_and(|tp| tp.publishers.contains(&r)))
-            };
-            // Does this path command the safe state on a sink — or, failing a
-            // declared safe_state, simply publish onto one?
-            let here = |ss: &ros_launch_manifest_types::SafeState| SettleAt {
-                node: node_fqn.to_string(),
-                path: path.path_name.clone(),
-                ss: ss.clone(),
-            };
-            let emits_sink = match path.path.safe_state.as_ref() {
-                Some(ss) if publishes_sink(&ss.emits) => Some(Some(here(ss))),
-                _ if path.path.output.iter().any(|o| publishes_sink(o)) => Some(None),
-                _ => None,
-            };
-            // Phase 95: the calls this path makes. A blocking one holds the
-            // path's other outputs until its response is taken, so a branch
-            // that continues at the client is charged the wait.
-            let calls: Vec<CallCross> = path
-                .path
-                .output
-                .iter()
-                .flat_map(|out_ep| {
-                    let out_ref = format!("{node_fqn}/{out_ep}");
-                    services
-                        .iter()
-                        .filter(move |(_, s)| s.clients.contains(&out_ref))
-                        .map(|(s_fqn, s)| {
-                            call_cross(node_fqn, &path.path_name, out_ep, s_fqn, s, graph)
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .collect();
-            let continuing = |w: &mut ReactionWalk| {
-                for c in calls.iter().filter(|c| c.blocking) {
-                    let mut c = c.clone();
-                    c.continues = true;
-                    w.route_ms += c.wait_ms;
-                    w.calls.insert(0, c);
+            // #78: each (node, path, sampled) state is walked once per walk;
+            // what it reaches does not depend on how the walk got there.
+            let key = (
+                node_fqn.to_string(),
+                path.path_name.clone(),
+                sampled,
+                commanded,
+            );
+            let candidate = match lap.paths.get(&key) {
+                Some(done) => done.clone(),
+                None => {
+                    let c = path_onward(node_fqn, path, sampled, commanded, cx, lap);
+                    lap.paths.insert(key, c.clone());
+                    c
                 }
             };
-            let candidate = if let Some(settle) = emits_sink {
-                let mut w = ReactionWalk {
-                    route_ms: hop_ms,
-                    settle,
-                    hops: vec![hop],
-                    link: None,
-                    calls: Vec::new(),
-                    cycles: BTreeSet::new(),
-                };
-                continuing(&mut w);
-                w
-            } else {
-                // Continue from every topic this reaction publishes onto and
-                // every service it calls.
-                let mut longest: Option<ReactionWalk> = None;
-                lap.branch
-                    .push((node_fqn.to_string(), path.path_name.clone()));
-                for out_ep in reaction_outputs(&path.path) {
-                    let out_ref = format!("{node_fqn}/{out_ep}");
-                    for (t_fqn, t) in topics {
-                        if !t.publishers.contains(&out_ref) {
-                            continue;
-                        }
-                        if let Some(mut w) = from_topic(
-                            t_fqn,
-                            depth + 1,
-                            sinks,
-                            topics,
-                            services,
-                            node_paths,
-                            graph,
-                            lap,
-                        ) {
-                            continuing(&mut w);
-                            w.route_ms += hop_ms;
-                            w.hops.insert(0, hop.clone());
-                            keep_longest(&mut longest, w);
-                        }
-                    }
-                    // A request is a message too: the client endpoint on this
-                    // path's output hands the reaction to the server. Phase
-                    // 95: the success branch is charged the request leg.
-                    for (s_fqn, s) in services {
-                        if !s.clients.contains(&out_ref) {
-                            continue;
-                        }
-                        if let Some(mut w) = from_service(
-                            s_fqn,
-                            depth + 1,
-                            sinks,
-                            topics,
-                            services,
-                            node_paths,
-                            graph,
-                            lap,
-                        ) {
-                            let c = call_cross(node_fqn, &path.path_name, out_ep, s_fqn, s, graph);
-                            w.route_ms += hop_ms + c.transport_ms;
-                            w.calls.insert(0, c);
-                            w.hops.insert(0, hop.clone());
-                            keep_longest(&mut longest, w);
-                        }
-                    }
-                }
-                lap.branch.pop();
-                // A safe state commanded HERE and carried to the sink by the
-                // hops below: the settle is this path's unless a hop nearer
-                // the sink declares its own.
-                if let Some(w) = longest.as_mut()
-                    && w.settle.is_none()
-                    && let Some(ss) = path.path.safe_state.as_ref()
-                {
-                    w.settle = Some(here(ss));
-                }
-                let Some(w) = longest else {
-                    continue;
-                };
-                w
-            };
-            keep_longest(&mut best, candidate);
+            if let Some(c) = candidate {
+                keep_longest(&mut best, c);
+            }
         }
         best
+    }
+
+    /// The route from one path of `node_fqn` to a sink, or `None` when it
+    /// reaches none.
+    fn path_onward(
+        node_fqn: &str,
+        path: &ResolvedNodePath,
+        sampled: bool,
+        commanded: bool,
+        cx: &WalkCtx<'_>,
+        lap: &mut Lap,
+    ) -> Option<ReactionWalk> {
+        let topics = cx.topics;
+        let services = cx.services;
+        let publishes_onto = |ep_name: &str, set: &HashSet<&str>| {
+            let r = format!("{node_fqn}/{ep_name}");
+            set.iter()
+                .any(|t| topics.get(*t).is_some_and(|tp| tp.publishers.contains(&r)))
+        };
+        // #78: another level's safe state is that level's reaction.
+        if let Some(ss) = path.path.safe_state.as_ref()
+            && publishes_onto(&ss.emits, cx.foreign)
+            && !publishes_onto(&ss.emits, cx.sinks)
+        {
+            return None;
+        }
+        // Phase 85 D1: a sampling hop waits one period plus the timer's
+        // release jitter, when the timer states one.
+        let (sampling_ms, jitter_ms) = match path.path.effective_trigger() {
+            ros_launch_manifest_types::EffectiveTrigger::Timer { rate_hz }
+                if sampled && rate_hz > 0.0 =>
+            {
+                let jitter = path
+                    .path
+                    .timer_jitter()
+                    .and_then(ros_launch_manifest_types::Bound::ms)
+                    .filter(|j| *j > 0.0);
+                (Some(1000.0 / rate_hz + jitter.unwrap_or(0.0)), jitter)
+            }
+            _ => (None, None),
+        };
+        let hop_ms = path.path.max_latency.ms().unwrap_or(0.0) + sampling_ms.unwrap_or(0.0);
+        let hop = ReactionHop {
+            node: node_fqn.to_string(),
+            path: path.path_name.clone(),
+            sampling_ms,
+            jitter_ms,
+            ms: hop_ms,
+        };
+        // Does this path command the safe state on a sink — or, failing a
+        // declared safe_state, simply publish onto one?
+        let here = |ss: &ros_launch_manifest_types::SafeState| SettleAt {
+            node: node_fqn.to_string(),
+            path: path.path_name.clone(),
+            ss: ss.clone(),
+        };
+        let emits_sink = match path.path.safe_state.as_ref() {
+            Some(ss) if publishes_onto(&ss.emits, cx.sinks) => Some(Some(here(ss))),
+            _ if path.path.output.iter().any(|o| publishes_onto(o, cx.sinks)) => Some(None),
+            _ => None,
+        };
+        // Phase 95: the calls this path makes. A blocking one holds the
+        // path's other outputs until its response is taken, so a branch
+        // that continues at the client is charged the wait.
+        let calls: Vec<CallCross> = path
+            .path
+            .output
+            .iter()
+            .flat_map(|out_ep| {
+                let out_ref = format!("{node_fqn}/{out_ep}");
+                services
+                    .iter()
+                    .filter(move |(_, s)| s.clients.contains(&out_ref))
+                    .map(|(s_fqn, s)| {
+                        call_cross(node_fqn, &path.path_name, out_ep, s_fqn, s, cx.graph)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let continuing = |w: &mut ReactionWalk| {
+            for c in calls.iter().filter(|c| c.blocking) {
+                let mut c = c.clone();
+                c.continues = true;
+                w.route_ms += c.wait_ms;
+                w.calls.insert(0, c);
+            }
+        };
+        if let Some(settle) = emits_sink {
+            let mut w = ReactionWalk {
+                route_ms: hop_ms,
+                settle,
+                hops: vec![hop],
+                link: None,
+                calls: Vec::new(),
+                cycles: BTreeSet::new(),
+            };
+            continuing(&mut w);
+            return Some(w);
+        }
+        // Continue from every topic this reaction publishes onto and every
+        // service it calls. Once a path on the branch commands its safe
+        // state, what goes on is that command (#78).
+        let commanded = commanded || path.path.safe_state.is_some();
+        let mut longest: Option<ReactionWalk> = None;
+        lap.branch
+            .push((node_fqn.to_string(), path.path_name.clone()));
+        for out_ep in reaction_outputs(&path.path) {
+            let out_ref = format!("{node_fqn}/{out_ep}");
+            for (t_fqn, t) in topics {
+                if !t.publishers.contains(&out_ref) {
+                    continue;
+                }
+                if let Some(mut w) = from_topic(t_fqn, false, commanded, cx, lap) {
+                    continuing(&mut w);
+                    w.route_ms += hop_ms;
+                    w.hops.insert(0, hop.clone());
+                    keep_longest(&mut longest, w);
+                }
+            }
+            // A request is a message too: the client endpoint on this
+            // path's output hands the reaction to the server. Phase 95: the
+            // success branch is charged the request leg.
+            for (s_fqn, s) in services {
+                if !s.clients.contains(&out_ref) {
+                    continue;
+                }
+                if let Some(mut w) = from_service(s_fqn, commanded, cx, lap) {
+                    let c = call_cross(node_fqn, &path.path_name, out_ep, s_fqn, s, cx.graph);
+                    w.route_ms += hop_ms + c.transport_ms;
+                    w.calls.insert(0, c);
+                    w.hops.insert(0, hop.clone());
+                    keep_longest(&mut longest, w);
+                }
+            }
+        }
+        lap.branch.pop();
+        // A safe state commanded HERE and carried to the sink by the hops
+        // below: the settle is this path's unless a hop nearer the sink
+        // declares its own.
+        if let Some(w) = longest.as_mut()
+            && w.settle.is_none()
+            && let Some(ss) = path.path.safe_state.as_ref()
+        {
+            w.settle = Some(here(ss));
+        }
+        longest
     }
 
     /// What crossing the call `node_fqn/ep -> service` charges on the
@@ -2912,27 +2973,40 @@ pub(crate) fn walk_reaction_at(
             .collect()
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// The topic half of the walk. `at_guard` is the walk's first step,
+    /// where only a subscriber with a `fault_reaction` moves.
     fn from_topic(
         topic_fqn: &str,
-        depth: usize,
-        sinks: &HashSet<&str>,
-        topics: &BTreeMap<String, ResolvedTopic>,
-        services: &BTreeMap<String, ResolvedService>,
-        node_paths: &[ResolvedNodePath],
-        graph: &super::manifest_graph::GlobalDataflowGraph,
+        at_guard: bool,
+        commanded: bool,
+        cx: &WalkCtx<'_>,
         lap: &mut Lap,
     ) -> Option<ReactionWalk> {
-        if depth > 16 {
-            return None;
+        let key = (topic_fqn.to_string(), at_guard, commanded);
+        if let Some(done) = lap.topics.get(&key) {
+            return done.clone();
         }
-        let topic = topics.get(topic_fqn)?;
+        let w = from_topic_walk(topic_fqn, at_guard, commanded, cx, lap);
+        lap.topics.insert(key, w.clone());
+        w
+    }
+
+    fn from_topic_walk(
+        topic_fqn: &str,
+        at_guard: bool,
+        commanded: bool,
+        cx: &WalkCtx<'_>,
+        lap: &mut Lap,
+    ) -> Option<ReactionWalk> {
+        let node_paths = cx.node_paths;
+        let topic = cx.topics.get(topic_fqn)?;
         let mut best: Option<ReactionWalk> = None;
         for sub_ref in &topic.subscribers {
             let Some((node_fqn, ep)) = split_endpoint_ref_for_check(sub_ref) else {
                 continue;
             };
-            let props = graph
+            let props = cx
+                .graph
                 .nodes
                 .get(&node_fqn)
                 .and_then(|n| n.subscribers.get(&ep));
@@ -2943,7 +3017,7 @@ pub(crate) fn walk_reaction_at(
                         .iter()
                         .filter(|p| p.node_fqn == node_fqn && p.path_name == ov.reaction)
                         .collect(),
-                    None if depth > 0 => node_paths
+                    None if !at_guard => node_paths
                         .iter()
                         .filter(|p| {
                             p.node_fqn == node_fqn
@@ -2964,7 +3038,7 @@ pub(crate) fn walk_reaction_at(
             // rlm K34) is released by its next tick, not by the message:
             // the first hop is a sampling hop too, charged its period and
             // jitter (`consequence::reaction_start`'s `Polled`).
-            let polled_at_guard = depth == 0
+            let polled_at_guard = at_guard
                 && props.is_some_and(|p| p.on_violation.is_some())
                 && !hop_paths.is_empty()
                 && hop_paths.iter().all(|p| {
@@ -2974,22 +3048,21 @@ pub(crate) fn walk_reaction_at(
                     )
                 });
             let (hop_paths, sampled) = if hop_paths.is_empty()
-                && depth > 0
+                && !at_guard
+                && !commanded
                 && props.is_some_and(|p| p.on_violation.is_none() && p.state == Some(true))
             {
                 (timer_paths(&node_fqn, node_paths), true)
             } else {
                 (hop_paths, polled_at_guard)
             };
-            let Some(mut candidate) = advance(
-                &node_fqn, hop_paths, sampled, depth, sinks, topics, services, node_paths, graph,
-                lap,
-            ) else {
+            let Some(mut candidate) = advance(&node_fqn, hop_paths, sampled, commanded, cx, lap)
+            else {
                 continue;
             };
             // Phase 85 I1: the guard edge. Only at the guard: past it the
             // walk charges path latencies and clocks, as before.
-            if depth == 0 {
+            if at_guard {
                 // The subscriber's own transport (its link's, when it names
                 // one): since rlm v0.3.15 the only place a transport is
                 // stated.
@@ -3025,27 +3098,24 @@ pub(crate) fn walk_reaction_at(
     /// on through that timer as a sampling hop, exactly as it does past a
     /// `state: true` subscriber: in both cases the reaction stops being a
     /// message and starts waiting for a clock, and the wait is one period.
-    #[allow(clippy::too_many_arguments)]
     fn from_service(
         service_fqn: &str,
-        depth: usize,
-        sinks: &HashSet<&str>,
-        topics: &BTreeMap<String, ResolvedTopic>,
-        services: &BTreeMap<String, ResolvedService>,
-        node_paths: &[ResolvedNodePath],
-        graph: &super::manifest_graph::GlobalDataflowGraph,
+        commanded: bool,
+        cx: &WalkCtx<'_>,
         lap: &mut Lap,
     ) -> Option<ReactionWalk> {
-        if depth > 16 {
-            return None;
+        let key = (service_fqn.to_string(), commanded);
+        if let Some(done) = lap.services.get(&key) {
+            return done.clone();
         }
-        let service = services.get(service_fqn)?;
+        let service = cx.services.get(service_fqn)?;
         let mut best: Option<ReactionWalk> = None;
         for server_ref in &service.servers {
             let Some((node_fqn, ep)) = split_endpoint_ref_for_check(server_ref) else {
                 continue;
             };
-            let hop_paths: Vec<&ResolvedNodePath> = node_paths
+            let hop_paths: Vec<&ResolvedNodePath> = cx
+                .node_paths
                 .iter()
                 .filter(|p| {
                     p.node_fqn == node_fqn
@@ -3056,41 +3126,43 @@ pub(crate) fn walk_reaction_at(
                         )
                 })
                 .collect();
-            let (hop_paths, sampled) = if hop_paths.is_empty() {
-                (timer_paths(&node_fqn, node_paths), true)
+            let (hop_paths, sampled) = if hop_paths.is_empty() && !commanded {
+                (timer_paths(&node_fqn, cx.node_paths), true)
             } else {
                 (hop_paths, false)
             };
-            if let Some(candidate) = advance(
-                &node_fqn, hop_paths, sampled, depth, sinks, topics, services, node_paths, graph,
-                lap,
-            ) {
+            if let Some(candidate) = advance(&node_fqn, hop_paths, sampled, commanded, cx, lap) {
                 keep_longest(&mut best, candidate);
             }
         }
+        lap.services.insert(key, best.clone());
         best
     }
 
+    let cx = WalkCtx {
+        sinks,
+        foreign,
+        topics,
+        services,
+        node_paths,
+        graph,
+    };
     let mut lap = Lap::default();
-    let (starts, depth) = match start {
-        WalkStart::Guards(g) => (g, 0),
-        WalkStart::Topics(t) => (t, 1),
+    let (starts, at_guard) = match start {
+        WalkStart::Guards(g) => (g, true),
+        WalkStart::Topics(t) => (t, false),
         WalkStart::Path(node, path) => {
             let hop_paths: Vec<&ResolvedNodePath> = node_paths
                 .iter()
                 .filter(|p| p.node_fqn == node && p.path_name == path)
                 .collect();
-            let best = advance(
-                node, hop_paths, false, 1, sinks, topics, services, node_paths, graph, &mut lap,
-            );
+            let best = advance(node, hop_paths, false, false, &cx, &mut lap);
             return best.map(|w| lap.onto(w));
         }
     };
     let mut best: Option<ReactionWalk> = None;
     for g in starts {
-        if let Some(w) = from_topic(
-            g, depth, sinks, topics, services, node_paths, graph, &mut lap,
-        ) {
+        if let Some(w) = from_topic(g, at_guard, false, &cx, &mut lap) {
             keep_longest(&mut best, w);
         }
     }
@@ -3131,10 +3203,23 @@ fn note_reaction_cycles(walk: Option<&ReactionWalk>, diags: &mut Vec<Diagnostic>
 
 /// The paths on the reaction walk's current branch, and the cycles it met
 /// (#23).
+///
+/// It also holds what the walk has already found from each state
+/// (autoware-contract #78): a route was enumerated once per way of reaching
+/// it, so a ladder of K diamonds cost 2^K. A state is walked once; a cycle
+/// is cut where the walk first meets it, so a state reached first inside a
+/// cycle keeps the routes found from there.
 #[derive(Default)]
 struct Lap {
     branch: Vec<(String, String)>,
     cycles: BTreeSet<String>,
+    /// `(node, path, sampled, commanded)` to the route onward from that
+    /// path.
+    paths: HashMap<(String, String, bool, bool), Option<ReactionWalk>>,
+    /// `(topic, at the guard, commanded)` to the route onward from it.
+    topics: HashMap<(String, bool, bool), Option<ReactionWalk>>,
+    /// `(service, commanded)` to the route onward from its servers.
+    services: HashMap<(String, bool), Option<ReactionWalk>>,
 }
 
 impl Lap {
@@ -3856,6 +3941,16 @@ fn owner_notice(
         })
 }
 
+/// The outputs of a hazard's other degradation levels (autoware-contract
+/// #78): every level's output less this level's own.
+fn other_levels<'a>(hazard_sinks: &'a HashSet<String>, sinks: &HashSet<&str>) -> HashSet<&'a str> {
+    hazard_sinks
+        .iter()
+        .map(String::as_str)
+        .filter(|t| !sinks.contains(t))
+        .collect()
+}
+
 /// The route below a dwell from its owner's tick (#20): the owner's timer
 /// paths that reach `sinks`, each charged one period plus its release
 /// jitter on its first hop (the owner reads the deadline on that tick, as
@@ -3864,6 +3959,7 @@ fn owner_notice(
 fn owner_tick_walk(
     owner: &str,
     sinks: &HashSet<&str>,
+    foreign: &HashSet<&str>,
     topics: &BTreeMap<String, ResolvedTopic>,
     services: &BTreeMap<String, ResolvedService>,
     node_paths: &[ResolvedNodePath],
@@ -3885,9 +3981,10 @@ fn owner_tick_walk(
             .and_then(ros_launch_manifest_types::Bound::ms)
             .filter(|j| *j > 0.0);
         let tick = 1000.0 / rate_hz + jitter.unwrap_or(0.0);
-        let Some(mut w) = walk_reaction_at(
+        let Some(mut w) = walk_level_at(
             WalkStart::Path(owner, &p.path_name),
             sinks,
+            foreign,
             topics,
             services,
             node_paths,
@@ -3918,6 +4015,7 @@ fn route_below_dwell(
     windows: &[WaitedWindow],
     walk: Option<ReactionWalk>,
     sinks: &HashSet<&str>,
+    foreign: &HashSet<&str>,
     topics: &BTreeMap<String, ResolvedTopic>,
     services: &BTreeMap<String, ResolvedService>,
     node_paths: &[ResolvedNodePath],
@@ -3936,7 +4034,7 @@ fn route_below_dwell(
     if held {
         return (walk, false);
     }
-    match owner_tick_walk(owner, sinks, topics, services, node_paths, graph) {
+    match owner_tick_walk(owner, sinks, foreign, topics, services, node_paths, graph) {
         Some(t) => (Some(t), true),
         None => (walk, false),
     }
@@ -4583,9 +4681,11 @@ fn check_fault_reaction(
                 continue;
             };
             let sinks: HashSet<&str> = rp.output_topics.iter().map(String::as_str).collect();
-            let walk = walk_reaction(
-                &guard_topics,
+            let foreign = other_levels(&hazard_sinks, &sinks);
+            let walk = walk_level_at(
+                WalkStart::Guards(&guard_topics),
                 &sinks,
+                &foreign,
                 &topics,
                 &services,
                 &node_paths,
@@ -4597,6 +4697,7 @@ fn check_fault_reaction(
                 &windows,
                 walk,
                 &sinks,
+                &foreign,
                 &topics,
                 &services,
                 &node_paths,
@@ -4939,9 +5040,11 @@ fn check_fault_reaction(
         // `fault_reaction`, and so on until a path declares a `safe_state` on
         // the hazard's reaction sink. Fork-join takes the longest branch.
         let sinks: HashSet<&str> = reaction.output_topics.iter().map(String::as_str).collect();
-        let walk = walk_reaction(
-            &guard_topics,
+        let foreign = other_levels(&hazard_sinks, &sinks);
+        let walk = walk_level_at(
+            WalkStart::Guards(&guard_topics),
             &sinks,
+            &foreign,
             &topics,
             &services,
             &node_paths,
@@ -4952,6 +5055,7 @@ fn check_fault_reaction(
             &windows,
             walk,
             &sinks,
+            &foreign,
             &topics,
             &services,
             &node_paths,

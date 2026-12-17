@@ -5778,3 +5778,135 @@ fn copy_platform_files(src: &std::path::Path, dst: &std::path::Path) {
         }
     }
 }
+
+/// autoware-contract #78: each degradation level is charged the route of the
+/// safe state it commands. The emergency stop's route is the handler, the
+/// operator and the gate's forward (17ms); the walk used to charge the
+/// longest route to the same output, through the comfortable stop's planner
+/// (another level's safe state) or through a monitor sampling the command
+/// already given.
+#[test]
+fn a_level_is_charged_the_route_of_its_own_safe_state() {
+    let (code, out) = check_fixture_out("contract_level_route");
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains(
+            "reaction route /s/handler/decide -> /s/estop/operate -> /s/gate/forward_emergency \
+             = 17.00ms"
+        ),
+        "{out}"
+    );
+    for wrong in [
+        "/s/planner/plan",
+        "/s/cmd_monitor/check",
+        "error[fault-reaction-time]",
+    ] {
+        assert!(!out.contains(wrong), "`{wrong}`:\n{out}");
+    }
+}
+
+/// A contract of one guard, `k` two-node diamonds and one sink, for
+/// [`the_reaction_walk_is_linear_in_the_graph`]. The source is aperiodic, so
+/// no rate is derived and the walk is what is timed.
+fn diamond_ladder(dir: &std::path::Path, k: usize) -> std::path::PathBuf {
+    let mut nodes = String::from(
+        "  source:\n    pub:\n      scan: {}\n    paths:\n      sample:\n        \
+         trigger: aperiodic\n        output: [scan]\n        max_latency: 2ms\n  \
+         detector:\n    sub:\n      scan:\n        qos: { liveliness: manual_by_topic, \
+         lease_duration: 100ms }\n        fault_reaction: { on: [omission], reaction: lost, \
+         within: 10ms }\n    pub:\n      t0: {}\n    paths:\n      lost:\n        \
+         trigger: { input: [scan] }\n        output: [t0]\n        max_latency: 2ms\n",
+    );
+    let mut topics = String::from(
+        "  /s/scan:\n    type: std_msgs/msg/String\n    pub: [source/scan]\n    \
+         sub: [detector/scan]\n",
+    );
+    let mut names = vec!["source".to_string(), "detector".to_string()];
+    for i in 0..k {
+        for n in [format!("a{i}"), format!("b{i}")] {
+            nodes.push_str(&format!(
+                "  {n}:\n    sub:\n      t{i}: {{}}\n    pub:\n      x{i}: {{}}\n    paths:\n      \
+                 fwd:\n        trigger: {{ input: [t{i}] }}\n        output: [x{i}]\n        \
+                 max_latency: 1ms\n"
+            ));
+            names.push(n);
+        }
+        nodes.push_str(&format!(
+            "  m{i}:\n    sub:\n      x{i}: {{}}\n    pub:\n      t{j}: {{}}\n    paths:\n      \
+             join:\n        trigger: {{ input: [x{i}] }}\n        output: [t{j}]\n        \
+             max_latency: 1ms\n",
+            j = i + 1
+        ));
+        names.push(format!("m{i}"));
+        let src = if i == 0 {
+            "detector".to_string()
+        } else {
+            format!("m{}", i - 1)
+        };
+        topics.push_str(&format!(
+            "  /s/t{i}:\n    type: std_msgs/msg/String\n    pub: [{src}/t{i}]\n    \
+             sub: [a{i}/t{i}, b{i}/t{i}]\n  /s/x{i}:\n    type: std_msgs/msg/String\n    \
+             pub: [a{i}/x{i}, b{i}/x{i}]\n    sub: [m{i}/x{i}]\n"
+        ));
+    }
+    let last = if k == 0 {
+        "detector".to_string()
+    } else {
+        format!("m{}", k - 1)
+    };
+    nodes.push_str(&format!(
+        "  brake:\n    sub:\n      t{k}: {{}}\n    pub:\n      cmd: {{}}\n    paths:\n      \
+         stop:\n        trigger: {{ input: [t{k}] }}\n        output: [cmd]\n        \
+         max_latency: 5ms\n        safe_state: {{ emits: cmd, settle: 200ms }}\n"
+    ));
+    names.push("brake".into());
+    topics.push_str(&format!(
+        "  /s/t{k}:\n    type: std_msgs/msg/String\n    pub: [{last}/t{k}]\n    \
+         sub: [brake/t{k}]\n  /s/cmd:\n    type: std_msgs/msg/String\n    external: sub\n    \
+         pub: [brake/cmd]\n"
+    ));
+    let contract = format!(
+        "use:\n  iso26262: \"^1\"\n\nhazards:\n  blind:\n    integrity: ASIL_B\n    \
+         description: the scan stops\n    monitors: [/s/scan]\n    on: omission\n    \
+         ftti: 5000ms\n    reaction: s.stop\n\nnodes:\n{nodes}\nevent_chains:\n  s.stop:\n    \
+         trigger: {{ input: [/s/scan] }}\n    output: [/s/cmd]\n    max_latency: 1000ms\n\n\
+         topics:\n{topics}"
+    );
+    std::fs::write(dir.join("bringup.contract.yaml"), contract).unwrap();
+    let launch: String = names
+        .iter()
+        .map(|n| {
+            format!(
+                "  <node pkg=\"demo_nodes_cpp\" exec=\"listener\" name=\"{n}\" namespace=\"/s\"/>\n"
+            )
+        })
+        .collect();
+    let path = dir.join("bringup.launch.xml");
+    std::fs::write(
+        &path,
+        format!("<?xml version=\"1.0\"?>\n<launch>\n{launch}</launch>\n"),
+    )
+    .unwrap();
+    path
+}
+
+/// autoware-contract #78: the reaction walk enumerated every route to keep
+/// the longest, so a ladder of K diamonds cost 2^K (K=24 took over five
+/// minutes). Each state is walked once now: 40 diamonds, 2^40 routes, check
+/// in seconds, and the route charged is one of them (42 hops).
+#[test]
+fn the_reaction_walk_is_linear_in_the_graph() {
+    let tmp = tempfile::tempdir().unwrap();
+    let launch = diamond_ladder(tmp.path(), 40);
+    let start = std::time::Instant::now();
+    let (code, out) = check_launch(&launch, &[]);
+    let took = start.elapsed();
+    assert_eq!(code, 0, "{out}");
+    assert!(took < std::time::Duration::from_secs(30), "{took:?}");
+    // detector 2 + 40 x (1 + 1) + brake 5 = 87ms.
+    assert!(
+        out.contains("reaction route /s/detector/lost -> /s/a0/fwd -> /s/m0/join"),
+        "{out}"
+    );
+    assert!(out.contains("-> /s/brake/stop = 87.00ms"), "{out}");
+}
