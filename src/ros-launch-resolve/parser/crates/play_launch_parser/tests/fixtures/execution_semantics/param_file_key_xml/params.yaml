@@ -1,0 +1,14 @@
+# Autoware's control_command_gate shape: integer keys name parameters
+# (`inputs_names.11`). rcl reads them as text for a plain node's
+# --params-file, but a LoadNode request goes through launch_ros's
+# normalize_parameter_dict, which raises TypeError on a non-string key.
+gate:
+  ros__parameters:
+    inputs_names:
+      11: stop
+      12: main
+# Not this node's section: its key is never normalised, so it is no error.
+other:
+  ros__parameters:
+    flags:
+      true: on

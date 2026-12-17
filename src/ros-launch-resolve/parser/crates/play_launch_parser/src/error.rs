@@ -93,6 +93,17 @@ pub enum ParseError {
         why: &'static str,
     },
 
+    /// A composable node's parameter file has a mapping key that is not a
+    /// string (`11:`, `true:`, `1.5:`, `~:`) in a section the node takes.
+    /// rcl reads such a key as its text when a plain node is given the file
+    /// with `--params-file`, but `LoadComposableNodes` builds the request
+    /// through launch_ros's `normalize_parameter_dict`, which takes each key
+    /// as substitutions and raises `TypeError: 'int' object is not iterable`.
+    /// The parser used to drop the key silently. Boxed: the variant would
+    /// otherwise make every `ParseError` result large.
+    #[error("{0}")]
+    ParamFileKey(Box<ParamFileKey>),
+
     #[error(
         "Maximum include depth ({max}) exceeded at '{file}'. This may indicate a non-circular but excessively deep include chain."
     )]
@@ -237,3 +248,32 @@ impl ParseError {
 }
 
 pub type Result<T> = std::result::Result<T, ParseError>;
+
+/// What [`ParseError::ParamFileKey`] names.
+#[derive(Debug)]
+pub struct ParamFileKey {
+    pub file: String,
+    /// The node's fully-qualified name, with a leading `/`.
+    pub node: String,
+    /// The dotted parameter name the key would make.
+    pub key: String,
+    /// The key as YAML renders it (`~` reads back as `null`).
+    pub leaf: String,
+    /// `integer`, `float`, `boolean`, `null`, ...
+    pub key_type: &'static str,
+    /// Python's type name in the error launch raises.
+    pub py_type: &'static str,
+}
+
+impl std::fmt::Display for ParamFileKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Parameter file {} (composable node '{}'): the key `{}` is a YAML {}, not a string. \
+             ros2 launch fails on it too: a LoadNode request is built by launch_ros's \
+             normalize_parameter_dict, which raises `TypeError: '{}' object is not iterable`. \
+             Quote the key ('{}': ...) to name the parameter `{}`.",
+            self.file, self.node, self.key, self.key_type, self.py_type, self.leaf, self.key
+        )
+    }
+}

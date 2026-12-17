@@ -155,6 +155,11 @@ impl ComposableNode {
                             // temporary file with no extension (#0102).
                             match load_yaml_params_for_node(&value, &fqn) {
                                 Ok(loaded) => parameters.extend(loaded),
+                                // A key launch_ros refuses (see
+                                // `refuse_non_string_keys`): launch fails too.
+                                Err(e) if e.is_instance_of::<pyo3::exceptions::PyTypeError>(py) => {
+                                    return Err(e);
+                                }
                                 Err(e) => {
                                     log::warn!("Failed to load parameter file {value}: {e}");
                                     parameters.push((key, value));

@@ -1,7 +1,7 @@
 //! Parameter file loading
 
 use crate::{
-    error::ParseError,
+    error::{ParamFileKey, ParseError},
     substitution::{LaunchContext, resolve_substitutions},
 };
 use serde_yaml_ng::Value;
@@ -160,6 +160,8 @@ pub fn extract_params_for_node(
     if allow_substs == Some(true) {
         resolve_yaml_substitutions(&mut yaml, context)?;
     }
+
+    refuse_non_string_keys(&yaml, node_fqn, &path.display().to_string())?;
 
     let mut params: Vec<(String, String)> = Vec::new();
     let mut upsert = |flat: Vec<(String, String)>| {
@@ -354,6 +356,88 @@ pub fn load_param_file(path: &Path) -> Result<Vec<(String, String)>, ParseError>
     }
 
     Ok(params)
+}
+
+/// Refuse a composable node's parameter file when a section the node takes
+/// has a mapping key that is not a string, as `ros2 launch` does: a LoadNode
+/// request is built through launch_ros's `normalize_parameter_dict`, which
+/// raises `TypeError` on an `int`, `float`, `bool` or `None` key. Only the
+/// sections `to_parameters_list` hands the node are normalised (the whole
+/// file when it has none), so another node's section may hold such a key.
+/// Both frontends call this, before anything is flattened.
+pub fn refuse_non_string_keys(yaml: &Value, node_fqn: &str, file: &str) -> Result<(), ParseError> {
+    let applied: Vec<&Value> = match sections_for_node(yaml, node_fqn) {
+        Some(sections) => sections,
+        None => vec![yaml],
+    };
+    for section in applied {
+        if let Value::Mapping(map) = section
+            && let Some(bad) = first_non_string_key("", map)
+        {
+            return Err(ParseError::ParamFileKey(Box::new(ParamFileKey {
+                file: file.to_string(),
+                node: format!("/{}", node_fqn.trim_start_matches('/')),
+                key: bad.key,
+                leaf: bad.leaf,
+                key_type: bad.key_type,
+                py_type: bad.py_type,
+            })));
+        }
+    }
+    Ok(())
+}
+
+/// A mapping key launch_ros's `normalize_parameter_dict` cannot take.
+struct NonStringKey {
+    key: String,
+    leaf: String,
+    key_type: &'static str,
+    py_type: &'static str,
+}
+
+/// The first key at any depth of `map` that is not a string, with the dotted
+/// name it would make. What `yaml.safe_load` builds from such a key is an
+/// `int`, `float`, `bool` or `None`, and `normalize_to_list_of_substitutions`
+/// iterates it.
+fn first_non_string_key(prefix: &str, map: &serde_yaml_ng::Mapping) -> Option<NonStringKey> {
+    for (key, value) in map {
+        let leaf = match key {
+            Value::String(s) => s.clone(),
+            other => serde_yaml_ng::to_string(other)
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
+        };
+        let full = if prefix.is_empty() {
+            leaf.clone()
+        } else {
+            format!("{prefix}.{leaf}")
+        };
+        let (key_type, py_type) = match key {
+            Value::String(_) => {
+                if let Value::Mapping(inner) = value
+                    && let Some(bad) = first_non_string_key(&full, inner)
+                {
+                    return Some(bad);
+                }
+                continue;
+            }
+            Value::Number(n) if n.is_f64() => ("float", "float"),
+            Value::Number(_) => ("integer", "int"),
+            Value::Bool(_) => ("boolean", "bool"),
+            Value::Null => ("null", "NoneType"),
+            Value::Sequence(_) => ("sequence", "list"),
+            Value::Mapping(_) => ("mapping", "dict"),
+            Value::Tagged(_) => ("tagged value", "object"),
+        };
+        return Some(NonStringKey {
+            key: full,
+            leaf,
+            key_type,
+            py_type,
+        });
+    }
+    None
 }
 
 /// Recursively flatten nested parameter maps
@@ -567,5 +651,29 @@ node2:
             load_and_resolve_param_file_checked(file.path(), &context, None).unwrap(),
             raw
         );
+    }
+
+    /// Every non-string key launch_ros cannot normalise is found, at any
+    /// depth, with the dotted name it would make; string keys pass.
+    #[test]
+    fn non_string_keys_are_found_with_their_dotted_name() {
+        let find = |text: &str| {
+            let v: Value = serde_yaml_ng::from_str(text).unwrap();
+            let Value::Mapping(m) = v else { panic!() };
+            first_non_string_key("", &m).map(|b| (b.key, b.key_type, b.py_type))
+        };
+        assert_eq!(find("a: 1\nb: {c: x}\n"), None);
+        assert_eq!(
+            find("names:\n  11: stop\n"),
+            Some(("names.11".into(), "integer", "int"))
+        );
+        assert_eq!(
+            find("a:\n  b:\n    true: on\n"),
+            Some(("a.b.true".into(), "boolean", "bool"))
+        );
+        assert_eq!(find("1.5: x\n"), Some(("1.5".into(), "float", "float")));
+        assert_eq!(find("~: x\n"), Some(("null".into(), "null", "NoneType")));
+        // Quoted, it is a string and names the parameter `names.11`.
+        assert_eq!(find("names:\n  '11': stop\n"), None);
     }
 }

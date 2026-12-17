@@ -1,0 +1,10 @@
+<!-- A composable node's parameter file with an integer key: stock
+     ros2 launch fails building the LoadNode request with
+     TypeError: 'int' object is not iterable. -->
+<launch>
+  <node_container pkg="rclcpp_components" exec="component_container" name="container" namespace="">
+    <composable_node pkg="demo_nodes_cpp" plugin="demo_nodes_cpp::Talker" name="gate">
+      <param from="$(dirname)/params.yaml"/>
+    </composable_node>
+  </node_container>
+</launch>

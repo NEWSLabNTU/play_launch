@@ -42,6 +42,11 @@ pub(crate) fn load_yaml_params_for_node(
         ))
     })?;
 
+    // `ros2 launch` fails on a non-string key in what the node takes; a
+    // `TypeError` here is that refusal, which the caller must not swallow.
+    play_launch_parser::params::refuse_non_string_keys(&yaml, node_fqn, path)
+        .map_err(|e| pyo3::exceptions::PyTypeError::new_err(e.to_string()))?;
+
     match play_launch_parser::params::sections_for_node(&yaml, node_fqn) {
         Some(sections) => {
             let mut merged: Vec<(String, String)> = Vec::new();

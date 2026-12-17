@@ -595,3 +595,35 @@ fn a_python_parameter_file_that_opts_in_is_substituted() {
         "{json:#}"
     );
 }
+
+/// A composable node's parameter file with an integer mapping key
+/// (Autoware's `inputs_names: {11: stop}`). rcl reads such a key as text for
+/// a plain node's `--params-file`, but `LoadComposableNodes` builds the
+/// request through launch_ros's `normalize_parameter_dict`, and stock
+/// `ros2 launch` fails on both fixtures with `Caught exception in launch
+/// (see debug for traceback): 'int' object is not iterable`. The parser
+/// dropped the key and loaded the node without it. A boolean key in another
+/// node's section is no error, since launch_ros normalises only the
+/// sections the node takes. Both frontends.
+#[test]
+fn a_composable_param_file_with_an_integer_key_is_refused() {
+    let _guard = python_test_guard();
+    for name in ["param_file_key_xml", "param_file_key_py"] {
+        let path = case(name);
+        let err = parse_launch_file(&path, HashMap::new())
+            .err()
+            .unwrap_or_else(|| panic!("{name}: resolved, where stock fails"))
+            .to_string();
+        for needle in [
+            "the key `inputs_names.11` is a YAML integer",
+            "'int' object is not iterable",
+            "composable node '/gate'",
+        ] {
+            assert!(err.contains(needle), "{name}: no `{needle}` in: {err}");
+        }
+        assert!(
+            !err.contains("flags"),
+            "{name}: another node's section: {err}"
+        );
+    }
+}

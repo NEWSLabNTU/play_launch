@@ -567,6 +567,8 @@ pub(crate) fn composable_param_file(
             );
             Ok(yaml_params)
         }
+        // Refused by launch_ros as well: not a file the parser failed to read.
+        Err(e @ ParseError::ParamFileKey(_)) => Err(e),
         Err(e) => {
             log::warn!("Failed to load YAML parameter file {from_resolved}: {e}");
             // Fallback: store as __param_file
