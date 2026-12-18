@@ -1,0 +1,119 @@
+# Design issue 65: a path names the sampled inputs it reads (`reads:`), and
+# a route from such an input waits for the reader's next release.
+#
+# `s.kin` (autoware-contract #31): the gate caches /s/kin and reads it in
+# `fwd`, which the controller's 50 Hz command releases; its 10 Hz `status`
+# timer publishes only status. The route is the gate's `fwd`: 20ms waiting
+# for the next command plus 2ms = 22ms, over 20ms. Without `reads:` the
+# cache is read by `status`, which reaches no output of the chain.
+#
+# `s.cloud` (autoware-contract #120): the planner reads /s/cloud when a
+# route arrives on /s/route, whose subscriber states `max_outage: 150ms`.
+# 150 + 10 = 160ms, over 100ms. The read used to be charged nothing (10ms).
+#
+# `s.blind`: the same read where nothing states the trigger's gap (no
+# `max_outage`, no rate for /s/route2): the route charges the wait nothing
+# and `read-wait-unknown` says so.
+nodes:
+  ctrl:
+    pub:
+      cmd: {}
+    paths:
+      tick:
+        trigger: { timer: { rate: 50Hz } }
+        output: [cmd]
+        max_latency: 3ms
+  gate:
+    sub:
+      cmd: {}
+      kin: { sampled: true }
+    pub:
+      out: {}
+      state: {}
+    paths:
+      fwd:
+        trigger: { input: [cmd] }
+        reads: [kin]
+        output: [out]
+        max_latency: 2ms
+      status:
+        trigger: { timer: { rate: 10Hz } }
+        output: [state]
+        max_latency: 1ms
+  planner:
+    sub:
+      route: { max_outage: 150ms }
+      cloud: { sampled: true }
+    pub:
+      traj: {}
+    paths:
+      plan:
+        trigger: { input: [route] }
+        reads: [cloud]
+        output: [traj]
+        max_latency: 10ms
+  planner2:
+    sub:
+      route2: {}
+      cloud: { sampled: true }
+    pub:
+      traj2: {}
+    paths:
+      plan:
+        trigger: { input: [route2] }
+        reads: [cloud]
+        output: [traj2]
+        max_latency: 10ms
+
+event_chains:
+  s.kin:
+    trigger: { input: [/s/kin] }
+    output: [/s/out]
+    max_latency: 20ms
+  s.cloud:
+    trigger: { input: [/s/cloud] }
+    output: [/s/traj]
+    max_latency: 100ms
+  s.blind:
+    trigger: { input: [/s/cloud] }
+    output: [/s/traj2]
+    max_latency: 100ms
+
+topics:
+  /s/cmd:
+    type: std_msgs/msg/String
+    pub: [ctrl/cmd]
+    sub: [gate/cmd]
+  /s/kin:
+    type: std_msgs/msg/String
+    external: pub
+    sub: [gate/kin]
+  /s/out:
+    type: std_msgs/msg/String
+    pub: [gate/out]
+    external: sub
+  /s/state:
+    type: std_msgs/msg/String
+    pub: [gate/state]
+    external: sub
+  /s/route:
+    type: std_msgs/msg/String
+    external: pub
+    rate: 10Hz
+    sub: [planner/route]
+  /s/route2:
+    type: std_msgs/msg/String
+    external: pub
+    sub: [planner2/route2]
+  /s/cloud:
+    type: std_msgs/msg/String
+    external: pub
+    sub: [planner/cloud, planner2/cloud]
+  /s/traj:
+    type: std_msgs/msg/String
+    pub: [planner/traj]
+    external: sub
+  /s/traj2:
+    type: std_msgs/msg/String
+    pub: [planner2/traj2]
+    external: sub

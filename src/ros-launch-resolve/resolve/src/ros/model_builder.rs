@@ -865,6 +865,9 @@ fn path_contract(
         supervise: None,
         // Phase 94: set by the caller, which knows the contract path.
         sources: BTreeMap::new(),
+        // Design issue 65: set by the caller for a node path, which knows
+        // the node's FQN the endpoint refs are spelled with.
+        reads: Vec::new(),
     }
 }
 
@@ -1769,6 +1772,12 @@ pub fn build_system_model(
             contract.sources =
                 value_sources(&m.manifest, &format!("nodes.{key}.paths.{}", p.path_name));
         }
+        contract.reads = p
+            .path
+            .reads
+            .iter()
+            .map(|e| format!("{node_fqn}/{e}"))
+            .collect();
         contracts
             .node_paths
             .insert(format!("{node_fqn}/{}", p.path_name), contract);

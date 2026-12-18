@@ -739,6 +739,7 @@ mod tests {
                 path,
                 period_ms,
                 exec_ms,
+                role,
             } => {
                 assert_eq!(node, "/talker");
                 assert_eq!(path, "tick");
@@ -749,6 +750,12 @@ mod tests {
                 // zero and "the deadline" are three different answers, and
                 // only the first is true here.
                 assert_eq!(*exec_ms, None);
+                // It publishes the chain's input, /chatter: the chain's
+                // stimulus (ros-launch-manifest#18), ranked but not charged.
+                assert_eq!(
+                    *role,
+                    Some(ros_launch_manifest_sched::ElementRole::Stimulus)
+                );
             }
             other => panic!("expected a Boundary, got {other:?}"),
         }
@@ -1468,14 +1475,7 @@ mod tests {
             provenance: "derived(chain_aware: points_to_cmd boundary RM period=10ms)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "points_to_cmd",
-            boundaries_without_wcet: [
-                "/perception/sensor_node/tick",
-            ],
-        },
-    ],
+    warnings: [],
 }
 "#;
 
@@ -1612,6 +1612,7 @@ mod tests {
                     path,
                     period_ms,
                     exec_ms,
+                    role,
                 } => {
                     assert_eq!((node.as_str(), path.as_str()), ("/talker", "tick"));
                     assert_eq!(*period_ms, 20.0);
@@ -1619,6 +1620,7 @@ mod tests {
                         *exec_ms, None,
                         "a node budget is not split over two paths, on the boundary either"
                     );
+                    assert!(role.is_some(), "the talker's tick is the stimulus");
                     Some(period_ms + exec_ms.unwrap_or(0.0))
                 }
                 ChainElement::Segment { .. } => None,
@@ -1634,16 +1636,10 @@ mod tests {
         assert!(talker.paths.iter().all(|p| p.exec_ms.is_none()));
         assert_eq!(talker.rate_hz, Some(50.0), "the fastest timer");
         let plan = chain_aware_rank(&input);
-        assert_eq!(
-            plan.warnings,
-            vec![
-                ros_launch_manifest_sched::MapWarning::ChainFeasibleWithoutWcet {
-                    chain: "mixed_chain".to_string(),
-                    boundaries_without_wcet: vec!["/talker/tick".to_string()],
-                }
-            ],
-            "and the verdict says the boundary was counted at zero"
-        );
+        // The talker's tick publishes the chain's input: it is the chain's
+        // stimulus (ros-launch-manifest#18), so its absent WCET is not
+        // evidence the chain is missing.
+        assert_eq!(plan.warnings, vec![], "the stimulus is not counted at zero");
     }
 
     /// Seam 2 of W2, resolved in the crate's favour: a node whose derived

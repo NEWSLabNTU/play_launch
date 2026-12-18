@@ -1008,6 +1008,62 @@ RankedPlan {
     ],
     warnings: [],
 }
+== contract_chain_reads/launch/bringup.launch.xml
+RankedPlan {
+    items: [
+        RankItem {
+            node: "/s/gate",
+            path: "fwd",
+            fine_group: 0,
+            coarse_group: Some(
+                "s.kin",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.kin segment drain 1/1)",
+        },
+        RankItem {
+            node: "/s/planner2",
+            path: "plan",
+            fine_group: 1,
+            coarse_group: Some(
+                "s.blind",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.blind segment drain 1/1)",
+        },
+        RankItem {
+            node: "/s/planner",
+            path: "plan",
+            fine_group: 2,
+            coarse_group: Some(
+                "s.cloud",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.cloud segment drain 1/1)",
+        },
+        RankItem {
+            node: "/s/ctrl",
+            path: "tick",
+            fine_group: 3,
+            coarse_group: None,
+            tie_group: Some(
+                3,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=20)",
+        },
+        RankItem {
+            node: "/s/gate",
+            path: "status",
+            fine_group: 4,
+            coarse_group: None,
+            tie_group: Some(
+                4,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=100)",
+        },
+    ],
+    warnings: [],
+}
 == contract_chain_sampled_route/launch/bringup.launch.xml
 RankedPlan {
     items: [
@@ -1091,45 +1147,54 @@ RankedPlan {
             node: "/s/dst",
             path: "fwd",
             fine_group: 0,
-            coarse_group: None,
-            tie_group: Some(
-                0,
+            coarse_group: Some(
+                "s.tight",
             ),
-            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=5)",
-        },
-        RankItem {
-            node: "/s/relay",
-            path: "tick",
-            fine_group: 1,
-            coarse_group: None,
-            tie_group: Some(
-                1,
-            ),
-            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=100)",
+            tie_group: None,
+            provenance: "derived(chain_aware: s.tight segment drain 1/1)",
         },
         RankItem {
             node: "/s/src",
             path: "tick",
             fine_group: 1,
+            coarse_group: Some(
+                "s.tight",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.tight boundary RM period=100ms)",
+        },
+        RankItem {
+            node: "/s/dst",
+            path: "fwd",
+            fine_group: 2,
+            coarse_group: Some(
+                "s.e2e",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.e2e segment drain 1/1)",
+        },
+        RankItem {
+            node: "/s/src",
+            path: "tick",
+            fine_group: 3,
+            coarse_group: Some(
+                "s.e2e",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.e2e boundary RM period=100ms)",
+        },
+        RankItem {
+            node: "/s/relay",
+            path: "tick",
+            fine_group: 4,
             coarse_group: None,
             tie_group: Some(
-                1,
+                4,
             ),
             provenance: "derived(chain_aware: non-chain criticality=None budget_ms=100)",
         },
     ],
-    warnings: [
-        ChainInfeasible {
-            chain: "s.e2e",
-            sampling_cost_ms: 100.0,
-            budget_ms: 50.0,
-        },
-        ChainInfeasible {
-            chain: "s.tight",
-            sampling_cost_ms: 100.0,
-            budget_ms: 4.0,
-        },
-    ],
+    warnings: [],
 }
 == contract_chain_unrouted/launch/bringup.launch.xml
 RankedPlan {
@@ -1567,14 +1632,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "safety.stop",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_deadline_by/launch/bringup.launch.xml
 RankedPlan {
@@ -1630,14 +1688,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "safety.stop",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_derive_conflict/launch/bringup.launch.xml
 RankedPlan {
@@ -1693,14 +1744,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "safety.stop",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_derived_chain/launch/bringup.launch.xml
 RankedPlan {
@@ -1736,14 +1780,7 @@ RankedPlan {
             provenance: "derived(chain_aware: points_to_cmd boundary RM period=10ms)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "points_to_cmd",
-            boundaries_without_wcet: [
-                "/perception/sensor_node/tick",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_derived_record/launch/bringup.launch.xml
 RankedPlan {
@@ -1799,14 +1836,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "safety.stop",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_enters_and_reaction/launch/bringup.launch.xml
 RankedPlan {
@@ -1847,14 +1877,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=None budget_ms=50)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "s.stop",
-            boundaries_without_wcet: [
-                "/s/radar/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_enters_removed/launch/bringup.launch.xml
 RankedPlan {
@@ -1890,14 +1913,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=None budget_ms=50)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "s.stop",
-            boundaries_without_wcet: [
-                "/s/radar/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_enters_unknown/launch/bringup.launch.xml
 RankedPlan {
@@ -1953,14 +1969,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "safety.stop",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_error/launch/bringup.launch.xml
 RankedPlan {
@@ -2032,14 +2041,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "safety.stop",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_ext_medical/launch/bringup.launch.xml
 RankedPlan {
@@ -2095,14 +2097,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "safety.stop",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_ext_process/launch/bringup.launch.xml
 RankedPlan {
@@ -2158,14 +2153,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "safety.stop",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_ext_qualified/launch/bringup.launch.xml
 RankedPlan {
@@ -2221,14 +2209,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "safety.stop",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_ext_rail/launch/bringup.launch.xml
 RankedPlan {
@@ -2284,14 +2265,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "safety.stop",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_ext_uav/launch/bringup.launch.xml
 RankedPlan {
@@ -2347,14 +2321,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "safety.stop",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_ext_uav_refuted/launch/bringup.launch.xml
 RankedPlan {
@@ -2410,14 +2377,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "safety.stop",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_ext_unknown/launch/bringup.launch.xml
 RankedPlan {
@@ -2473,14 +2433,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "safety.stop",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_ext_unproved/launch/bringup.launch.xml
 RankedPlan {
@@ -2536,14 +2489,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "safety.stop",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_ext_vehicle/launch/bringup.launch.xml
 RankedPlan {
@@ -2599,14 +2545,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "safety.stop",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_fault/launch/bringup.launch.xml
 RankedPlan {
@@ -2662,14 +2601,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "safety.stop",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_fault_kinds/launch/bringup.launch.xml
 RankedPlan {
@@ -2745,14 +2677,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "safety.stop",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_fault_latch/launch/bringup.launch.xml
 RankedPlan {
@@ -2844,14 +2769,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "safety.stop",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_fault_service/launch/bringup.launch.xml
 RankedPlan {
@@ -2969,14 +2887,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "safety.stop",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_include_manifest_removed/launch/bringup.launch.xml
 RankedPlan {
@@ -3311,20 +3222,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=None budget_ms=100)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "s.slow",
-            boundaries_without_wcet: [
-                "/s/source/sample",
-            ],
-        },
-        ChainFeasibleWithoutWcet {
-            chain: "s.stop",
-            boundaries_without_wcet: [
-                "/s/source/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_merge/launch/bringup.launch.xml
 RankedPlan {
@@ -3390,14 +3288,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "safety.stop",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_modes/launch/bringup.launch.xml
 RankedPlan {
@@ -3453,14 +3344,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "safety.stop",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_modes_bad/launch/bringup.launch.xml
 RankedPlan {
@@ -3546,20 +3430,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "safety.slow",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-        ChainFeasibleWithoutWcet {
-            chain: "safety.stop",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_node_path_drop_removed/launch/bringup.launch.xml
 RankedPlan {
@@ -3822,14 +3693,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=None budget_ms=5)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "safety.stop",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_profile_sil/launch/bringup.launch.xml
 RankedPlan {
@@ -3885,14 +3749,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=Some(Medium) budget_ms=5)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "safety.stop",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_protective_stop/launch/bringup.launch.xml
 RankedPlan {
@@ -4172,14 +4029,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "safety.stop",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_s3_spellings/launch/bringup.launch.xml
 RankedPlan {
@@ -4388,14 +4238,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "safety.stop",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_settle_written_response/launch/bringup.launch.xml
 RankedPlan {
@@ -4451,14 +4294,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "safety.stop",
-            boundaries_without_wcet: [
-                "/safety/lidar_driver/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == contract_simplex/launch/bringup.launch.xml
 RankedPlan {
@@ -5867,14 +5703,7 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=None budget_ms=40)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "tick_to_out",
-            boundaries_without_wcet: [
-                "/w/src/sample",
-            ],
-        },
-    ],
+    warnings: [],
 }
 == rt_workspace/launch/bringup.launch.xml
 RankedPlan {
@@ -5910,12 +5739,5 @@ RankedPlan {
             provenance: "derived(chain_aware: points_to_cmd boundary RM period=10ms)",
         },
     ],
-    warnings: [
-        ChainFeasibleWithoutWcet {
-            chain: "points_to_cmd",
-            boundaries_without_wcet: [
-                "/perception/sensor_node/tick",
-            ],
-        },
-    ],
+    warnings: [],
 }

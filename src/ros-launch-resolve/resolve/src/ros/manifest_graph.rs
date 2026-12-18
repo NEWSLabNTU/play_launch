@@ -255,6 +255,98 @@ pub struct GlobalDataflowGraph {
     /// Lookup: topic FQN → `(node FQN, endpoint, sampled)` of every
     /// subscriber (#0116), whether or not the topic has a publisher.
     pub topic_sub_endpoints: HashMap<String, Vec<(String, String, bool)>>,
+    /// The rate each topic is read at (design issue 65's read wait): the
+    /// derived rate, else the written one (`consequence::effective_topic_rate`),
+    /// absent where neither is known.
+    pub topic_rate_hz: HashMap<String, f64>,
+}
+
+impl GlobalDataflowGraph {
+    /// The paths of `node` that read its sampled subscription `ep` (rlm
+    /// `paths_reading`, design issue 65): the ones whose `reads:` names it,
+    /// else the node's timer paths.
+    pub fn paths_reading(&self, node: &str, ep: &str) -> Vec<String> {
+        self.nodes
+            .get(node)
+            .map(|n| {
+                ros_launch_manifest_types::paths_reading(&n.paths, ep)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The topic subscriber endpoint `node`/`ep` takes from.
+    fn topic_of_sub(&self, node: &str, ep: &str) -> Option<&str> {
+        self.topic_sub_endpoints
+            .iter()
+            .find(|(_, subs)| subs.iter().any(|(n, e, _)| n == node && e == ep))
+            .map(|(t, _)| t.as_str())
+    }
+
+    /// The largest release jitter among the timer paths that publish
+    /// `topic`, `None` where none states one.
+    fn producer_jitter_ms(&self, topic: &str) -> Option<f64> {
+        self.topic_pub_endpoints
+            .get(topic)?
+            .iter()
+            .filter_map(|(node, ep)| {
+                let n = self.nodes.get(node)?;
+                n.paths_producing(ep)
+                    .into_iter()
+                    .filter_map(|p| n.paths.get(p)?.timer_jitter()?.ms())
+                    .reduce(f64::max)
+            })
+            .reduce(f64::max)
+    }
+
+    /// The wait a sampled read by `path` of `node` adds to a route (design
+    /// issue 65, rlm `consequence::read_wait_ms`): the reader's next
+    /// release. A timer reader waits its period plus jitter. An
+    /// input-triggered reader waits for its trigger: the triggering
+    /// subscription's `max_outage`, else the triggering topic's period plus
+    /// its producer's jitter; over several inputs, the longest with `sync:`
+    /// (all must arrive) and the shortest without (any releases it). `None`
+    /// when the wait is unknown, never zero.
+    pub fn read_wait_ms(&self, node: &str, path: &str) -> Option<f64> {
+        use ros_launch_manifest_types::consequence::{ReaderRelease, read_wait_ms};
+        let n = self.nodes.get(node)?;
+        let decl = n.paths.get(path)?;
+        match decl.effective_trigger() {
+            ros_launch_manifest_types::EffectiveTrigger::Timer { rate_hz } => {
+                read_wait_ms(ReaderRelease::Timer {
+                    rate_hz,
+                    jitter_ms: decl.timer_jitter().and_then(|j| j.ms()),
+                })
+            }
+            ros_launch_manifest_types::EffectiveTrigger::Input(eps) => {
+                let gaps: Vec<Option<f64>> = eps
+                    .iter()
+                    .map(|ep| {
+                        let topic = self.topic_of_sub(node, ep);
+                        read_wait_ms(ReaderRelease::Input {
+                            max_outage_ms: n.subscribers.get(ep).and_then(|s| s.max_outage.ms()),
+                            period_ms: topic
+                                .and_then(|t| self.topic_rate_hz.get(t))
+                                .filter(|hz| **hz > 0.0)
+                                .map(|hz| 1000.0 / hz),
+                            jitter_ms: topic.and_then(|t| self.producer_jitter_ms(t)),
+                        })
+                    })
+                    .collect();
+                if decl.sync.is_some() {
+                    gaps.into_iter()
+                        .collect::<Option<Vec<f64>>>()?
+                        .into_iter()
+                        .reduce(f64::max)
+                } else {
+                    gaps.into_iter().flatten().reduce(f64::min)
+                }
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Build a global dataflow graph from a merged `ManifestIndex`.
@@ -446,6 +538,22 @@ pub fn build_global_graph(index: &ManifestIndex) -> GlobalDataflowGraph {
         }
     }
 
+    // The rate each topic is read at, for a sampled read's wait (design
+    // issue 65). Derived over the graph just built, the written rate only
+    // where nothing derives one.
+    let derived = derive_topic_rates(index, &graph);
+    graph.topic_rate_hz = index
+        .topics
+        .iter()
+        .filter_map(|(fqn, t)| {
+            ros_launch_manifest_types::consequence::effective_topic_rate(
+                derived.get(fqn),
+                t.rate_hz,
+            )
+            .map(|hz| (fqn.clone(), hz))
+        })
+        .collect();
+
     graph
 }
 
@@ -492,6 +600,10 @@ pub struct ScopeSubgraph<'a> {
     /// execution, which both come before the stimulus. Empty: no path is
     /// a stimulus, and a source is charged its traversal.
     pub stimulus_paths: HashSet<(String, Option<String>)>,
+    /// Input-triggered paths that read a sampled chain input (design issue
+    /// 65): a route starting there waits for the path's next release first,
+    /// `GlobalDataflowGraph::read_wait_ms`. `None`: the wait is unknown.
+    pub start_wait: HashMap<(String, Option<String>), Option<f64>>,
 }
 
 #[allow(dead_code)]
@@ -601,14 +713,14 @@ pub fn subgraph_for_scope_path<'a>(
     // the chain 200 ms for a route that does not exist. A node a hop reaches
     // through no declared path keeps its fallback vertex, `None`, as
     // `build_path_graph_with` does.
-    let paths_or_fallback = |node: &str, matching: &dyn Fn(&PathDecl) -> bool| {
+    let paths_or_fallback = |node: &str, matching: &dyn Fn(&str, &PathDecl) -> bool| {
         let Some(n) = graph.nodes.get(node) else {
             return Vec::new();
         };
         let hit: Vec<(String, Option<String>)> = n
             .paths
             .iter()
-            .filter(|(_, p)| matching(p))
+            .filter(|(name, p)| matching(name, p))
             .map(|(name, _)| (node.to_string(), Some(name.clone())))
             .collect();
         // rlm v0.3.45 (`derive/src/graph.rs`, the same rule): the fallback
@@ -627,10 +739,11 @@ pub fn subgraph_for_scope_path<'a>(
     };
     let produces = |ep: &str| {
         let ep = ep.to_string();
-        move |p: &PathDecl| p.output.contains(&ep)
+        move |_: &str, p: &PathDecl| p.output.contains(&ep)
     };
     let mut source_paths: HashSet<(String, Option<String>)> = HashSet::new();
     let mut stimulus_paths: HashSet<(String, Option<String>)> = HashSet::new();
+    let mut start_wait: HashMap<(String, Option<String>), Option<f64>> = HashMap::new();
     for topic in input_topics {
         for (node, ep) in graph.topic_pub_endpoints.get(topic).into_iter().flatten() {
             if in_subtree(node) {
@@ -643,12 +756,36 @@ pub fn subgraph_for_scope_path<'a>(
             if !in_subtree(node) {
                 continue;
             }
-            let reads = |p: &PathDecl| match p.effective_trigger() {
-                EffectiveTrigger::Input(eps) => !*sampled && eps.iter().any(|e| e == ep),
-                EffectiveTrigger::Timer { .. } => *sampled,
+            // A sampled input starts at the paths that read it (design
+            // issue 65: `reads:`, else the node's timer paths), and an
+            // input-triggered reader is reached only at its next release.
+            let readers = if *sampled {
+                graph.paths_reading(node, ep)
+            } else {
+                Vec::new()
+            };
+            let reads = |name: &str, p: &PathDecl| match p.effective_trigger() {
+                _ if *sampled => readers.iter().any(|r| r == name),
+                EffectiveTrigger::Input(eps) => eps.iter().any(|e| e == ep),
                 _ => false,
             };
-            source_paths.extend(paths_or_fallback(node, &reads));
+            let ends = paths_or_fallback(node, &reads);
+            if *sampled {
+                for v in &ends {
+                    if let Some(path) = &v.1
+                        && graph
+                            .nodes
+                            .get(node)
+                            .and_then(|n| n.paths.get(path))
+                            .is_some_and(|p| {
+                                matches!(p.effective_trigger(), EffectiveTrigger::Input(_))
+                            })
+                    {
+                        start_wait.insert(v.clone(), graph.read_wait_ms(node, path));
+                    }
+                }
+            }
+            source_paths.extend(ends);
         }
     }
     let mut sink_paths: HashSet<(String, Option<String>)> = HashSet::new();
@@ -668,6 +805,7 @@ pub fn subgraph_for_scope_path<'a>(
         source_paths: Some(source_paths),
         sink_paths: Some(sink_paths),
         stimulus_paths,
+        start_wait,
     }
 }
 
@@ -695,6 +833,11 @@ pub struct CriticalPath {
     /// sampling period is a wait that it cannot. Same split
     /// `chain-sampling-feasibility` makes for chains.
     pub sampling_cost_ms: f64,
+    /// Input-triggered paths on the route that read a sampled input and
+    /// whose wait for their trigger is unknown (design issue 65): no
+    /// `max_outage` on the trigger and no rate for its topic. Charged
+    /// nothing in `total_ms`, and named, since absent is not zero.
+    pub unknown_reads: Vec<String>,
 }
 
 /// A vertex of the PATH-level dataflow graph: one declared path of one node.
@@ -724,7 +867,12 @@ type PathVertex = (String, Option<String>);
 fn build_path_graph_with(
     sg: &ScopeSubgraph,
     sampled: bool,
-) -> (Vec<PathVertex>, Vec<(usize, usize, f64)>, Vec<bool>) {
+) -> (
+    Vec<PathVertex>,
+    Vec<(usize, usize, f64)>,
+    Vec<bool>,
+    HashMap<(usize, usize), Option<f64>>,
+) {
     use std::collections::BTreeSet;
 
     let mut vset: BTreeSet<PathVertex> = BTreeSet::new();
@@ -742,7 +890,10 @@ fn build_path_graph_with(
     }
 
     // Resolve each node-level hop into the path pair(s) it actually connects.
-    let mut raw: Vec<(PathVertex, PathVertex, f64, bool)> = Vec::new();
+    // The fifth field is a sampled read's wait for an input-triggered
+    // reader's next release (a timer reader's period is its own vertex's);
+    // `Some(None)` is a wait that is unknown.
+    let mut raw: Vec<(PathVertex, PathVertex, f64, bool, Option<Option<f64>>)> = Vec::new();
     for edge in &sg.graph.edges {
         if (edge.is_state && !sampled)
             || !sg.contains_node(&edge.from)
@@ -767,18 +918,10 @@ fn build_path_graph_with(
             }
         };
         let consumers: Vec<Option<String>> = {
+            // Design issue 65: a sampled read lands on the paths that
+            // `reads:` it, else the node's timer paths.
             let c = if edge.is_state {
-                to_node
-                    .paths
-                    .iter()
-                    .filter(|(_, p)| {
-                        matches!(
-                            p.effective_trigger(),
-                            ros_launch_manifest_types::EffectiveTrigger::Timer { .. }
-                        )
-                    })
-                    .map(|(name, _)| name.as_str())
-                    .collect()
+                ros_launch_manifest_types::paths_reading(&to_node.paths, &edge.sub_endpoint)
             } else {
                 to_node.paths_consuming(&edge.sub_endpoint)
             };
@@ -792,11 +935,26 @@ fn build_path_graph_with(
         let transport = edge.max_transport_ms.unwrap_or(0.0);
         for p in &producers {
             for c in &consumers {
+                let wait = c.as_deref().filter(|_| edge.is_state).and_then(|c| {
+                    let input = to_node.paths.get(c).is_some_and(|d| {
+                        matches!(
+                            d.effective_trigger(),
+                            ros_launch_manifest_types::EffectiveTrigger::Input(_)
+                        )
+                    });
+                    input.then(|| sg.graph.read_wait_ms(&edge.to, c))
+                });
                 let a = (edge.from.clone(), p.clone());
                 let b = (edge.to.clone(), c.clone());
                 vset.insert(a.clone());
                 vset.insert(b.clone());
-                raw.push((a, b, transport, edge.is_state));
+                raw.push((
+                    a,
+                    b,
+                    transport + wait.flatten().unwrap_or(0.0),
+                    edge.is_state,
+                    wait,
+                ));
             }
         }
     }
@@ -804,12 +962,19 @@ fn build_path_graph_with(
     let vertices: Vec<PathVertex> = vset.into_iter().collect();
     let index: HashMap<&PathVertex, usize> =
         vertices.iter().enumerate().map(|(i, v)| (v, i)).collect();
+    let mut waits: HashMap<(usize, usize), Option<f64>> = HashMap::new();
     let (edges, reads): (Vec<(usize, usize, f64)>, Vec<bool>) = raw
         .iter()
-        .filter_map(|(a, b, t, s)| Some(((*index.get(a)?, *index.get(b)?, *t), *s)))
+        .filter_map(|(a, b, t, s, w)| {
+            let (ia, ib) = (*index.get(a)?, *index.get(b)?);
+            if let Some(w) = w {
+                waits.insert((ia, ib), *w);
+            }
+            Some(((ia, ib, *t), *s))
+        })
         .unzip();
 
-    (vertices, edges, reads)
+    (vertices, edges, reads, waits)
 }
 
 /// The edges on the routes from a start to an end that cross the fewest
@@ -1010,7 +1175,7 @@ fn critical_path_with(subgraph: &ScopeSubgraph, sampled: bool) -> Option<Critica
         return None;
     }
 
-    let (vertices, edges, reads) = build_path_graph_with(subgraph, sampled);
+    let (vertices, edges, reads, waits) = build_path_graph_with(subgraph, sampled);
     if vertices.is_empty() {
         return None;
     }
@@ -1090,6 +1255,15 @@ fn critical_path_with(subgraph: &ScopeSubgraph, sampled: bool) -> Option<Critica
                 best = Some((candidate, pred));
             }
         }
+        // An input-triggered path that reads a sampled chain input starts at
+        // its next release (design issue 65).
+        let start = cost
+            + subgraph
+                .start_wait
+                .get(&vertices[v])
+                .copied()
+                .flatten()
+                .unwrap_or(0.0);
         match (best, is_source) {
             // Arriving from upstream beats starting here, or there is no
             // "starting here" to compare against.
@@ -1097,15 +1271,18 @@ fn critical_path_with(subgraph: &ScopeSubgraph, sampled: bool) -> Option<Critica
                 latency[v] = Some(arrival + cost);
                 prev[v] = Some(pred);
             }
+            // `>=`: an arrival that adds nothing (from the stimulus, at no
+            // transport) still joins the route, so the route names where
+            // the chain starts, as rlm's `derive` does.
             (Some((arrival, pred)), true) => {
-                if arrival + cost > cost {
+                if arrival + cost >= start {
                     latency[v] = Some(arrival + cost);
                     prev[v] = Some(pred);
                 } else {
-                    latency[v] = Some(cost);
+                    latency[v] = Some(start);
                 }
             }
-            (None, true) => latency[v] = Some(cost),
+            (None, true) => latency[v] = Some(start),
             (None, false) => {}
         }
     }
@@ -1134,10 +1311,24 @@ fn critical_path_with(subgraph: &ScopeSubgraph, sampled: bool) -> Option<Critica
     let mut nodes: Vec<String> = Vec::new();
     let mut traversed: Vec<(String, Option<String>)> = Vec::new();
     let mut sampling_cost_ms = 0.0_f64;
+    let mut unknown_reads: Vec<String> = Vec::new();
     let mut cur = Some(sink_v);
     while let Some(v) = cur {
         let (name, path_name) = &vertices[v];
         traversed.push((name.clone(), path_name.clone()));
+        // A sampled read's wait for an input-triggered reader: on the edge
+        // that reached it, or, at the route's start, before it.
+        let wait = match prev[v] {
+            Some(u) => waits.get(&(u, v)).copied(),
+            None => subgraph.start_wait.get(&vertices[v]).copied(),
+        };
+        match wait {
+            Some(Some(ms)) => sampling_cost_ms += ms,
+            Some(None) => {
+                unknown_reads.push(format!("{name}/{}", path_name.as_deref().unwrap_or("?")))
+            }
+            None => {}
+        }
         if !subgraph.stimulus_paths.contains(&vertices[v]) {
             sampling_cost_ms += subgraph
                 .graph
@@ -1153,12 +1344,14 @@ fn critical_path_with(subgraph: &ScopeSubgraph, sampled: bool) -> Option<Critica
     }
     nodes.reverse();
     traversed.reverse();
+    unknown_reads.reverse();
 
     Some(CriticalPath {
         total_ms,
         nodes,
         vertices: traversed,
         sampling_cost_ms,
+        unknown_reads,
     })
 }
 
@@ -1391,6 +1584,7 @@ mod tests {
             source_paths: None,
             sink_paths: None,
             stimulus_paths: HashSet::new(),
+            start_wait: HashMap::new(),
         }
     }
 
@@ -1464,6 +1658,7 @@ mod tests {
             source_paths: None,
             sink_paths: None,
             stimulus_paths: HashSet::new(),
+            start_wait: HashMap::new(),
         };
         let cp = critical_path(&sg).expect("fork-join has a critical path");
         assert_eq!(cp.total_ms, 70.0, "max(50,30)+20, not the sum 100");
@@ -1561,6 +1756,7 @@ mod tests {
             source_paths: None,
             sink_paths: None,
             stimulus_paths: HashSet::new(),
+            start_wait: HashMap::new(),
         };
         let cp = critical_path(&sg).expect("the chain has a critical path");
         assert_eq!(

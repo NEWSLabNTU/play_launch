@@ -721,6 +721,26 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
 
 ## Key Recent Changes
 
+- **2026-12-18**: **A path names the sampled inputs it reads, and a
+  chain's stimulus costs the scheduler nothing** (rlm v0.3.50; design
+  issue 65 and ros-launch-manifest#18, decided with nano-ros RFC-0155 D15;
+  autoware-contract #31, #120). `paths.<p>.reads: [<sub>]` lands a sampled
+  input on the paths that read it (rlm `paths_reading`; else the node's
+  timer paths, as before), in `critical_path`'s sources and sampled edges
+  and in the reaction walk (`reading_paths`). The read waits for the
+  reader's next release, `GlobalDataflowGraph::read_wait_ms` over rlm's
+  `consequence::read_wait_ms`: a timer's period plus jitter (its vertex
+  cost, as before), or an input-triggered reader's trigger gap, charged on
+  the edge (`waits`) or at the route's start (`ScopeSubgraph::start_wait`)
+  and counted in the sampling cost; unknown is `read-wait-unknown` (info),
+  never zero. The graph carries `topic_rate_hz` (derived, else written)
+  for it. A source that arrives at no cost now joins the route (`>=`), so
+  a chain's route names its stimulus, as rlm's `derive` does. The model
+  carries `PathContract::reads`. The scheduler side: rlm marks the stimulus
+  `ElementRole::Stimulus`, which `chain_feasibility` skips, so
+  `sched:chain-infeasible` and "feasible ON INCOMPLETE EVIDENCE" no longer
+  count it, and the ranking is unchanged. Fixture `contract_chain_reads`.
+
 - **2026-12-18**: **An event chain starts at the publication of its
   input** (autoware-contract #86). A path that publishes a chain's input
   topic inside the chain's scope is its stimulus
@@ -729,10 +749,9 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   it. It used to be charged `period + exec`, so the LiDAR `scan_to_cloud`
   chains read 100 ms of sampling and were reported structurally
   infeasible. A clock after the stimulus (a timer reading the data as
-  `sampled: true`) is still charged. Not changed: rlm's `derive` still
-  lists the stimulus as the chain's first boundary, so the `chain_aware`
-  mapper ranks it and its `sched:chain-infeasible` still counts its
-  period. Fixture `contract_chain_stimulus`.
+  `sampled: true`) is still charged. The scheduler side followed in rlm
+  v0.3.50 (entry above). The route still names the stimulus first,
+  charged 0. Fixture `contract_chain_stimulus`.
 
 - **2026-12-18**: **`migrate` fails on a contract it leaves refused**
   (nano-ros #7043). After the passes, each migrated contract is parsed

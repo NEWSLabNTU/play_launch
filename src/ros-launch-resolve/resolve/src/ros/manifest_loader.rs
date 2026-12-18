@@ -2852,6 +2852,11 @@ fn walk_with(
                     .filter(|j| *j > 0.0);
                 (Some(1000.0 / rate_hz + jitter.unwrap_or(0.0)), jitter)
             }
+            // Design issue 65: an input-triggered path that reads the cache
+            // (`reads:`) takes it at its next release, the trigger's gap.
+            ros_launch_manifest_types::EffectiveTrigger::Input(_) if sampled => {
+                (cx.graph.read_wait_ms(node_fqn, &path.path_name), None)
+            }
             _ => (None, None),
         };
         let hop_ms = path.path.max_latency.ms().unwrap_or(0.0) + sampling_ms.unwrap_or(0.0);
@@ -3024,8 +3029,20 @@ fn walk_with(
         }
     }
 
-    /// The paths of `node_fqn` that run on its own clock: where a reaction
-    /// that reached the node as a READ, not as a trigger, goes next.
+    /// The paths of `node_fqn` that read its sampled subscription `ep`
+    /// (design issue 65): where a reaction that reached the node as a READ,
+    /// not as a trigger, goes next. The ones whose `reads:` names it, else
+    /// the node's timer paths.
+    fn reading_paths<'a>(node_fqn: &str, ep: &str, cx: &WalkCtx<'a>) -> Vec<&'a ResolvedNodePath> {
+        let names = cx.graph.paths_reading(node_fqn, ep);
+        cx.node_paths
+            .iter()
+            .filter(|p| p.node_fqn == node_fqn && names.contains(&p.path_name))
+            .collect()
+    }
+
+    /// The paths of `node_fqn` that run on its own clock: where a request
+    /// the server latches goes next.
     fn timer_paths<'a>(
         node_fqn: &str,
         node_paths: &'a [ResolvedNodePath],
@@ -3121,7 +3138,7 @@ fn walk_with(
                 && !commanded
                 && props.is_some_and(|p| p.on_violation.is_none() && p.state == Some(true))
             {
-                (timer_paths(&node_fqn, node_paths), true)
+                (reading_paths(&node_fqn, &ep, cx), true)
             } else {
                 (hop_paths, polled_at_guard)
             };
@@ -6619,13 +6636,40 @@ fn check_scope_path_critical_path(
                 message: format!(
                     "event chain '{}' (scope {}) is structurally infeasible: sampling cost \
                      alone ({:.2}ms, one period and its declared release jitter per clock boundary \
-                     crossed: {}) meets or \
+                     crossed, and each sampled read's wait for its reader: {}) meets or \
                      exceeds the declared max_latency ({declared}ms). No priority assignment \
                      can reduce this — raise the boundary's rate or the budget",
                     scope_path.path_name,
                     scope_path.scope_id,
                     cp.sampling_cost_ms,
                     cp.nodes.join(" \u{2192} "),
+                ),
+                path: format!("event_chains.{}", scope_path.path_name),
+                span: None,
+            });
+        }
+
+        // Design issue 65: a read by an input-triggered path waits for its
+        // trigger, and where nothing states that gap the total charges it
+        // nothing. Absent is not zero, so say which reads.
+        if !cp.unknown_reads.is_empty() {
+            index.merge_diagnostics.push(Diagnostic {
+                rule_id: "read-wait-unknown".to_string(),
+                severity: Severity::Info,
+                message: format!(
+                    "event chain '{}' (scope {}): {} read{} a sampled input when {} \
+                     trigger arrives, and the wait for it is unknown (no `max_outage` on the \
+                     triggering subscription, no rate for its topic), so the route charges it \
+                     nothing",
+                    scope_path.path_name,
+                    scope_path.scope_id,
+                    cp.unknown_reads.join(", "),
+                    if cp.unknown_reads.len() == 1 { "s" } else { "" },
+                    if cp.unknown_reads.len() == 1 {
+                        "its"
+                    } else {
+                        "their"
+                    },
                 ),
                 path: format!("event_chains.{}", scope_path.path_name),
                 span: None,
@@ -12438,6 +12482,32 @@ mod chain_route_tests {
             "{:?}",
             b.checked_by
         );
+    }
+
+    /// Design issue 65 (autoware-contract #31, #120): a sampled input lands
+    /// on the paths that `reads:` it, and the read waits for the reader's
+    /// next release: the trigger's period (the gate, 20ms) or its
+    /// subscriber's `max_outage` (the planner, 150ms). An unknown wait is
+    /// named, not charged as zero.
+    #[test]
+    fn a_sampled_read_waits_for_its_readers_next_release() {
+        let index = index_of("contract_chain_reads");
+        let msg = |rule: &str, chain: &str| {
+            index
+                .merge_diagnostics
+                .iter()
+                .find(|d| d.rule_id == rule && d.path == format!("event_chains.{chain}"))
+                .map(|d| d.message.clone())
+                .unwrap_or_else(|| panic!("no {rule} on {chain}: {:?}", index.merge_diagnostics))
+        };
+        assert!(msg("chain-latency", "s.kin").contains(
+            "critical path: /s/gate = 22.00ms (2.00ms event-segment + 20.00ms sampling_cost)"
+        ));
+        assert!(msg("chain-latency", "s.cloud").contains(
+            "critical path: /s/planner = 160.00ms (10.00ms event-segment + 150.00ms \
+                 sampling_cost)"
+        ));
+        assert!(msg("read-wait-unknown", "s.blind").contains("/s/planner2/plan"));
     }
 
     #[test]

@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<!-- Design issue 65 (autoware-contract #31, #120): which path reads a sampled input. -->
+<launch>
+  <node pkg="demo_nodes_cpp" exec="talker"   name="ctrl"     namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="gate"     namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="planner"  namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="planner2" namespace="/s"/>
+</launch>

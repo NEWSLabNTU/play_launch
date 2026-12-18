@@ -3779,20 +3779,14 @@ overrides:
                 derive_sched_plan(&dump, Some(&index), path, "posix", SchedApplyMode::Warn)
                     .expect("derive");
             assert_eq!(derived.mapper, "chain_aware");
-            // This used to assert NO warnings, and passed for the wrong
-            // reason: chain resolution substituted the path's declared
-            // `max_latency_ms` for its execution cost, so the feasibility
-            // check thought it had a WCET and reported clean. With the
-            // substitution removed, the fixture declares no budget, the cost
-            // is genuinely absent, and the honest verdict is "feasible ON
-            // INCOMPLETE EVIDENCE".
-            assert_eq!(derived.warnings.len(), 1, "{:?}", derived.warnings);
-            assert!(
-                derived.warnings[0].contains("INCOMPLETE EVIDENCE")
-                    && derived.warnings[0].contains("/fast_node/tick"),
-                "expected the missing-WCET warning naming the boundary, got: {:?}",
-                derived.warnings
-            );
+            // No warnings, and for the right reason now. This once passed
+            // because chain resolution read the path's `max_latency_ms` as
+            // its cost; with that removed the boundary's cost is absent, and
+            // until ros-launch-manifest#18 that read as "feasible ON
+            // INCOMPLETE EVIDENCE". /fast_node/tick publishes the chain's
+            // input, /link_topic: it is the chain's stimulus, whose cost is
+            // not the chain's, so no evidence is missing.
+            assert!(derived.warnings.is_empty(), "{:?}", derived.warnings);
             assert_eq!(
                 derived.chain_member_nodes,
                 std::collections::BTreeSet::from([
@@ -4029,6 +4023,7 @@ resources:
                     path: "tick".to_string(),
                     period_ms: 10.0,
                     exec_ms: None,
+                    role: None,
                 },
                 ChainElement::Segment {
                     nodes_in_topo_order: vec![

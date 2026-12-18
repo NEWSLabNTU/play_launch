@@ -5926,7 +5926,7 @@ fn a_chain_is_routed_beside_a_cycle_elsewhere_in_its_scope() {
     assert!(
         out.contains(
             "event chain 's.e2e' (scope 0) max_latency_ms (25) is less than critical path: \
-             /s/filter -> /s/ctrl = 30.00ms"
+             /s/sensor -> /s/filter -> /s/ctrl = 30.00ms"
         ),
         "{out}"
     );
@@ -5942,7 +5942,7 @@ fn a_chain_takes_the_route_with_the_fewest_sampled_reads() {
     let (_, out) = check_fixture_out("contract_chain_sampled_route");
     for want in [
         "event chain 's.plan' (scope 0) max_latency_ms (110) is less than critical path: \
-         /s/planner -> /s/ctrl = 115.00ms",
+         /s/sensor -> /s/planner -> /s/ctrl = 115.00ms",
         "event chain 's.stop' (scope 0) max_latency_ms (5) is less than its reaction route: \
          /s/handler/decide -> /s/operator/operate = 10.00ms",
     ] {
@@ -5970,7 +5970,8 @@ fn an_unrouted_chain_is_reported() {
 /// so the path publishing it is charged nothing even inside the chain's
 /// scope. `s.e2e` used to be charged the 10 Hz publisher's period and budget
 /// (107ms, structurally infeasible against 50ms); `s.tight` shows the chain
-/// is still judged, on `dst` alone; and `s.relay` shows a clock AFTER the
+/// is still judged, on `dst` alone (the route names `src`, charged 0); and
+/// `s.relay` shows a clock AFTER the
 /// stimulus (a 10 Hz timer reading /s/b as cached state) is still charged.
 #[test]
 fn a_chain_starts_at_the_publication_of_its_input() {
@@ -5978,17 +5979,40 @@ fn a_chain_starts_at_the_publication_of_its_input() {
     assert_eq!(code, 0, "{out}");
     for want in [
         "warning[chain-latency]: event chain 's.tight' (scope 0) max_latency_ms (4) is less \
-         than critical path: /s/dst = 5.00ms",
+         than critical path: /s/src -> /s/dst = 5.00ms",
         "warning[chain-sampling-feasibility]: event chain 's.relay' (scope 0) is structurally \
          infeasible: sampling cost alone (100.00ms",
         "warning[chain-latency]: event chain 's.relay' (scope 0) max_latency_ms (50) is less \
-         than critical path: /s/dst -> /s/relay = 106.00ms (6.00ms event-segment + 100.00ms \
+         than critical path: /s/src -> /s/dst -> /s/relay = 106.00ms (6.00ms event-segment + 100.00ms \
          sampling_cost)",
     ] {
         assert!(out.contains(want), "expected `{want}`:\n{out}");
     }
     assert!(!out.contains("'s.e2e'"), "{out}");
-    assert!(!out.contains("/s/src"), "{out}");
+}
+
+/// Design issue 65 (autoware-contract #31, #120): a path names the sampled
+/// inputs it reads, and the read waits for the reader's next release. The
+/// gate's `fwd` reads the cached kinematics when the 50 Hz command
+/// arrives (20 + 2ms); the planner reads the cloud when a route arrives,
+/// whose subscriber states `max_outage: 150ms` (150 + 10ms, charged 10ms
+/// before). A read whose wait nothing states is named, not charged as zero.
+#[test]
+fn a_sampled_read_waits_for_its_readers_next_release() {
+    let (code, out) = check_fixture_out("contract_chain_reads");
+    assert_eq!(code, 0, "{out}");
+    for want in [
+        "warning[chain-latency]: event chain 's.kin' (scope 0) max_latency_ms (20) is less than \
+         critical path: /s/gate = 22.00ms (2.00ms event-segment + 20.00ms sampling_cost)",
+        "warning[chain-latency]: event chain 's.cloud' (scope 0) max_latency_ms (100) is less \
+         than critical path: /s/planner = 160.00ms (10.00ms event-segment + 150.00ms \
+         sampling_cost)",
+        "info[read-wait-unknown]: event chain 's.blind' (scope 0): /s/planner2/plan reads a \
+         sampled input",
+    ] {
+        assert!(out.contains(want), "expected `{want}`:\n{out}");
+    }
+    assert!(!out.contains("sampled-unread"), "{out}");
 }
 
 /// nano-ros #7043: `migrate` exits non-zero when a migrated contract is

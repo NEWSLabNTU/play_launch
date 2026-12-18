@@ -634,8 +634,9 @@ mapper design](../superpowers/specs/2026-07-17-chain-aware-mapper-design.md).
    play_launch check --sched launch/bringup.system.posix.yaml rt_demo bringup.launch.xml
    ```
 
-   For `points_to_cmd` the derived route is `filter_component →
-   control_node`, and its total is:
+   For `points_to_cmd` the derived route is `sensor_node →
+   filter_component → control_node`, starting where `sensor_node`
+   publishes, and its total is:
 
    ```
    event segment  = filter's 5 ms + control's 10 ms      = 15 ms
@@ -653,13 +654,15 @@ mapper design](../superpowers/specs/2026-07-17-chain-aware-mapper-design.md).
    contributes period + jitter: a tick released late is a longer wait on
    the same clock. Those periods are the route's sampling cost.
 
-   The scheduling mapper (`chain_aware`) still ranks `tick` as the
-   chain's clock boundary, and `tick` declares no cost of its own.
-   `check` says so rather than treating absent as zero:
+   The scheduling mapper (`chain_aware`) keeps `tick` in the chain, as its
+   stimulus: it ranks it at the chain's head, and charges it nothing toward
+   the chain's feasibility. A clock the chain crosses after the stimulus
+   that declares no cost of its own is counted at zero, and `check` says
+   so rather than treating absent as zero:
 
    ```
-   warning[sched:other]: scheduling: chain 'points_to_cmd' is feasible ON INCOMPLETE EVIDENCE —
-     boundary /perception/sensor_node/tick carries no measured WCET, so the sampling cost counted
+   warning[sched:other]: scheduling: chain '<chain>' is feasible ON INCOMPLETE EVIDENCE —
+     boundary <node>/<path> carries no measured WCET, so the sampling cost counted
      it as ZERO execution time. The reported slack is an upper bound on what the chain can afford,
      not a statement about what it costs; supply a WCET to make the verdict mean what it says.
    ```
@@ -686,12 +689,37 @@ mapper design](../superpowers/specs/2026-07-17-chain-aware-mapper-design.md).
    feedback loop in a system offers a longer route through more of them,
    and the longest of those is not the chain.
 
+   A cached input is read by the paths that name it in `reads:`, else by
+   the node's timer paths:
+
+   ```yaml
+   gate:
+     sub:
+       cmd: {}
+       kin: { sampled: true }
+     paths:
+       fwd:
+         trigger: { input: [cmd] }
+         reads: [kin]
+         output: [out]
+   ```
+
+   The read waits for the reader's next release: a timer's period plus its
+   jitter, or, for a path released by an input like `fwd`, that input's
+   worst gap (its subscriber's `max_outage`, else its topic's period). The
+   wait is part of the sampling cost. Where nothing states the gap,
+   `read-wait-unknown` (info) names the read rather than charging it
+   nothing in silence. `sampled-unread` warns about a cached input that no
+   path reads on a node with no timer, and `reads-unknown` refuses a
+   `reads:` that names no cached input of the node.
+
    Shrink the budget to `10ms` (an overlay is the right place, §1.5) and
    the real warning names the route:
 
    ```
    warning[chain-latency]: event chain 'points_to_cmd' (scope 0) max_latency_ms (10) is less than
-     critical path: /perception/filter_component -> /control/control_node = 15.00ms
+     critical path: /perception/sensor_node -> /perception/filter_component ->
+     /control/control_node = 15.00ms
    ```
 
    A route that crosses a clock after the stimulus also names the split,

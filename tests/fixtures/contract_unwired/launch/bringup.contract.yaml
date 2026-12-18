@@ -21,6 +21,7 @@ nodes:
     paths:
       control:
         trigger: { input: [scan] }
+        reads: [odom]
         output: [cmd]
 
 topics:
