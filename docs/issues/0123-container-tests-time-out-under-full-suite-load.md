@@ -46,3 +46,8 @@ noise teaches its readers to rerun rather than read. Two ways out:
    (the Autoware binaries are the obvious candidate) and keep them apart.
 
 (1) is cheap and makes a real failure readable; (2) is the cause.
+
+**For the fix** (asked by nano-ros's nros 142, 2026-12-19): raising the
+timeouts does not close this issue; the cause stays open. And the longer wait
+prints how long the container took to start, in a pass as well as a failure,
+so a start that slowly gets worse is visible before it reaches the new limit.
