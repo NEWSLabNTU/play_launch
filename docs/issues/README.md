@@ -17,6 +17,12 @@ tracker of its own. Name the repo in the issue body. `ros-launch-resolve` and
 
 ## Open
 
+**#0123** -- two container-loading tests (`container_executors`'s
+`observable_keeps_component_container_isolateds_thread_per_component`,
+`launch_export`'s `command_form_loads_one_composable_into_its_container`)
+time out under the full suite's load and pass alone. See
+`0123-container-tests-time-out-under-full-suite-load.md`.
+
 **#0107** -- a YAML-frontend composable's `param: [{from: …}]` is dropped:
 `parse_yaml_composable_nodes` reads only inline `name:` entries. See
 `0107-yaml-composable-param-file-dropped.md`.
