@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<!-- autoware-contract #86: a chain whose input publisher is inside its scope. -->
+<launch>
+  <node pkg="demo_nodes_cpp" exec="talker"   name="src" namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="dst" namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="relay" namespace="/s"/>
+</launch>

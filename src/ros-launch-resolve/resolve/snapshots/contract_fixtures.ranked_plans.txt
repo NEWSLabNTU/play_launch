@@ -1084,6 +1084,53 @@ RankedPlan {
     ],
     warnings: [],
 }
+== contract_chain_stimulus/launch/bringup.launch.xml
+RankedPlan {
+    items: [
+        RankItem {
+            node: "/s/dst",
+            path: "fwd",
+            fine_group: 0,
+            coarse_group: None,
+            tie_group: Some(
+                0,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=5)",
+        },
+        RankItem {
+            node: "/s/relay",
+            path: "tick",
+            fine_group: 1,
+            coarse_group: None,
+            tie_group: Some(
+                1,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=100)",
+        },
+        RankItem {
+            node: "/s/src",
+            path: "tick",
+            fine_group: 1,
+            coarse_group: None,
+            tie_group: Some(
+                1,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=100)",
+        },
+    ],
+    warnings: [
+        ChainInfeasible {
+            chain: "s.e2e",
+            sampling_cost_ms: 100.0,
+            budget_ms: 50.0,
+        },
+        ChainInfeasible {
+            chain: "s.tight",
+            sampling_cost_ms: 100.0,
+            budget_ms: 4.0,
+        },
+    ],
+}
 == contract_chain_unrouted/launch/bringup.launch.xml
 RankedPlan {
     items: [

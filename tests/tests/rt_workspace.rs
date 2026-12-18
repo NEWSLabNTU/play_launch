@@ -426,18 +426,17 @@ fn check_explain_shows_derived_override_and_default_provenance() {
 }
 
 /// Deliverable 4(c): an overlay that tightens the fixture's end-to-end budget
-/// below the derived route's own sampling cost (the `sensor_node.tick`
-/// boundary's period alone, 10ms at 100 Hz) must trigger the
-/// `chain-sampling-feasibility` warning (structural infeasibility — no
-/// scheduling assignment can fix it) — `check` must still exit 0 (warnings
-/// never fail `check`).
+/// below the derived route must trigger `chain-latency` naming the route,
+/// and `check` must still exit 0 (warnings never fail `check`).
 ///
-/// Phase 68 W4 moved this from `chain-sampling-feasibility`, which said the
-/// same thing about an authored `chains:` route. The rule was carried over
-/// rather than dropped precisely so this claim keeps being made: a total over
-/// budget may be fixable by scheduling, a sampling cost over budget cannot be.
+/// The route starts at the publication of `/perception/points_raw`
+/// (autoware-contract #86), so `sensor_node.tick`'s 10ms period comes
+/// before the chain's stimulus and is not charged: the route is the filter
+/// and the controller, 15ms, with no clock to cross. This test used to
+/// assert `chain-sampling-feasibility` from that period; a clock after the
+/// stimulus is covered by `contract_chain_stimulus` (`s.relay`).
 #[test]
-fn check_scope_path_budget_tightened_below_sampling_cost_warns_infeasible() {
+fn check_scope_path_budget_tightened_below_the_route_warns() {
     if !require_rt_workspace() {
         return;
     }
@@ -536,16 +535,16 @@ topics:
         "tightened chain budget must warn, not fail, check:\n{combined}"
     );
     assert!(
-        combined.contains("chain-sampling-feasibility"),
-        "expected the chain-sampling-feasibility warning:\n{combined}"
+        combined.contains(
+            "warning[chain-latency]: event chain 'points_to_cmd' (scope 0) max_latency_ms (5) is \
+             less than critical path: /perception/filter_component -> /control/control_node = \
+             15.00ms"
+        ),
+        "expected chain-latency on the route after the stimulus:\n{combined}"
     );
     assert!(
-        combined.contains("points_to_cmd"),
-        "expected the warning to name the infeasible chain:\n{combined}"
-    );
-    assert!(
-        combined.contains("sampling cost"),
-        "expected the sampling-cost breakdown in the warning:\n{combined}"
+        !combined.contains("warning[chain-sampling-feasibility]"),
+        "the tick before the stimulus is not the chain's:\n{combined}"
     );
 }
 

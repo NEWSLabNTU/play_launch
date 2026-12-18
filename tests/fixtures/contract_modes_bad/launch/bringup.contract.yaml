@@ -19,7 +19,7 @@ use:
 #     declares no on_violation -> mode-requires-unguarded
 #   * an override names a requirement nothing declares
 #                                                  -> override-target-missing
-#   * `restricted` pins a 20ms budget the derived route cannot meet; the
+#   * `restricted` pins a 15ms budget the derived route cannot meet; the
 #     default contract's 100ms is fine, so only the per-mode run sees it
 #                                                  -> mode:chain-latency
 #   * `degraded` is a rung whose own ROUTE cannot make the 500ms interval:
@@ -52,7 +52,8 @@ modes:
   blind_mode:
     requires: [/safety/brake_cmd]
     reaction: safety.stop
-  # A mode that TIGHTENS: 20ms is below the route the graph derives, so the
+  # A mode that TIGHTENS: 15ms is below the route the graph derives (detect
+  # 12ms + brake 8ms; the chain starts at the scan's publication), so the
   # requirement checks fail in this mode and pass in every other. That is
   # the whole point of running them per mode.  -> mode:chain-latency
   restricted:
@@ -60,7 +61,7 @@ modes:
     reaction: safety.stop
     overrides:
       event_chains:
-        safety.stop: { max_latency: 20ms }
+        safety.stop: { max_latency: 15ms }
 
 hazards:
   drive_blind:

@@ -1,0 +1,65 @@
+# autoware-contract #86: `s.e2e` runs from /s/a to /s/b. /s/a is published
+# by `src`'s 10 Hz timer inside the chain's scope. The chain starts at that
+# publication, so it is `dst` alone (5ms) and fits 50ms; it used to be
+# charged src's period and budget as well (100 + 2 + 5 = 107ms, structurally
+# infeasible). `s.tight` is the same chain at 4ms: it is still judged, and
+# charged dst alone. `s.relay` runs on to /s/c through `relay`, a 10 Hz
+# timer that reads /s/b as cached state: that clock comes after the
+# stimulus, so its period is charged (structurally infeasible at 50ms).
+nodes:
+  src:
+    pub:
+      a: {}
+    paths:
+      tick:
+        trigger: { timer: { rate: 10Hz } }
+        output: [a]
+        max_latency: 2ms
+  dst:
+    sub:
+      a: {}
+    pub:
+      b: {}
+    paths:
+      fwd:
+        trigger: { input: [a] }
+        output: [b]
+        max_latency: 5ms
+  relay:
+    sub:
+      b: { sampled: true }
+    pub:
+      c: {}
+    paths:
+      tick:
+        trigger: { timer: { rate: 10Hz } }
+        output: [c]
+        max_latency: 1ms
+
+event_chains:
+  s.e2e:
+    trigger: { input: [/s/a] }
+    output: [/s/b]
+    max_latency: 50ms
+  s.tight:
+    trigger: { input: [/s/a] }
+    output: [/s/b]
+    max_latency: 4ms
+  s.relay:
+    trigger: { input: [/s/a] }
+    output: [/s/c]
+    max_latency: 50ms
+
+topics:
+  /s/a:
+    type: std_msgs/msg/String
+    pub: [src/a]
+    sub: [dst/a]
+  /s/b:
+    type: std_msgs/msg/String
+    pub: [dst/b]
+    sub: [relay/b]
+  /s/c:
+    type: std_msgs/msg/String
+    pub: [relay/c]
+    external: sub

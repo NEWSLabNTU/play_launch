@@ -485,6 +485,13 @@ pub struct ScopeSubgraph<'a> {
     /// The PATHS of the sink nodes a route may end at (#0116): the ones that
     /// publish an output topic. `None`: every path of a sink node.
     pub sink_paths: Option<HashSet<(String, Option<String>)>>,
+    /// The paths that publish an input topic inside the subtree
+    /// (autoware-contract #86). An event chain runs from the publication of
+    /// its input, so such a path is the chain's stimulus: the route starts
+    /// at its output and it is charged nothing, neither its period nor its
+    /// execution, which both come before the stimulus. Empty: no path is
+    /// a stimulus, and a source is charged its traversal.
+    pub stimulus_paths: HashSet<(String, Option<String>)>,
 }
 
 #[allow(dead_code)]
@@ -623,10 +630,13 @@ pub fn subgraph_for_scope_path<'a>(
         move |p: &PathDecl| p.output.contains(&ep)
     };
     let mut source_paths: HashSet<(String, Option<String>)> = HashSet::new();
+    let mut stimulus_paths: HashSet<(String, Option<String>)> = HashSet::new();
     for topic in input_topics {
         for (node, ep) in graph.topic_pub_endpoints.get(topic).into_iter().flatten() {
             if in_subtree(node) {
-                source_paths.extend(paths_or_fallback(node, &produces(ep)));
+                let ends = paths_or_fallback(node, &produces(ep));
+                stimulus_paths.extend(ends.iter().cloned());
+                source_paths.extend(ends);
             }
         }
         for (node, ep, sampled) in graph.topic_sub_endpoints.get(topic).into_iter().flatten() {
@@ -657,6 +667,7 @@ pub fn subgraph_for_scope_path<'a>(
         sinks,
         source_paths: Some(source_paths),
         sink_paths: Some(sink_paths),
+        stimulus_paths,
     }
 }
 
@@ -1038,6 +1049,14 @@ fn critical_path_with(subgraph: &ScopeSubgraph, sampled: bool) -> Option<Critica
 
     for &v in &order {
         let (node_fqn, path_name) = &vertices[v];
+        // autoware-contract #86: a path that publishes the chain's input is
+        // its stimulus. The chain starts at that publication, so what the
+        // path waited for and ran before it is not the chain's, and nothing
+        // upstream of it is either.
+        if subgraph.stimulus_paths.contains(&vertices[v]) {
+            latency[v] = Some(0.0);
+            continue;
+        }
         let cost = subgraph
             .graph
             .nodes
@@ -1119,12 +1138,14 @@ fn critical_path_with(subgraph: &ScopeSubgraph, sampled: bool) -> Option<Critica
     while let Some(v) = cur {
         let (name, path_name) = &vertices[v];
         traversed.push((name.clone(), path_name.clone()));
-        sampling_cost_ms += subgraph
-            .graph
-            .nodes
-            .get(name)
-            .map(|n| n.sampling_cost_ms(path_name.as_deref()))
-            .unwrap_or(0.0);
+        if !subgraph.stimulus_paths.contains(&vertices[v]) {
+            sampling_cost_ms += subgraph
+                .graph
+                .nodes
+                .get(name)
+                .map(|n| n.sampling_cost_ms(path_name.as_deref()))
+                .unwrap_or(0.0);
+        }
         if nodes.last().map(|n| n != name).unwrap_or(true) {
             nodes.push(name.clone());
         }
@@ -1369,6 +1390,7 @@ mod tests {
             sinks: vec![sink.to_string()],
             source_paths: None,
             sink_paths: None,
+            stimulus_paths: HashSet::new(),
         }
     }
 
@@ -1441,6 +1463,7 @@ mod tests {
             sinks: vec!["/fusion".to_string()],
             source_paths: None,
             sink_paths: None,
+            stimulus_paths: HashSet::new(),
         };
         let cp = critical_path(&sg).expect("fork-join has a critical path");
         assert_eq!(cp.total_ms, 70.0, "max(50,30)+20, not the sum 100");
@@ -1537,6 +1560,7 @@ mod tests {
             sinks: vec!["/control/control_node".to_string()],
             source_paths: None,
             sink_paths: None,
+            stimulus_paths: HashSet::new(),
         };
         let cp = critical_path(&sg).expect("the chain has a critical path");
         assert_eq!(

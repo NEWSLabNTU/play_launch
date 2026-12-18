@@ -2,6 +2,11 @@
 
 nodes:
   sensor:
+    sub:
+      # The chain's input, cached and read on the tick: the 10Hz clock
+      # comes AFTER the stimulus, so the chain crosses it (a publisher of
+      # the input itself is charged nothing, autoware-contract #86).
+      in: { sampled: true }
     pub:
       raw: {}
       aux: {}
@@ -42,6 +47,10 @@ nodes:
           timeout: 60ms
 
 topics:
+  /s/in:
+    type: std_msgs/msg/String
+    external: pub
+    sub: [sensor/in]
   /s/raw:
     type: std_msgs/msg/String
     pub: [sensor/raw]
@@ -67,7 +76,7 @@ event_chains:
   # unknown, not zero.
   # -> jitter-range (phase 70 W2)
   raw_to_fused:
-    trigger: { input: [/s/raw] }
+    trigger: { input: [/s/in] }
     output: [/s/fused]
     max_latency: 200ms
     min_latency: 20ms

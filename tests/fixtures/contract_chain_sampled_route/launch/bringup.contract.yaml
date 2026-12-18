@@ -2,8 +2,8 @@
 # one. With a cached-state read on the way, every feedback loop offers a
 # longer route through more reads, and the longest of them is not the chain.
 #
-# `s.plan` (/s/raw to /s/cmd): sensor 1ms + 1ms period, planner 10ms, ctrl
-# reading /s/traj on its 10 Hz tick (100 + 5) = 117ms. The detour through
+# `s.plan` (/s/raw to /s/cmd): from the sensor's publication (#86), planner
+# 10ms, ctrl reading /s/traj on its 10 Hz tick (100 + 5) = 115ms. The detour through
 # `monitor` (a 1 Hz tick reading /s/traj, whose /s/diag ctrl reads too)
 # crosses two reads and 1000ms more, and is not the chain.
 #

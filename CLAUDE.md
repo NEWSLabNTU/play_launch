@@ -721,6 +721,19 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
 
 ## Key Recent Changes
 
+- **2026-12-18**: **An event chain starts at the publication of its
+  input** (autoware-contract #86). A path that publishes a chain's input
+  topic inside the chain's scope is its stimulus
+  (`ScopeSubgraph::stimulus_paths`): `critical_path` charges it nothing,
+  neither its timer's period nor its budget, and takes nothing upstream of
+  it. It used to be charged `period + exec`, so the LiDAR `scan_to_cloud`
+  chains read 100 ms of sampling and were reported structurally
+  infeasible. A clock after the stimulus (a timer reading the data as
+  `sampled: true`) is still charged. Not changed: rlm's `derive` still
+  lists the stimulus as the chain's first boundary, so the `chain_aware`
+  mapper ranks it and its `sched:chain-infeasible` still counts its
+  period. Fixture `contract_chain_stimulus`.
+
 - **2026-12-18**: **`migrate` fails on a contract it leaves refused**
   (nano-ros #7043). After the passes, each migrated contract is parsed
   (`parse_manifest_str`); one that still does not parse is `error:

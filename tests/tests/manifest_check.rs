@@ -5918,22 +5918,22 @@ fn the_reaction_walk_is_linear_in_the_graph() {
 
 /// autoware-contract #47: a chain beside a cycle in its scope subtree gets
 /// its route. The search used to give up on any cycle in the subtree, which
-/// left this chain to a walk that started past the sensor and found it
-/// within budget.
+/// left this chain to the reaction walk; the route is reported as a
+/// critical path now.
 #[test]
 fn a_chain_is_routed_beside_a_cycle_elsewhere_in_its_scope() {
     let (_, out) = check_fixture_out("contract_chain_cycle_elsewhere");
     assert!(
         out.contains(
-            "event chain 's.e2e' (scope 0) max_latency_ms (30) is less than critical path: \
-             /s/sensor -> /s/filter -> /s/ctrl = 33.00ms"
+            "event chain 's.e2e' (scope 0) max_latency_ms (25) is less than critical path: \
+             /s/filter -> /s/ctrl = 30.00ms"
         ),
         "{out}"
     );
 }
 
 /// autoware-contract #47: a chain's route crosses the fewest sampled reads.
-/// Through one read, `s.plan` is 117ms; a detour through a 1 Hz monitor's
+/// Through one read, `s.plan` is 115ms; a detour through a 1 Hz monitor's
 /// read is not the chain (1116ms before). Across a service call, `s.stop` is
 /// the handler and the operator (10ms), not the detour that reaches the
 /// handler's relay through the monitor (1021ms before).
@@ -5942,7 +5942,7 @@ fn a_chain_takes_the_route_with_the_fewest_sampled_reads() {
     let (_, out) = check_fixture_out("contract_chain_sampled_route");
     for want in [
         "event chain 's.plan' (scope 0) max_latency_ms (110) is less than critical path: \
-         /s/sensor -> /s/planner -> /s/ctrl = 117.00ms",
+         /s/planner -> /s/ctrl = 115.00ms",
         "event chain 's.stop' (scope 0) max_latency_ms (5) is less than its reaction route: \
          /s/handler/decide -> /s/operator/operate = 10.00ms",
     ] {
@@ -5964,6 +5964,31 @@ fn an_unrouted_chain_is_reported() {
         ),
         "{out}"
     );
+}
+
+/// autoware-contract #86: a chain starts at the publication of its input,
+/// so the path publishing it is charged nothing even inside the chain's
+/// scope. `s.e2e` used to be charged the 10 Hz publisher's period and budget
+/// (107ms, structurally infeasible against 50ms); `s.tight` shows the chain
+/// is still judged, on `dst` alone; and `s.relay` shows a clock AFTER the
+/// stimulus (a 10 Hz timer reading /s/b as cached state) is still charged.
+#[test]
+fn a_chain_starts_at_the_publication_of_its_input() {
+    let (code, out) = check_fixture_out("contract_chain_stimulus");
+    assert_eq!(code, 0, "{out}");
+    for want in [
+        "warning[chain-latency]: event chain 's.tight' (scope 0) max_latency_ms (4) is less \
+         than critical path: /s/dst = 5.00ms",
+        "warning[chain-sampling-feasibility]: event chain 's.relay' (scope 0) is structurally \
+         infeasible: sampling cost alone (100.00ms",
+        "warning[chain-latency]: event chain 's.relay' (scope 0) max_latency_ms (50) is less \
+         than critical path: /s/dst -> /s/relay = 106.00ms (6.00ms event-segment + 100.00ms \
+         sampling_cost)",
+    ] {
+        assert!(out.contains(want), "expected `{want}`:\n{out}");
+    }
+    assert!(!out.contains("'s.e2e'"), "{out}");
+    assert!(!out.contains("/s/src"), "{out}");
 }
 
 /// nano-ros #7043: `migrate` exits non-zero when a migrated contract is

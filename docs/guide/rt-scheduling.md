@@ -634,20 +634,27 @@ mapper design](../superpowers/specs/2026-07-17-chain-aware-mapper-design.md).
    play_launch check --sched launch/bringup.system.posix.yaml rt_demo bringup.launch.xml
    ```
 
-   For `points_to_cmd` the derived route is `sensor_node → filter_component
-   → control_node`, and its total is:
+   For `points_to_cmd` the derived route is `filter_component →
+   control_node`, and its total is:
 
    ```
-   sampling cost  = tick's period, 1000 / 100 Hz         = 10 ms
    event segment  = filter's 5 ms + control's 10 ms      = 15 ms
-   total          = 25 ms   (inside the 30 ms budget, 5 ms of slack)
+   total          = 15 ms   (inside the 30 ms budget, 15 ms of slack)
    ```
 
-   The boundary contributes its *period* — the cost of crossing a clock —
-   not an execution time, because `tick` declares no cost of its own. A
-   timer that states a release jitter (`trigger: { timer: { rate: 100,
-   jitter: 2ms } }`) contributes period + jitter: a tick released late is a
-   longer wait on the same clock.
+   The chain starts at the publication of `/perception/points_raw`, so
+   `sensor_node`'s `tick`, which publishes it, is charged nothing: its
+   period and its execution both come before the requirement starts. A
+   clock AFTER the stimulus is charged: a timer path that reads the
+   chain's data as cached state (`sampled: true`) is a boundary, and
+   crossing it costs its *period* plus its own cost, since a message
+   arriving just after a tick waits a whole period. A timer that states a
+   release jitter (`trigger: { timer: { rate: 100, jitter: 2ms } }`)
+   contributes period + jitter: a tick released late is a longer wait on
+   the same clock. Those periods are the route's sampling cost.
+
+   The scheduling mapper (`chain_aware`) still ranks `tick` as the
+   chain's clock boundary, and `tick` declares no cost of its own.
    `check` says so rather than treating absent as zero:
 
    ```
@@ -679,14 +686,16 @@ mapper design](../superpowers/specs/2026-07-17-chain-aware-mapper-design.md).
    feedback loop in a system offers a longer route through more of them,
    and the longest of those is not the chain.
 
-   Shrink the budget to `20ms` (an overlay is the right place, §1.5) and
-   the real warning names every term:
+   Shrink the budget to `10ms` (an overlay is the right place, §1.5) and
+   the real warning names the route:
 
    ```
-   warning[chain-latency]: event chain 'points_to_cmd' (scope 0) max_latency_ms (20) is less than
-     critical path: /perception/sensor_node → /perception/filter_component → /control/control_node
-     = 25.00ms (15.00ms event-segment + 10.00ms sampling_cost)
+   warning[chain-latency]: event chain 'points_to_cmd' (scope 0) max_latency_ms (10) is less than
+     critical path: /perception/filter_component -> /control/control_node = 15.00ms
    ```
+
+   A route that crosses a clock after the stimulus also names the split,
+   as `= 106.00ms (6.00ms event-segment + 100.00ms sampling_cost)`.
 
    The same derivation also tells you which of your *other* numbers are
    consequences: a topic's `rate` propagated from the timer that drives
