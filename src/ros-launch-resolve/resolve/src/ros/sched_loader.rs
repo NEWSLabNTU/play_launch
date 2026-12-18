@@ -849,6 +849,32 @@ pub fn derive_sched_plan(
     // instead of letting that be a silent no-op. Full FQN unification is a
     // tracked follow-up (W4 report, "notes for W5").
     let mut warnings = Vec::new();
+    // A chain skipped for a cycle is reported, never dropped in silence
+    // (rlm docs/design/feedback-loops.md): the derivation names the cycle,
+    // a release cycle with no delay element on it, and the chain is
+    // ranked by nothing.
+    for skipped in &report.chains_skipped {
+        match skipped.reason {
+            ros_launch_manifest_derive::ChainSkip::Cycle => warnings.push(format!(
+                "scheduling: event chain `{}` is not ranked: its route meets an algebraic \
+                 loop, a cycle with no delay element on it ({}). Mark the feedback input \
+                 `sampled: true` and name the path that reads it in `reads:`",
+                skipped.scope_path,
+                skipped
+                    .cycles
+                    .iter()
+                    .map(|c| c.join(" -> "))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )),
+            ros_launch_manifest_derive::ChainSkip::LoopEnds => warnings.push(format!(
+                "scheduling: event chain `{}` is not ranked: its input and output topics \
+                 overlap, and only one topic at both ends states a feedback loop",
+                skipped.scope_path
+            )),
+            _ => {}
+        }
+    }
     {
         let plan_node_set: BTreeSet<&str> = input.nodes.iter().map(|n| n.name.as_str()).collect();
         for fqn in &chain_member_nodes {
@@ -3891,7 +3917,33 @@ overrides:
                 node.to_string(),
                 NodeDecl {
                     paths: BTreeMap::from([(path_name.to_string(), decl)]),
+                    // The chain's input: a cache the timer path reads.
+                    subscribers: BTreeMap::from([(
+                        "cfg".to_string(),
+                        ros_launch_manifest_types::EndpointProps {
+                            state: Some(true),
+                            ..Default::default()
+                        },
+                    )]),
                     ..Default::default()
+                },
+            );
+            let input_topic = format!("{topic}_cfg");
+            index.topics.insert(
+                input_topic.clone(),
+                ResolvedTopic {
+                    derived_from_remaps: false,
+                    fqn: input_topic.clone(),
+                    msg_type: "std_msgs/msg/String".to_string(),
+                    qos: None,
+                    publishers: vec![],
+                    subscribers: vec![format!("/{node}/cfg")],
+                    rate_hz: None,
+                    derived_rate_hz: None,
+                    lossless: false,
+                    depends_on: None,
+                    scope_ids: vec![0],
+                    on_silence_after_ms: None,
                 },
             );
             index.topics.insert(
@@ -3911,12 +3963,13 @@ overrides:
                     on_silence_after_ms: None,
                 },
             );
-            // A single-boundary route: the scope path's two ends are the same
-            // topic, which is the shortest thing that still has a route.
+            // A single-boundary route: a cache the timer path reads, to the
+            // topic it publishes. (The two ends used to be the same topic,
+            // which states a feedback loop since rlm v0.3.52.)
             index.scope_paths.push(ResolvedScopePath {
                 scope_id: 0,
                 path_name: chain.to_string(),
-                input_topics: vec![topic.to_string()],
+                input_topics: vec![input_topic],
                 output_topics: vec![topic.to_string()],
                 path: PathDecl {
                     max_latency: Some(ros_launch_manifest_types::spelled(

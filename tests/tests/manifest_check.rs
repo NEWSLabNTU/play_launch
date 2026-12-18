@@ -6096,3 +6096,60 @@ fn migrate_fails_when_the_migrated_contract_is_still_refused() {
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("still refused"), "{out}");
 }
+
+/// rlm v0.3.52 (docs/design/feedback-loops.md): a feedback loop, an event
+/// chain whose one input is its one output, is routed once around and
+/// judged. `contract_feedback_loop`'s EKF and NDT loop costs 152ms (the
+/// stimulus 0, the wait for NDT's next scan 100, align 30, the EKF's next
+/// tick 20 + 2): clean against its 200ms budget, and over a 100ms one,
+/// naming the route from the EKF back to the EKF.
+#[test]
+fn a_feedback_loop_is_routed_once_around_and_judged() {
+    let (code, out) = check_fixture_out("contract_feedback_loop");
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("chain-unrouted"), "{out}");
+    assert!(!out.contains("warning[chain-latency]"), "{out}");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let src = fixtures::repo_root().join("tests/fixtures/contract_feedback_loop/launch");
+    std::fs::copy(
+        src.join("bringup.launch.xml"),
+        tmp.path().join("bringup.launch.xml"),
+    )
+    .unwrap();
+    let contract = std::fs::read_to_string(src.join("bringup.contract.yaml"))
+        .unwrap()
+        .replace("max_latency: 200ms", "max_latency: 100ms");
+    std::fs::write(tmp.path().join("bringup.contract.yaml"), contract).unwrap();
+    let (_, out) = check_launch(&tmp.path().join("bringup.launch.xml"), &[]);
+    assert!(
+        out.contains(
+            "max_latency_ms (100) is less than critical path: /l/ekf -> /l/ndt -> /l/ekf = \
+             152.00ms (32.00ms event-segment + 120.00ms sampling_cost)"
+        ),
+        "{out}"
+    );
+}
+
+/// A loop of triggering hops alone has no delay element: an algebraic loop.
+/// The per-manifest rule names the cycle, and the loop chain is reported
+/// unrouted naming it, never dropped in silence.
+#[test]
+fn an_algebraic_loop_is_named_and_its_chain_reported() {
+    let (_, out) = check_fixture_out("contract_algebraic_loop");
+    assert!(
+        out.contains(
+            "error[causal-dag]: the causal dataflow graph has an algebraic loop, a cycle with no \
+             delay element on it: back, fwd over /g/x, /g/y."
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "warning[chain-unrouted]: feedback loop 'g.loop' (scope 0) has no route in the \
+             contract graph: its scope has an algebraic loop, a cycle with no delay element on \
+             it (/g/back/main -> /g/fwd/main)"
+        ),
+        "{out}"
+    );
+}

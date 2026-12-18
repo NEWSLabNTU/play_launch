@@ -604,6 +604,9 @@ pub struct ScopeSubgraph<'a> {
     /// 65): a route starting there waits for the path's next release first,
     /// `GlobalDataflowGraph::read_wait_ms`. `None`: the wait is unknown.
     pub start_wait: HashMap<(String, Option<String>), Option<f64>>,
+    /// The chain states a feedback loop: its one input topic is its one
+    /// output (rlm docs/design/feedback-loops.md). Routed by [`loop_route`].
+    pub is_loop: bool,
 }
 
 #[allow(dead_code)]
@@ -813,6 +816,7 @@ pub fn subgraph_for_scope_path<'a>(
         sink_paths: Some(sink_paths),
         stimulus_paths,
         start_wait,
+        is_loop: input_topics.len() == 1 && input_topics == output_topics,
     }
 }
 
@@ -1022,14 +1026,13 @@ fn build_path_graph_with(
 /// starts and back from the ends; an edge is kept when a fewest-read route
 /// runs through it.
 fn fewest_reads(
-    vertices: &[PathVertex],
+    n: usize,
     edges: &[(usize, usize, f64)],
     reads: &[bool],
-    is_start: &dyn Fn(&PathVertex) -> bool,
-    is_end: &dyn Fn(&PathVertex) -> bool,
+    starts: &[usize],
+    ends: &[usize],
 ) -> Vec<(usize, usize, f64)> {
-    let n = vertices.len();
-    let bfs = |seeds: Vec<usize>, forward: bool| {
+    let bfs = |seeds: &[usize], forward: bool| {
         let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
         for (i, &(a, b, _)) in edges.iter().enumerate() {
             let w = usize::from(reads[i]);
@@ -1041,7 +1044,7 @@ fn fewest_reads(
         }
         let mut dist = vec![usize::MAX; n];
         let mut dq: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
-        for s in seeds {
+        for &s in seeds {
             dist[s] = 0;
             dq.push_back(s);
         }
@@ -1060,11 +1063,11 @@ fn fewest_reads(
         }
         dist
     };
-    let from = bfs((0..n).filter(|v| is_start(&vertices[*v])).collect(), true);
-    let to = bfs((0..n).filter(|v| is_end(&vertices[*v])).collect(), false);
-    let Some(best) = (0..n)
-        .filter(|v| is_end(&vertices[*v]))
-        .map(|v| from[v])
+    let from = bfs(starts, true);
+    let to = bfs(ends, false);
+    let Some(best) = ends
+        .iter()
+        .map(|&v| from[v])
         .min()
         .filter(|d| *d != usize::MAX)
     else {
@@ -1110,21 +1113,20 @@ fn topo_sort_paths(n: usize, edges: &[(usize, usize, f64)]) -> Option<Vec<usize>
 /// among them are cut at the edges a depth-first walk from the starts (in
 /// vertex order, so deterministically) meets as back edges.
 fn between_ends(
-    vertices: &[PathVertex],
+    n: usize,
     edges: &[(usize, usize, f64)],
-    is_start: &dyn Fn(&PathVertex) -> bool,
-    is_end: &dyn Fn(&PathVertex) -> bool,
+    starts: &[usize],
+    ends: &[usize],
 ) -> Vec<(usize, usize, f64)> {
-    let n = vertices.len();
     let mut out: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut inc: Vec<Vec<usize>> = vec![Vec::new(); n];
     for &(a, b, _) in edges {
         out[a].push(b);
         inc[b].push(a);
     }
-    let reach = |seeds: Vec<usize>, next: &Vec<Vec<usize>>| {
+    let reach = |seeds: &[usize], next: &Vec<Vec<usize>>| {
         let mut seen = vec![false; n];
-        let mut stack = seeds;
+        let mut stack = seeds.to_vec();
         while let Some(v) = stack.pop() {
             if std::mem::replace(&mut seen[v], true) {
                 continue;
@@ -1133,9 +1135,8 @@ fn between_ends(
         }
         seen
     };
-    let starts: Vec<usize> = (0..n).filter(|v| is_start(&vertices[*v])).collect();
-    let fwd = reach(starts.clone(), &out);
-    let bwd = reach((0..n).filter(|v| is_end(&vertices[*v])).collect(), &inc);
+    let fwd = reach(starts, &out);
+    let bwd = reach(ends, &inc);
     let kept: Vec<(usize, usize, f64)> = edges
         .iter()
         .copied()
@@ -1149,7 +1150,7 @@ fn between_ends(
     // 0 unvisited, 1 on the stack, 2 done.
     let mut state = vec![0u8; n];
     let mut back = vec![false; kept.len()];
-    let roots = starts.into_iter().chain(0..n);
+    let roots = starts.iter().copied().chain(0..n);
     for root in roots {
         if state[root] != 0 {
             continue;
@@ -1203,7 +1204,233 @@ fn between_ends(
 /// timer's period), over the routes that cross the fewest of them (#47).
 #[allow(dead_code)]
 pub fn critical_path(subgraph: &ScopeSubgraph) -> Option<CriticalPath> {
+    if subgraph.is_loop {
+        return loop_route(subgraph).ok();
+    }
     critical_path_with(subgraph, false).or_else(|| critical_path_with(subgraph, true))
+}
+
+/// Why a feedback loop has no route.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoopFailure {
+    /// The triggering edges among the scope's paths form a cycle that no
+    /// sampled read breaks: a release cycle, an algebraic loop. Each entry
+    /// is one cycle's `node/path` members.
+    Cycle(Vec<Vec<String>>),
+    /// No path publishes the loop's topic inside the scope, or no route
+    /// leads from one back to one.
+    NoRoute,
+}
+
+/// The `node/path` members of every cycle among `edges`: each strongly
+/// connected component with more than one vertex, or one vertex with an
+/// edge to itself. Members sorted, components sorted: the same rule as rlm
+/// derive's `cycles`.
+fn cycles(vertices: &[PathVertex], edges: &[(usize, usize, f64)]) -> Vec<Vec<String>> {
+    let n = vertices.len();
+    let mut out: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut inc: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut self_loop = vec![false; n];
+    for &(a, b, _) in edges {
+        out[a].push(b);
+        inc[b].push(a);
+        if a == b {
+            self_loop[a] = true;
+        }
+    }
+    let mut seen = vec![false; n];
+    let mut order = Vec::with_capacity(n);
+    for root in 0..n {
+        if seen[root] {
+            continue;
+        }
+        seen[root] = true;
+        let mut stack = vec![(root, 0usize)];
+        while let Some(&mut (v, ref mut i)) = stack.last_mut() {
+            if let Some(&w) = out[v].get(*i) {
+                *i += 1;
+                if !seen[w] {
+                    seen[w] = true;
+                    stack.push((w, 0));
+                }
+            } else {
+                order.push(v);
+                stack.pop();
+            }
+        }
+    }
+    let mut comp = vec![usize::MAX; n];
+    let mut comps: Vec<Vec<usize>> = Vec::new();
+    for &root in order.iter().rev() {
+        if comp[root] != usize::MAX {
+            continue;
+        }
+        let id = comps.len();
+        let mut members = Vec::new();
+        let mut stack = vec![root];
+        comp[root] = id;
+        while let Some(v) = stack.pop() {
+            members.push(v);
+            for &w in &inc[v] {
+                if comp[w] == usize::MAX {
+                    comp[w] = id;
+                    stack.push(w);
+                }
+            }
+        }
+        comps.push(members);
+    }
+    let mut named: Vec<Vec<String>> = comps
+        .into_iter()
+        .filter(|c| c.len() > 1 || self_loop[c[0]])
+        .map(|c| {
+            let mut names: Vec<String> = c
+                .into_iter()
+                .map(|v| {
+                    let (fqn, path) = &vertices[v];
+                    format!("{fqn}/{}", path.as_deref().unwrap_or("?"))
+                })
+                .collect();
+            names.sort();
+            names
+        })
+        .collect();
+    named.sort();
+    named
+}
+
+/// The route of a feedback loop: an event chain whose one input topic X is
+/// its one output (rlm docs/design/feedback-loops.md). Each path that
+/// publishes X is split into a source copy, the stimulus, charged 0, and a
+/// sink copy, charged its traversal, so the route traverses the loop once.
+/// The loop crosses at least one sampled read, its delay element, charged
+/// as any read is (the reading timer's period on its vertex, an
+/// input-triggered reader's wait on the edge); among the routes, the ones
+/// with the fewest reads are kept. A loop of triggering hops alone is a
+/// release cycle, an algebraic loop, and is refused naming it. The same
+/// rule as rlm derive's `loop_path`.
+pub fn loop_route(sg: &ScopeSubgraph) -> Result<CriticalPath, LoopFailure> {
+    let (release_vertices, release_edges, _, _) = build_path_graph_with(sg, false);
+    let found = cycles(&release_vertices, &release_edges);
+    if !found.is_empty() {
+        return Err(LoopFailure::Cycle(found));
+    }
+    let (mut vertices, edges, reads, waits) = build_path_graph_with(sg, true);
+    let n0 = vertices.len();
+    let ends: Vec<usize> = (0..n0)
+        .filter(|&v| sg.stimulus_paths.contains(&vertices[v]))
+        .collect();
+    if ends.is_empty() {
+        return Err(LoopFailure::NoRoute);
+    }
+    let mut copy: HashMap<usize, usize> = HashMap::new();
+    for &e in &ends {
+        copy.insert(e, vertices.len());
+        vertices.push(vertices[e].clone());
+    }
+    let mut starts: Vec<usize> = copy.values().copied().collect();
+    starts.sort_unstable();
+    // An edge out of a stimulus path leaves from its source copy; the sink
+    // copy (the original index) is terminal.
+    let mut split_waits: HashMap<(usize, usize), Option<f64>> = HashMap::new();
+    let split: Vec<(usize, usize, f64)> = edges
+        .iter()
+        .map(|&(a, b, t)| {
+            let a2 = copy.get(&a).copied().unwrap_or(a);
+            if let Some(w) = waits.get(&(a, b)) {
+                split_waits.insert((a2, b), *w);
+            }
+            (a2, b, t)
+        })
+        .collect();
+    let n = vertices.len();
+    let kept = fewest_reads(n, &split, &reads, &starts, &ends);
+    let kept = between_ends(n, &kept, &starts, &ends);
+    let order =
+        topo_sort_paths(n, &kept).ok_or_else(|| LoopFailure::Cycle(cycles(&vertices, &kept)))?;
+
+    let mut incoming: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
+    for &(a, b, t) in &kept {
+        incoming[b].push((a, t));
+    }
+    let mut latency: Vec<Option<f64>> = vec![None; n];
+    let mut prev: Vec<Option<usize>> = vec![None; n];
+    for &v in &order {
+        if v >= n0 {
+            latency[v] = Some(0.0);
+            continue;
+        }
+        let (fqn, path) = &vertices[v];
+        let cost = sg
+            .graph
+            .nodes
+            .get(fqn)
+            .map(|node| node.traversal_latency_ms(path.as_deref()))
+            .unwrap_or(0.0);
+        let mut best: Option<(f64, usize)> = None;
+        for &(pred, transport) in &incoming[v] {
+            let Some(pred_lat) = latency[pred] else {
+                continue;
+            };
+            let candidate = pred_lat + transport;
+            if best.is_none_or(|(b, _)| candidate > b) {
+                best = Some((candidate, pred));
+            }
+        }
+        if let Some((arrival, pred)) = best {
+            latency[v] = Some(arrival + cost);
+            prev[v] = Some(pred);
+        }
+    }
+    let (sink_v, total_ms) = ends
+        .iter()
+        .filter_map(|&v| latency[v].map(|l| (v, l)))
+        .fold(None, |acc: Option<(usize, f64)>, (v, l)| match acc {
+            Some((_, b)) if b >= l => acc,
+            _ => Some((v, l)),
+        })
+        .ok_or(LoopFailure::NoRoute)?;
+
+    let mut nodes: Vec<String> = Vec::new();
+    let mut traversed: Vec<(String, Option<String>)> = Vec::new();
+    let mut sampling_cost_ms = 0.0_f64;
+    let mut unknown_reads: Vec<String> = Vec::new();
+    let mut cur = Some(sink_v);
+    while let Some(v) = cur {
+        let (name, path_name) = &vertices[v];
+        traversed.push((name.clone(), path_name.clone()));
+        if let Some(u) = prev[v] {
+            match split_waits.get(&(u, v)) {
+                Some(Some(ms)) => sampling_cost_ms += ms,
+                Some(None) => {
+                    unknown_reads.push(format!("{name}/{}", path_name.as_deref().unwrap_or("?")))
+                }
+                None => {}
+            }
+        }
+        if v < n0 {
+            sampling_cost_ms += sg
+                .graph
+                .nodes
+                .get(name)
+                .map(|n| n.sampling_cost_ms(path_name.as_deref()))
+                .unwrap_or(0.0);
+        }
+        if nodes.last() != Some(name) {
+            nodes.push(name.clone());
+        }
+        cur = prev[v];
+    }
+    nodes.reverse();
+    traversed.reverse();
+    unknown_reads.reverse();
+    Ok(CriticalPath {
+        total_ms,
+        nodes,
+        vertices: traversed,
+        sampling_cost_ms,
+        unknown_reads,
+    })
 }
 
 fn critical_path_with(subgraph: &ScopeSubgraph, sampled: bool) -> Option<CriticalPath> {
@@ -1232,12 +1459,15 @@ fn critical_path_with(subgraph: &ScopeSubgraph, sampled: bool) -> Option<Critica
     // timers together. Keep only the paths a start reaches that reach an
     // end, and cut a cycle left among them where a depth-first walk from the
     // starts first meets it.
+    let n = vertices.len();
+    let starts: Vec<usize> = (0..n).filter(|v| is_start(&vertices[*v])).collect();
+    let ends: Vec<usize> = (0..n).filter(|v| is_end(&vertices[*v])).collect();
     let edges = if sampled {
-        fewest_reads(&vertices, &edges, &reads, &is_start, &is_end)
+        fewest_reads(n, &edges, &reads, &starts, &ends)
     } else {
         edges
     };
-    let edges = between_ends(&vertices, &edges, &is_start, &is_end);
+    let edges = between_ends(n, &edges, &starts, &ends);
     let order = topo_sort_paths(vertices.len(), &edges)?;
 
     let mut incoming: Vec<Vec<(usize, f64)>> = vec![Vec::new(); vertices.len()];
@@ -1620,6 +1850,7 @@ mod tests {
             source_paths: None,
             sink_paths: None,
             stimulus_paths: HashSet::new(),
+            is_loop: false,
             start_wait: HashMap::new(),
         }
     }
@@ -1694,6 +1925,7 @@ mod tests {
             source_paths: None,
             sink_paths: None,
             stimulus_paths: HashSet::new(),
+            is_loop: false,
             start_wait: HashMap::new(),
         };
         let cp = critical_path(&sg).expect("fork-join has a critical path");
@@ -1792,6 +2024,7 @@ mod tests {
             source_paths: None,
             sink_paths: None,
             stimulus_paths: HashSet::new(),
+            is_loop: false,
             start_wait: HashMap::new(),
         };
         let cp = critical_path(&sg).expect("the chain has a critical path");
@@ -2158,7 +2391,7 @@ mod between_ends_tests {
             (4, 5, 0.0),
             (5, 4, 0.0),
         ];
-        let kept = between_ends(&vertices, &edges, &|p| p.0 == "s", &|p| p.0 == "e");
+        let kept = between_ends(vertices.len(), &edges, &[0], &[3]);
         let pairs: Vec<(usize, usize)> = kept.iter().map(|&(a, b, _)| (a, b)).collect();
         assert_eq!(pairs, vec![(0, 1), (1, 2), (2, 3)]);
         assert!(topo_sort_paths(vertices.len(), &kept).is_some());

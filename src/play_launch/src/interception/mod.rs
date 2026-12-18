@@ -9,7 +9,7 @@
 //! - Writing summary files on shutdown
 
 pub(crate) mod calls;
-mod chains;
+pub(crate) mod chains;
 pub(crate) mod endpoint_stats;
 pub mod fields;
 mod latency;
@@ -821,6 +821,12 @@ pub async fn run_interception_task(
     endpoints.settle(crate::runtime_enforcement::monotonic_now_ns());
 
     if let Some(re) = rule_engine.as_mut() {
+        // Feedback loops are judged on the run's loop samples, once they
+        // are all in (rlm docs/design/feedback-loops.md).
+        if !endpoints.chains.is_empty() {
+            let now = crate::runtime_enforcement::monotonic_now_ns();
+            re.judge_loops(&endpoints.chains_snapshot(now, &names.names).loops, now);
+        }
         re.flush();
     }
 

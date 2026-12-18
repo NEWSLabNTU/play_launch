@@ -56,6 +56,17 @@ pub struct ScopePathView {
     pub miss: Option<super::drop::DropBound>,
 }
 
+impl ScopePathView {
+    /// A feedback loop: one input topic, which is the one output (rlm
+    /// docs/design/feedback-loops.md). Every publish on the topic is both an
+    /// input and an output, so the stamp-based chain monitors cannot judge
+    /// it; its latency is read off the data-age tracker's loop samples
+    /// ([`super::RuleEngine::judge_loops`]).
+    pub fn is_loop(&self) -> bool {
+        self.input_topics.len() == 1 && self.input_topics == self.output_topics
+    }
+}
+
 /// The engine's contract input.
 #[derive(Debug, Clone, Default)]
 pub struct ContractView {

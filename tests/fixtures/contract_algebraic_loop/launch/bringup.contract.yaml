@@ -1,0 +1,42 @@
+# rlm docs/design/feedback-loops.md: a loop of triggering hops alone has no
+# delay element, so each message releases the cycle again. It is an
+# algebraic loop: the checker refuses it (causal-dag), the loop chain is
+# reported unrouted naming the cycle, and the scheduler says it ranks the
+# chain by nothing, never dropping it in silence.
+nodes:
+  fwd:
+    sub:
+      y: {}
+    pub:
+      x: {}
+    paths:
+      main:
+        trigger: { input: [y] }
+        output: [x]
+        max_latency: 1ms
+  back:
+    sub:
+      x: {}
+    pub:
+      y: {}
+    paths:
+      main:
+        trigger: { input: [x] }
+        output: [y]
+        max_latency: 1ms
+
+event_chains:
+  g.loop:
+    trigger: { input: [/g/x] }
+    output: [/g/x]
+    max_latency: 10ms
+
+topics:
+  /g/x:
+    type: std_msgs/msg/String
+    pub: [fwd/x]
+    sub: [back/x]
+  /g/y:
+    type: std_msgs/msg/String
+    pub: [back/y]
+    sub: [fwd/y]

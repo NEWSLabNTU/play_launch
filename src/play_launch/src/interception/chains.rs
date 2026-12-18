@@ -115,6 +115,8 @@ struct Origin {
     estimated: bool,
     /// The last topics passed through, newest last.
     path: [u64; ORIGIN_PATH],
+    /// When the data was published on each of `path`'s topics.
+    path_ns: [u64; ORIGIN_PATH],
     len: u8,
 }
 
@@ -122,25 +124,39 @@ impl Origin {
     fn born(topic: u64, ns: u64, estimated: bool) -> Self {
         let mut path = [0; ORIGIN_PATH];
         path[0] = topic;
+        let mut path_ns = [0; ORIGIN_PATH];
+        path_ns[0] = ns;
         Origin {
             ns,
             source: topic,
             estimated,
             path,
+            path_ns,
             len: 1,
         }
+    }
+
+    /// When the data last passed `topic`, if it did.
+    fn passed_at(&self, topic: u64) -> Option<u64> {
+        let n = self.len as usize;
+        self.path[..n]
+            .iter()
+            .rposition(|t| *t == topic)
+            .map(|i| self.path_ns[i])
     }
 
     fn visited(&self, topic: u64) -> bool {
         self.path[..self.len as usize].contains(&topic)
     }
 
-    fn through(mut self, topic: u64) -> Self {
+    fn through(mut self, topic: u64, at_ns: u64) -> Self {
         if (self.len as usize) == ORIGIN_PATH {
             self.path.copy_within(1.., 0);
+            self.path_ns.copy_within(1.., 0);
             self.len -= 1;
         }
         self.path[self.len as usize] = topic;
+        self.path_ns[self.len as usize] = at_ns;
         self.len += 1;
         self
     }
@@ -199,6 +215,10 @@ pub(crate) struct ChainBook {
     origins: HashMap<u64, Origins>,
     /// topic -> data age.
     ages: HashMap<u64, Age>,
+    /// topic -> loop latency: the time from a publish on the topic to the
+    /// next publish there that carries its data around a feedback loop
+    /// (rlm docs/design/feedback-loops.md).
+    loops: HashMap<u64, Age>,
     /// Publishes whose input's publish was not read yet, oldest first.
     pending: VecDeque<Pending>,
     /// (input topic, node, output topic) -> sampled edge.
@@ -354,13 +374,25 @@ impl ChainBook {
             o
         });
         let (topic, at_ns) = (p.topic, p.at_ns);
+        // A hop that brings the data back to a topic it passed closes a
+        // feedback loop: the time since it passed there is one traversal of
+        // the loop, the topic's information republished. The origin then
+        // starts anew, so an age never grows around the loop.
+        if let Some(o) = from
+            && let Some(passed_ns) = o.passed_at(topic)
+            && passed_ns <= at_ns
+        {
+            let l = self.loops.entry(topic).or_default();
+            l.latency.add(at_ns, at_ns - passed_ns);
+            l.estimated += o.estimated as u64;
+        }
         let origin = match from {
             Some(o) if !o.visited(topic) && o.ns <= at_ns => {
                 let age = self.ages.entry(topic).or_default();
                 age.latency.add(at_ns, at_ns - o.ns);
                 age.estimated += o.estimated as u64;
                 *age.sources.entry(o.source).or_default() += 1;
-                o.through(topic)
+                o.through(topic, at_ns)
             }
             _ => Origin::born(topic, at_ns, false),
         };
@@ -509,12 +541,32 @@ impl ChainBook {
             });
         }
         ages.sort_by(|x, y| x.topic.cmp(&y.topic));
+        let mut loops: Vec<TopicLoop> = self
+            .loops
+            .iter()
+            .filter(|(_, l)| l.latency.run.samples() >= CHAIN_MIN_SAMPLES)
+            .filter_map(|(t, l)| {
+                let topic = topic_names.get(t)?;
+                let run = &l.latency.run;
+                Some(TopicLoop {
+                    topic: topic.clone(),
+                    samples: run.samples(),
+                    p50_ms: run.quantile_ms(0.5),
+                    p99_ms: run.quantile_ms(0.99),
+                    max_ms: run.max_ms(),
+                    recent_p50_ms: l.latency.recent(now_ns).quantile_ms(0.5),
+                    estimated_share: l.estimated as f64 / run.samples() as f64,
+                })
+            })
+            .collect();
+        loops.sort_by(|x, y| x.topic.cmp(&y.topic));
         ChainSnapshot {
             version: ChainsFormat,
             edges,
             sampled,
             chains,
             ages,
+            loops,
         }
     }
 }
@@ -585,6 +637,27 @@ pub struct TopicAge {
     pub source_share: f64,
 }
 
+/// How long a topic's information takes to come back to it around a
+/// feedback loop: from a publish on the topic to the first later publish
+/// there that carries its data (or newer data of the topic) over at least
+/// one hop. The immediate-forward reading of a loop chain's `max_latency`
+/// (rlm docs/design/feedback-loops.md).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(all(test, feature = "bindings"), ts(export))]
+pub struct TopicLoop {
+    pub topic: String,
+    pub samples: u64,
+    pub p50_ms: Option<f64>,
+    pub p99_ms: Option<f64>,
+    pub max_ms: Option<f64>,
+    /// Over the last 10 to 20 s.
+    pub recent_p50_ms: Option<f64>,
+    /// Traversals that crossed a sampled hop, or an input whose publish was
+    /// not seen: attributed by estimate, not measured.
+    pub estimated_share: f64,
+}
+
 /// A chain of topics joined by triggered edges, source first.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -630,6 +703,9 @@ pub struct ChainSnapshot {
     /// Data age per topic, for topics with an upstream seen at least
     /// [`CHAIN_MIN_SAMPLES`] times.
     pub ages: Vec<TopicAge>,
+    /// Loop latency per topic on a feedback loop, traversed at least
+    /// [`CHAIN_MIN_SAMPLES`] times.
+    pub loops: Vec<TopicLoop>,
 }
 
 /// One hop of a path between two topics.
@@ -1072,6 +1148,11 @@ mod tests {
         for a in &s.ages {
             assert!(a.max_ms.unwrap() <= 10.0, "{a:?}");
         }
+        // Each traversal of the loop is one loop-latency sample: /a back to
+        // /a in two 5 ms hops, attributed (sampled), so estimated.
+        let l = s.loops.iter().find(|l| l.topic == "/a").expect("/a loops");
+        assert_eq!(l.max_ms, Some(10.0), "{l:?}");
+        assert_eq!(l.estimated_share, 1.0);
     }
 
     #[test]

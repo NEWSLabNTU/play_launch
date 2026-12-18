@@ -1,0 +1,6 @@
+<?xml version="1.0"?>
+<!-- rlm docs/design/feedback-loops.md: a loop with no delay element. -->
+<launch>
+  <node pkg="demo_nodes_cpp" exec="listener" name="fwd"  namespace="/g"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="back" namespace="/g"/>
+</launch>

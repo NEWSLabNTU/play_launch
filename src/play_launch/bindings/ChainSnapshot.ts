@@ -2,6 +2,7 @@
 import type { Chain } from "./Chain";
 import type { SampledEdge } from "./SampledEdge";
 import type { TopicAge } from "./TopicAge";
+import type { TopicLoop } from "./TopicLoop";
 import type { TriggeredEdge } from "./TriggeredEdge";
 
 export type ChainSnapshot = { 
@@ -22,4 +23,9 @@ sampled: Array<SampledEdge>, chains: Array<Chain>,
  * Data age per topic, for topics with an upstream seen at least
  * [`CHAIN_MIN_SAMPLES`] times.
  */
-ages: Array<TopicAge>, };
+ages: Array<TopicAge>, 
+/**
+ * Loop latency per topic on a feedback loop, traversed at least
+ * [`CHAIN_MIN_SAMPLES`] times.
+ */
+loops: Array<TopicLoop>, };

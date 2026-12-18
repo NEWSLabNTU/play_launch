@@ -508,7 +508,8 @@ play_log/<timestamp>/
 │                                   #   asked for (--record-events / web UI toggle)
 │   ├── chains.json                 # carried edges (a node re-sent a stamp it took),
 │   │                               #   sampled edges, chains, data age per topic
-│   │                               #   (phase 88)
+│   │                               #   (phase 88), loop latency per topic on a
+│   │                               #   feedback loop (`loops`, rlm v0.3.52)
 │   ├── calls.json                  # service clients/servers that called or served:
 │   │                               #   requests, answers, open, request legs (phase 95)
 │   ├── endpoint_stats.json         # every pub/sub created: messages, rate, est. bytes,
@@ -720,6 +721,34 @@ scroll past), so an Autoware-less machine gets a visible skip rather than a red
 gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising RT scheduling + contract shipping; tests in `tests/tests/rt_workspace.rs` (excluded from `just test`, run by `just test-all`). **`just test-all` now builds `rt_workspace` and `io_stress` itself**, because a guarded test that skips still reports as PASSED — 27 of 108 integration tests were silently skipping on unbuilt fixtures, concealing 4 real failures. `test-all` also prints a "Silently-skipped tests" summary so a guard that starts always-skipping is visible rather than green.
 
 ## Key Recent Changes
+
+- **2026-12-19**: **Feedback loops** (rlm v0.3.52, rlm
+  `docs/design/feedback-loops.md`, reviewed by nros 142 as RFC-0155's
+  owner). An event chain whose one input topic is its one output is a
+  feedback loop; `max_latency` bounds the time from a publication of the
+  topic to the first later one that depends on it or on a newer one (the
+  immediate-forward reading, which holds through a `latest` read's
+  overwrite). Static: `manifest_graph::loop_route` splits the paths that
+  publish the topic into a start (the stimulus, charged 0) and an end, so
+  the route runs once around with sampled reads as hops (fewest kept), the
+  same rule as rlm derive's `loop_path`;
+  `a_feedback_loop_takes_the_same_route_in_both_derivations` pins the
+  parity on `contract_feedback_loop` (152 ms). A loop of triggering hops
+  alone is an algebraic loop: `causal-dag` names it, the loop chain is
+  `chain-unrouted` naming the cycle (`loop_unrouted`), and the scheduler
+  warns that it ranks the chain by nothing (derive's
+  `SkippedChain::cycles`; it used to log a count at `debug!`). Fixture
+  `contract_algebraic_loop`. Run time: the data-age tracker records a loop
+  sample where an origin returns to a topic it passed (`chains.rs`,
+  `Origin::path_ns`, `ChainSnapshot::loops`), and at the end of a run
+  `RuleEngine::judge_loops` judges each loop chain: `loop-latency-runtime`
+  on carried stamps, `latency-unverified` (log only) where a sampled hop
+  made the sample an estimate. Two things a later change must keep: a loop
+  chain is kept off the stamp-based chain monitors
+  (`ScopePathView::is_loop`), since every publish on its topic is both an
+  input and an output; and a chain with equal ends used to be a degenerate
+  one-vertex route, so a test that wants a one-boundary chain now starts
+  at a cache the timer reads (`index_with_two_independent_chains`).
 
 - **2026-12-18**: **A path names the sampled inputs it reads, and a
   chain's stimulus costs the scheduler nothing** (rlm v0.3.50; design

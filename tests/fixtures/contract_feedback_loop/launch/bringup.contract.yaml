@@ -1,0 +1,61 @@
+# rlm docs/design/feedback-loops.md: a feedback loop is an event chain whose
+# one input topic is its one output. The EKF's 50 Hz timer publishes the
+# pose; NDT's scan callback reads it as its initial guess (a sampled read,
+# the loop's delay element) and publishes its own pose, which the EKF's
+# timer reads (a second sampled read). The loop's route runs once around:
+# the EKF publication it starts at (the stimulus, charged 0), the wait for
+# NDT's next scan (100ms, the lidar's period), NDT's align (30ms), and the
+# EKF's next tick (20ms period + 2ms) = 152ms, inside the 200ms budget.
+# play_launch's critical path and rlm derive's chain take the same route.
+nodes:
+  lidar:
+    pub:
+      points: {}
+    paths:
+      scan:
+        trigger: { timer: { rate: 10Hz } }
+        output: [points]
+        max_latency: 1ms
+  ekf:
+    sub:
+      ndt_pose: { sampled: true }
+    pub:
+      pose: {}
+    paths:
+      predict:
+        trigger: { timer: { rate: 50Hz } }
+        reads: [ndt_pose]
+        output: [pose]
+        max_latency: 2ms
+  ndt:
+    sub:
+      points: {}
+      initial: { sampled: true }
+    pub:
+      ndt_pose: {}
+    paths:
+      align:
+        trigger: { input: [points] }
+        reads: [initial]
+        output: [ndt_pose]
+        max_latency: 30ms
+
+event_chains:
+  loc.loop:
+    trigger: { input: [/l/pose] }
+    output: [/l/pose]
+    max_latency: 200ms
+
+topics:
+  /l/points:
+    type: sensor_msgs/msg/PointCloud2
+    pub: [lidar/points]
+    sub: [ndt/points]
+  /l/pose:
+    type: geometry_msgs/msg/PoseStamped
+    pub: [ekf/pose]
+    sub: [ndt/initial]
+  /l/ndt_pose:
+    type: geometry_msgs/msg/PoseStamped
+    pub: [ndt/ndt_pose]
+    sub: [ekf/ndt_pose]

@@ -742,6 +742,110 @@ mod tests {
         assert_eq!(cp.total_ms, 5.0, "the stimulus charged 0, relay 2, sink 3");
     }
 
+    /// rlm docs/design/feedback-loops.md: a feedback loop, an event chain
+    /// whose one input is its one output, takes the same route in both
+    /// derivations, once around from the EKF's publication back to the
+    /// next. The checker names the stimulus at both ends and charges the
+    /// closing one; derive's chain names the path once, as its last element.
+    #[test]
+    fn a_feedback_loop_takes_the_same_route_in_both_derivations() {
+        use super::super::manifest_graph::{
+            build_global_graph, critical_path, subgraph_for_scope_path, subtree_scope_ids,
+        };
+        let launch =
+            repo_root().join("tests/fixtures/contract_feedback_loop/launch/bringup.launch.xml");
+        let name = fixture_name(&launch);
+        let dump = dump_of(&launch);
+        let index = index_of(&dump, &name);
+        let (input, _) = derived(&name, &dump, &index, &budgets_of(&launch));
+        let chain = input
+            .chains
+            .iter()
+            .find(|c| c.name == "loc.loop")
+            .expect("derive routes the loop");
+        let derive_route: Vec<(String, String)> = chain
+            .elements
+            .iter()
+            .flat_map(|e| match e {
+                ChainElement::Boundary { node, path, .. } => vec![(node.clone(), path.clone())],
+                ChainElement::Segment {
+                    nodes_in_topo_order,
+                } => nodes_in_topo_order
+                    .iter()
+                    .map(|s| (s.node.clone(), s.path.clone()))
+                    .collect(),
+            })
+            .collect();
+
+        let graph = build_global_graph(&index);
+        let sp = index
+            .scope_paths
+            .iter()
+            .find(|p| p.path_name == "loc.loop")
+            .expect("the chain");
+        let sg = subgraph_for_scope_path(
+            &graph,
+            subtree_scope_ids(&index, sp.scope_id),
+            &sp.input_topics,
+            &sp.output_topics,
+        );
+        assert!(sg.is_loop);
+        let cp = critical_path(&sg).expect("the checker routes the loop");
+        let check_route: Vec<(String, String)> = cp
+            .vertices
+            .iter()
+            .map(|(n, p)| (n.clone(), p.clone().unwrap_or_default()))
+            .collect();
+        let pair = |n: &str, p: &str| (n.to_string(), p.to_string());
+        assert_eq!(
+            check_route,
+            [
+                pair("/l/ekf", "predict"),
+                pair("/l/ndt", "align"),
+                pair("/l/ekf", "predict"),
+            ]
+        );
+        assert_eq!(
+            derive_route,
+            [pair("/l/ndt", "align"), pair("/l/ekf", "predict")]
+        );
+        assert_eq!(
+            cp.total_ms, 152.0,
+            "the stimulus 0, NDT's next scan 100, align 30, the EKF's next tick 20 + 2"
+        );
+    }
+
+    /// A loop of triggering hops alone is an algebraic loop: derive skips
+    /// the chain naming the cycle, and the checker's loop route refuses it
+    /// naming the same cycle.
+    #[test]
+    fn an_algebraic_loop_is_named_by_both_derivations() {
+        use super::super::manifest_graph::{
+            LoopFailure, build_global_graph, loop_route, subgraph_for_scope_path, subtree_scope_ids,
+        };
+        let launch =
+            repo_root().join("tests/fixtures/contract_algebraic_loop/launch/bringup.launch.xml");
+        let name = fixture_name(&launch);
+        let dump = dump_of(&launch);
+        let index = index_of(&dump, &name);
+        let (input, report) = mapper_input_via_model(&dump, Some(&index), &budgets_of(&launch));
+        assert!(input.chains.is_empty());
+        let cycle = vec![vec!["/g/back/main".to_string(), "/g/fwd/main".to_string()]];
+        let skipped = &report.chains_skipped[0];
+        assert_eq!(skipped.reason, ros_launch_manifest_derive::ChainSkip::Cycle);
+        assert_eq!(skipped.cycles, cycle);
+
+        let graph = build_global_graph(&index);
+        let sp = &index.scope_paths[0];
+        let sg = subgraph_for_scope_path(
+            &graph,
+            subtree_scope_ids(&index, sp.scope_id),
+            &sp.input_topics,
+            &sp.output_topics,
+        );
+        assert_eq!(loop_route(&sg).err(), Some(LoopFailure::Cycle(cycle)));
+    }
+
     /// A declared budget — and only a declared budget — becomes a cost.
     #[test]
     fn a_declared_budget_becomes_the_boundary_cost() {

@@ -6529,6 +6529,19 @@ fn check_scope_path_critical_path(
             &scope_path.output_topics,
         );
 
+        // A feedback loop (rlm docs/design/feedback-loops.md): its route
+        // runs from the loop topic's publication back to it. With no route
+        // the walk below has nothing to offer (its ends are one topic), so
+        // the chain is reported unrouted, naming the cycle when the loop is
+        // an algebraic loop.
+        if subgraph.is_loop
+            && let Err(failure) = super::manifest_graph::loop_route(&subgraph)
+        {
+            index
+                .merge_diagnostics
+                .push(loop_unrouted(scope_path, &failure));
+            continue;
+        }
         let Some(cp) = critical_path(&subgraph) else {
             // No route in the nominal dataflow graph: the chain crosses what
             // that graph does not walk (a service call, a request the server
@@ -6803,6 +6816,41 @@ fn chain_unrouted(
             sp.path_name,
             sp.scope_id,
             why.join("; ")
+        ),
+        path: format!("event_chains.{}", sp.path_name),
+        span: None,
+    }
+}
+
+/// `chain-unrouted` for a feedback loop: no route from the loop topic's
+/// publication back to it, or a cycle with no delay element on the way.
+fn loop_unrouted(
+    sp: &ResolvedScopePath,
+    failure: &super::manifest_graph::LoopFailure,
+) -> Diagnostic {
+    let why = match failure {
+        super::manifest_graph::LoopFailure::Cycle(cycles) => format!(
+            "its scope has an algebraic loop, a cycle with no delay element on it ({}), so \
+             each message would release the cycle again. Mark the feedback input \
+             `sampled: true` and name the path that reads it in `reads:`",
+            cycles
+                .iter()
+                .map(|c| c.join(" -> "))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ),
+        super::manifest_graph::LoopFailure::NoRoute => format!(
+            "no declared path leads from a publication of {} back to one",
+            sp.input_topics.join(", ")
+        ),
+    };
+    Diagnostic {
+        rule_id: "chain-unrouted".to_string(),
+        severity: Severity::Warning,
+        message: format!(
+            "feedback loop '{}' (scope {}) has no route in the contract graph: {why}. Its \
+             max_latency is judged by nothing until it routes",
+            sp.path_name, sp.scope_id
         ),
         path: format!("event_chains.{}", sp.path_name),
         span: None,

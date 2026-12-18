@@ -46,6 +46,32 @@ RankedPlan {
     ],
     warnings: [],
 }
+== contract_algebraic_loop/launch/bringup.launch.xml
+RankedPlan {
+    items: [
+        RankItem {
+            node: "/g/back",
+            path: "main",
+            fine_group: 0,
+            coarse_group: None,
+            tie_group: Some(
+                0,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=1)",
+        },
+        RankItem {
+            node: "/g/fwd",
+            path: "main",
+            fine_group: 0,
+            coarse_group: None,
+            tie_group: Some(
+                0,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=1)",
+        },
+    ],
+    warnings: [],
+}
 == contract_budget_rule/launch/bringup.launch.xml
 RankedPlan {
     items: [
@@ -2842,6 +2868,49 @@ RankedPlan {
         },
     ],
     warnings: [],
+}
+== contract_feedback_loop/launch/bringup.launch.xml
+RankedPlan {
+    items: [
+        RankItem {
+            node: "/l/ekf",
+            path: "predict",
+            fine_group: 0,
+            coarse_group: Some(
+                "loc.loop",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: loc.loop boundary RM period=20ms)",
+        },
+        RankItem {
+            node: "/l/ndt",
+            path: "align",
+            fine_group: 1,
+            coarse_group: Some(
+                "loc.loop",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: loc.loop segment drain 1/1)",
+        },
+        RankItem {
+            node: "/l/lidar",
+            path: "scan",
+            fine_group: 2,
+            coarse_group: None,
+            tie_group: Some(
+                2,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=100)",
+        },
+    ],
+    warnings: [
+        ChainFeasibleWithoutWcet {
+            chain: "loc.loop",
+            boundaries_without_wcet: [
+                "/l/ekf/predict",
+            ],
+        },
+    ],
 }
 == contract_field_reader/launch/bringup.launch.xml
 RankedPlan {

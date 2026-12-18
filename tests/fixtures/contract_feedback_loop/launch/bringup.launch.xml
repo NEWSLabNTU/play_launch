@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<!-- rlm docs/design/feedback-loops.md: the EKF and NDT localization loop. -->
+<launch>
+  <node pkg="demo_nodes_cpp" exec="talker"   name="lidar" namespace="/l"/>
+  <node pkg="demo_nodes_cpp" exec="talker"   name="ekf"   namespace="/l"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="ndt"   namespace="/l"/>
+</launch>

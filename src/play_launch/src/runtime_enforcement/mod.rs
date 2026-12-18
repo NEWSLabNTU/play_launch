@@ -1479,7 +1479,8 @@ impl RuleEngine {
         let stamp_key = pack_stamp(stamp_sec, stamp_nanosec);
         let mut unverified: Vec<String> = Vec::new();
         for sp in &self.view.scope_paths {
-            if !sp.output_topics.iter().any(|t| t == output_fqn)
+            if sp.is_loop()
+                || !sp.output_topics.iter().any(|t| t == output_fqn)
                 || (sp.max_latency_ms.is_none() && sp.max_jitter_ms.is_none())
             {
                 continue;
@@ -1540,7 +1541,7 @@ impl RuleEngine {
         let mut to_emit: Vec<(String, String)> = Vec::new();
         let mut jitter_emit: Vec<(String, String)> = Vec::new();
         for sp in &scope_paths {
-            if !sp.output_topics.iter().any(|t| t == &output_fqn) {
+            if sp.is_loop() || !sp.output_topics.iter().any(|t| t == &output_fqn) {
                 continue;
             }
             if sp.max_latency_ms.is_none() && sp.max_jitter_ms.is_none() {
@@ -1608,6 +1609,66 @@ impl RuleEngine {
                 message,
                 ts,
             );
+        }
+    }
+
+    /// A feedback loop's `max_latency` (rlm docs/design/feedback-loops.md),
+    /// judged on the data-age tracker's loop samples (`chains.rs`): the
+    /// time from a publish on the loop's topic to the next publish there
+    /// that carries its data around the loop. A sample that crossed a
+    /// sampled hop is attributed by estimate, so a loop with any such sample
+    /// is logged once as `latency-unverified`, never a violation; a loop
+    /// measured on carried stamps alone is judged (`loop-latency-runtime`).
+    pub fn judge_loops(&mut self, loops: &[crate::interception::chains::TopicLoop], ts: u64) {
+        let chains: Vec<(String, String, f64)> = self
+            .view
+            .scope_paths
+            .iter()
+            .filter(|sp| sp.is_loop())
+            .filter_map(|sp| {
+                Some((
+                    sp.name.clone(),
+                    sp.input_topics[0].clone(),
+                    sp.max_latency_ms?,
+                ))
+            })
+            .collect();
+        for (name, topic, max) in chains {
+            let Some(l) = loops.iter().find(|l| l.topic == topic) else {
+                continue;
+            };
+            let Some(observed) = l.max_ms else {
+                continue;
+            };
+            if l.estimated_share > 0.0 {
+                if self
+                    .seen
+                    .insert(("latency-unverified".to_string(), name.clone()), ts)
+                    .is_none()
+                {
+                    warn!(
+                        "[runtime] feedback loop '{name}' on {topic}: {} traversal(s), max \
+                         {observed:.2} ms against max_latency {max} ms, attributed through \
+                         sampled hops ({:.0}% of traversals), so unverified at run time \
+                         (latency-unverified)",
+                        l.samples,
+                        l.estimated_share * 100.0
+                    );
+                }
+                continue;
+            }
+            if observed > max {
+                self.emit(
+                    "loop-latency-runtime".to_string(),
+                    Severity::Error,
+                    topic.clone(),
+                    format!(
+                        "feedback loop '{name}' on {topic}: observed loop latency \
+                         {observed:.2} ms > declared max ({max})"
+                    ),
+                    ts,
+                );
+            }
         }
     }
 
@@ -1692,6 +1753,7 @@ impl RuleEngine {
             .view
             .scope_paths
             .iter()
+            .filter(|sp| !sp.is_loop())
             .filter_map(|sp| {
                 let bound = sp.miss?;
                 let max_ns = (sp.max_latency_ms? * 1e6) as u64;
@@ -1724,6 +1786,7 @@ impl RuleEngine {
             .view
             .scope_paths
             .iter()
+            .filter(|sp| !sp.is_loop())
             .filter_map(|sp| Some((sp.name.clone(), (sp.max_latency_ms? * 1e6) as u64, sp.miss?)))
             .collect();
         for (name, max_ns, bound) in chains {
@@ -5249,6 +5312,84 @@ mod tests {
             );
             let _ = std::fs::remove_dir_all(&tmp);
         }
+    }
+
+    /// A feedback loop (rlm docs/design/feedback-loops.md): every publish
+    /// on its topic is both an input and an output, so the stamp-based chain
+    /// monitors are kept off it (`ScopePathView::is_loop`) and its latency is
+    /// judged on the data-age tracker's loop samples alone. Restamped
+    /// publishes on the topic judge nothing by stamp. Measured on carried
+    /// stamps, a traversal over the bound is a violation; attributed through
+    /// a sampled hop, it is logged unverified and judges nothing.
+    #[test]
+    fn a_feedback_loop_is_judged_on_its_loop_samples() {
+        use crate::interception::{EventKind::Publish, chains::TopicLoop};
+        let view = || {
+            let mut view = ContractView::default();
+            view.topics.insert(
+                "/x".into(),
+                view::TopicView {
+                    msg_type: "std_msgs/msg/Header".into(),
+                    ..Default::default()
+                },
+            );
+            view.scope_paths.push(view::ScopePathView {
+                name: "x.loop".into(),
+                input_topics: vec!["/x".into()],
+                output_topics: vec!["/x".into()],
+                max_latency_ms: Some(50.0),
+                max_jitter_ms: Some(1.0),
+                miss: Some(drop::DropBound {
+                    window: None,
+                    max_consecutive: Some(0),
+                }),
+            });
+            view
+        };
+        let sample = |max: f64, estimated: f64| TopicLoop {
+            topic: "/x".into(),
+            samples: 30,
+            p50_ms: Some(max),
+            p99_ms: Some(max),
+            max_ms: Some(max),
+            recent_p50_ms: Some(max),
+            estimated_share: estimated,
+        };
+
+        // Restamped publishes on the loop's topic: nothing fires by stamp,
+        // and a sample within the bound is clean.
+        let (mut re, tmp) = trace_engine(view(), "loop-a");
+        for k in 1..=30u32 {
+            re.observe(&ev(Publish, "/x", 1, u64::from(k) * 100, k));
+        }
+        re.tick(10_000 * 1_000_000);
+        re.judge_loops(&[sample(40.0, 0.0)], 10_000 * 1_000_000);
+        let out = violations(&mut re, &tmp);
+        for rule in [
+            "max-latency-runtime",
+            "max-jitter-runtime",
+            "miss-",
+            "loop-latency-runtime",
+        ] {
+            assert!(!out.contains(rule), "{rule}: {out}");
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // Measured over the bound: a violation.
+        let (mut re, tmp) = trace_engine(view(), "loop-b");
+        re.judge_loops(&[sample(80.0, 0.0)], 1);
+        assert!(violations(&mut re, &tmp).contains("loop-latency-runtime"));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // Attributed over the bound: unverified, not a violation.
+        let (mut re, tmp) = trace_engine(view(), "loop-c");
+        re.judge_loops(&[sample(80.0, 1.0)], 1);
+        assert!(!violations(&mut re, &tmp).contains("loop-latency-runtime"));
+        assert!(
+            re.seen
+                .contains_key(&("latency-unverified".to_string(), "x.loop".to_string()))
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// `max_jitter` on an event chain (register K13): latencies 10 ms and
