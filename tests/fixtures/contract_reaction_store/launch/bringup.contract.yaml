@@ -1,0 +1,101 @@
+# A sampled subscription that also triggers a path: `brake` stores each
+# /s/alarm in a callback (`store`, which publishes nothing) and its `stop`
+# path reads the cache when the 50 Hz command arrives. The reaction goes on
+# through the reader: handler 10 + the wait for the next command 20 + stop
+# 5 = 35ms. It used to follow `store` alone, which reaches no output, and
+# report the reaction unreachable.
+use:
+  iso26262: "^1"
+
+capabilities:
+  feed: [/s/feed]
+
+modes:
+  running:
+    requires: [feed]
+    fallback: [stopped]
+  stopped:
+    requires: []
+    reaction: s.stop
+
+hazards:
+  feed_lost:
+    integrity: ASIL_B
+    monitors: [feed]
+    on: omission
+    ftti: 400ms
+    leaves: running
+
+nodes:
+  source:
+    pub:
+      feed: {}
+    paths:
+      sample:
+        trigger: { timer: { rate: 20Hz } }
+        output: [feed]
+        max_latency: 2ms
+  handler:
+    sub:
+      feed:
+        qos: { liveliness: manual_by_topic, lease_duration: 100ms }
+        fault_reaction:
+          on: [omission]
+          reaction: decide
+          within: 20ms
+    pub:
+      alarm: {}
+    paths:
+      decide:
+        trigger: { input: [feed] }
+        output: [alarm]
+        max_latency: 10ms
+  ctrl:
+    pub:
+      cmd: {}
+    paths:
+      tick:
+        trigger: { timer: { rate: 50Hz } }
+        output: [cmd]
+        max_latency: 3ms
+  brake:
+    sub:
+      alarm: { sampled: true }
+      cmd: {}
+    pub:
+      out: {}
+    paths:
+      store:
+        trigger: { input: [alarm] }
+        output: []
+        max_latency: 1ms
+      stop:
+        trigger: { input: [cmd] }
+        reads: [alarm]
+        output: [out]
+        max_latency: 5ms
+        safe_state: { emits: out, settle: 0ms }
+
+event_chains:
+  s.stop:
+    trigger: { input: [/s/feed] }
+    output: [/s/out]
+    max_latency: 100ms
+
+topics:
+  /s/feed:
+    type: std_msgs/msg/String
+    pub: [source/feed]
+    sub: [handler/feed]
+  /s/alarm:
+    type: std_msgs/msg/String
+    pub: [handler/alarm]
+    sub: [brake/alarm]
+  /s/cmd:
+    type: std_msgs/msg/String
+    pub: [ctrl/cmd]
+    sub: [brake/cmd]
+  /s/out:
+    type: std_msgs/msg/String
+    pub: [brake/out]
+    external: sub

@@ -740,6 +740,20 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   `ElementRole::Stimulus`, which `chain_feasibility` skips, so
   `sched:chain-infeasible` and "feasible ON INCOMPLETE EVIDENCE" no longer
   count it, and the ranking is unchanged. Fixture `contract_chain_reads`.
+  A sampled subscription that also triggers a path (an rclcpp callback
+  that stores the message; rlm's `sampled-triggering`, a warning) is two
+  facts: the triggered path runs once per message and counts as any
+  triggered path does (rate derivation, ranking), and the paths that read
+  the cache take the data on, so the reaction walk follows both
+  (`from_topic_walk`; fixture `contract_reaction_store`). On the nominal
+  route too (rlm v0.3.51, RFC-0155 D3 as amended): `build_path_graph_with`
+  makes a sampled edge's triggered consumers ordinary triggering hops in
+  every search and adds the reads only in the sampled one, the same as rlm
+  derive's `build_path_graph`; `a_storing_path_takes_the_same_route_in_both_derivations`
+  pins the parity on `contract_chain_store_route`. So `sampled: true` on a
+  subscription that also triggers a path does not break a route's loop
+  through that path. Mid-route reads in derive and intra-node state are
+  ros-launch-manifest#20.
 
 - **2026-12-18**: **An event chain starts at the publication of its
   input** (autoware-contract #86). A path that publishes a chain's input

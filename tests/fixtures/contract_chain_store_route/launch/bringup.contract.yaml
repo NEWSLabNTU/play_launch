@@ -1,0 +1,56 @@
+# RFC-0155 D3 as amended 2026-12-18: a path triggered by a sampled
+# subscription is an ordinary triggering hop. `relay` caches /s/a and
+# republishes it on /s/b in the same callback (`store`), so the chain
+# /s/a -> /s/c runs src (the stimulus, charged 0) -> relay 2 -> sink 3 =
+# 5ms, over its 4ms budget. The sampled edge used to carry nothing on the
+# nominal route, and the chain had none. play_launch's critical path and
+# rlm derive's chain take the same route (design issue 52).
+nodes:
+  src:
+    pub:
+      a: {}
+    paths:
+      tick:
+        trigger: { timer: { rate: 10Hz } }
+        output: [a]
+        max_latency: 1ms
+  relay:
+    sub:
+      a: { sampled: true }
+    pub:
+      b: {}
+    paths:
+      store:
+        trigger: { input: [a] }
+        output: [b]
+        max_latency: 2ms
+  sink:
+    sub:
+      b: {}
+    pub:
+      c: {}
+    paths:
+      main:
+        trigger: { input: [b] }
+        output: [c]
+        max_latency: 3ms
+
+event_chains:
+  s.e2e:
+    trigger: { input: [/s/a] }
+    output: [/s/c]
+    max_latency: 4ms
+
+topics:
+  /s/a:
+    type: std_msgs/msg/String
+    pub: [src/a]
+    sub: [relay/a]
+  /s/b:
+    type: std_msgs/msg/String
+    pub: [relay/b]
+    sub: [sink/b]
+  /s/c:
+    type: std_msgs/msg/String
+    pub: [sink/c]
+    external: sub

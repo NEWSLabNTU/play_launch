@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<!-- RFC-0155 D3: a storing callback that publishes is a triggered hop. -->
+<launch>
+  <node pkg="demo_nodes_cpp" exec="talker"   name="src"   namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="relay" namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="sink"  namespace="/s"/>
+</launch>

@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<!-- A sampled subscription that also triggers a storing callback. -->
+<launch>
+  <node pkg="demo_nodes_cpp" exec="talker"   name="source"  namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="handler" namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="talker"   name="ctrl"    namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="brake"   namespace="/s"/>
+</launch>

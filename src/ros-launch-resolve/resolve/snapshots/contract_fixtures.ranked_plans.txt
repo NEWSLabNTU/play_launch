@@ -1196,6 +1196,42 @@ RankedPlan {
     ],
     warnings: [],
 }
+== contract_chain_store_route/launch/bringup.launch.xml
+RankedPlan {
+    items: [
+        RankItem {
+            node: "/s/sink",
+            path: "main",
+            fine_group: 0,
+            coarse_group: Some(
+                "s.e2e",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.e2e segment drain 1/2)",
+        },
+        RankItem {
+            node: "/s/relay",
+            path: "store",
+            fine_group: 0,
+            coarse_group: Some(
+                "s.e2e",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.e2e segment drain 2/2)",
+        },
+        RankItem {
+            node: "/s/src",
+            path: "tick",
+            fine_group: 1,
+            coarse_group: Some(
+                "s.e2e",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.e2e boundary RM period=100ms)",
+        },
+    ],
+    warnings: [],
+}
 == contract_chain_unrouted/launch/bringup.launch.xml
 RankedPlan {
     items: [
@@ -3971,6 +4007,62 @@ RankedPlan {
                 4,
             ),
             provenance: "derived(chain_aware: non-chain criticality=Some(Medium) budget_ms=500)",
+        },
+    ],
+    warnings: [],
+}
+== contract_reaction_store/launch/bringup.launch.xml
+RankedPlan {
+    items: [
+        RankItem {
+            node: "/s/brake",
+            path: "store",
+            fine_group: 0,
+            coarse_group: None,
+            tie_group: Some(
+                0,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=Some(Medium) budget_ms=1)",
+        },
+        RankItem {
+            node: "/s/brake",
+            path: "stop",
+            fine_group: 1,
+            coarse_group: None,
+            tie_group: Some(
+                1,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=Some(Medium) budget_ms=5)",
+        },
+        RankItem {
+            node: "/s/handler",
+            path: "decide",
+            fine_group: 2,
+            coarse_group: None,
+            tie_group: Some(
+                2,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=Some(Medium) budget_ms=10)",
+        },
+        RankItem {
+            node: "/s/source",
+            path: "sample",
+            fine_group: 3,
+            coarse_group: None,
+            tie_group: Some(
+                3,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=Some(Medium) budget_ms=50)",
+        },
+        RankItem {
+            node: "/s/ctrl",
+            path: "tick",
+            fine_group: 4,
+            coarse_group: None,
+            tie_group: Some(
+                4,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=20)",
         },
     ],
     warnings: [],

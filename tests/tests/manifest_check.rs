@@ -6015,6 +6015,26 @@ fn a_sampled_read_waits_for_its_readers_next_release() {
     assert!(!out.contains("sampled-unread"), "{out}");
 }
 
+/// A sampled subscription that also triggers a path (an rclcpp callback
+/// that stores the message, `sampled-triggering`): the reaction goes on
+/// through the path that reads the cache as well as the one the message
+/// triggers. `brake` stores each alarm in `store` (no output) and reads it
+/// in `stop` on the next 50 Hz command: 10 + 20 + 5 = 35ms. The walk used to
+/// follow `store` alone, find no route, and fall back to the declared 100ms.
+#[test]
+fn a_reaction_goes_on_through_the_reader_of_a_stored_cache() {
+    let (code, out) = check_fixture_out("contract_reaction_store");
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains(
+            "reaction 35.00ms (reaction route /s/handler/decide -> /s/brake/stop (+20.00ms \
+             sampling) = 35.00ms + settle 0.00ms)"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("warning[sampled-triggering]"), "{out}");
+}
+
 /// nano-ros #7043: `migrate` exits non-zero when a migrated contract is
 /// still one the release refuses, naming the file and line; it used to
 /// print its notes and exit 0. A `source:` beside a launch-tree read is

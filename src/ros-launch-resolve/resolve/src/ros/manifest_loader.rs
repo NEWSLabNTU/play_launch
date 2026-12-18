@@ -3133,11 +3133,24 @@ fn walk_with(
                         ros_launch_manifest_types::consequence::ReactionStart::Polled { .. }
                     )
                 });
-            let (hop_paths, sampled) = if hop_paths.is_empty()
-                && !at_guard
+            let cached = !at_guard
                 && !commanded
-                && props.is_some_and(|p| p.on_violation.is_none() && p.state == Some(true))
-            {
+                && props.is_some_and(|p| p.on_violation.is_none() && p.state == Some(true));
+            // A sampled subscription that also triggers a path (an rclcpp
+            // callback that stores the message, `sampled-triggering`): the
+            // triggered path runs once per message, and the paths that read
+            // the cache it fills take the data on at their next release.
+            // Both are routes; the triggered one alone used to be walked.
+            if cached && !hop_paths.is_empty() {
+                let readers: Vec<&ResolvedNodePath> = reading_paths(&node_fqn, &ep, cx)
+                    .into_iter()
+                    .filter(|r| !hop_paths.iter().any(|h| h.path_name == r.path_name))
+                    .collect();
+                if let Some(read) = advance(&node_fqn, readers, true, commanded, cx, lap) {
+                    keep_by(&mut best, read, cx.fewest_reads);
+                }
+            }
+            let (hop_paths, sampled) = if hop_paths.is_empty() && cached {
                 (reading_paths(&node_fqn, &ep, cx), true)
             } else {
                 (hop_paths, polled_at_guard)

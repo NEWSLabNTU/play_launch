@@ -678,6 +678,70 @@ mod tests {
             .chains
     }
 
+    /// Design issue 52 for RFC-0155 D3 as amended 2026-12-18: a storing
+    /// callback that publishes is a triggered hop in BOTH derivations, and
+    /// they take the same route. play_launch's critical path (the checker)
+    /// and rlm derive's chain (the scheduler) on `contract_chain_store_route`
+    /// both run src -> relay/store -> sink/main.
+    #[test]
+    fn a_storing_path_takes_the_same_route_in_both_derivations() {
+        use super::super::manifest_graph::{
+            build_global_graph, critical_path, subgraph_for_scope_path, subtree_scope_ids,
+        };
+        let launch =
+            repo_root().join("tests/fixtures/contract_chain_store_route/launch/bringup.launch.xml");
+        let name = fixture_name(&launch);
+        let dump = dump_of(&launch);
+        let index = index_of(&dump, &name);
+        let (input, _) = derived(&name, &dump, &index, &budgets_of(&launch));
+        let chain = input
+            .chains
+            .iter()
+            .find(|c| c.name == "s.e2e")
+            .expect("derive routes the chain");
+        let derive_route: Vec<(String, String)> = chain
+            .elements
+            .iter()
+            .flat_map(|e| match e {
+                ChainElement::Boundary { node, path, .. } => vec![(node.clone(), path.clone())],
+                ChainElement::Segment {
+                    nodes_in_topo_order,
+                } => nodes_in_topo_order
+                    .iter()
+                    .map(|s| (s.node.clone(), s.path.clone()))
+                    .collect(),
+            })
+            .collect();
+
+        let graph = build_global_graph(&index);
+        let sp = index
+            .scope_paths
+            .iter()
+            .find(|p| p.path_name == "s.e2e")
+            .expect("the chain");
+        let sg = subgraph_for_scope_path(
+            &graph,
+            subtree_scope_ids(&index, sp.scope_id),
+            &sp.input_topics,
+            &sp.output_topics,
+        );
+        let cp = critical_path(&sg).expect("the checker routes the chain");
+        let check_route: Vec<(String, String)> = cp
+            .vertices
+            .iter()
+            .map(|(n, p)| (n.clone(), p.clone().unwrap_or_default()))
+            .collect();
+        let want = [
+            ("/s/src", "tick"),
+            ("/s/relay", "store"),
+            ("/s/sink", "main"),
+        ]
+        .map(|(n, p)| (n.to_string(), p.to_string()));
+        assert_eq!(check_route, want);
+        assert_eq!(derive_route, want);
+        assert_eq!(cp.total_ms, 5.0, "the stimulus charged 0, relay 2, sink 3");
+    }
+
     /// A declared budget — and only a declared budget — becomes a cost.
     #[test]
     fn a_declared_budget_becomes_the_boundary_cost() {

@@ -764,10 +764,11 @@ pub fn subgraph_for_scope_path<'a>(
             } else {
                 Vec::new()
             };
+            // A path the input triggers is a start too, sampled or not: a
+            // storing callback is an ordinary triggered path (RFC-0155 D3).
             let reads = |name: &str, p: &PathDecl| match p.effective_trigger() {
-                _ if *sampled => readers.iter().any(|r| r == name),
-                EffectiveTrigger::Input(eps) => eps.iter().any(|e| e == ep),
-                _ => false,
+                EffectiveTrigger::Input(eps) if eps.iter().any(|e| e == ep) => true,
+                _ => *sampled && readers.iter().any(|r| r == name),
             };
             let ends = paths_or_fallback(node, &reads);
             if *sampled {
@@ -778,7 +779,13 @@ pub fn subgraph_for_scope_path<'a>(
                             .get(node)
                             .and_then(|n| n.paths.get(path))
                             .is_some_and(|p| {
-                                matches!(p.effective_trigger(), EffectiveTrigger::Input(_))
+                                // A reader released by another input waits
+                                // for that input; a path this input
+                                // triggers does not wait.
+                                matches!(
+                                    p.effective_trigger(),
+                                    EffectiveTrigger::Input(ref eps) if !eps.iter().any(|e| e == ep)
+                                )
                             })
                     {
                         start_wait.insert(v.clone(), graph.read_wait_ms(node, path));
@@ -895,10 +902,7 @@ fn build_path_graph_with(
     // `Some(None)` is a wait that is unknown.
     let mut raw: Vec<(PathVertex, PathVertex, f64, bool, Option<Option<f64>>)> = Vec::new();
     for edge in &sg.graph.edges {
-        if (edge.is_state && !sampled)
-            || !sg.contains_node(&edge.from)
-            || !sg.contains_node(&edge.to)
-        {
+        if !sg.contains_node(&edge.from) || !sg.contains_node(&edge.to) {
             continue;
         }
         let (Some(from_node), Some(to_node)) =
@@ -917,22 +921,54 @@ fn build_path_graph_with(
                 p.into_iter().map(|s| Some(s.to_string())).collect()
             }
         };
-        let consumers: Vec<Option<String>> = {
-            // Design issue 65: a sampled read lands on the paths that
-            // `reads:` it, else the node's timer paths.
-            let c = if edge.is_state {
-                ros_launch_manifest_types::paths_reading(&to_node.paths, &edge.sub_endpoint)
-            } else {
-                to_node.paths_consuming(&edge.sub_endpoint)
-            };
+        // A sampled subscription's TRIGGERED consumers (a callback that
+        // stores the message, and may publish) are ordinary triggering hops,
+        // in the nominal route like any (RFC-0155 D3 as amended 2026-12-18;
+        // rlm derive's `build_path_graph` does the same). Only the reads
+        // through the cache (design issue 65: the paths that `reads:` it,
+        // else the node's timer paths) are sampled hops, taken in the
+        // sampled search.
+        let triggered: Vec<Option<String>> = if edge.is_state {
+            to_node
+                .paths_consuming(&edge.sub_endpoint)
+                .into_iter()
+                .map(|s| Some(s.to_string()))
+                .collect()
+        } else {
+            let c = to_node.paths_consuming(&edge.sub_endpoint);
             if c.is_empty() {
                 vec![None]
             } else {
                 c.into_iter().map(|s| Some(s.to_string())).collect()
             }
         };
+        let read: Vec<Option<String>> = if edge.is_state && sampled {
+            let c = ros_launch_manifest_types::paths_reading(&to_node.paths, &edge.sub_endpoint);
+            let c: Vec<Option<String>> = c
+                .into_iter()
+                .filter(|r| !triggered.iter().any(|t| t.as_deref() == Some(r)))
+                .map(|s| Some(s.to_string()))
+                .collect();
+            if c.is_empty() && triggered.is_empty() {
+                vec![None]
+            } else {
+                c
+            }
+        } else {
+            Vec::new()
+        };
 
         let transport = edge.max_transport_ms.unwrap_or(0.0);
+        for p in &producers {
+            for c in &triggered {
+                let a = (edge.from.clone(), p.clone());
+                let b = (edge.to.clone(), c.clone());
+                vset.insert(a.clone());
+                vset.insert(b.clone());
+                raw.push((a, b, transport, false, None));
+            }
+        }
+        let consumers = read;
         for p in &producers {
             for c in &consumers {
                 let wait = c.as_deref().filter(|_| edge.is_state).and_then(|c| {
