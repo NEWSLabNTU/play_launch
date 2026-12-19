@@ -26,13 +26,18 @@ definition fails in either repository. rlm's conformance traces
 (`runtime_enforcement::tests::rlm_trace_conformance`) are the starting
 point; the detection time is the part they do not pin today.
 
-**Outage frequency (rlm#38, proof plan decision 2).** Silence and
-availability along a chain do not compose from per-hop `max_outage` alone,
-because the hops can take turns being silent. rlm plans a fact bounding how
-often outages occur: per hop, at most n outage episodes start in any
-window W. The proposed episode is a gap between on-time takes longer than
-the topic's nominal gap (derived period plus jitter). The key's name and
-its exact definition of an episode belong to rlm#38. Once the key exists,
-its run-time monitor definition, with its detection time, belongs here, in
-the same test table as the other checks. Its composition proof is
-milestone M9 (rlm#36).
+**Outage frequency (`sub.outages { max, in }`, rlm#38, merged in rlm PR #40
+for v0.3.55; definition in rlm `docs/design/dynamic.md`, register K39).**
+Silence and availability along a chain do not compose from per-hop
+`max_outage` alone, since the hops can take turns being silent. `outages`
+bounds how many episodes start in any half-open window `[s, s + in)`. An
+episode starts when the silence accrued since the last on-time take passes
+the topic's nominal gap: `min over producing timers of (T + J)` plus the
+subscriber's `max_latency` (rlm `types::consequence::outage_nominal_gap_ms`;
+use it, do not recompute). The discovery allowance applies to the first gap
+only, and silence accrues only while the mode has a path publishing the
+topic, as for `max_outage`. An unstated timer jitter or no `max_latency`
+makes the check `outages-unverified`: logged once, never a violation (K12).
+The monitor is reportable at the `max + 1`-th start in a window. play_launch
+implements it when it bumps to v0.3.55, where rlm's `k39-*` traces reach
+`rlm_trace_conformance`.
