@@ -861,6 +861,12 @@ fn path_contract(
         // system from different information, which is the seam
         // `contract-axes.md` §5 names.
         max_jitter_ms: decl.max_jitter.ms(),
+        // rlm v0.3.54: an event chain's `route:`, which the shared derivation
+        // (`resolve_chains`) routes the chain by. Node paths carry none.
+        route: decl.route.map(|r| match r {
+            ros_launch_manifest_types::ChainRoute::Latest => model::ChainRoute::Latest,
+            ros_launch_manifest_types::ChainRoute::Earliest => model::ChainRoute::Earliest,
+        }),
         miss: decl.miss.as_ref().map(super::sched_derive::convert_miss),
         timer_jitter_ms,
         // Phase 93: set by the caller from the lowering, node paths only.
