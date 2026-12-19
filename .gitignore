@@ -70,3 +70,4 @@ tests/fixtures/governor_stress/runs/
 tests/fixtures/governor_stress/build/
 tests/fixtures/governor_stress/install/
 tests/fixtures/governor_stress/log/
+python/play_launch/manifest.json

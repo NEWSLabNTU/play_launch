@@ -22,14 +22,32 @@ Install from PyPI:
 pip install play_launch
 ```
 
-One wheel serves every supported ROS distribution that shares your Python
-(Humble on 3.10; Jazzy and Kilted on 3.12; Lyrical and Rolling on 3.14), for
-x86_64 and aarch64. It uses the distribution you sourced (`ROS_DISTRO`), or
-the only one under `/opt/ros` when nothing is sourced;
-`PLAY_LAUNCH_ROS_DISTRO` overrides both, and `python3 -m play_launch.payload`
-says which one it picked and why. On Ubuntu 24.04 and later add
-`--break-system-packages` (or use a virtual environment with
+The package is a small front end. The first command you run downloads the
+binaries built for your ROS distribution and CPU (about 15-35 MB) from the
+GitHub release, checks them against the size and sha256 the release
+recorded, and keeps them in `~/.local/share/play_launch` (`PLAY_LAUNCH_HOME`
+moves it). `play_launch install` does that ahead of time. On a machine with
+no network, download `play_launch-<version>-<distro>-<arch>.tar.xz` from the
+release elsewhere and run `play_launch install --from <file>`.
+
+Humble, Jazzy, Kilted, Lyrical and Rolling are served, on x86_64 and aarch64.
+play_launch uses the distribution you sourced (`ROS_DISTRO`), or the only one
+under `/opt/ros` when nothing is sourced; `PLAY_LAUNCH_ROS_DISTRO` overrides
+both, and `python3 -m play_launch.payload` says which one it picked and why.
+Install it with the Python your distribution uses (3.10 for Humble, 3.12 for
+Jazzy and Kilted, 3.14 for Lyrical and Rolling). On Ubuntu 24.04 and later
+add `--break-system-packages` (or use a virtual environment with
 `--system-site-packages`, so ROS's Python packages stay visible).
+
+Nightly builds of main are published as pre-releases:
+
+```bash
+pip install --pre --upgrade play_launch
+```
+
+A nightly is versioned `X.Y.0.devYYYYMMDDHHMM`, after the last release, so a
+plain `pip install play_launch` never takes one. Its binaries are kept for 14
+days.
 
 This installs the `play_launch` command, which carries the whole surface:
 `launch`, `run`, `up`, `resolve`, `dump`, `check`, `plot`, `contract`,

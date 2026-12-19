@@ -20,24 +20,27 @@ def _find_binary(name: str) -> str:
     """Find bundled binary with fallback to PATH.
 
     Resolution order:
-    1. The wheel's payload for the selected ROS distribution (pip install
-       layout, ``dist/<distro>/bin``; see ``payload.py``). A wheel that
-       carries payloads but none for this environment is an error, never a
-       fall-through to whatever ``play_launch`` is on PATH.
+    1. The payload for the selected ROS distribution (``payload.py``): the
+       one inside a locally built wheel, else the downloaded one, which a
+       released front end downloads here on first use (``fetch.py``). A
+       play_launch that serves payloads but none for this environment is an
+       error, never a fall-through to whatever ``play_launch`` is on PATH.
     2. ROS2 install paths (colcon build)
     3. PATH search (fallback)
     """
     # Imported here, not at module level: the package's __init__ imports this
     # module, and `python -m play_launch.payload` would otherwise find the
     # payload module already loaded and warn.
-    from play_launch import payload
+    from play_launch import fetch, payload
 
-    # 1. The wheel's payload (pip install)
-    if payload.carried():
-        bundled = payload.select().bin_dir / name
+    # 1. The payload (pip install)
+    if payload.carried() or payload.manifest() or payload.downloaded():
+        selected = payload.select()
+        fetch.ensure(selected)
+        bundled = selected.bin_dir / name
         if bundled.exists() and os.access(bundled, os.X_OK):
             return str(bundled)
-        raise FileNotFoundError(f"{name} is missing from the wheel's payload: {bundled}")
+        raise FileNotFoundError(f"{name} is missing from the payload: {bundled}")
 
     # 2. Check ROS2 install locations (colcon build)
     ros2_paths = [
@@ -89,13 +92,100 @@ def payload_env(binary: str) -> dict[str, str]:
     return env
 
 
+INSTALL_USAGE = """usage: play_launch install [--distro <d>] [--from <archive>]
+
+Install the payload, the binaries built for one ROS distribution, for this
+play_launch version. Without --from it is downloaded from the GitHub release
+and checked against the size and sha256 this play_launch was released with;
+any other command does the same on first use. --from installs an archive
+already on disk (play_launch-<version>-<distro>-<arch>.tar.xz from the
+release), for a host with no network. --distro overrides the distribution
+otherwise chosen as for any command (PLAY_LAUNCH_ROS_DISTRO, ROS_DISTRO, the
+only one under /opt/ros). Payloads go to $PLAY_LAUNCH_HOME (default
+~/.local/share/play_launch)."""
+
+
+def install_main(args: list[str]) -> int:
+    """`play_launch install`: handled here, before any payload exists."""
+    from play_launch import fetch, payload
+
+    distro = None
+    from_file = None
+    it = iter(args)
+    for a in it:
+        if a in ("-h", "--help"):
+            print(INSTALL_USAGE)
+            return 0
+        if a == "--distro":
+            distro = next(it, None)
+        elif a == "--from":
+            from_file = next(it, None)
+        else:
+            print(f"Error: unknown argument {a!r}\n\n{INSTALL_USAGE}", file=sys.stderr)
+            return 2
+        if (a == "--distro" and not distro) or (a == "--from" and not from_file):
+            print(f"Error: {a} needs a value", file=sys.stderr)
+            return 2
+    env = dict(os.environ)
+    if distro:
+        env[payload.OVERRIDE_VAR] = distro
+    try:
+        if from_file and distro is None:
+            # Name the distribution after the archive when nothing else does.
+            meta = Path(from_file).name.removesuffix(".tar.xz").split("-")
+            if len(meta) >= 4 and not (env.get(payload.OVERRIDE_VAR) or env.get("ROS_DISTRO")):
+                env[payload.OVERRIDE_VAR] = meta[-2]
+        try:
+            selected = payload.select(env)
+        except payload.PayloadError:
+            if not from_file:
+                raise
+            # An archive for a distribution the manifest does not name (a
+            # local build) still installs where that distribution is looked for.
+            d = env.get(payload.OVERRIDE_VAR) or env.get("ROS_DISTRO", "").strip()
+            if not d:
+                raise
+            selected = payload.Payload(d, payload.install_dir(d, env), "--from")
+        if selected.prefix.parent == payload.package_dir() / "dist":
+            print(f"{selected.distro}: this build carries its payload ({selected.prefix})")
+            return 0
+        fetch.install(selected, Path(from_file) if from_file else None)
+    except (payload.PayloadError, fetch.FetchError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def version_without_payload() -> bool:
+    """`--version` before a payload is installed: say so, download nothing."""
+    from play_launch import __version__, payload
+
+    try:
+        selected = payload.select()
+    except payload.PayloadError:
+        selected = None
+    if selected is None or selected.present:
+        return False  # run it, or report why there is none, as any command does
+    print(
+        f"play_launch {__version__} (front end; the {selected.distro} payload"
+        " is not installed: run `play_launch install`)"
+    )
+    return True
+
+
 def main():
     """Main entry point - delegates to Rust binary."""
+    from play_launch.fetch import FetchError
     from play_launch.payload import PayloadError
+
+    if sys.argv[1:2] == ["install"]:
+        sys.exit(install_main(sys.argv[2:]))
+    if sys.argv[1:] in (["--version"], ["-V"]) and version_without_payload():
+        sys.exit(0)
 
     try:
         binary = _find_binary("play_launch")
-    except (FileNotFoundError, PayloadError) as e:
+    except (FileNotFoundError, PayloadError, FetchError) as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
     env = payload_env(binary)

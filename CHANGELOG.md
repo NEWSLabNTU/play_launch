@@ -6,6 +6,26 @@ allowance heavily.
 
 [semantic versioning]: https://semver.org/
 
+## Unreleased
+
+- **Changed:** `pip install play_launch` installs a small front end
+  (`py3-none-any`, about 70 KB) instead of six wheels carrying every
+  distribution's binaries (~250 MB a release on PyPI). The binaries are one
+  archive per distribution and CPU on the GitHub release; the first command
+  downloads the one this host needs (15-35 MB), checks its size and sha256
+  against the release's manifest, and installs it in
+  `~/.local/share/play_launch/<version>/<distro>-<arch>/`
+  (`PLAY_LAUNCH_HOME`). New: `play_launch install [--distro D] [--from
+  <archive>]` (ahead of time, or offline from a file),
+  `PLAY_LAUNCH_NO_DOWNLOAD=1`. `play_launch --version` downloads nothing.
+  A locally built wheel still carries its payload. Modelled on scensim's
+  release packages.
+- **Added:** nightly builds. Each night the release workflow builds main
+  when it moved, smoke-tests every distribution, puts the archives on a
+  pre-release `nightly-<stamp>` (kept 14 days) and publishes the front end
+  to PyPI as `X.(Y+1).0.devYYYYMMDDHHMM`: `pip install --pre --upgrade
+  play_launch`.
+
 ## 0.45.0 - 2026-12-19
 
 - **Fixed:** a subscriber's per-manifest `publish-age-*` finding is dropped

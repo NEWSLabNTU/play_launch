@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Smoke-test an installed play_launch wheel against one ROS distribution
-# (phase 92). Run where /opt/ros/<distro> is installed, with
+# Smoke-test an installed play_launch against one ROS distribution (phase
+# 92). Run where /opt/ros/<distro> is installed, with
 # ros-<distro>-demo-nodes-cpp and ros-<distro>-composition, after
-# `pip install <wheel>`.
+# `pip install <front-end wheel>` and `play_launch install --from <archive>`
+# (or with a locally built wheel, which carries its payload).
 #
 #   scripts/smoke_wheel.sh <distro> [workdir]
 #
@@ -24,7 +25,8 @@ cd "$WORK"
 say() { printf '\n== %s\n' "$*"; }
 
 say "payload, nothing sourced"
-env -i HOME="$HOME" PATH="$PATH" play_launch --version | tee version.txt
+env -i HOME="$HOME" PATH="$PATH" ${PLAY_LAUNCH_HOME:+PLAY_LAUNCH_HOME="$PLAY_LAUNCH_HOME"} \
+  play_launch --version | tee version.txt
 grep -q "ROS $DISTRO" version.txt
 
 # setup.bash reads unset variables
@@ -35,7 +37,7 @@ set -u
 
 say "payload, $DISTRO sourced"
 python3 -m play_launch.payload | tee payload.txt
-grep -q "^selected:  $DISTRO " payload.txt
+grep -q "^selected: *$DISTRO " payload.txt
 play_launch --version | grep "ROS $DISTRO"
 
 say "check"

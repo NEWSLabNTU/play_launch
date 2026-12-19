@@ -3468,32 +3468,45 @@ Entity counts match between parsers (100% functional equivalence). Remaining cos
 
 ## Distribution
 
-PyPI: `pip install play_launch` (x86_64 + aarch64), one project, six wheels:
-one per (Python, glibc, CPU) — cp310/manylinux_2_35 for Humble,
-cp312/manylinux_2_39 for Jazzy and Kilted, cp314/manylinux_2_43 for Lyrical
-and Rolling (phase 92). The binaries link one distribution's libraries and
-Python and no wheel tag tells Jazzy from Kilted, so a wheel carries one
-PAYLOAD per distribution under `play_launch/dist/<distro>/{bin,lib,share}`
-and `python/play_launch/payload.py` picks one at run time
-(`PLAY_LAUNCH_ROS_DISTRO` > `ROS_DISTRO` > the only `/opt/ros/<d>` carried,
-else an error naming the Python a distribution needs).
-`python3 -m play_launch.payload` says which and why. The payload's `lib`
-and prefix still go on `LD_LIBRARY_PATH` and `AMENT_PREFIX_PATH` for
-children: the container is found through the ament index and rosidl finds
+PyPI: `pip install play_launch` is a small pure-Python FRONT END
+(`py3-none-any`, phase 109, after scensim's `pypi/`). The binaries link one
+distribution's libraries, so each (distribution, CPU) is one PAYLOAD archive,
+`play_launch-<version>-<distro>-<arch>.tar.xz` (`scripts/pack_payload.sh`:
+`bin/lib/share` plus `payload.json`), on the GitHub release. The front end's
+`manifest.json` (`scripts/make_manifest.py`, written in CI, gitignored) names
+each with URL, size and sha256; on first use, or `play_launch install`, the
+front end downloads this host's archive, checks size and sha256, unpacks it
+into a scratch directory and renames it into
+`$PLAY_LAUNCH_HOME/<version>/<distro>-<arch>/` (default
+`~/.local/share/play_launch`; `python/play_launch/fetch.py`). Offline:
+`play_launch install --from <archive>`; `PLAY_LAUNCH_NO_DOWNLOAD=1` forbids
+the download. `--version` before an install downloads nothing. PyPI used to
+carry every distribution in six wheels, ~250 MB a release against a 10 GB
+quota. Which distribution: `payload.py` (`PLAY_LAUNCH_ROS_DISTRO` >
+`ROS_DISTRO` > the only `/opt/ros/<d>` served, else an error);
+`python3 -m play_launch.payload` says what is served, installed, and picked.
+A locally built wheel (`just build`) still carries its payload inside, under
+`play_launch/dist/<distro>/`, and that copy wins. The payload's `lib` and
+prefix go on `LD_LIBRARY_PATH` and `AMENT_PREFIX_PATH` for children: the
+container is found through the ament index and rosidl finds
 play_launch_msgs' typesupport through `LD_LIBRARY_PATH`, so an RPATH cannot
-replace them.
+replace them. Three things a later change must keep: an archive is checked
+(size, sha256, then its `payload.json` distro, CPU and version against the
+front end's) before anything is unpacked, and a member or link leaving the
+payload is refused; a payload directory is complete or absent, never half
+written; and the GitHub release must exist before PyPI's front end does.
 
-`.github/workflows/release-wheel.yml`: `build-wheel` (distro x arch, each in
-its distribution's container) builds one-payload rows; `assemble-wheels`
-merges rows by tag (`scripts/assemble_wheels.py`, which refuses a missing or
-doubled distribution and a shared file that differs between rows);
-`smoke-test` installs each wheel in each distribution's container and runs
-`scripts/smoke_wheel.sh` (both selection paths, `check`, and
-`composition_demo.launch.py` to startup complete and a clean SIGINT exit);
-on a `v*` tag `release` and `publish-pypi` (trusted publishing) follow. A
-new distribution = a row in `build-wheel` and `smoke-test` plus its Python
-in `payload.DISTRO_PYTHON`. Local: `just build` builds the sourced
-`$ROS_DISTRO`'s payload into a `py3-none-any` wheel, which
-`just publish-pypi` refuses. 0.17.0's per-distribution packages
-(`play_launch_<distro>` behind a meta package) are gone, and 0.20.0
-removed the no-op `play_launch[<distro>]` extras.
+`.github/workflows/release-wheel.yml`: `plan` (a tag builds its version; a
+nightly `X.(Y+1).0.devYYYYMMDDHHMM`, skipped when main has not moved since
+the last nightly), `build-payload` (distro x arch, each in its
+distribution's container, one archive), `front-end` (manifest pointing at
+this run's release tag, refusing a missing or doubled archive; the wheel),
+`smoke-test` (front end installed, `play_launch install --from` the row's
+archive, `scripts/smoke_wheel.sh`), then on a `v*` tag `release`, or for a
+nightly `publish-nightly` (its own pre-release `nightly-<stamp>`; older
+than 14 days deleted), and `publish-pypi` (trusted publishing, the front
+end only). Nightly: `schedule` 18:00 UTC, or a manual run with `nightly:
+true`; `pip install --pre --upgrade play_launch` takes it. A new
+distribution = a row in `build-payload` and `smoke-test`, its name in
+`front-end`'s `--expect`, and its Python in `payload.DISTRO_PYTHON`. Local:
+`just publish-pypi` refuses; release from CI.

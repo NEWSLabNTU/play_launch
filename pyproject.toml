@@ -68,8 +68,11 @@ package-dir = {"" = "python"}
 where = ["python"]
 
 [tool.setuptools.package-data]
-# One payload per ROS distribution the wheel serves (phase 92, payload.py).
 "play_launch" = [
+    # The release's payload archives, by URL, size and sha256 (written by
+    # scripts/make_manifest.py in the release workflow; absent locally).
+    "manifest.json",
+    # A locally built wheel's own payload (scripts/bundle_wheel.sh).
     "dist/*/bin/*",
     "dist/*/lib/*",
     "dist/*/lib/play_launch_container/*",

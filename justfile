@@ -571,14 +571,13 @@ publish-pypi:
         exit 1
     fi
 
-    # A local `just build` wheel carries one distribution's payload and is
-    # tagged py3-none-any, so pip would install it on any Python and CPU. The
-    # published wheels are assembled by the release workflow on a v* tag,
-    # one per (Python, glibc, CPU), each with every distribution that tag
-    # serves (phase 92).
+    # A local `just build` wheel carries one distribution's payload inside
+    # and no manifest. A release is a front end whose manifest names the
+    # payload archives on the GitHub release (phase 109); the release
+    # workflow builds both on a v* tag and publishes the archives first.
     for whl in dist/*.whl; do
         if [[ $(basename "$whl") == *-py3-none-any.whl ]]; then
-            echo "Error: $whl is a local one-payload build tagged py3-none-any." >&2
+            echo "Error: $whl is a local build (one payload inside, no manifest)." >&2
             echo "       Release from CI: push a v* tag." >&2
             exit 1
         fi
@@ -603,14 +602,13 @@ publish-testpypi:
         exit 1
     fi
 
-    # A local `just build` wheel carries one distribution's payload and is
-    # tagged py3-none-any, so pip would install it on any Python and CPU. The
-    # published wheels are assembled by the release workflow on a v* tag,
-    # one per (Python, glibc, CPU), each with every distribution that tag
-    # serves (phase 92).
+    # A local `just build` wheel carries one distribution's payload inside
+    # and no manifest. A release is a front end whose manifest names the
+    # payload archives on the GitHub release (phase 109); the release
+    # workflow builds both on a v* tag and publishes the archives first.
     for whl in dist/*.whl; do
         if [[ $(basename "$whl") == *-py3-none-any.whl ]]; then
-            echo "Error: $whl is a local one-payload build tagged py3-none-any." >&2
+            echo "Error: $whl is a local build (one payload inside, no manifest)." >&2
             echo "       Release from CI: push a v* tag." >&2
             exit 1
         fi

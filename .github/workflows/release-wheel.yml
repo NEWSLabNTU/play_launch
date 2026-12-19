@@ -4,23 +4,80 @@ on:
   push:
     tags:
       - 'v*'
+  # The nightly: main as it stands, when it moved since the last nightly.
+  schedule:
+    - cron: '0 18 * * *'  # 02:00 in Taipei
   workflow_dispatch:
+    inputs:
+      nightly:
+        description: Build and publish a nightly from this ref
+        type: boolean
+        default: false
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
+  cancel-in-progress: false
+
+# What a release is (phase 109, after scensim's): PyPI's `play_launch` is a
+# small pure-Python front end (`py3-none-any`). The binaries, which link one
+# ROS distribution's libraries, are one archive per (distribution, CPU),
+# `play_launch-<version>-<distro>-<arch>.tar.xz`, on the GitHub release; the
+# front end's manifest.json names each with its URL, size and sha256, and it
+# downloads the one the host needs on first use (python/play_launch/fetch.py).
+# PyPI used to carry every distribution's binaries in six wheels, ~250 MB a
+# release against a 10 GB project quota.
+#
+# A new distribution is one more matrix row in build-payload and smoke-test,
+# its name in front-end's --expect, and its Python in payload.py's
+# DISTRO_PYTHON: rcl_interception_sys generates its struct layouts from the
+# distribution's headers.
 jobs:
-  # One PyPI project, `play_launch`, with one wheel per wheel tag (phase 92).
-  # The binaries link one ROS distribution's libraries and Python, and no
-  # wheel tag tells Jazzy from Kilted (both Ubuntu 24.04, Python 3.12) or
-  # Lyrical from Rolling (both 26.04, Python 3.14). So each matrix row builds
-  # one distribution's PAYLOAD (play_launch/dist/<distro>/) in that
-  # distribution's container, assemble-wheels merges the rows that share a
-  # tag into one wheel, and play_launch/payload.py picks the payload at run
-  # time. pip picks the wheel by Python, glibc and CPU, as for any binary
-  # wheel.
-  #
-  # A new distribution is one more matrix row here and in smoke-test, plus
-  # its Python in payload.py's DISTRO_PYTHON: rcl_interception_sys generates
-  # its struct layouts from the distribution's headers.
-  build-wheel:
+  # What this run builds. A tag builds its own version. A nightly builds the
+  # next minor's development release, `X.(Y+1).0.devYYYYMMDDHHMM` (PEP 440):
+  # after the release it follows, before the next, and taken by pip only with
+  # `--pre`. Its archives go on the pre-release `nightly-YYYYMMDDHHMM`. A
+  # scheduled nightly is skipped when main has not moved since the last one.
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      nightly: ${{ steps.plan.outputs.nightly }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      skip: ${{ steps.plan.outputs.skip }}
+    steps:
+    - uses: actions/checkout@v5
+    - id: plan
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        BASE=$(grep -m1 '^version = ' pyproject.toml | sed 's/.*"\(.*\)".*/\1/')
+        if [ "${{ github.event_name }}" = schedule ] || [ "${{ inputs.nightly }}" = true ]; then
+          IFS=. read -r MAJOR MINOR _ <<< "$BASE"
+          STAMP=$(date -u +%Y%m%d%H%M)
+          VERSION="$MAJOR.$((MINOR + 1)).0.dev$STAMP"
+          TAG="nightly-$STAMP"
+          LAST_TAG=$(gh release list --limit 50 --json tagName -q '.[].tagName' | grep '^nightly-' | sort | tail -1 || true)
+          LAST=""
+          [ -n "$LAST_TAG" ] && LAST=$(git ls-remote origin "refs/tags/$LAST_TAG" | cut -f1)
+          SKIP=false
+          if [ "${{ github.event_name }}" = schedule ] && [ "$LAST" = "$GITHUB_SHA" ]; then
+            SKIP=true
+          fi
+          echo "nightly $VERSION at $GITHUB_SHA (last: ${LAST_TAG:-none} ${LAST}; skip: $SKIP)"
+          {
+            echo "nightly=true"; echo "version=$VERSION"; echo "tag=$TAG"; echo "skip=$SKIP"
+          } >> "$GITHUB_OUTPUT"
+        else
+          {
+            echo "nightly=false"; echo "version=$BASE"; echo "tag=v$BASE"; echo "skip=false"
+          } >> "$GITHUB_OUTPUT"
+        fi
+
+  # One payload archive per (distribution, CPU), built in that
+  # distribution's own Ubuntu.
+  build-payload:
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -52,29 +109,25 @@ jobs:
       with:
         platforms: arm64
 
-    - name: Build Python wheel (${{ matrix.ros }}, ${{ matrix.arch }})
+    - name: Build the payload (${{ matrix.ros }}, ${{ matrix.arch }})
       run: |
-        # Get version from tag or pyproject.toml
-        if [ -n "${GITHUB_REF#refs/tags/v}" ] && [ "${GITHUB_REF#refs/tags/v}" != "$GITHUB_REF" ]; then
-          VERSION="${GITHUB_REF#refs/tags/v}"
-        else
-          VERSION=$(grep -m1 'version = ' pyproject.toml | sed 's/.*"\(.*\)".*/\1/')
-        fi
-        echo "Building version $VERSION for ${{ matrix.ros }} on ${{ matrix.arch }}"
         ROS=${{ matrix.ros }}
-        PYTAG=${{ matrix.python }}
-        # Taken before the sed below dirties the tree; build.rs embeds it in
-        # `play_launch --version`.
-        DESCRIBE=$(git describe --tags --always --dirty)
+        # `v*` only, so a nightly tag never names a build. Taken before the
+        # sed below dirties the tree; build.rs embeds it in
+        # `play_launch --version`, which is how a nightly names its commit.
+        DESCRIBE=$(git describe --tags --match 'v*' --always --dirty)
+        # A nightly's version is Python's only: Cargo's stays the release's,
+        # since PEP 440's `.dev` is not semver.
+        VERSION="${{ needs.plan.outputs.version }}"
+        sed -i "0,/^version = .*/s//version = \"$VERSION\"/" pyproject.toml
+        echo "Building $VERSION for $ROS on ${{ matrix.arch }}"
         # Set up architecture-specific variables
         if [ "${{ matrix.arch }}" = "arm64" ]; then
           DOCKER_ARCH="linux/arm64"
           DEB_ARCH="arm64"
-          WHEEL_PLATFORM="manylinux_${{ matrix.glibc }}_aarch64"
         else
           DOCKER_ARCH="linux/amd64"
           DEB_ARCH="amd64"
-          WHEEL_PLATFORM="manylinux_${{ matrix.glibc }}_x86_64"
         fi
 
         # Build in a fresh Ubuntu container to ensure correct
@@ -158,60 +211,77 @@ jobs:
             # Build
             source /opt/ros/${ROS}/setup.bash
             just build
-            for whl in dist/*.whl; do
-              python3 -m wheel tags --python-tag=${PYTAG} --platform-tag=${WHEEL_PLATFORM} --remove \"\$whl\"
-            done
-            ls -lh dist/
-            chown -R \$(stat -c '%u:%g' /workspace) dist/ build/ install/ || true
+            scripts/pack_payload.sh ${ROS} payloads
+            chown -R \$(stat -c '%u:%g' /workspace) payloads/ dist/ build/ install/ || true
           "
 
-        ls -lh dist/
+        ls -lh payloads/
 
-    # One payload per row. Rows of one tag build wheels of the same file
-    # name, so each is its own artifact, merged by assemble-wheels.
-    - name: Upload the row's wheel
+    - name: Upload the row's archive
       uses: actions/upload-artifact@v5
       with:
         name: row-${{ matrix.ros }}-${{ matrix.arch }}
-        path: dist/*.whl
+        path: payloads/*.tar.xz
         retention-days: 7
 
-  # Merge the rows that share a wheel tag: six wheels, one per
-  # (Python, glibc, CPU), each carrying every distribution that tag serves.
-  # Refuses a missing or doubled distribution, and a shared file that
-  # differs between the rows of one tag.
-  assemble-wheels:
-    needs: build-wheel
+  # The front end: the Python package with a manifest naming every archive
+  # this run built, by URL on its release, size and sha256. Refuses a
+  # missing or doubled (distribution, CPU) and an archive of another version.
+  front-end:
+    needs: [plan, build-payload]
     runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v5
     - name: Check the tag against pyproject
+      if: needs.plan.outputs.nightly != 'true'
       run: |
         VERSION=$(grep -m1 '^version = ' pyproject.toml | sed 's/.*"\(.*\)".*/\1/')
         if [ "${GITHUB_REF#refs/tags/v}" != "$GITHUB_REF" ] && [ "${GITHUB_REF#refs/tags/v}" != "$VERSION" ]; then
           echo "tag ${GITHUB_REF#refs/tags/} does not match pyproject version $VERSION" >&2
           exit 1
         fi
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
     - name: Download the rows
       uses: actions/download-artifact@v5
       with:
         pattern: row-*
         path: rows
-    - name: Assemble
+        merge-multiple: true
+    - name: Write the manifest and build the front end
       run: |
-        python3 scripts/assemble_wheels.py rows wheels \
-          --expect humble,jazzy,kilted,lyrical,rolling
-        ls -lh wheels/
+        VERSION="${{ needs.plan.outputs.version }}"
+        sed -i "0,/^version = .*/s//version = \"$VERSION\"/" pyproject.toml
+        sed -i "s/^__version__ = .*/__version__ = \"$VERSION\"/" python/play_launch/__init__.py
+        python scripts/make_manifest.py rows \
+          "https://github.com/${{ github.repository }}/releases/download/${{ needs.plan.outputs.tag }}" \
+          --expect humble,jazzy,kilted,lyrical,rolling --arch x86_64,aarch64
+        cat python/play_launch/manifest.json
+        python -m pip install build
+        python -m build --wheel --outdir front
+        # The front end carries no binaries: a payload in it would be a
+        # stale local bundle.
+        if unzip -l front/*.whl | grep -q 'play_launch/dist/'; then
+          echo "front-end wheel carries a payload" >&2; exit 1
+        fi
+        ls -lh front/ rows/
     - uses: actions/upload-artifact@v5
       with:
-        name: wheels
-        path: wheels/*.whl
+        name: front-end
+        path: front/*.whl
+        retention-days: 7
+    - uses: actions/upload-artifact@v5
+      with:
+        name: payloads
+        path: rows/*.tar.xz
         retention-days: 7
 
-  # Install each assembled wheel in each distribution's own container and
-  # run every payload it carries (scripts/smoke_wheel.sh).
+  # Install the front end in each distribution's own container, install the
+  # row's archive from disk (`play_launch install --from`: the release does
+  # not exist yet), and run it (scripts/smoke_wheel.sh).
   smoke-test:
-    needs: assemble-wheels
+    needs: front-end
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -233,8 +303,12 @@ jobs:
         platforms: arm64
     - uses: actions/download-artifact@v5
       with:
-        name: wheels
-        path: wheels
+        name: front-end
+        path: front
+    - uses: actions/download-artifact@v5
+      with:
+        name: payloads
+        path: payloads
     - name: Smoke test (${{ matrix.ros }}, ${{ matrix.arch }})
       run: |
         if [ "${{ matrix.arch }}" = "arm64" ]; then
@@ -242,8 +316,9 @@ jobs:
         else
           DOCKER_ARCH=linux/amd64; DEB_ARCH=amd64; CPU=x86_64
         fi
-        WHEEL=$(ls wheels/play_launch-*-${{ matrix.python }}-*-manylinux_${{ matrix.glibc }}_${CPU}.whl)
-        echo "Testing $WHEEL"
+        WHEEL=$(ls front/play_launch-*-py3-none-any.whl)
+        ARCHIVE=$(ls payloads/play_launch-*-${{ matrix.ros }}-${CPU}.tar.xz)
+        echo "Testing $WHEEL with $ARCHIVE"
         docker run --rm --platform=${DOCKER_ARCH} \
           -v $PWD:/workspace -w /workspace \
           -e SMOKE_STARTUP_WAIT=600 \
@@ -271,59 +346,88 @@ jobs:
               ros-${{ matrix.ros }}-rclcpp-components
             export PIP_BREAK_SYSTEM_PACKAGES=1
             pip3 install $WHEEL
+            play_launch install --from $ARCHIVE
             scripts/smoke_wheel.sh ${{ matrix.ros }} /tmp/smoke
           "
 
+  # A tag: the GitHub release holds the archives (and the front end), and
+  # must exist before PyPI's front end points at it.
   release:
-    needs: [assemble-wheels, smoke-test]
-    runs-on: ubuntu-22.04
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [plan, front-end, smoke-test]
+    runs-on: ubuntu-24.04
+    if: needs.plan.outputs.nightly != 'true' && startsWith(github.ref, 'refs/tags/v')
     permissions:
-      contents: write  # Required for creating releases
-
+      contents: write
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v5
-
-    - name: Download the wheels
-      uses: actions/download-artifact@v5
+    - uses: actions/download-artifact@v5
       with:
-        name: wheels
+        name: front-end
         path: release-assets
-
-    - name: Show release assets
-      run: ls -lh release-assets/
-
-    - name: Extract version
-      id: version
-      run: |
-        VERSION="${GITHUB_REF#refs/tags/v}"
-        echo "version=$VERSION" >> $GITHUB_OUTPUT
-
-    - name: Upload wheels to GitHub Release
+    - uses: actions/download-artifact@v5
+      with:
+        name: payloads
+        path: release-assets
+    - run: ls -lh release-assets/
+    - name: Upload to the GitHub release
       uses: softprops/action-gh-release@v2
       with:
-        files: release-assets/*.whl
+        files: release-assets/*
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  # A nightly: its own pre-release, so a nightly front end installed last
+  # week still finds its archives. Nightlies older than 14 days are deleted
+  # (their front ends then fail to download, saying so; install a newer one).
+  publish-nightly:
+    needs: [plan, front-end, smoke-test]
+    runs-on: ubuntu-24.04
+    if: needs.plan.outputs.nightly == 'true'
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/download-artifact@v5
+      with:
+        name: payloads
+        path: payloads
+    - name: Create the nightly pre-release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        TAG: ${{ needs.plan.outputs.tag }}
+        VERSION: ${{ needs.plan.outputs.version }}
+      run: |
+        gh release create "$TAG" payloads/*.tar.xz \
+          --prerelease --latest=false --target "$GITHUB_SHA" \
+          --title "Nightly $VERSION" \
+          --notes "play_launch $VERSION, built from $GITHUB_SHA. Install with \`pip install --pre --upgrade play_launch\`; the front end downloads its archive from here. Deleted after 14 days."
+    - name: Delete nightlies older than 14 days
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        cutoff=$(date -u -d '14 days ago' +%Y%m%d%H%M)
+        gh release list --limit 200 --json tagName -q '.[].tagName' | grep '^nightly-' | while read -r tag; do
+          if [ "${tag#nightly-}" \< "$cutoff" ]; then
+            echo "deleting $tag"
+            gh release delete "$tag" --yes --cleanup-tag
+          fi
+        done
+
+  # PyPI gets the front end only, after its archives are on GitHub.
   publish-pypi:
-    needs: [assemble-wheels, smoke-test]
-    runs-on: ubuntu-22.04
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [plan, release, publish-nightly]
+    if: >-
+      always() &&
+      (needs.release.result == 'success' || needs.publish-nightly.result == 'success')
+    runs-on: ubuntu-24.04
     environment: pypi
     permissions:
       id-token: write  # Required for trusted publishing
-
     steps:
-    - name: Download the wheels
-      uses: actions/download-artifact@v5
+    - uses: actions/download-artifact@v5
       with:
-        name: wheels
+        name: front-end
         path: dist
-
-    - name: Show wheels to publish
-      run: ls -lh dist/
-
+    - run: ls -lh dist/
     - name: Publish to PyPI
       uses: pypa/gh-action-pypi-publish@release/v1

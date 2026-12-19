@@ -12,6 +12,14 @@ from play_launch import cli, payload  # noqa: E402
 PY = f"{sys.version_info.major}.{sys.version_info.minor}"
 
 
+@pytest.fixture(autouse=True)
+def _no_real_home(tmp_path, monkeypatch):
+    """Keep payload.home() off the developer's own ~/.local/share."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.delenv("PLAY_LAUNCH_HOME", raising=False)
+
+
 def make_pkg(tmp_path: Path, *distros: str) -> Path:
     pkg = tmp_path / "play_launch"
     for d in distros:
@@ -60,8 +68,8 @@ def test_ros_distro_not_carried_names_python(tmp_path):
         payload.select({"ROS_DISTRO": other}, pkg, make_opt(tmp_path))
     msg = str(e.value)
     assert f"ROS_DISTRO is '{other}'" in msg
-    assert "carries humble" in msg
-    assert f"needs Python {payload.DISTRO_PYTHON[other]}" in msg
+    assert "serves humble" in msg
+    assert f"uses Python {payload.DISTRO_PYTHON[other]}" in msg
 
 
 def test_unknown_distro(tmp_path):
@@ -91,7 +99,7 @@ def test_nothing_installed_is_an_error(tmp_path):
     with pytest.raises(payload.PayloadError) as e:
         payload.select({}, pkg, make_opt(tmp_path))
     msg = str(e.value)
-    assert "carries humble" in msg and "found under" in msg and "no payload" in msg
+    assert "serves humble" in msg and "found under" in msg and "no payload" in msg
 
 
 def test_empty_ros_distro_falls_through(tmp_path):

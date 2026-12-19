@@ -3,7 +3,7 @@
 import subprocess
 import sys
 
-from play_launch import cli, payload
+from play_launch import cli, fetch, payload
 
 
 def _find_binary() -> str:
@@ -19,13 +19,13 @@ def main():
             binary = _find_binary()
             print(binary)
             sys.exit(0)
-        except (FileNotFoundError, payload.PayloadError) as e:
+        except (FileNotFoundError, payload.PayloadError, fetch.FetchError) as e:
             print(f"Error: {e}", file=sys.stderr)
             sys.exit(1)
 
     try:
         binary = _find_binary()
-    except (FileNotFoundError, payload.PayloadError) as e:
+    except (FileNotFoundError, payload.PayloadError, fetch.FetchError) as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 
