@@ -39,6 +39,12 @@ fn launch_file(dir: &std::path::Path) -> std::path::PathBuf {
     path
 }
 
+/// How long one launch may take to report `Startup complete`. Alone a launch
+/// takes about 4 s; under the full suite's load one has taken over 60 s
+/// (#0123). Four launches run per test, so nextest's bound for this binary
+/// is set above four of these, and this assertion fires first.
+const STARTUP_DEADLINE: Duration = Duration::from_secs(60);
+
 /// Threads of the running container, once every component has loaded.
 fn container_threads(mode: &str, exec: &str) -> usize {
     let env = fixtures::install_env();
@@ -68,6 +74,13 @@ fn container_threads(mode: &str, exec: &str) -> usize {
     loop {
         let text = std::fs::read_to_string(&stdout).unwrap_or_default();
         if text.contains("Startup complete: all nodes ready") {
+            // Printed on a pass too (#0123): nextest shows it at the end of
+            // the run, so a start that slowly gets worse is visible before
+            // it reaches the deadline below.
+            eprintln!(
+                "{mode}/{exec}: container started in {:.1}s",
+                start.elapsed().as_secs_f64()
+            );
             break;
         }
         assert!(
@@ -75,8 +88,9 @@ fn container_threads(mode: &str, exec: &str) -> usize {
             "{mode}/{exec}: a component failed:\n{text}"
         );
         assert!(
-            start.elapsed() < Duration::from_secs(60),
-            "{mode}/{exec}: startup did not complete:\n{text}"
+            start.elapsed() < STARTUP_DEADLINE,
+            "{mode}/{exec}: startup did not complete in {:.1}s:\n{text}",
+            start.elapsed().as_secs_f64()
         );
         std::thread::sleep(Duration::from_millis(200));
     }

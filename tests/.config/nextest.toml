@@ -33,6 +33,23 @@ slow-timeout = { period = "60s", terminate-after = 2 }
 filter = "binary(parallel_loading)"
 slow-timeout = { period = "60s", terminate-after = 2 }
 
+# Each waits for a container to start and load its composables: four
+# launches of up to 60 s each in `container_executors`, a 60 s poll in
+# `launch_export`. The bound is set above those waits so the test's own
+# assertion fires and names what did not load, and a pass prints how long
+# each start took (`success-output`), so a start that slowly gets worse is
+# visible before it fails. The cause, what starves a container's start under
+# the full suite's load, is still open (#0123).
+[[profile.default.overrides]]
+filter = "binary(container_executors)"
+slow-timeout = { period = "60s", terminate-after = 5 }
+success-output = "final"
+
+[[profile.default.overrides]]
+filter = "binary(launch_export) & test(command_form_loads_one_composable_into_its_container)"
+slow-timeout = { period = "60s", terminate-after = 2 }
+success-output = "final"
+
 # `check` proves each settle's worst case with Z3 (`rlx::prove`); one such
 # test runs four checks, ~25 s of CPU alone, and timed out at 60 s under the
 # full suite's load (#0094).

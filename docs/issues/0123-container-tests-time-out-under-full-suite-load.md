@@ -51,3 +51,11 @@ noise teaches its readers to rerun rather than read. Two ways out:
 timeouts does not close this issue; the cause stays open. And the longer wait
 prints how long the container took to start, in a pass as well as a failure,
 so a start that slowly gets worse is visible before it reaches the new limit.
+
+**Way (1) applied, 2026-12-19.** `container_executors` now has a 60 s
+deadline per launch (`STARTUP_DEADLINE`) and a nextest bound of 5 x 60 s,
+above its four launches; `launch_export`'s poll is 60 s under a 2 x 60 s
+bound. Each prints its start time on a pass as well as a failure
+(`success-output = "final"` for these two), e.g. `stock/component_container:
+container started in 1.0s` and `talker_a loaded in its container after
+2.2s` on an idle host. The issue stays open for way (2), the cause.

@@ -286,7 +286,10 @@ fn command_form_loads_one_composable_into_its_container() {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     let _proc = play_launch_tests::process::ManagedProcess::spawn(&mut cmd).unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    // 60 s: alone the composable loads in a few seconds, under the full
+    // suite's load one took over 30 s (#0123).
+    let started = std::time::Instant::now();
+    let deadline = started + std::time::Duration::from_secs(60);
     loop {
         let out = Command::new("ros2")
             .envs(&env)
@@ -297,11 +300,18 @@ fn command_form_loads_one_composable_into_its_container() {
             .lines()
             .any(|l| l == "/sel/talker_a")
         {
+            // Printed on a pass too (#0123), so a slowing start shows
+            // before it reaches the deadline.
+            eprintln!(
+                "talker_a loaded in its container after {:.1}s",
+                started.elapsed().as_secs_f64()
+            );
             break;
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "talker_a never loaded: {}",
+            "talker_a never loaded in {:.1}s: {}",
+            started.elapsed().as_secs_f64(),
             String::from_utf8_lossy(&out.stdout)
         );
         std::thread::sleep(std::time::Duration::from_millis(500));
