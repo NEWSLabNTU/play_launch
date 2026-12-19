@@ -54,6 +54,10 @@ pub struct ScopePathView {
     /// `miss { max, in, max_consecutive }` as a window over the chain's
     /// activations (register K13); judged only with `max_latency`.
     pub miss: Option<super::drop::DropBound>,
+    /// `route: earliest` (rlm v0.3.54): the bound is on the FIRST output
+    /// reflecting an input, so only the first output carrying an input's
+    /// stamp is judged; a later one came by a slower route.
+    pub earliest: bool,
 }
 
 impl ScopePathView {
@@ -506,6 +510,7 @@ impl ContractView {
                 output_topics: sp.output_topics.clone(),
                 max_latency_ms: sp.path.max_latency.ms(),
                 max_jitter_ms: sp.path.max_jitter.ms(),
+                earliest: sp.path.chain_route() == ros_launch_manifest_types::ChainRoute::Earliest,
                 miss: sp.path.miss.as_ref().and_then(|m| {
                     let b = super::drop::DropBound {
                         window: m.tolerate.count_per().map(|c| (c.n, c.w)),
@@ -813,6 +818,7 @@ impl ContractView {
                 output_topics: p.output.clone(),
                 max_latency_ms: p.max_latency_ms,
                 max_jitter_ms: p.max_jitter_ms,
+                earliest: p.route == Some(ros_launch_manifest_model::ChainRoute::Earliest),
                 miss: p.miss.as_ref().and_then(|m| {
                     let b = super::drop::DropBound {
                         window: m.tolerate_n.zip(m.tolerate_w),

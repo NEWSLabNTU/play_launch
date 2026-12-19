@@ -319,6 +319,11 @@ pub struct RuleEngine {
     seen: HashMap<(String, String), u64>,
     /// Event chain -> the spread of its observed latencies (`max_jitter`).
     chain_jitter: HashMap<String, timing::JitterSpread>,
+    /// `route: earliest` event chain -> the input stamps whose first output
+    /// was judged (rlm v0.3.54): a later output carrying the same stamp came
+    /// by a slower route and is not the chain's. The last
+    /// [`EARLIEST_STAMPS_KEPT`] stamps per chain.
+    chain_first_out: HashMap<String, std::collections::VecDeque<u64>>,
     /// Event chain name -> its deadline-miss window (register K13).
     chain_miss: HashMap<String, timing::MissMonitor>,
     /// (topic hash, subscription handle) -> its `max_outage` /
@@ -434,6 +439,7 @@ impl RuleEngine {
             absent_topics: AbsentTopics::default(),
             seen: HashMap::new(),
             chain_jitter: HashMap::new(),
+            chain_first_out: HashMap::new(),
             chain_stamps: HashMap::new(),
             outages: HashMap::new(),
             chain_miss: HashMap::new(),
@@ -1557,6 +1563,18 @@ impl RuleEngine {
                 };
                 if ts <= input_pub_ns {
                     continue;
+                }
+                // `route: earliest`: only the first output carrying this
+                // input's stamp is the chain's.
+                if sp.earliest {
+                    let judged = self.chain_first_out.entry(sp.name.clone()).or_default();
+                    if judged.contains(&stamp_key) {
+                        continue;
+                    }
+                    judged.push_back(stamp_key);
+                    if judged.len() > EARLIEST_STAMPS_KEPT {
+                        judged.pop_front();
+                    }
                 }
                 let latency_ms = (ts - input_pub_ns) as f64 / 1_000_000.0;
                 // `max_jitter` (register K13): the spread of the chain's
@@ -3098,6 +3116,11 @@ fn reaction_of(
 /// Outputs of an event chain seen with no input's stamp before its latency
 /// bounds are said unverified (register K23).
 const STAMP_EVIDENCE_OUTPUTS: u32 = 20;
+
+/// How many input stamps a `route: earliest` chain remembers having judged
+/// the first output of (rlm v0.3.54). Outputs reflecting one input come
+/// within the chain's slowest route, far fewer than this many inputs apart.
+const EARLIEST_STAMPS_KEPT: usize = 256;
 
 fn median_gap(gaps: Option<&std::collections::VecDeque<u64>>) -> u64 {
     let Some(g) = gaps.filter(|g| !g.is_empty()) else {
@@ -5240,6 +5263,7 @@ mod tests {
                         );
                     }
                     view.scope_paths.push(view::ScopePathView {
+                        earliest: false,
                         name: "e2e".into(),
                         input_topics: vec!["/in".into()],
                         output_topics: vec!["/out".into()],
@@ -5334,6 +5358,7 @@ mod tests {
                 },
             );
             view.scope_paths.push(view::ScopePathView {
+                earliest: false,
                 name: "x.loop".into(),
                 input_topics: vec!["/x".into()],
                 output_topics: vec!["/x".into()],
@@ -5408,6 +5433,7 @@ mod tests {
             );
         }
         view.scope_paths.push(view::ScopePathView {
+            earliest: false,
             name: "c".into(),
             input_topics: vec!["/in".into()],
             output_topics: vec!["/out".into()],
@@ -5427,6 +5453,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    /// `route: earliest` (rlm v0.3.54): an event chain judged on the first
+    /// output reflecting an input. The first output carrying stamp 1 comes
+    /// 10 ms after the input, a second (a slower route) 50 ms after it: an
+    /// earliest chain with a 20 ms bound judges only the first; a latest one
+    /// judges both, and the second violates.
+    #[test]
+    fn an_earliest_chain_judges_only_the_first_output_per_stamp() {
+        use crate::interception::EventKind::Publish;
+        let view = |earliest: bool| {
+            let mut view = ContractView::default();
+            for t in ["/in", "/out"] {
+                view.topics.insert(
+                    t.into(),
+                    view::TopicView {
+                        msg_type: "std_msgs/msg/Header".into(),
+                        ..Default::default()
+                    },
+                );
+            }
+            view.scope_paths.push(view::ScopePathView {
+                earliest,
+                name: "c".into(),
+                input_topics: vec!["/in".into()],
+                output_topics: vec!["/out".into()],
+                max_latency_ms: Some(20.0),
+                max_jitter_ms: None,
+                miss: None,
+            });
+            view
+        };
+        for (earliest, tag) in [(true, "er-e"), (false, "er-l")] {
+            let (mut re, tmp) = trace_engine(view(earliest), tag);
+            re.observe(&ev(Publish, "/in", 1, 100, 1));
+            re.observe(&ev(Publish, "/out", 2, 110, 1));
+            re.observe(&ev(Publish, "/out", 2, 150, 1));
+            assert_eq!(
+                violations(&mut re, &tmp).contains("max-latency-runtime"),
+                !earliest,
+                "earliest = {earliest}"
+            );
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
+    }
+
     /// Register K23: a chain whose output never carries an input's stamp
     /// is said unverified once; one whose output does is not.
     #[test]
@@ -5444,6 +5514,7 @@ mod tests {
                 );
             }
             view.scope_paths.push(view::ScopePathView {
+                earliest: false,
                 name: "c".into(),
                 input_topics: vec!["/in".into()],
                 output_topics: vec!["/out".into()],

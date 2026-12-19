@@ -11,8 +11,8 @@ use super::{
 };
 use ros_launch_manifest_check::{Diagnostic, Severity, run_checks_with_spans};
 use ros_launch_manifest_types::{
-    EffectiveTrigger, Manifest, OptBound, ParamBinding, field_table::Context, filter_manifest,
-    resolve_args, substitute_manifest,
+    ChainRoute, EffectiveTrigger, Manifest, OptBound, ParamBinding, field_table::Context,
+    filter_manifest, resolve_args, substitute_manifest,
 };
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -6520,6 +6520,10 @@ fn check_scope_path_critical_path(
         let Some(declared) = scope_path.path.max_latency.ms() else {
             continue;
         };
+        // `route:` (rlm v0.3.54): which of the chain's routes its bounds are
+        // judged on. Latest (the default) is the reading before the key.
+        let route = scope_path.path.chain_route();
+        let earliest = route == ChainRoute::Earliest;
 
         let subtree = subtree_scope_ids(index, scope_path.scope_id);
         let subgraph = subgraph_for_scope_path(
@@ -6535,14 +6539,14 @@ fn check_scope_path_critical_path(
         // the chain is reported unrouted, naming the cycle when the loop is
         // an algebraic loop.
         if subgraph.is_loop
-            && let Err(failure) = super::manifest_graph::loop_route(&subgraph)
+            && let Err(failure) = super::manifest_graph::loop_route(&subgraph, route)
         {
             index
                 .merge_diagnostics
                 .push(loop_unrouted(scope_path, &failure));
             continue;
         }
-        let Some(cp) = critical_path(&subgraph) else {
+        let Some(cp) = critical_path(&subgraph, route) else {
             // No route in the nominal dataflow graph: the chain crosses what
             // that graph does not walk (a service call, a request the server
             // latches for its next tick). The reaction walk the hazard rows
@@ -6577,6 +6581,24 @@ fn check_scope_path_critical_path(
                 continue;
             };
             superseded.push((scope_path.scope_id, scope_path.path_name.clone()));
+            // The reaction walk keeps the worst of its branches; it derives
+            // no earliest route. Say so rather than judge a different route
+            // than the one the chain states in silence.
+            if earliest {
+                index.merge_diagnostics.push(Diagnostic {
+                    rule_id: "chain-latest-route".to_string(),
+                    severity: Severity::Info,
+                    message: format!(
+                        "event chain '{}' (scope {}) states route: earliest, but no nominal \
+                         route reaches its output (it crosses a service call or a latched \
+                         request), and the reaction walk that routes it derives only the \
+                         latest route: it is judged on that route, {:.2}ms",
+                        scope_path.path_name, scope_path.scope_id, w.route_ms,
+                    ),
+                    path: format!("event_chains.{}", scope_path.path_name),
+                    span: None,
+                });
+            }
             if w.route_ms > declared {
                 let route: Vec<String> = w.hops.iter().map(ToString::to_string).collect();
                 index.merge_diagnostics.push(Diagnostic {
@@ -6662,13 +6684,14 @@ fn check_scope_path_critical_path(
                 message: format!(
                     "event chain '{}' (scope {}) is structurally infeasible: sampling cost \
                      alone ({:.2}ms, one period and its declared release jitter per clock boundary \
-                     crossed, and each sampled read's wait for its reader: {}) meets or \
+                     crossed, and each sampled read's wait for its reader: {}{}) meets or \
                      exceeds the declared max_latency ({declared}ms). No priority assignment \
                      can reduce this — raise the boundary's rate or the budget",
                     scope_path.path_name,
                     scope_path.scope_id,
                     cp.sampling_cost_ms,
                     cp.nodes.join(" \u{2192} "),
+                    if earliest { ", its earliest route" } else { "" },
                 ),
                 path: format!("event_chains.{}", scope_path.path_name),
                 span: None,
@@ -6708,10 +6731,15 @@ fn check_scope_path_critical_path(
                 severity: Severity::Warning,
                 message: format!(
                     "event chain '{}' (scope {}) max_latency_ms ({}) is less than \
-                     critical path: {} = {:.2}ms{}",
+                     {}: {} = {:.2}ms{}",
                     scope_path.path_name,
                     scope_path.scope_id,
                     declared,
+                    if earliest {
+                        "its earliest route (route: earliest)"
+                    } else {
+                        "critical path"
+                    },
                     cp.nodes.join(" → "),
                     cp.total_ms,
                     // Name the sampling term when there is one, the way
@@ -6728,6 +6756,46 @@ fn check_scope_path_critical_path(
                     } else {
                         String::new()
                     },
+                ),
+                path: format!("event_chains.{}", scope_path.path_name),
+                span: None,
+            });
+        }
+
+        // `chain-latest-route` (info, rlm v0.3.54): an earliest chain is
+        // judged on the route that delivers first; the route that delivers
+        // last is a fact about the system too (a fully replanned output, say),
+        // so it is named beside the verdict rather than dropped.
+        if earliest
+            && let Some(latest) = critical_path(&subgraph, ChainRoute::Latest)
+            && latest.total_ms > cp.total_ms + 1e-9
+        {
+            let split = |total: f64, sampling: f64| {
+                if sampling > 0.0 {
+                    format!(
+                        " ({:.2}ms event-segment + {:.2}ms sampling_cost)",
+                        total - sampling,
+                        sampling
+                    )
+                } else {
+                    String::new()
+                }
+            };
+            index.merge_diagnostics.push(Diagnostic {
+                rule_id: "chain-latest-route".to_string(),
+                severity: Severity::Info,
+                message: format!(
+                    "event chain '{}' (scope {}) is judged on its earliest route (route: \
+                     earliest), {} = {:.2}ms{}; its latest route, by which every route has \
+                     delivered, is {} = {:.2}ms{}",
+                    scope_path.path_name,
+                    scope_path.scope_id,
+                    cp.nodes.join(" → "),
+                    cp.total_ms,
+                    split(cp.total_ms, cp.sampling_cost_ms),
+                    latest.nodes.join(" → "),
+                    latest.total_ms,
+                    split(latest.total_ms, latest.sampling_cost_ms),
                 ),
                 path: format!("event_chains.{}", scope_path.path_name),
                 span: None,
@@ -7078,7 +7146,7 @@ fn check_route_exclusion_blocking(
             &scope_path.input_topics,
             &scope_path.output_topics,
         );
-        let Some(cp) = critical_path(&subgraph) else {
+        let Some(cp) = critical_path(&subgraph, scope_path.path.chain_route()) else {
             continue;
         };
 
@@ -10377,7 +10445,7 @@ mod tests {
             &["/perception/fused_objects".to_string()],
         );
 
-        let cp = critical_path(&subgraph).expect("critical path should exist");
+        let cp = critical_path(&subgraph, ChainRoute::Latest).expect("critical path should exist");
 
         // Should be 70 (max(50, 30) + 20), NOT 100 (sum)
         assert!(
@@ -10470,7 +10538,7 @@ mod tests {
             &["/sensor/raw".to_string()],
             &["/perception/fused_objects".to_string()],
         );
-        let cp = critical_path(&subgraph).expect("critical path should exist");
+        let cp = critical_path(&subgraph, ChainRoute::Latest).expect("critical path should exist");
         assert!(
             (cp.total_ms - 70.0).abs() < 0.001,
             "expected critical path 70ms (lidar 50 + 0 transport + fusion 20), \

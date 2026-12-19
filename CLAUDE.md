@@ -722,6 +722,27 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
 
 ## Key Recent Changes
 
+- **2026-12-19**: **Earliest routes** (rlm v0.3.54, autoware-contract #119).
+  An event chain's `route: earliest` judges its bounds on the route that
+  delivers first. `manifest_graph::critical_path`, `critical_path_with` and
+  `loop_route` take a `ChainRoute`: `replaces` picks the later arrival on
+  a latest route and at a `sync:` path (`synchronises`), the earlier one on
+  an earliest route, at every vertex, at a source (start vs. arrival) and
+  over the ends; the route set is unchanged.
+  `check_scope_path_critical_path` reads `PathDecl::chain_route()` and
+  emits `chain-latest-route` (info) with the latest route beside an
+  earliest verdict; `path-exclusion` walks the selected route;
+  `model_builder` lowers `route` so rlm's `resolve_chains` ranks the
+  same route; `ScopePathView::earliest` makes `check_max_latency` judge
+  only the first output per input stamp (`chain_first_out`, the last
+  `EARLIEST_STAMPS_KEPT` = 256 stamps). Without the key every verdict is
+  unchanged (Autoware 2.1.0 with the deployment's hop arguments: 1/53/28
+  and 1/29/20). With `route: earliest` and 100 ms on
+  `velocity_limit_to_trajectory`, the chain is judged on velocity_smoother
+  -> planning_validator, 85 ms (50 ms wait for the smoother's 20 Hz
+  derived trigger + 15 + 10 hop + 10), and the 310 ms behavior path
+  planner route is reported as info.
+
 - **2026-12-19**: **Deployment link bounds, lazy lets, deviations under a
   dropped item** (rlm v0.3.53). `links.<l>.max_transport` reads the launch
   tree like any duration (rlm `LinkDecl::max_transport` is now

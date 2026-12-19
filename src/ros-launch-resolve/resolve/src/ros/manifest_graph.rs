@@ -15,7 +15,7 @@ use super::manifest_loader::ManifestIndex;
 // The shared transport precedence, and the only reason this graph knows the
 // manifest crate's `derive` layer at all — see `build_global_graph`.
 use ros_launch_manifest_derive::TopicView;
-use ros_launch_manifest_types::{EffectiveTrigger, OptBound, PathDecl};
+use ros_launch_manifest_types::{ChainRoute, EffectiveTrigger, OptBound, PathDecl};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// A node in the global dataflow graph (one ROS 2 node).
@@ -1202,12 +1202,43 @@ fn between_ends(
 /// triggered hops alone. Then the route is searched again with the sampled
 /// reads (a hop into a `state: true` subscriber, charged the reading
 /// timer's period), over the routes that cross the fewest of them (#47).
+///
+/// `route` is the chain's `route:` (rlm v0.3.54): on a latest route (the
+/// default) the slowest arrival counts at every join and the latest end is
+/// the route's; on an earliest route the first arrival counts where routes
+/// are alternatives (a `sync:` path still waits for its slowest input) and
+/// the earliest end is the route's. The route SET is the same either way.
 #[allow(dead_code)]
-pub fn critical_path(subgraph: &ScopeSubgraph) -> Option<CriticalPath> {
+pub fn critical_path(subgraph: &ScopeSubgraph, route: ChainRoute) -> Option<CriticalPath> {
     if subgraph.is_loop {
-        return loop_route(subgraph).ok();
+        return loop_route(subgraph, route).ok();
     }
-    critical_path_with(subgraph, false).or_else(|| critical_path_with(subgraph, true))
+    critical_path_with(subgraph, false, route).or_else(|| critical_path_with(subgraph, true, route))
+}
+
+/// Whether a path waits for a matched set of its inputs (`sync:`), so it
+/// takes its slowest input whichever route a chain is judged on.
+fn synchronises(sg: &ScopeSubgraph, v: &PathVertex) -> bool {
+    let (fqn, path) = v;
+    path.as_deref().is_some_and(|p| {
+        sg.graph
+            .nodes
+            .get(fqn)
+            .and_then(|n| n.paths.get(p))
+            .is_some_and(|d| d.sync.is_some())
+    })
+}
+
+/// Whether `candidate` replaces `best` as an arrival (or an end): the later
+/// one on a latest route and at a `sync:` path, the earlier one on an
+/// earliest route, where the incoming routes are alternatives. rlm derive's
+/// rule of the same name.
+fn replaces(route: ChainRoute, sync: bool, candidate: f64, best: f64) -> bool {
+    match route {
+        ChainRoute::Latest => candidate > best,
+        ChainRoute::Earliest if sync => candidate > best,
+        ChainRoute::Earliest => candidate < best,
+    }
 }
 
 /// Why a feedback loop has no route.
@@ -1309,7 +1340,7 @@ fn cycles(vertices: &[PathVertex], edges: &[(usize, usize, f64)]) -> Vec<Vec<Str
 /// with the fewest reads are kept. A loop of triggering hops alone is a
 /// release cycle, an algebraic loop, and is refused naming it. The same
 /// rule as rlm derive's `loop_path`.
-pub fn loop_route(sg: &ScopeSubgraph) -> Result<CriticalPath, LoopFailure> {
+pub fn loop_route(sg: &ScopeSubgraph, route: ChainRoute) -> Result<CriticalPath, LoopFailure> {
     let (release_vertices, release_edges, _, _) = build_path_graph_with(sg, false);
     let found = cycles(&release_vertices, &release_edges);
     if !found.is_empty() {
@@ -1367,13 +1398,14 @@ pub fn loop_route(sg: &ScopeSubgraph) -> Result<CriticalPath, LoopFailure> {
             .get(fqn)
             .map(|node| node.traversal_latency_ms(path.as_deref()))
             .unwrap_or(0.0);
+        let sync = synchronises(sg, &vertices[v]);
         let mut best: Option<(f64, usize)> = None;
         for &(pred, transport) in &incoming[v] {
             let Some(pred_lat) = latency[pred] else {
                 continue;
             };
             let candidate = pred_lat + transport;
-            if best.is_none_or(|(b, _)| candidate > b) {
+            if best.is_none_or(|(b, _)| replaces(route, sync, candidate, b)) {
                 best = Some((candidate, pred));
             }
         }
@@ -1386,7 +1418,7 @@ pub fn loop_route(sg: &ScopeSubgraph) -> Result<CriticalPath, LoopFailure> {
         .iter()
         .filter_map(|&v| latency[v].map(|l| (v, l)))
         .fold(None, |acc: Option<(usize, f64)>, (v, l)| match acc {
-            Some((_, b)) if b >= l => acc,
+            Some((_, b)) if !replaces(route, false, l, b) => acc,
             _ => Some((v, l)),
         })
         .ok_or(LoopFailure::NoRoute)?;
@@ -1433,7 +1465,11 @@ pub fn loop_route(sg: &ScopeSubgraph) -> Result<CriticalPath, LoopFailure> {
     })
 }
 
-fn critical_path_with(subgraph: &ScopeSubgraph, sampled: bool) -> Option<CriticalPath> {
+fn critical_path_with(
+    subgraph: &ScopeSubgraph,
+    sampled: bool,
+    route: ChainRoute,
+) -> Option<CriticalPath> {
     if subgraph.sources.is_empty() || subgraph.sinks.is_empty() {
         return None;
     }
@@ -1511,13 +1547,14 @@ fn critical_path_with(subgraph: &ScopeSubgraph, sampled: bool) -> Option<Critica
                 .as_ref()
                 .is_none_or(|s| s.contains(&vertices[v]));
 
+        let sync = synchronises(subgraph, &vertices[v]);
         let mut best: Option<(f64, usize)> = None;
         for &(pred, transport) in &incoming[v] {
             let Some(pred_lat) = latency[pred] else {
                 continue;
             };
             let candidate = pred_lat + transport;
-            if best.map(|(b, _)| candidate > b).unwrap_or(true) {
+            if best.is_none_or(|(b, _)| replaces(route, sync, candidate, b)) {
                 best = Some((candidate, pred));
             }
         }
@@ -1539,9 +1576,15 @@ fn critical_path_with(subgraph: &ScopeSubgraph, sampled: bool) -> Option<Critica
             }
             // `>=`: an arrival that adds nothing (from the stimulus, at no
             // transport) still joins the route, so the route names where
-            // the chain starts, as rlm's `derive` does.
+            // the chain starts, as rlm's `derive` does. On an earliest
+            // route the input reaches a source both ways, and the sooner
+            // counts (`<=`, so an arrival that adds nothing still joins).
             (Some((arrival, pred)), true) => {
-                if arrival + cost >= start {
+                let joins = match route {
+                    ChainRoute::Earliest if !sync => arrival + cost <= start,
+                    _ => arrival + cost >= start,
+                };
+                if joins {
                     latency[v] = Some(arrival + cost);
                     prev[v] = Some(pred);
                 } else {
@@ -1564,7 +1607,7 @@ fn critical_path_with(subgraph: &ScopeSubgraph, sampled: bool) -> Option<Critica
             continue;
         }
         let Some(lat) = latency[v] else { continue };
-        if best_sink.map(|(_, b)| lat > b).unwrap_or(true) {
+        if best_sink.is_none_or(|(_, b)| replaces(route, false, lat, b)) {
             best_sink = Some((v, lat));
         }
     }
@@ -1866,7 +1909,7 @@ mod tests {
     fn route_is_charged_its_own_path_not_the_node_maximum() {
         for masks_ms in [35.0, 100.0, 12.0] {
             let g = two_output_graph(masks_ms);
-            let cp = critical_path(&subgraph(&g, "/detector", "/tracker"))
+            let cp = critical_path(&subgraph(&g, "/detector", "/tracker"), ChainRoute::Latest)
                 .expect("a route from detector to tracker exists");
             assert_eq!(
                 cp.total_ms, 30.0,
@@ -1883,7 +1926,7 @@ mod tests {
     fn the_other_route_still_pays_its_own_cost() {
         for (masks_ms, expected) in [(35.0, 40.0), (100.0, 105.0), (12.0, 17.0)] {
             let g = two_output_graph(masks_ms);
-            let cp = critical_path(&subgraph(&g, "/detector", "/segmenter"))
+            let cp = critical_path(&subgraph(&g, "/detector", "/segmenter"), ChainRoute::Latest)
                 .expect("a route from detector to segmenter exists");
             assert_eq!(
                 cp.total_ms, expected,
@@ -1928,8 +1971,64 @@ mod tests {
             is_loop: false,
             start_wait: HashMap::new(),
         };
-        let cp = critical_path(&sg).expect("fork-join has a critical path");
+        let cp = critical_path(&sg, ChainRoute::Latest).expect("fork-join has a critical path");
         assert_eq!(cp.total_ms, 70.0, "max(50,30)+20, not the sum 100");
+    }
+
+    /// `route: earliest` (rlm v0.3.54): the same fork, judged on the first
+    /// output that reflects the input. Without `sync:` the fusion path runs
+    /// on either input, so the camera's branch releases it first: 30 + 20.
+    /// With `sync:` it waits for its matched set, so the lidar's branch
+    /// counts under either reading: 50 + 20.
+    #[test]
+    fn an_earliest_route_takes_the_first_arrival_unless_the_join_synchronises() {
+        let fused = |sync: bool| {
+            let mut p = path(&["lidar", "camera"], &["out"], Some(20.0));
+            if sync {
+                p.sync = Some(ros_launch_manifest_types::Sync {
+                    policy: ros_launch_manifest_types::SyncPolicy::Approximate,
+                    max_interval: None,
+                    timeout: None,
+                });
+            }
+            assemble(
+                vec![
+                    node(
+                        "/lidar",
+                        &[("main", path(&["input"], &["out"], Some(50.0)))],
+                    ),
+                    node(
+                        "/camera",
+                        &[("main", path(&["input"], &["out"], Some(30.0)))],
+                    ),
+                    node("/fusion", &[("main", p)]),
+                ],
+                vec![
+                    edge("/lidar", "out", "/fusion", "lidar"),
+                    edge("/camera", "out", "/fusion", "camera"),
+                ],
+            )
+        };
+        let route = |g: &GlobalDataflowGraph, route: ChainRoute| {
+            let sg = ScopeSubgraph {
+                graph: g,
+                scope_subtree: HashSet::from([0usize]),
+                sources: vec!["/lidar".to_string(), "/camera".to_string()],
+                sinks: vec!["/fusion".to_string()],
+                source_paths: None,
+                sink_paths: None,
+                stimulus_paths: HashSet::new(),
+                is_loop: false,
+                start_wait: HashMap::new(),
+            };
+            critical_path(&sg, route).expect("a route")
+        };
+        let g = fused(false);
+        let earliest = route(&g, ChainRoute::Earliest);
+        assert_eq!(earliest.total_ms, 50.0, "min(50,30)+20");
+        assert_eq!(earliest.nodes, vec!["/camera", "/fusion"]);
+        assert_eq!(route(&g, ChainRoute::Latest).total_ms, 70.0);
+        assert_eq!(route(&fused(true), ChainRoute::Earliest).total_ms, 70.0);
     }
 
     /// A hop no declared path accounts for falls back to the node-wide
@@ -1951,7 +2050,8 @@ mod tests {
             // arrives on `surprise`, which neither path declares
             vec![edge("/src", "out", "/sink", "surprise")],
         );
-        let cp = critical_path(&subgraph(&g, "/src", "/sink")).expect("route exists");
+        let cp = critical_path(&subgraph(&g, "/src", "/sink"), ChainRoute::Latest)
+            .expect("route exists");
         assert_eq!(
             cp.total_ms, 18.0,
             "7 + max(3,11) — the conservative fallback, not the cheaper path"
@@ -2027,7 +2127,7 @@ mod tests {
             is_loop: false,
             start_wait: HashMap::new(),
         };
-        let cp = critical_path(&sg).expect("the chain has a critical path");
+        let cp = critical_path(&sg, ChainRoute::Latest).expect("the chain has a critical path");
         assert_eq!(
             cp.total_ms, 25.0,
             "10ms sampling + 5ms filter + 10ms control, matching chain-budget"
@@ -2059,7 +2159,8 @@ mod tests {
                 ],
                 vec![edge("/src", "out", "/sink", "in")],
             );
-            let cp = critical_path(&subgraph(&g, "/src", "/sink")).expect("route exists");
+            let cp = critical_path(&subgraph(&g, "/src", "/sink"), ChainRoute::Latest)
+                .expect("route exists");
             assert_eq!(cp.sampling_cost_ms, expected_sampling);
             assert_eq!(cp.total_ms, expected_sampling + 4.0);
         }
@@ -2077,7 +2178,8 @@ mod tests {
             ],
             vec![edge("/src", "out", "/sink", "in")],
         );
-        let cp = critical_path(&subgraph(&g, "/src", "/sink")).expect("route exists");
+        let cp = critical_path(&subgraph(&g, "/src", "/sink"), ChainRoute::Latest)
+            .expect("route exists");
         assert_eq!(cp.total_ms, 17.0, "10 period + 3 exec + 4 = 17, not 20");
         assert_eq!(cp.sampling_cost_ms, 10.0, "the period alone");
     }
@@ -2104,7 +2206,8 @@ mod tests {
             ],
             vec![edge("/gate", "out", "/sink", "in")],
         );
-        let cp = critical_path(&subgraph(&g, "/gate", "/sink")).expect("route exists");
+        let cp = critical_path(&subgraph(&g, "/gate", "/sink"), ChainRoute::Latest)
+            .expect("route exists");
         assert_eq!(cp.sampling_cost_ms, 106.0, "the period and the jitter");
         assert_eq!(cp.total_ms, 130.0, "100 + 6 + 20 + 4");
     }
@@ -2120,7 +2223,8 @@ mod tests {
             ],
             vec![edge("/gate", "out", "/sink", "in")],
         );
-        let cp = critical_path(&subgraph(&g, "/gate", "/sink")).expect("route exists");
+        let cp = critical_path(&subgraph(&g, "/gate", "/sink"), ChainRoute::Latest)
+            .expect("route exists");
         assert_eq!(cp.sampling_cost_ms, 100.0);
         assert_eq!(cp.total_ms, 124.0);
     }
@@ -2136,7 +2240,8 @@ mod tests {
             ],
             vec![edge("/src", "out", "/sink", "out")],
         );
-        let cp = critical_path(&subgraph(&g, "/src", "/sink")).expect("route exists");
+        let cp = critical_path(&subgraph(&g, "/src", "/sink"), ChainRoute::Latest)
+            .expect("route exists");
         assert_eq!(cp.sampling_cost_ms, 0.0);
         assert_eq!(cp.total_ms, 10.0);
     }

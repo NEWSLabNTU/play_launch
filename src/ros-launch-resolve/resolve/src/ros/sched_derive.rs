@@ -725,7 +725,8 @@ mod tests {
             &sp.input_topics,
             &sp.output_topics,
         );
-        let cp = critical_path(&sg).expect("the checker routes the chain");
+        let cp = critical_path(&sg, ros_launch_manifest_types::ChainRoute::Latest)
+            .expect("the checker routes the chain");
         let check_route: Vec<(String, String)> = cp
             .vertices
             .iter()
@@ -790,7 +791,8 @@ mod tests {
             &sp.output_topics,
         );
         assert!(sg.is_loop);
-        let cp = critical_path(&sg).expect("the checker routes the loop");
+        let cp = critical_path(&sg, ros_launch_manifest_types::ChainRoute::Latest)
+            .expect("the checker routes the loop");
         let check_route: Vec<(String, String)> = cp
             .vertices
             .iter()
@@ -843,7 +845,10 @@ mod tests {
             &sp.input_topics,
             &sp.output_topics,
         );
-        assert_eq!(loop_route(&sg).err(), Some(LoopFailure::Cycle(cycle)));
+        assert_eq!(
+            loop_route(&sg, ros_launch_manifest_types::ChainRoute::Latest).err(),
+            Some(LoopFailure::Cycle(cycle))
+        );
     }
 
     /// A declared budget — and only a declared budget — becomes a cost.

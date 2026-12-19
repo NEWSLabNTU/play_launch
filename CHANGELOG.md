@@ -8,6 +8,20 @@ allowance heavily.
 
 ## Unreleased
 
+- **Changed:** ros-launch-manifest v0.3.54 (from v0.3.53).
+- **Added:** an event chain's `route: earliest` (rlm v0.3.54,
+  autoware-contract #119). `chain-latency`, `chain-sampling-feasibility`,
+  `jitter-feasibility` and `path-exclusion` judge the route the chain's
+  `route:` selects: the latest (the default, unchanged) or the earliest,
+  the first output that reflects the input (`min` where routes are
+  alternatives and over the ends, `max` still at a `sync:` path). Beside an
+  earliest chain, `chain-latest-route` (info) names the latest route and
+  its total when it is longer, so a slower full propagation stays visible.
+  A chain only the reaction walk routes is judged on that walk's (latest)
+  route, and `chain-latest-route` says so. The SystemModel carries
+  `route`, so the shared scheduling derivation ranks the earliest route's
+  paths, and the run-time `max-latency-runtime` and `max-jitter-runtime`
+  judge only the first output carrying an input's stamp.
 - **Changed:** ros-launch-manifest v0.3.53 (from v0.3.52).
   `links.<l>.max_transport` may read the launch tree
   (`$(var hop_same_host) ms`, `$(param …)`, `$(let …)`) like every other
