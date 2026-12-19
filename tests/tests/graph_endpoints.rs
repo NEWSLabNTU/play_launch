@@ -774,6 +774,23 @@ fn the_graph_carries_traffic_and_the_page_draws_it() {
     for (size, run) in [("phone", &phone), ("desktop", &page)] {
         // And every page's tab can be tapped: on a phone the last three were
         // clipped off the header.
+        // Health, the entry page, opens with the run at a glance: the
+        // header hides its badges on a phone, so this is the only summary
+        // there.
+        let tiles = &run["overview"]["tiles"];
+        assert!(
+            tiles
+                .as_array()
+                .is_some_and(|t| t.iter().any(|l| l == "Nodes")),
+            "{size}: Health has no Nodes tile: {tiles}"
+        );
+        assert!(
+            run["overview"]["opened"]
+                .as_str()
+                .is_some_and(|h| h.starts_with("#/nodes")),
+            "{size}: the Nodes tile did not open Nodes: {}",
+            run["overview"]
+        );
         let tabs = run["tabs"].as_array().expect("tabs");
         assert_eq!(tabs.len(), 7, "{size}: {tabs:?}");
         for t in tabs {

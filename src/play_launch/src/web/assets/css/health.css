@@ -404,3 +404,42 @@
     font-size: 0.75rem;
     white-space: pre-wrap;
 }
+
+/* --- the run at a glance (HealthOverview.js) ---------------------------- */
+.hl-overview {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 8px;
+    margin-bottom: 16px;
+}
+
+.hl-tile {
+    padding: 8px 12px;
+    border: 1px solid var(--border-color);
+    border-left-width: 4px;
+    border-radius: 6px;
+    background: var(--bg-primary);
+}
+
+.hl-tile-link { cursor: pointer; }
+.hl-tile-link:hover { background: var(--bg-tertiary); }
+.hl-tile-ok { border-left-color: var(--running-text); }
+.hl-tile-warn { border-left-color: var(--pending-text); }
+.hl-tile-bad { border-left-color: var(--failed-text); }
+.hl-tile-label { font-size: 0.75rem; color: var(--text-secondary); }
+.hl-tile-value { font-size: 1.25rem; font-weight: 600; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.hl-tile-sub { font-size: 0.75rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hl-tile-bad .hl-tile-sub { color: var(--failed-text); }
+
+/* Phone: three to a row, small, so the issues start on the first screen. */
+@media (max-width: 768px) {
+    .hl-overview {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 6px;
+        margin-bottom: 12px;
+    }
+
+    .hl-tile { padding: 4px 8px; border-left-width: 3px; }
+    .hl-tile-value { font-size: 1rem; }
+    .hl-tile-label, .hl-tile-sub { font-size: 0.7rem; }
+}

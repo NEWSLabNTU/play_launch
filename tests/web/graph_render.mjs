@@ -283,12 +283,22 @@ const tabs = await evaluate(`[...document.querySelectorAll('.nav-tab')].map(t =>
     const hit = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
     return [t.textContent.trim(), r.left >= 0 && r.right <= innerWidth && !!hit && t.contains(hit)];
 })`);
+// The Health page opens with the run at a glance, and its Nodes tile
+// opens the Nodes page.
+await evaluate(`location.hash = '#/health'`);
+await sleep(1500);
+const overview = await evaluate(`(() => {
+    const tiles = [...document.querySelectorAll('.hl-overview .hl-tile')].map(t => t.querySelector('.hl-tile-label').textContent);
+    const nodes = document.querySelector('.hl-overview .hl-tile-link');
+    if (nodes) nodes.click();
+    return { tiles, opened: location.hash };
+})()`);
 const widths = {};
 for (const view of ['health', 'nodes', 'graph', 'launch-tree', 'entities', 'chains', 'diagnostics']) {
     await evaluate(`location.hash = '#/${view}'`);
     await sleep(1500);
     widths[view] = await evaluate('[document.documentElement.scrollWidth, innerWidth]');
 }
-console.log(JSON.stringify({ elements, errors, phone, history, widths, tabs }));
+console.log(JSON.stringify({ elements, errors, phone, history, widths, tabs, overview }));
 ws.close();
 stop(0);

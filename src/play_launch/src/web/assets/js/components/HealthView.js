@@ -14,6 +14,7 @@ import {
 } from '../store.js';
 import { useSnapshotStream, usePoll } from '../hooks.js';
 import { clickable } from '../a11y.js';
+import { HealthOverview } from './HealthOverview.js';
 
 const UNAVAILABLE = 'Health is not available for this run.';
 
@@ -615,6 +616,7 @@ export function HealthView() {
 
     return html`
         <div class="health-view">
+            <${HealthOverview} />
             <div class="hl-counts">
                 ${snap ? html`
                     <span class=${c.error > 0 ? 'hl-count-error' : ''}><b>${c.error}</b> ${c.error === 1 ? 'error' : 'errors'}</span>
