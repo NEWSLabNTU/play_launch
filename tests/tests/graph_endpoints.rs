@@ -611,6 +611,23 @@ fn the_graph_carries_traffic_and_the_page_draws_it() {
         .collect();
     assert!(errors.is_empty(), "the page logged:\n{}", errors.join("\n"));
 
+    // Back steps through what the user did: node, then a topic; Back shows
+    // the node, Back again closes the panel, Forward reopens the node; a
+    // box collapsed by double click is expanded again by Back. A selection
+    // used to replace its history entry, so Back left the page.
+    let h = &page["history"];
+    let title = |k: &str| h[k].as_str().unwrap_or("").to_string();
+    assert!(title("node").contains("/ge/clistener"), "{h}");
+    assert!(title("topic").contains("/ge/chatter"), "{h}");
+    assert!(
+        title("back1").contains("/ge/clistener"),
+        "Back shows the node: {h}"
+    );
+    assert!(h["back2"].is_null(), "Back again closes the panel: {h}");
+    assert!(title("forward").contains("/ge/clistener"), "Forward: {h}");
+    assert_eq!(h["collapsed"], true, "{h}");
+    assert_eq!(h["expandedByBack"], true, "Back undoes a collapse: {h}");
+
     let els: BTreeMap<&str, &Value> = page["elements"]
         .as_array()
         .unwrap()

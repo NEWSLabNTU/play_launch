@@ -138,6 +138,25 @@ const elements = await evaluate(`(() => {
         return out;
     });
 })()`);
+// Back and Forward step through what the user did (desktop only): select a
+// node, then a topic it publishes; Back shows the node again, Back again
+// closes the panel, Forward reopens it; collapsing a box and going Back
+// expands it again.
+let history = null;
+if (mode !== 'phone') {
+    const panelTitle = `(document.querySelector('.right-panel.open .right-panel-title') || {}).textContent || null`;
+    const step = async (js, ms = 800) => { await evaluate(js); await sleep(ms); return evaluate(panelTitle); };
+    history = {};
+    history.node = await step(`${findCy}.getElementById(${JSON.stringify(waitFor)}).emit('tap')`);
+    history.topic = await step(`${findCy}.getElementById('ch:topic:/ge/chatter').emit('tap')`);
+    history.back1 = await step('history.back()');
+    history.back2 = await step('history.back()');
+    history.forward = await step('history.forward()');
+    await step(`${findCy}.getElementById('g:ns:/ge').emit('dbltap')`, 2000);
+    history.collapsed = await evaluate(`${findCy}.getElementById('g:ns:/ge').hasClass('collapsed')`);
+    await step('history.back()', 2000);
+    history.expandedByBack = !(await evaluate(`${findCy}.getElementById('g:ns:/ge').hasClass('collapsed')`));
+}
 let phone = null;
 if (mode === 'phone') {
     await evaluate(`${findCy}.getElementById(${JSON.stringify(waitFor)}).emit('tap')`);
@@ -255,6 +274,6 @@ if (mode === 'phone') {
     await sleep(2000);
     phone.expandAllFits = await evaluate(`${findCy}.nodes('.collapsed').length === 0 && ${fits}`);
 }
-console.log(JSON.stringify({ elements, errors, phone }));
+console.log(JSON.stringify({ elements, errors, phone, history }));
 ws.close();
 stop(0);

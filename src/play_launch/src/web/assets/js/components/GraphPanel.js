@@ -10,6 +10,7 @@ import { useState, useMemo } from '../vendor/hooks.module.js';
 import { html } from '../html.js';
 import {
     graphSelectedElement, graphPanelOpen, nodes, graphSnapshot, getStatusString,
+    graphCollapsed,
 } from '../store.js';
 import { TopicsTab, EndpointSections, PeerRow } from './TopicsTab.js';
 import { ParametersTab } from './ParametersTab.js';
@@ -116,7 +117,7 @@ function GroupDetail({ id, data }) {
         <${Header} title=${data.name} subtitle=${data.kind} />
         <div class="graph-panel-section">
             <div class="graph-panel-actions">
-                ${data.collapsed
+                ${graphCollapsed.value?.has(id)
                     ? html`<button class="graph-btn" onClick=${() => groupAction(id, 'expand')}>Expand</button>`
                     : html`<button class="graph-btn" onClick=${() => groupAction(id, 'collapse')}>Collapse</button>`}
                 <button class="graph-btn" onClick=${() => groupAction(id, 'expand-all')}>Expand all inside</button>

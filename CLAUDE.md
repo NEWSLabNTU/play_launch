@@ -722,6 +722,21 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
 
 ## Key Recent Changes
 
+- **2026-12-19**: **Back steps through the web UI** (`web/assets/js/router.js`).
+  Every change a user makes to what a page shows is one history entry:
+  the page, a selection (a member, a graph element, a launch-tree scope or
+  node), a panel opening or closing, a graph box or launch-tree scope
+  expanded or collapsed. The whole state rides in `history.state`; the
+  hash keeps what a link needs (`#/graph/topic:/x`, `#/launch-tree/scope:3`).
+  The graph's collapsed boxes are a store signal (`graphCollapsed`) for it,
+  and a group's Expand/Collapse button reads it rather than a flag copied
+  at selection. Two things a later change must keep: changes within 600 ms
+  of the last pushed one replace it (a jump expands, selects and opens in
+  one step; a touch tap opens the sheet 350 ms after selecting), and a
+  popstate sets `lastKey` before restoring, so a restore pushes nothing.
+  `graph_endpoints.rs` checks node -> topic -> Back -> Back -> Forward and
+  a collapse undone by Back.
+
 - **2026-12-19**: **The run-time monitors of rlm v0.3.55** (registers K38,
   K39; issues #0125, #0131). `outages-runtime`: `OutageMonitor` counts
   outage episodes (`check_episode`): one starts where a gap between

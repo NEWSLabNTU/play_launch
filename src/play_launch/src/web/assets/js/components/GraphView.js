@@ -17,7 +17,7 @@ import { html } from '../html.js';
 import cytoscape from '../vendor/cytoscape.esm.min.js';
 import {
     graphSnapshot, nodes, graphPanelOpen, getStatusString, currentView,
-    graphSelectedElement, theme,
+    graphSelectedElement, theme, graphCollapsed,
 } from '../store.js';
 import {
     buildScene, endpointStatus, formatRate, getNamespace, namespaceLevels,
@@ -361,7 +361,7 @@ function selectionOf(ele) {
         return { type: 'node', id: ele.data('fqn'), data: { fqn: ele.data('fqn'), memberId: ele.data('memberId') } };
     }
     if (ele.hasClass('group')) {
-        return { type: 'group', id: ele.id(), data: { kind: ele.data('kind'), name: ele.data('name'), collapsed: ele.hasClass('collapsed') } };
+        return { type: 'group', id: ele.id(), data: { kind: ele.data('kind'), name: ele.data('name') } };
     }
     if (ele.isEdge() && ele.data('kind') === 'bundle') {
         return {
@@ -386,7 +386,11 @@ export function GraphView() {
     const layoutSeq = useRef(0);
     const firstLayout = useRef(true);
     const [opts, setOpts] = useState(loadOpts);
-    const [collapsed, setCollapsed] = useState(null); // null until the first snapshot
+    // null until the first snapshot; a store signal so Back restores it.
+    const collapsed = graphCollapsed.value;
+    const setCollapsed = useCallback((v) => {
+        graphCollapsed.value = typeof v === 'function' ? v(graphCollapsed.peek()) : v;
+    }, []);
     const [tooltip, setTooltip] = useState(null);
     const [search, setSearch] = useState('');
     const [laying, setLaying] = useState(false);

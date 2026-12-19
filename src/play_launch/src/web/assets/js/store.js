@@ -109,6 +109,11 @@ export const graphSnapshot = signal(null);
  */
 export const graphSelectedElement = signal(null);
 
+/** The graph's collapsed boxes (group ids), or null until the first
+ *  snapshot decides them. A signal, not the view's own state, so Back
+ *  restores an expand or a collapse (`router.js`). */
+export const graphCollapsed = signal(null);
+
 // --- Computed values ---
 
 export const nodeList = computed(() => Array.from(nodes.value.values()));
