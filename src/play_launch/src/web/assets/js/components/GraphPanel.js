@@ -1,527 +1,254 @@
-// GraphPanel component — context-sensitive right panel for the graph view.
+// GraphPanel — the graph view's right panel (phase 108).
 //
-// Dispatches to element-type-specific views based on graphSelectedElement:
-// - No selection → hint message
-// - type 'node' → node detail with Topics/Params/stdout/stderr tabs
-// - type 'namespace' → namespace members list with statuses
-// - type 'edge' → topic list with types and endpoints
+// What is selected decides the view:
+// - a node: its endpoints (and, for a member, parameters and logs)
+// - a group: the namespace's or container's nodes with their states
+// - a topic, service or action: its endpoints on both sides, with QoS and
+//   the traffic measured on each
 
-import { useState, useCallback, useMemo } from '../vendor/hooks.module.js';
+import { useState, useMemo } from '../vendor/hooks.module.js';
 import { html } from '../html.js';
 import {
-    graphSelectedElement, graphPanelOpen, nodes, graphSnapshot,
-    getStatusString,
+    graphSelectedElement, graphPanelOpen, nodes, graphSnapshot, getStatusString,
 } from '../store.js';
-
-/** Dispatch a jump event to navigate the graph to a specific element. */
-function graphJumpTo(elementId) {
-    document.dispatchEvent(new CustomEvent('graph-jump', { detail: elementId }));
-}
-
-/** Dispatch an expand/collapse event for a namespace node.
- * @param {string} nsId - e.g. 'ns:/system'
- * @param {'expand'|'expand-all'|'collapse'} action
- */
-function graphNsAction(nsId, action) {
-    document.dispatchEvent(new CustomEvent('graph-expand-ns', { detail: { nsId, action } }));
-}
-import { TopicsTab } from './TopicsTab.js';
+import { TopicsTab, EndpointSections, PeerRow } from './TopicsTab.js';
 import { ParametersTab } from './ParametersTab.js';
 import { LogTab } from './LogTab.js';
-import { clickable } from '../a11y.js';
 import { useEscape } from '../hooks.js';
+import { clickable } from '../a11y.js';
+import { indexSnapshot, getNamespace, formatRate } from './graph-model.js';
 
-// ─── Node detail view ─────────────────────────────────────────────────────
+function close() {
+    graphSelectedElement.value = null;
+    graphPanelOpen.value = false;
+}
 
-function GraphNodeDetail({ data }) {
-    const [tab, setTab] = useState('topics');
-    const memberName = data.memberName;
-
-    const storeNode = nodes.value.get(memberName);
-    const status = storeNode?.status;
-    const statusStr = getStatusString(status);
-    const isComposable = storeNode?.node_type === 'composable_node';
-    const hasOwnLogs = storeNode?.has_own_logs;
-    const containerName = (isComposable && !hasOwnLogs) ? storeNode?.container_name : null;
-
-    if (!memberName) {
-        return html`<div class="graph-panel-message">
-            This node is not managed by play_launch.
-        </div>`;
-    }
-
+function Header({ title, subtitle, badge }) {
     return html`
         <div class="right-panel-header">
             <span class="right-panel-title">
-                <span title=${data.fqn}>${memberName}</span>
-                ${status && html`<span class="state-badge ${statusStr}">${statusStr}</span>`}
+                <span title=${subtitle || title}>${title}</span>
+                ${badge && html`<span class="state-badge ${badge}">${badge}</span>`}
             </span>
-            <button class="panel-close-btn" onClick=${() => {
-                graphSelectedElement.value = null;
-                graphPanelOpen.value = false;
-            }}>\u00d7</button>
+            <button class="panel-close-btn" onClick=${close}>×</button>
         </div>
+    `;
+}
+
+function groupAction(groupId, action) {
+    document.dispatchEvent(new CustomEvent('graph-group', { detail: { groupId, action } }));
+}
+
+// ─── Node ──────────────────────────────────────────────────────────────────
+
+function NodeDetail({ data }) {
+    const [tab, setTab] = useState('topics');
+    const snap = graphSnapshot.value;
+    const node = useMemo(() => (snap?.nodes || []).find(n => n.fqn === data.fqn), [snap, data.fqn]);
+    const memberId = node?.member_id || data.memberId;
+
+    if (!memberId) {
+        const what = node?.role === 'own' ? 'play_launch’s own node' : 'Not started by this run';
+        return html`
+            <${Header} title=${data.fqn} />
+            <div class="graph-panel-message">${what}${node?.duplicate ? ' · another node has this name' : ''}</div>
+            <div class="right-panel-content">
+                <div class="tab-content" style=${{ display: 'flex' }}>
+                    <${EndpointSections} fqns=${[data.fqn]} />
+                </div>
+            </div>
+        `;
+    }
+
+    const storeNode = nodes.value.get(memberId);
+    const statusStr = getStatusString(storeNode?.status);
+    const isComposable = storeNode?.node_type === 'composable_node';
+    const containerName = (isComposable && !storeNode?.has_own_logs) ? storeNode?.container_name : null;
+    const how = node && node.matched_by !== 'name'
+        ? html`<div class="graph-panel-note">Matched to ${memberId} by ${node.matched_by}: the launch file does not name this node.</div>`
+        : null;
+
+    return html`
+        <${Header} title=${data.fqn} subtitle=${memberId} badge=${statusStr} />
+        ${how}
         <div class="right-panel-tabs">
-            <button class="tab-btn ${tab === 'topics' ? 'active' : ''}"
-                onClick=${() => setTab('topics')}>Topics</button>
-            <button class="tab-btn ${tab === 'params' ? 'active' : ''}"
-                onClick=${() => setTab('params')}>Params</button>
-            <button class="tab-btn ${tab === 'stdout' ? 'active' : ''}"
-                onClick=${() => setTab('stdout')}>stdout</button>
-            <button class="tab-btn ${tab === 'stderr' ? 'active' : ''}"
-                onClick=${() => setTab('stderr')}>stderr</button>
+            ${['topics', 'params', 'stdout', 'stderr'].map(t => html`
+                <button key=${t} class="tab-btn ${tab === t ? 'active' : ''}" onClick=${() => setTab(t)}>
+                    ${t === 'topics' ? 'Endpoints' : t === 'params' ? 'Params' : t}
+                </button>
+            `)}
         </div>
         <div class="right-panel-content">
-            <div class="tab-content" style=${{ display: tab === 'topics' ? 'flex' : 'none' }}>
-                ${tab === 'topics' && html`<${TopicsTab} nodeName=${memberName} />`}
-            </div>
-            <div class="tab-content" style=${{ display: tab === 'params' ? 'flex' : 'none' }}>
-                ${tab === 'params' && html`<${ParametersTab} nodeName=${memberName} />`}
-            </div>
-            <div class="tab-content" style=${{ display: tab === 'stdout' ? 'flex' : 'none' }}>
-                ${tab === 'stdout' && html`<${LogTab} nodeName=${memberName} logType="stdout" containerName=${containerName} />`}
-            </div>
-            <div class="tab-content" style=${{ display: tab === 'stderr' ? 'flex' : 'none' }}>
-                ${tab === 'stderr' && html`<${LogTab} nodeName=${memberName} logType="stderr" containerName=${containerName} />`}
+            <div class="tab-content" style=${{ display: 'flex' }}>
+                ${tab === 'topics' && html`<${TopicsTab} nodeName=${memberId} />`}
+                ${tab === 'params' && html`<${ParametersTab} nodeName=${memberId} />`}
+                ${tab === 'stdout' && html`<${LogTab} nodeName=${memberId} logType="stdout" containerName=${containerName} />`}
+                ${tab === 'stderr' && html`<${LogTab} nodeName=${memberId} logType="stderr" containerName=${containerName} />`}
             </div>
         </div>
     `;
 }
 
-// ─── Namespace detail view ────────────────────────────────────────────────
+// ─── Group ─────────────────────────────────────────────────────────────────
 
-/** Collect child nodes and sub-namespaces for a given namespace. */
-function getNamespaceChildren(snap, nodesMap, ns) {
-    if (!snap || !snap.topics) return { childNodes: [], childNamespaces: [] };
-
-    // Collect all unique FQNs from topics
-    const fqnInfo = new Map(); // fqn → { memberName }
-    for (const topic of snap.topics) {
-        for (const ep of topic.publishers) {
-            if (!fqnInfo.has(ep.fqn)) fqnInfo.set(ep.fqn, { memberName: ep.member_name });
-            else if (ep.member_name && !fqnInfo.get(ep.fqn).memberName) {
-                fqnInfo.get(ep.fqn).memberName = ep.member_name;
-            }
-        }
-        for (const ep of topic.subscribers) {
-            if (!fqnInfo.has(ep.fqn)) fqnInfo.set(ep.fqn, { memberName: ep.member_name });
-            else if (ep.member_name && !fqnInfo.get(ep.fqn).memberName) {
-                fqnInfo.get(ep.fqn).memberName = ep.member_name;
-            }
-        }
-    }
-
-    const childNodes = [];
-    const subNs = new Set();
-
-    for (const [fqn, info] of fqnInfo) {
-        const lastSlash = fqn.lastIndexOf('/');
-        const nodeNs = lastSlash <= 0 ? '/' : fqn.substring(0, lastSlash);
-
-        if (nodeNs === ns) {
-            // Direct child node
-            const shortName = fqn.substring(lastSlash + 1);
-            const storeNode = info.memberName ? nodesMap.get(info.memberName) : null;
-            childNodes.push({
-                fqn,
-                shortName,
-                memberName: info.memberName,
-                status: storeNode ? getStatusString(storeNode.status) : 'unknown',
-            });
-        } else if (ns === '/' ? nodeNs.startsWith('/') : nodeNs.startsWith(ns + '/')) {
-            // Descendant — find direct child namespace
-            const rest = ns === '/' ? nodeNs : nodeNs.substring(ns.length);
-            const parts = rest.split('/').filter(Boolean);
-            if (parts.length > 0) {
-                subNs.add(ns === '/' ? '/' + parts[0] : ns + '/' + parts[0]);
-            }
-        }
-    }
-
-    childNodes.sort((a, b) => a.shortName.localeCompare(b.shortName));
-
-    const childNamespaces = Array.from(subNs).sort().map(sub => ({
-        fullNs: sub,
-        label: sub.split('/').filter(Boolean).pop(),
-    }));
-
-    return { childNodes, childNamespaces };
-}
-
-function GraphNsDetail({ data }) {
-    const fullNs = data.fullNs;
+function GroupDetail({ id, data }) {
     const snap = graphSnapshot.value;
-    const nodesMap = nodes.value;
-
-    const { childNodes, childNamespaces } = useMemo(
-        () => getNamespaceChildren(snap, nodesMap, fullNs),
-        [snap, nodesMap, fullNs],
-    );
-
-    const handleNodeClick = useCallback((fqn) => {
-        if (!fqn) return;
-        graphJumpTo('node:' + fqn);
-    }, []);
-
-    const handleNsClick = useCallback((ns) => {
-        graphJumpTo('ns:' + ns);
-    }, []);
-
-    // Input/output endpoints (present when collapsed NS is focused)
-    const inputEndpoints = data.inputEndpoints || [];
-    const outputEndpoints = data.outputEndpoints || [];
-    const hasEndpoints = inputEndpoints.length > 0 || outputEndpoints.length > 0;
-
-    // For namespace endpoints, resolve inner nodes from topic data
-    const topicNameSet = useMemo(() => {
-        if (!snap || !snap.topics) return new Set();
-        // Collect all topic names involving this NS's descendant nodes
-        const names = new Set();
-        const prefix = fullNs === '/' ? '/' : fullNs + '/';
-        for (const topic of snap.topics) {
-            for (const ep of [...topic.publishers, ...topic.subscribers]) {
-                if (ep.fqn && (ep.fqn.startsWith(prefix) || (fullNs === '/' && ep.fqn.startsWith('/')))) {
-                    names.add(topic.name);
-                    break;
-                }
-            }
+    const idx = useMemo(() => indexSnapshot(snap), [snap]);
+    const members = useMemo(() => {
+        const all = snap?.nodes || [];
+        if (data.kind === 'container') {
+            return all.filter(n => n.fqn === data.name || n.container === data.name);
         }
-        return names;
-    }, [snap, fullNs]);
+        const ns = data.name;
+        return all.filter(n => {
+            const nns = getNamespace(n.fqn);
+            return ns === '/' || nns === ns || nns.startsWith(ns + '/');
+        });
+    }, [snap, data.kind, data.name]);
 
-    const inputDetails = useMemo(() => {
-        return inputEndpoints.map(ep => ({
-            ...ep,
-            innerNodes: ep.isNs ? resolveNsInnerNodes(snap, ep.fullNs, topicNameSet, 'pub') : [],
-        }));
-    }, [inputEndpoints, snap, topicNameSet]);
-
-    const outputDetails = useMemo(() => {
-        return outputEndpoints.map(ep => ({
-            ...ep,
-            innerNodes: ep.isNs ? resolveNsInnerNodes(snap, ep.fullNs, topicNameSet, 'sub') : [],
-        }));
-    }, [outputEndpoints, snap, topicNameSet]);
-
-    const nsId = 'ns:' + fullNs;
-    const isCollapsed = data.collapsed;
-    const handleExpand = useCallback(() => graphNsAction(nsId, 'expand'), [nsId]);
-    const handleExpandAll = useCallback(() => graphNsAction(nsId, 'expand-all'), [nsId]);
-    const handleCollapse = useCallback(() => graphNsAction(nsId, 'collapse'), [nsId]);
+    const states = new Map();
+    for (const n of members) {
+        const s = n.member_id ? getStatusString(nodes.value.get(n.member_id)?.status) : n.role;
+        states.set(s, (states.get(s) || 0) + 1);
+    }
 
     return html`
-        <div class="right-panel-header">
-            <span class="right-panel-title">
-                <span class="graph-panel-ns-path">${fullNs}</span>
-                <span class="graph-panel-count">${childNodes.length} nodes</span>
-            </span>
-            <button class="panel-close-btn" onClick=${() => {
-                graphSelectedElement.value = null;
-                graphPanelOpen.value = false;
-            }}>\u00d7</button>
-        </div>
-        ${fullNs !== '/' && html`
-            <div class="graph-panel-expand-bar">
-                ${isCollapsed ? html`
-                    <button class="graph-panel-expand-btn" onClick=${handleExpand}
-                        title="Expand one layer">
-                        ${'▸'} Expand
-                    </button>
-                ` : html`
-                    <button class="graph-panel-expand-btn" onClick=${handleCollapse}
-                        title="Collapse this namespace">
-                        ${'▾'} Collapse
-                    </button>
-                `}
-                <button class="graph-panel-expand-btn" onClick=${handleExpandAll}
-                    title="Expand all descendants (Ctrl+double-click)">
-                    ${'⊞'} Expand All
-                    <kbd class="graph-panel-kbd">Ctrl+dblclick</kbd>
-                </button>
+        <${Header} title=${data.name} subtitle=${data.kind} />
+        <div class="graph-panel-section">
+            <div class="graph-panel-actions">
+                ${data.collapsed
+                    ? html`<button class="graph-btn" onClick=${() => groupAction(id, 'expand')}>Expand</button>`
+                    : html`<button class="graph-btn" onClick=${() => groupAction(id, 'collapse')}>Collapse</button>`}
+                <button class="graph-btn" onClick=${() => groupAction(id, 'expand-all')}>Expand all inside</button>
             </div>
-        `}
-        <div class="right-panel-content" style=${{ overflow: 'auto' }}>
-            ${hasEndpoints && html`
-                ${inputDetails.length > 0 && html`
-                    <div class="graph-panel-section">
-                        <div class="graph-panel-section-title">
-                            <span class="endpoint-dot endpoint-dot-input"></span> Sources
-                        </div>
-                        ${inputDetails.map(ep => html`
-                            <${EndpointRow} key=${ep.id} endpoint=${ep} />
-                        `)}
-                    </div>
-                `}
-                ${outputDetails.length > 0 && html`
-                    <div class="graph-panel-section">
-                        <div class="graph-panel-section-title">
-                            <span class="endpoint-dot endpoint-dot-output"></span> Targets
-                        </div>
-                        ${outputDetails.map(ep => html`
-                            <${EndpointRow} key=${ep.id} endpoint=${ep} />
-                        `)}
-                    </div>
-                `}
-            `}
-            ${childNamespaces.length > 0 && html`
-                <div class="graph-panel-section">
-                    <div class="graph-panel-section-title">Sub-namespaces</div>
-                    ${childNamespaces.map(sub => html`
-                        <div key=${sub.fullNs} class="graph-panel-ns-row"
-                            ...${clickable(() => handleNsClick(sub.fullNs))}>
-                            <span class="graph-panel-ns-label">${sub.label}/</span>
-                        </div>
-                    `)}
-                </div>
-            `}
-            <div class="graph-panel-section">
-                <div class="graph-panel-section-title">Nodes</div>
-                ${childNodes.length === 0
-                    ? html`<div class="graph-panel-empty">No direct child nodes</div>`
-                    : childNodes.map(n => html`
-                        <div key=${n.fqn} class="graph-panel-node-row"
-                            ...${clickable(() => handleNodeClick(n.fqn))}>
-                            <span class="graph-panel-node-name">${n.shortName}</span>
-                            <span class="state-badge ${n.status}">${n.status}</span>
-                        </div>
-                    `)
-                }
+            <div class="graph-panel-summary">
+                ${data.kind === 'container' ? 'Container' : 'Namespace'} · ${members.length} nodes
+                ${[...states].map(([s, c]) => html` · <span class="state-badge ${s}">${c} ${s}</span>`)}
+            </div>
+        </div>
+        <div class="right-panel-content">
+            <div class="graph-panel-list">
+                ${members.map(n => html`<${PeerRow} key=${n.fqn} fqn=${n.fqn} idx=${idx} />`)}
             </div>
         </div>
     `;
 }
 
-// ─── Edge detail view ─────────────────────────────────────────────────────
+// ─── Topic, service, action ───────────────────────────────────────────────
 
-/** Resolve inner FQNs that live inside a namespace, based on topic snapshot data. */
-function resolveNsInnerNodes(snap, fullNs, topicNames, role) {
-    if (!snap || !snap.topics || !fullNs) return [];
-    const prefix = fullNs === '/' ? '/' : fullNs + '/';
-    const fqns = new Set();
-    for (const topic of snap.topics) {
-        if (topicNames && !topicNames.has(topic.name)) continue;
-        const endpoints = role === 'pub' ? topic.publishers : topic.subscribers;
-        for (const ep of endpoints) {
-            if (ep.fqn && (ep.fqn.startsWith(prefix) || (fullNs === '/' && ep.fqn.startsWith('/')))) {
-                fqns.add(ep.fqn);
-            }
+function ChannelDetail({ kind, name }) {
+    const snap = graphSnapshot.value;
+    const idx = useMemo(() => indexSnapshot(snap), [snap]);
+    const entry = idx[kind].get(name);
+    if (!entry) {
+        return html`<${Header} title=${name} /><div class="graph-panel-message">No longer on the graph.</div>`;
+    }
+    const measured = !!snap.traffic && kind === 'topic';
+    const sides = kind === 'topic'
+        ? [['Publishers', entry.publishers], ['Subscribers', entry.subscribers]]
+        : kind === 'service'
+            ? [['Servers', entry.servers.map(node => ({ node }))], ['Clients', entry.clients.map(node => ({ node }))]]
+            : [['Action servers', entry.servers.map(node => ({ node }))], ['Action clients', entry.clients.map(node => ({ node }))]];
+    const t = entry.traffic;
+    const flags = new Map();
+    if (kind === 'topic') {
+        for (const e of [...entry.publishers, ...entry.subscribers]) {
+            for (const f of e.traffic?.flags || []) flags.set(f.code + e.node, { ...f, node: e.node });
         }
     }
-    return Array.from(fqns).sort();
-}
-
-function GraphEdgeDetail({ data }) {
-    const snap = graphSnapshot.value;
-
-    // Parse topic list from edge data
-    const topics = useMemo(() => {
-        if (!data.topicList) return [];
-        return data.topicList.split('\n').filter(Boolean).map(entry => {
-            // Format: "topic_name (msg_type)"
-            const match = entry.match(/^(.+?) \((.+)\)$/);
-            if (match) return { name: match[1], msg_type: match[2] };
-            return { name: entry, msg_type: '' };
-        });
-    }, [data.topicList]);
-
-    const topicNameSet = useMemo(() => new Set(topics.map(t => t.name)), [topics]);
-
-    // Resolve source/target labels from cy IDs
-    const sourceLabel = data.source?.replace(/^(node:|ns:|(?:out|in)port:ns:)/, '') || '?';
-    const targetLabel = data.target?.replace(/^(node:|ns:|(?:out|in)port:ns:)/, '') || '?';
-
-    // Input/output endpoints from the tap handler
-    const inputEndpoints = data.inputEndpoints || [];
-    const outputEndpoints = data.outputEndpoints || [];
-
-    // For namespace endpoints, resolve inner nodes
-    const inputDetails = useMemo(() => {
-        return inputEndpoints.map(ep => ({
-            ...ep,
-            innerNodes: ep.isNs ? resolveNsInnerNodes(snap, ep.fullNs, topicNameSet, 'pub') : [],
-        }));
-    }, [inputEndpoints, snap, topicNameSet]);
-
-    const outputDetails = useMemo(() => {
-        return outputEndpoints.map(ep => ({
-            ...ep,
-            innerNodes: ep.isNs ? resolveNsInnerNodes(snap, ep.fullNs, topicNameSet, 'sub') : [],
-        }));
-    }, [outputEndpoints, snap, topicNameSet]);
-
-    // For each topic, look up publisher/subscriber details from snapshot
-    const topicDetails = useMemo(() => {
-        if (!snap || !snap.topics) return topics.map(t => ({ ...t, publishers: [], subscribers: [] }));
-        return topics.map(t => {
-            const snapTopic = snap.topics.find(st => st.name === t.name);
-            return {
-                ...t,
-                publishers: snapTopic?.publishers || [],
-                subscribers: snapTopic?.subscribers || [],
-            };
-        });
-    }, [topics, snap]);
 
     return html`
-        <div class="right-panel-header">
-            <span class="right-panel-title">
-                <span class="graph-panel-edge-title">
-                    ${sourceLabel} <span class="graph-panel-arrow">${'\u2192'}</span> ${targetLabel}
-                </span>
-                <span class="graph-panel-count">${topics.length} topics</span>
-            </span>
-            <button class="panel-close-btn" onClick=${() => {
-                graphSelectedElement.value = null;
-                graphPanelOpen.value = false;
-            }}>\u00d7</button>
+        <${Header} title=${name} subtitle=${kind} badge=${t ? t.status : null} />
+        <div class="graph-panel-section">
+            <div class="graph-panel-summary">
+                ${kind} · ${(entry.types || []).join(', ')}
+                ${entry.hidden && html` · hidden`}${entry.infra && html` · infrastructure`}
+            </div>
+            ${kind === 'topic' && html`
+                <div class="graph-panel-summary">
+                    ${t
+                        ? html`${formatRate(t.publish_rate_hz)} published · ${t.measured} of ${entry.publishers.length + entry.subscribers.length} endpoints measured`
+                        : snap.traffic ? 'Not measured: no endpoint of it belongs to this run' : 'Traffic not measured (interception off)'}
+                </div>
+            `}
+            ${[...flags.values()].map(f => html`
+                <div class="graph-panel-flag flag-${f.kind}">${f.node}: ${f.message}</div>
+            `)}
         </div>
-        <div class="right-panel-content" style=${{ overflow: 'auto' }}>
-            ${inputDetails.length > 0 && html`
-                <div class="graph-panel-section">
-                    <div class="graph-panel-section-title">
-                        <span class="endpoint-dot endpoint-dot-input"></span> Sources
-                    </div>
-                    ${inputDetails.map(ep => html`
-                        <${EndpointRow} key=${ep.id} endpoint=${ep} />
-                    `)}
-                </div>
-            `}
-            ${outputDetails.length > 0 && html`
-                <div class="graph-panel-section">
-                    <div class="graph-panel-section-title">
-                        <span class="endpoint-dot endpoint-dot-output"></span> Targets
-                    </div>
-                    ${outputDetails.map(ep => html`
-                        <${EndpointRow} key=${ep.id} endpoint=${ep} />
-                    `)}
-                </div>
-            `}
-            <div class="graph-panel-section">
-                <div class="graph-panel-section-title">Topics</div>
-                ${topicDetails.map(t => html`
-                    <${EdgeTopicRow} key=${t.name} topic=${t} />
+        <div class="right-panel-content">
+            <div class="graph-panel-list">
+                ${sides.map(([label, list]) => html`
+                    <div class="topic-detail-label">${label} (${list.length})</div>
+                    ${list.length
+                        ? list.map(e => html`<${PeerRow} key=${label + e.node} fqn=${e.node} idx=${idx}
+                            qos=${e.qos} traffic=${e.traffic} measured=${measured} />`)
+                        : html`<div class="topic-endpoint-none">None</div>`}
                 `)}
             </div>
         </div>
     `;
 }
 
-function EndpointRow({ endpoint }) {
-    const [expanded, setExpanded] = useState(false);
-    const hasInner = endpoint.innerNodes && endpoint.innerNodes.length > 0;
+// ─── Topics between two collapsed boxes ───────────────────────────────────
 
-    const handleJump = useCallback((e) => {
-        e.stopPropagation();
-        graphJumpTo(endpoint.id);
-    }, [endpoint.id]);
-
+function BundleDetail({ data }) {
+    const snap = graphSnapshot.value;
+    const idx = useMemo(() => indexSnapshot(snap), [snap]);
+    const label = (gid) => gid.replace(/^g:(ns|c):/, '');
     return html`
-        <div class="graph-panel-node-row" style=${{ flexDirection: 'column', alignItems: 'stretch' }}>
-            <div style=${{ display: 'flex', alignItems: 'center', gap: '6px', cursor: hasInner ? 'pointer' : 'default' }}
-                ...${clickable(() => hasInner && setExpanded(!expanded))}>
-                ${hasInner && html`<span class="topic-expand">${expanded ? '\u25BC' : '\u25B6'}</span>`}
-                <span class="graph-panel-node-name" style=${{ flex: 1 }}>${endpoint.label}</span>
-                ${endpoint.isNs && html`<span class="graph-panel-count">namespace</span>`}
-                ${hasInner && html`<span class="graph-panel-count">${endpoint.innerNodes.length} nodes</span>`}
-                <button class="btn-jump" onClick=${handleJump}>Jump</button>
-            </div>
-            ${expanded && hasInner && html`
-                <div style=${{ paddingLeft: '20px', paddingTop: '4px' }}>
-                    ${endpoint.innerNodes.map(fqn => html`
-                        <div key=${fqn} class="topic-endpoint">
-                            <span class="endpoint-fqn">${fqn}</span>
+        <${Header} title=${label(data.source) + ' \u2192 ' + label(data.target)} />
+        <div class="graph-panel-summary">${data.names.length} topics between two collapsed groups</div>
+        <div class="right-panel-content">
+            <div class="graph-panel-list">
+                ${data.names.map(name => {
+                    const t = idx.topic.get(name);
+                    return html`
+                        <div key=${name} class="topic-row">
+                            <div class="topic-row-header" ...${clickable(() => {
+                                graphSelectedElement.value = { type: 'topic', id: name, data: { kind: 'topic', name } };
+                            })}>
+                                <span class="topic-name" title=${name}>${name}</span>
+                                <span class="topic-type">${(t?.types || []).join(', ')}</span>
+                                ${t?.traffic && html`<span class="traffic-badge traffic-${t.traffic.status}">${formatRate(t.traffic.publish_rate_hz)}</span>`}
+                            </div>
                         </div>
-                    `)}
-                </div>
-            `}
-        </div>
-    `;
-}
-
-function EdgeTopicRow({ topic }) {
-    const [expanded, setExpanded] = useState(false);
-
-    return html`
-        <div class="topic-row">
-            <div class="topic-row-header" ...${clickable(() => setExpanded(!expanded))}>
-                <span class="topic-expand">${expanded ? '\u25BC' : '\u25B6'}</span>
-                <span class="topic-name" title=${topic.name}>${topic.name}</span>
-                <span class="topic-type">${topic.msg_type}</span>
-                <span class="topic-counts">
-                    ${topic.publishers.length}P / ${topic.subscribers.length}S
-                </span>
+                    `;
+                })}
             </div>
-            ${expanded && html`
-                <div class="topic-row-detail">
-                    <div class="topic-detail-label">Publishers:</div>
-                    ${topic.publishers.length > 0
-                        ? topic.publishers.map(ep => html`
-                            <div class="topic-endpoint">
-                                <span class="endpoint-fqn">${ep.fqn}</span>
-                                ${ep.member_name && html`
-                                    <span class="graph-panel-member">${ep.member_name}</span>
-                                `}
-                            </div>
-                        `)
-                        : html`<div class="topic-endpoint-none">None</div>`
-                    }
-                    <div class="topic-detail-label" style=${{ marginTop: '6px' }}>Subscribers:</div>
-                    ${topic.subscribers.length > 0
-                        ? topic.subscribers.map(ep => html`
-                            <div class="topic-endpoint">
-                                <span class="endpoint-fqn">${ep.fqn}</span>
-                                ${ep.member_name && html`
-                                    <span class="graph-panel-member">${ep.member_name}</span>
-                                `}
-                            </div>
-                        `)
-                        : html`<div class="topic-endpoint-none">None</div>`
-                    }
-                </div>
-            `}
         </div>
     `;
 }
 
-// ─── Main GraphPanel component ────────────────────────────────────────────
+// ─── Panel ─────────────────────────────────────────────────────────────────
 
 export function GraphPanel() {
     const sel = graphSelectedElement.value;
     const isOpen = graphPanelOpen.value;
 
-    // Escape closes the panel
-    useEscape(() => graphPanelOpen.value, () => {
-        graphSelectedElement.value = null;
-        graphPanelOpen.value = false;
-    });
+    useEscape(() => graphPanelOpen.value, close);
 
     if (!isOpen) return null;
 
-    // Determine content based on selection
     let content;
     if (!sel) {
         content = html`
             <div class="right-panel-header">
                 <span class="right-panel-title">Inspect</span>
-                <button class="panel-close-btn" onClick=${() => {
-                    graphPanelOpen.value = false;
-                }}>${'\u00d7'}</button>
+                <button class="panel-close-btn" onClick=${() => { graphPanelOpen.value = false; }}>×</button>
             </div>
             <div class="graph-panel-hint">
-                <div>Click a node, namespace, or edge to inspect it.</div>
+                <div>Click a node, a box, a topic or an edge to inspect it. Double-click a box to collapse or expand it.</div>
             </div>
         `;
     } else if (sel.type === 'node') {
-        content = html`<${GraphNodeDetail} key=${sel.id} data=${sel.data} />`;
-    } else if (sel.type === 'namespace') {
-        content = html`<${GraphNsDetail} key=${sel.id} data=${sel.data} />`;
-    } else if (sel.type === 'edge') {
-        content = html`<${GraphEdgeDetail} key=${sel.id} data=${sel.data} />`;
+        content = html`<${NodeDetail} key=${sel.id} data=${sel.data} />`;
+    } else if (sel.type === 'group') {
+        content = html`<${GroupDetail} key=${sel.id} id=${sel.id} data=${sel.data} />`;
+    } else if (sel.type === 'bundle') {
+        content = html`<${BundleDetail} key=${sel.id} data=${sel.data} />`;
+    } else {
+        content = html`<${ChannelDetail} key=${sel.type + sel.id} kind=${sel.type} name=${sel.id} />`;
     }
 
-    return html`
-        <div class="right-panel open">
-            ${content}
-        </div>
-    `;
+    return html`<div class="right-panel open">${content}</div>`;
 }

@@ -351,6 +351,13 @@ Design: [docs/design/unified-system-model.md](../design/unified-system-model.md)
     (#0042), P2 `links:`, P3 `measure` proposals, P4 `check --against`
     transport; P5 (a runtime link monitor) not adopted.
     [phase-97-links.md](./phase-97-links.md).
+  - **Phase 108** - W1-W2 done 2026-12-19: the graph view, rewritten. A
+    node-centred `/api/graph` (v2) whose endpoint lists equal `ros2 node
+    info --include-hidden` (an unnamed node, actions, services and hidden
+    names were wrong), members matched to ROS nodes (FQN map, interceptor,
+    namespace), traffic per endpoint; the page draws namespace and container
+    boxes, ports, topic vertices, member state and traffic.
+    [phase-108-graph-view-v2.md](./phase-108-graph-view-v2.md).
   - **Phase 107** - complete 2026-12-06: release R shipped 2026-12-05 (rlm v0.3.31-v0.3.35, play_launch 0.43.0), R+1/R+2 2026-12-06 (rlm v0.3.36): the contract's layers and the
     standard's words. Deletions and moves (contract reservations, the core
     ISO 26262 default, the bundled `vehicle.braking`), one demand

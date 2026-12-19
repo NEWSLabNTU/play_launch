@@ -762,6 +762,32 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   autoware.launch.xml is unchanged (1 / 53 / 28 deviated, the chain still
   judged at 449.52 ms).
 
+- **2026-12-19**: **The graph view, rewritten** (phase 108,
+  `docs/roadmap/phase-108-graph-view-v2.md`). `/api/graph` is version 2,
+  node-centred (`ros/graph_builder.rs`: `read_graph` is the one rcl read,
+  `assemble` is pure and unit-tested): each node's six endpoint lists equal
+  `ros2 node info --include-hidden`, which they did not (an unnamed node
+  listed nothing, actions showed as their `_action/*` parts, no service had
+  a server or client), and `tests/tests/graph_endpoints.rs` compares them
+  on every node of `graph_endpoints.launch.xml`. Hidden and infra names are
+  flags, filtered on the page. Each node is matched to its member: the FQN
+  map, then the interceptor's (process, node) pairs, then one unnamed member
+  and one unclaimed node in a namespace (`match_members`); traffic is the
+  Entities rows joined per (node, topic, direction). The node Topics tab,
+  `/api/nodes/<id>/topics` (`GraphSnapshot::node_slice`) and the node
+  cards' counts read the same snapshot. The page (`graph-model.js` scene,
+  `graph-layout.js` ELK with fixed-side ports and its own edge routes,
+  `GraphView.js` draws with Cytoscape as a preset) shows namespace boxes,
+  container boxes holding their composables, ports, a vertex per topic,
+  member state and traffic. Three things a later change must keep: an
+  unnamed node's FQN-map entry is its launch key, not a ROS name, so it
+  never counts as matched by name (and the parameter calls resolve it,
+  `web::handlers::unnamed_fqn`); tf2_ros's `transform_listener_impl_<hex>`
+  nodes (`is_helper`) are never a member's node, or a process that has one
+  is ambiguous and its real node goes unmatched; and a `take_deficit` flag
+  does not colour an edge or a topic (on Autoware it coloured most of them).
+  The `cytoscape-expand-collapse` extension is gone; collapse is the scene's.
+
 - **2026-12-19**: **Feedback loops** (rlm v0.3.52, rlm
   `docs/design/feedback-loops.md`, reviewed by nros 142 as RFC-0155's
   owner). An event chain whose one input topic is its one output is a

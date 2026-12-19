@@ -1,1267 +1,603 @@
-// GraphView component — namespace-grouped interactive graph visualization.
+// GraphView — the ROS graph, node by node (phase 108,
+// docs/roadmap/phase-108-graph-view-v2.md).
 //
-// Uses Cytoscape.js with ELK layered layout (Phase 25.9) and expand-collapse
-// extension to render the ROS communication graph. Nodes are grouped by
-// namespace. Edges are direct aggregated connections between visible endpoints.
-// Supports drill-down, focus mode, edge visibility toggle, semantic zoom,
-// jump-to-node, tooltips.
+// Namespace boxes hold container boxes, which hold the composables loaded
+// into them. A node's endpoints are ports (inputs left, outputs right); a
+// topic, service or action is a small vertex between them. Node borders are
+// the member's state, edges the interceptor's traffic on that endpoint.
+//
+// graph-model.js turns the snapshot into a scene, graph-layout.js lays it
+// out with ELK, and this component draws it with Cytoscape as a preset
+// layout: Cytoscape does no layout of its own. A snapshot that changes only
+// states or traffic updates element data in place; one that changes the
+// structure is laid out again, keeping the viewport.
 
-import { useState, useEffect, useRef, useCallback, useMemo } from '../vendor/hooks.module.js';
+import { useState, useEffect, useRef, useMemo, useCallback } from '../vendor/hooks.module.js';
 import { html } from '../html.js';
 import cytoscape from '../vendor/cytoscape.esm.min.js';
-import expandCollapse from '../vendor/cytoscape-expand-collapse.js';
 import {
-    graphSnapshot, nodes, graphPanelOpen,
-    getStatusString, currentView, graphSelectedElement,
+    graphSnapshot, nodes, graphPanelOpen, getStatusString, currentView,
+    graphSelectedElement, theme,
 } from '../store.js';
-
-import { namespaceLevels, statusToColor } from './graph-utils.js';
-import { buildCyNodes, buildRawEdges } from './graph-builders.js';
-import { traceEdgePaths, NEIGHBOR_CLASSES, recomputeEdges } from './graph-edges.js';
-import { runElkLayout, updateScrollbars } from './graph-layout.js';
-import { getCyStyle } from './graph-styles.js';
 import {
-    getSiblingExpandedNs, getNodeDimensions, constrainPosition,
-    cascadePush, pushOverlappingSiblings,
-} from './graph-containment.js';
+    buildScene, endpointStatus, formatRate, getNamespace, namespaceLevels,
+    nsGroupId, containerGroupId, nodeId, channelId, indexSnapshot,
+} from './graph-model.js';
+import { layoutScene, nodeSize, collapsedSize } from './graph-layout.js';
+import { getCyStyle } from './graph-styles.js';
 
-// Register extensions once
-let _registered = false;
-function ensureRegistered() {
-    if (_registered) return;
-    _registered = true;
-    cytoscape.use(expandCollapse);
-}
+const OPTS_KEY = 'graph.options';
+const DEFAULT_OPTS = { hidden: false, infra: false, services: false, actions: true, unused: false, labels: true };
+/** Above this many nodes, the first view starts with top-level namespaces collapsed. */
+const COLLAPSE_ABOVE = 60;
 
-// Expand-collapse extension event names (lowercase — verified against vendored source).
-// Centralised here so a case mismatch is caught once, not scattered across handlers.
-const EC_EVENTS = {
-    AFTER_EXPAND:  'expandcollapse.afterexpand',
-    AFTER_COLLAPSE: 'expandcollapse.aftercollapse',
-};
-
-// Note: event names verified by grepping vendored source. A runtime toString()
-// smoke-check is not feasible because the exported register function doesn't
-// contain the internal event-emitting code.
-
-/** Build selection data for a namespace node, including collapsed state. */
-function nsSelectionData(target, extra) {
-    return {
-        ...target.data(),
-        collapsed: target.hasClass('cy-expand-collapse-collapsed-node'),
-        ...extra,
-    };
-}
-
-// ─── Focus mode ──────────────────────────────────────────────────────────
-
-function exitFocusMode(cy) {
-    cy.elements().removeClass('faded');
-}
-
-// ─── Edge visibility ─────────────────────────────────────────────────────
-
-function applyEdgeVisibility(cy, mode) {
-    switch (mode) {
-        case 'all':
-            cy.edges().style('display', 'element');
-            break;
-        case 'none':
-            cy.edges().style('display', 'none');
-            break;
-        case 'selected':
-            cy.edges().style('display', 'none');
-            cy.nodes(':selected').connectedEdges().style('display', 'element');
-            break;
+function loadOpts() {
+    try {
+        return { ...DEFAULT_OPTS, ...JSON.parse(localStorage.getItem(OPTS_KEY) || '{}') };
+    } catch {
+        return { ...DEFAULT_OPTS };
     }
 }
 
-// ─── Tooltip component ────────────────────────────────────────────────────
+const isDarkTheme = () => document.documentElement.getAttribute('data-theme') === 'dark';
+
+/** The member state of each node FQN, from the live member store. */
+function stateOf(node, nodesMap) {
+    if (node.role === 'foreign' || node.role === 'own') return node.role;
+    if (!node.memberId) return 'unknown';
+    return getStatusString(nodesMap.get(node.memberId)?.status);
+}
+
+/** Cytoscape elements for a scene; positions from the layout. */
+function toElements(scene, layout, nodesMap, opts) {
+    const positions = layout.pos;
+    const els = [];
+    const depthOf = (g) => {
+        let d = 0;
+        for (let p = g.parent; p; p = scene.groups.get(p)?.parent) d++;
+        return d;
+    };
+    for (const g of scene.groups.values()) {
+        const pos = positions.get(g.id);
+        const data = {
+            id: g.id, kind: g.kind, name: g.name, depth: depthOf(g),
+            title: g.collapsed ? '▸ ' + g.label + ' (' + g.members + ')' : g.label,
+        };
+        if (g.parent) data.parent = g.parent;
+        if (g.collapsed) Object.assign(data, collapsedSize(g));
+        els.push({
+            group: 'nodes', data,
+            position: g.collapsed && pos ? { x: pos.x, y: pos.y } : undefined,
+            classes: 'group ' + g.kind + (g.collapsed ? ' collapsed' : ''),
+        });
+    }
+    for (const n of scene.nodes.values()) {
+        const pos = positions.get(n.id);
+        const state = stateOf(n, nodesMap);
+        /** @type {Record<string, any>} */
+        const data = { id: n.id, fqn: n.fqn, label: n.label, memberId: n.memberId, role: n.role, state, ...nodeSize(n) };
+        if (n.parent) data.parent = n.parent;
+        els.push({
+            group: 'nodes', data, position: pos ? { x: pos.x, y: pos.y } : undefined,
+            classes: 'ros ' + n.role + ' state-' + state,
+        });
+        for (const p of n.ports) {
+            const pp = positions.get(p.id);
+            const pdata = { id: p.id, kind: p.kind, name: p.name, side: p.side, node: n.id, fqn: n.fqn };
+            if (p.parent) pdata.parent = p.parent;
+            els.push({
+                group: 'nodes', data: pdata, position: pp ? { x: pp.x, y: pp.y } : undefined,
+                classes: 'port ' + p.kind + ' ' + p.side, grabbable: false,
+            });
+        }
+    }
+    for (const c of scene.channels.values()) {
+        const pos = positions.get(c.id);
+        const data = { id: c.id, kind: c.kind, name: c.name, label: c.label, status: c.status };
+        if (c.parent) data.parent = c.parent;
+        els.push({
+            group: 'nodes', data, position: pos ? { x: pos.x, y: pos.y } : undefined,
+            classes: 'channel ' + c.kind + (opts.labels ? ' labelled' : ''),
+        });
+    }
+    for (const e of scene.edges.values()) {
+        const seg = segments(layout.routes.get(e.id), positions.get(e.source), positions.get(e.target));
+        els.push({
+            group: 'edges',
+            data: { ...edgeData(e), ...(seg || {}) },
+            classes: edgeClasses(e) + (seg ? ' routed' : ''),
+        });
+    }
+    return els;
+}
+
+/** ELK's route as Cytoscape segment weights and distances, relative to the
+ *  line between the two ends' centres. `null` for a straight route. */
+function segments(route, s, t) {
+    if (!route || route.length <= 2 || !s || !t) return null;
+    const dx = t.x - s.x;
+    const dy = t.y - s.y;
+    const len2 = dx * dx + dy * dy;
+    if (len2 < 1) return null;
+    const len = Math.sqrt(len2);
+    const w = [];
+    const d = [];
+    // A bend on an end's own box (ELK routes from the border) would put the
+    // edge's endpoint inside the node, which Cytoscape cannot draw.
+    const inside = (p, b) => Math.abs(p.x - b.x) <= b.w / 2 + 1 && Math.abs(p.y - b.y) <= b.h / 2 + 1;
+    const bends = route.slice(1, -1).filter(p => !inside(p, s) && !inside(p, t));
+    if (bends.length === 0) return null;
+    for (const p of bends) {
+        const px = p.x - s.x;
+        const py = p.y - s.y;
+        w.push(((px * dx + py * dy) / len2).toFixed(4));
+        d.push(((dx * py - dy * px) / len).toFixed(2));
+    }
+    return { segW: w.join(' '), segD: d.join(' ') };
+}
+
+function edgeData(e) {
+    if (e.kind === 'bundle') {
+        return {
+            id: e.id, source: e.source, target: e.target, kind: 'bundle', count: e.count,
+            names: e.names, rate: e.rate, status: e.measured ? (e.status || 'silent') : null,
+        };
+    }
+    return {
+        id: e.id, source: e.source, target: e.target, channel: e.channel, kind: e.kind,
+        side: e.side, node: e.node, count: e.count,
+        status: e.kind === 'topic' ? endpointStatus(e.traffic, e.measured) : null,
+        rate: e.traffic?.rate_hz ?? 0,
+        traffic: e.traffic,
+    };
+}
+
+function edgeClasses(e) {
+    if (e.kind === 'bundle') return 'bundle' + (e.measured ? ' ' + (e.status || 'silent') : ' unmeasured');
+    const status = e.kind === 'topic' ? endpointStatus(e.traffic, e.measured) : '';
+    return [e.kind, e.side, status].join(' ');
+}
+
+/** A key that changes only when what is drawn changes shape. */
+function structureKey(scene) {
+    const parts = [];
+    for (const g of scene.groups.values()) parts.push(g.id + (g.collapsed ? '+' : '') + '<' + g.parent);
+    for (const n of scene.nodes.values()) parts.push(n.id + '<' + n.parent + ':' + n.ports.map(p => p.id).join(','));
+    for (const c of scene.channels.values()) parts.push(c.id + '<' + c.parent);
+    for (const e of scene.edges.values()) parts.push(e.id);
+    return parts.join('\n');
+}
+
+/** Everything one hop around an element: a node's ports, their edges, the
+ *  channels they reach and those channels' other ends. */
+function neighbourhood(cy, ele) {
+    let core = ele;
+    if (ele.hasClass('ros')) {
+        core = ele.union(cy.nodes('.port').filter(p => p.data('node') === ele.id()));
+    } else if (ele.isEdge() && ele.data('kind') === 'bundle') {
+        return ele.union(ele.connectedNodes()).union(ele.connectedNodes().ancestors());
+    } else if (ele.hasClass('port') || ele.isEdge()) {
+        const ch = ele.isEdge() ? cy.getElementById(ele.data('channel'))
+            : ele.connectedEdges().connectedNodes('.channel');
+        core = ch;
+    } else if (ele.hasClass('group')) {
+        core = ele.union(ele.descendants());
+    }
+    const edges = core.connectedEdges();
+    const channels = edges.connectedNodes('.channel').union(core.filter('.channel'));
+    const all = channels.connectedEdges();
+    const ends = all.connectedNodes();
+    const owners = cy.collection();
+    ends.forEach(p => {
+        if (p.hasClass('port')) owners.merge(cy.getElementById(p.data('node')));
+    });
+    return core.union(edges).union(channels).union(all).union(ends).union(owners)
+        .union(core.ancestors()).union(owners.ancestors()).union(channels.ancestors());
+}
 
 function Tooltip({ text, x, y }) {
     if (!text) return null;
     return html`
-        <div class="graph-tooltip" style=${{
-            left: x + 'px',
-            top: y + 'px',
-        }}>
+        <div class="graph-tooltip" style=${{ left: x + 12 + 'px', top: y + 12 + 'px' }}>
             ${text.split('\n').map((line, i) => html`<div key=${i}>${line}</div>`)}
         </div>
     `;
 }
 
-// ─── Breadcrumb ───────────────────────────────────────────────────────────
-
-function Breadcrumb({ path, onNavigate }) {
-    if (!path || path.length === 0) return null;
-    return html`
-        <div class="graph-breadcrumb">
-            ${path.map((seg, i) => html`
-                <span key=${i}>
-                    ${i > 0 && html`<span class="breadcrumb-sep">/</span>`}
-                    <button class="breadcrumb-btn ${i === path.length - 1 ? 'current' : ''}"
-                        onClick=${() => onNavigate(seg.ns)}>
-                        ${seg.label}
-                    </button>
-                </span>
-            `)}
-        </div>
-    `;
+function trafficLines(t) {
+    if (!t) return ['not measured'];
+    const lines = [formatRate(t.rate_hz) + ', ' + t.messages + ' messages'];
+    if (t.since_last_s != null) lines.push('last ' + t.since_last_s.toFixed(1) + ' s ago');
+    if (t.latency_p95_ms != null) lines.push('latency p95 ' + t.latency_p95_ms.toFixed(1) + ' ms');
+    for (const f of t.flags || []) lines.push(f.kind + ': ' + f.message);
+    return lines;
 }
 
-// ─── Main GraphView component ─────────────────────────────────────────────
+function tooltipFor(ele, idx) {
+    if (ele.isEdge() && ele.data('kind') === 'bundle') {
+        const d = ele.data();
+        const names = d.names.slice(0, 12);
+        return [d.count + ' topics, ' + formatRate(d.rate),
+            ...names, ...(d.names.length > names.length ? ['\u2026'] : [])].join('\n');
+    }
+    if (ele.isEdge()) {
+        const d = ele.data();
+        const who = d.node + (d.count > 1 ? ' (+' + (d.count - 1) + ' more)' : '');
+        const head = (d.side === 'out' ? 'from ' : 'to ') + who;
+        return [ele.data('channel').replace(/^ch:\w+:/, ''), head,
+            ...(d.kind === 'topic' ? trafficLines(d.traffic) : [])].join('\n');
+    }
+    if (ele.hasClass('port')) {
+        const verb = { topic: ['subscribes', 'publishes'], service: ['serves', 'calls'], action: ['serves action', 'calls action'] };
+        const v = verb[ele.data('kind')][ele.data('side') === 'in' ? 0 : 1];
+        const entry = idx[ele.data('kind')].get(ele.data('name'));
+        return v + ' ' + ele.data('name') + (entry?.types?.length ? '\n' + entry.types.join(', ') : '');
+    }
+    if (ele.hasClass('channel')) {
+        const entry = idx[ele.data('kind')].get(ele.data('name'));
+        const lines = [ele.data('name'), ...(entry?.types || [])];
+        if (ele.data('kind') === 'topic') {
+            const t = entry?.traffic;
+            lines.push(t ? t.status + ', ' + formatRate(t.publish_rate_hz) : 'not measured');
+            lines.push((entry?.publishers.length || 0) + ' publishers, ' + (entry?.subscribers.length || 0) + ' subscribers');
+        } else if (entry) {
+            lines.push(entry.servers.length + ' servers, ' + entry.clients.length + ' clients');
+        }
+        return lines.join('\n');
+    }
+    if (ele.hasClass('ros')) {
+        const n = idx.nodes.get(ele.data('fqn'));
+        const lines = [ele.data('fqn'), 'state: ' + ele.data('state')];
+        if (n?.member_id) lines.push('member: ' + n.member_id + (n.matched_by !== 'name' ? ' (matched by ' + n.matched_by + ')' : ''));
+        if (n?.duplicate) lines.push('another node has this name');
+        return lines.join('\n');
+    }
+    if (ele.hasClass('group')) {
+        return (ele.data('kind') === 'container' ? 'container ' : 'namespace ') + ele.data('name')
+            + '\ndouble-click to ' + (ele.hasClass('collapsed') ? 'expand' : 'collapse');
+    }
+    return null;
+}
+
+/** Fit the graph, but zoom a small graph in no further than 1.5. */
+function fitCapped(cy) {
+    cy.fit(undefined, 30);
+    if (cy.zoom() > 1.5) {
+        cy.zoom(1.5);
+        cy.center();
+    }
+}
+
+function selectionOf(ele) {
+    if (ele.hasClass('ros')) {
+        return { type: 'node', id: ele.data('fqn'), data: { fqn: ele.data('fqn'), memberId: ele.data('memberId') } };
+    }
+    if (ele.hasClass('group')) {
+        return { type: 'group', id: ele.id(), data: { kind: ele.data('kind'), name: ele.data('name'), collapsed: ele.hasClass('collapsed') } };
+    }
+    if (ele.isEdge() && ele.data('kind') === 'bundle') {
+        return {
+            type: 'bundle', id: ele.id(),
+            data: { source: ele.data('source'), target: ele.data('target'), names: ele.data('names') },
+        };
+    }
+    let ch = ele;
+    if (ele.isEdge()) ch = ele.cy().getElementById(ele.data('channel'));
+    else if (ele.hasClass('port')) {
+        return { type: ele.data('kind'), id: ele.data('name'), data: { kind: ele.data('kind'), name: ele.data('name') } };
+    }
+    return { type: ch.data('kind'), id: ch.data('name'), data: { kind: ch.data('kind'), name: ch.data('name') } };
+}
 
 export function GraphView() {
     const containerRef = useRef(null);
     const cyRef = useRef(null);
-    const ecApiRef = useRef(null);
-    const nodeIndexRef = useRef(new Map());
-    const rawEdgesRef = useRef(new Map());
-    const focusedNodeRef = useRef(null);
-    const edgeModeRef = useRef('all');
-    const initializedRef = useRef(false);
-    const loadedLeafIdsRef = useRef(new Set()); // tracks loaded leaf IDs (collapse removes nodes from cy)
-    const batchRef = useRef(false); // true during collapseAll/expandAll to suppress per-node events
-    const hThumbRef = useRef(null);
-    const vThumbRef = useRef(null);
-    const [showInfra, setShowInfra] = useState(false);
-    const [edgeMode, setEdgeMode] = useState('all');
+    // The instance as state too, so the effects that need it run once it exists.
+    const [cyInst, setCyInst] = useState(null);
+    const keyRef = useRef(null);
+    const layoutSeq = useRef(0);
+    const firstLayout = useRef(true);
+    const [opts, setOpts] = useState(loadOpts);
+    const [collapsed, setCollapsed] = useState(null); // null until the first snapshot
     const [tooltip, setTooltip] = useState(null);
-    const [breadcrumb, setBreadcrumb] = useState([{ label: '/', ns: '/' }]);
-    const [statsText, setStatsText] = useState('');
-    const [initDoneCounter, setInitDoneCounter] = useState(0);
+    const [search, setSearch] = useState('');
+    const [laying, setLaying] = useState(false);
     const snap = graphSnapshot.value;
     const nodesMap = nodes.value;
     const view = currentView.value;
+    const pendingJump = useRef(null);
+    const centreRef = useRef(null);
 
-    // Keep edgeModeRef in sync for event handler closures
-    edgeModeRef.current = edgeMode;
+    const idx = useMemo(() => indexSnapshot(snap), [snap]);
 
-    // Memoize structural graph data — depends only on snapshot, NOT nodesMap.
-    // Status colors are handled by a separate lightweight effect below.
-    // This prevents every SSE state event from triggering a structural rebuild.
-    const { nodeElements, nodeIndex, rawEdges } = useMemo(() => {
-        const { nodeElements, nodeIndex, allFqns } = buildCyNodes(snap, new Map(), showInfra);
-        const rawEdges = buildRawEdges(snap, allFqns, showInfra);
-        return { nodeElements, nodeIndex, rawEdges };
-    }, [snap, showInfra]);
-
-    // Keep refs in sync for event handler closures
-    nodeIndexRef.current = nodeIndex;
-    rawEdgesRef.current = rawEdges;
-
-    // Compute stats
+    // First view of a large graph: top-level namespaces collapsed.
     useEffect(() => {
-        if (!snap) { setStatsText(''); return; }
-        const nodeCount = nodeIndex.size;
-        const topicCount = snap.topics ? snap.topics.length : 0;
-        const danglingCount = snap.topics ? snap.topics.filter(t => t.dangling).length : 0;
-        setStatsText(`${nodeCount} nodes, ${topicCount} topics, ${danglingCount} dangling`);
-    }, [snap, nodeIndex]);
+        if (collapsed !== null || !snap) return;
+        const visible = (snap.nodes || []).filter(n => n.role !== 'own');
+        const initial = new Set();
+        if (visible.length > COLLAPSE_ABOVE) {
+            for (const n of visible) {
+                const levels = namespaceLevels(getNamespace(n.fqn));
+                if (levels.length > 1) initial.add(nsGroupId(levels[1]));
+            }
+        }
+        setCollapsed(initial);
+    }, [snap, collapsed]);
 
-    // Initialize / update Cytoscape
+    useEffect(() => { localStorage.setItem(OPTS_KEY, JSON.stringify(opts)); }, [opts]);
+
+    const scene = useMemo(
+        () => (snap && collapsed ? buildScene(snap, opts, collapsed) : null),
+        [snap, opts, collapsed],
+    );
+
+    // Create Cytoscape once the canvas exists (it is rendered once a snapshot is).
+    const hasSnap = !!snap;
     useEffect(() => {
-        if (view !== 'graph' || !containerRef.current) return;
-        if (nodeElements.length === 0) {
-            // Destroy existing instance
-            if (cyRef.current) {
-                cyRef.current.destroy();
-                cyRef.current = null;
-                ecApiRef.current = null;
-                initializedRef.current = false;
-            }
-            return;
-        }
-
-        ensureRegistered();
-
-        const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-
-        // Create or re-use instance
-        if (!cyRef.current) {
-            const cy = cytoscape({
-                container: containerRef.current,
-                elements: [],
-                style: getCyStyle(isDark),
-                layout: { name: 'preset' },
-                minZoom: 0.1,
-                maxZoom: 4,
-                userZoomingEnabled: false,
-            });
-
-            // Register expand-collapse (cue disabled — we show ▾/▸ in labels)
-            const ecApi = cy.expandCollapse({
-                layoutBy: null,        // we handle layout ourselves
-                fisheye: false,
-                animate: false,
-                undoable: false,
-                cueEnabled: false,
-            });
-
-            // Interactions — click any node or edge to highlight and select
-            // it in the graph panel. Single click drives the panel.
-            cy.on('tap', 'node, edge', (evt) => {
-                cy.elements().removeClass('highlighted ' + NEIGHBOR_CLASSES);
-                const target = evt.target;
-                if (target.isNode()) {
-                    if (target.hasClass('leaf-node') ||
-                        (target.hasClass('namespace') && target.hasClass('cy-expand-collapse-collapsed-node'))) {
-                        // Leaf or collapsed NS: trace edges + color neighbors
-                        const { path, inputNeighbors, outputNeighbors } = traceEdgePaths(target);
-                        path.addClass('highlighted');
-                        // Classify far-end neighbors by direction
-                        inputNeighbors.forEach(n => {
-                            n.addClass(outputNeighbors.contains(n) ? 'neighbor-bidir' : 'neighbor-input');
-                        });
-                        outputNeighbors.forEach(n => {
-                            if (!inputNeighbors.contains(n)) n.addClass('neighbor-output');
-                        });
-                        // Build endpoint data for panel
-                        const buildEndpoints = (col) => col.map(n => ({
-                            id: n.id(), label: n.data('label') || n.id(),
-                            fqn: n.data('fqn'), memberName: n.data('memberName'),
-                            isNs: n.hasClass('namespace'), fullNs: n.data('fullNs'),
-                        }));
-                        const epData = {
-                            inputEndpoints: buildEndpoints(inputNeighbors),
-                            outputEndpoints: buildEndpoints(outputNeighbors),
-                        };
-                        graphSelectedElement.value = target.hasClass('leaf-node')
-                            ? { type: 'node', id: target.id(), data: { ...target.data(), ...epData } }
-                            : { type: 'namespace', id: target.id(), data: nsSelectionData(target, epData) };
-                    } else if (target.hasClass('namespace')) {
-                        // Expanded NS: only border highlight
-                        target.addClass('highlighted');
-                        graphSelectedElement.value = {
-                            type: 'namespace', id: target.id(), data: nsSelectionData(target),
-                        };
-                    }
-                    graphPanelOpen.value = true;
-                } else {
-                    // Edge: trace full path through ports + color terminals
-                    target.addClass('highlighted');
-                    const srcNode = target.source();
-                    const tgtNode = target.target();
-
-                    // Trace backward from source through ports → inputTerminals
-                    const inputTerminals = cy.collection();
-                    const outputTerminals = cy.collection();
-                    const visited = new Set([target.id()]);
-
-                    function traceBack(node) {
-                        if (visited.has(node.id())) return;
-                        visited.add(node.id());
-                        if (node.hasClass('port-node')) {
-                            node.addClass('highlighted');
-                            node.connectedEdges().forEach(e => {
-                                if (e.target().id() !== node.id()) return;
-                                if (visited.has(e.id())) return;
-                                visited.add(e.id());
-                                e.addClass('highlighted');
-                                traceBack(e.source());
-                            });
-                        } else {
-                            inputTerminals.merge(node);
-                        }
-                    }
-
-                    function traceForward(node) {
-                        if (visited.has(node.id())) return;
-                        visited.add(node.id());
-                        if (node.hasClass('port-node')) {
-                            node.addClass('highlighted');
-                            node.connectedEdges().forEach(e => {
-                                if (e.source().id() !== node.id()) return;
-                                if (visited.has(e.id())) return;
-                                visited.add(e.id());
-                                e.addClass('highlighted');
-                                traceForward(e.target());
-                            });
-                        } else {
-                            outputTerminals.merge(node);
-                        }
-                    }
-
-                    traceBack(srcNode);
-                    traceForward(tgtNode);
-
-                    // Classify terminals by direction
-                    inputTerminals.forEach(n => {
-                        n.addClass(outputTerminals.contains(n) ? 'neighbor-bidir' : 'neighbor-input');
-                    });
-                    outputTerminals.forEach(n => {
-                        if (!inputTerminals.contains(n)) n.addClass('neighbor-output');
-                    });
-
-                    // Build endpoint data for the panel
-                    const inputEndpoints = inputTerminals.map(n => ({
-                        id: n.id(), label: n.data('label') || n.id(),
-                        fqn: n.data('fqn'), memberName: n.data('memberName'),
-                        isNs: n.hasClass('namespace'), fullNs: n.data('fullNs'),
-                    }));
-                    const outputEndpoints = outputTerminals.map(n => ({
-                        id: n.id(), label: n.data('label') || n.id(),
-                        fqn: n.data('fqn'), memberName: n.data('memberName'),
-                        isNs: n.hasClass('namespace'), fullNs: n.data('fullNs'),
-                    }));
-
-                    graphSelectedElement.value = {
-                        type: 'edge', id: target.id(),
-                        data: {
-                            ...target.data(),
-                            source: srcNode.id(),
-                            target: tgtNode.id(),
-                            inputEndpoints,
-                            outputEndpoints,
-                        },
-                    };
-                    graphPanelOpen.value = true;
-                }
-            });
-
-            // Double-tap on namespace → toggle expand/collapse
-            // Default: expand one layer (collapse child namespaces after expand)
-            // Ctrl+dblclick: expand all descendants recursively
-            cy.on('dbltap', 'node.namespace', async (evt) => {
-                const target = evt.target;
-                if (!ecApiRef.current) return;
-                const expandAll = evt.originalEvent && evt.originalEvent.ctrlKey;
-                // Protect root from collapse
-                if (target.data('fullNs') === '/') {
-                    if (target.hasClass('cy-expand-collapse-collapsed-node')) {
-                        try { ecApiRef.current.expand(target); } catch (_) { /* */ }
-                    }
-                    return;
-                }
-                if (target.hasClass('cy-expand-collapse-collapsed-node')) {
-                    batchRef.current = true;
-                    try {
-                        if (expandAll) {
-                            // Recursively expand target and all descendant namespaces
-                            const expandDescendants = (node) => {
-                                if (node.hasClass('cy-expand-collapse-collapsed-node')) {
-                                    ecApiRef.current.expand(node);
-                                }
-                                node.children('.namespace').forEach(child => expandDescendants(child));
-                            };
-                            expandDescendants(target);
-                        } else {
-                            // One layer: expand target, then collapse direct child namespaces
-                            ecApiRef.current.expand(target);
-                            target.children('.namespace').forEach(child => {
-                                if (child.isParent() && !child.hasClass('cy-expand-collapse-collapsed-node')) {
-                                    try { ecApiRef.current.collapse(child); } catch (_) { /* */ }
-                                }
-                            });
-                        }
-                    } catch (_) { /* */ }
-                    batchRef.current = false;
-                    recomputeEdges(cy, rawEdgesRef.current);
-                    applyEdgeVisibility(cy, edgeModeRef.current);
-                    await runElkLayout(cy);
-                    // Auto-focus expanded namespace
-                    cy.elements().removeClass('highlighted ' + NEIGHBOR_CLASSES);
-                    target.addClass('highlighted');
-                    graphSelectedElement.value = {
-                        type: 'namespace', id: target.id(), data: nsSelectionData(target),
-                    };
-                    graphPanelOpen.value = true;
-                } else if (target.isParent()) {
-                    try { ecApiRef.current.collapse(target); } catch (_) { /* */ }
-                }
-            });
-
-            // Post-expand/collapse — recompute edges + layout.
-            // Skipped during batch operations (collapseAll/expandAll) which
-            // handle edges and layout themselves after the batch completes.
-            cy.on(EC_EVENTS.AFTER_EXPAND + ' ' + EC_EVENTS.AFTER_COLLAPSE, async (evt) => {
-                if (batchRef.current) return;
-                const evtType = evt.type.includes('expand') ? 'expand' : 'collapse';
-                const target = evt.target;
-                const ns = target.data('fullNs') || target.id();
-                console.log('[GraphView] %s: %s (id=%s)', evtType, ns, target.id());
-
-                // Protect root namespace from being collapsed
-                const rootNode = cy.getElementById('ns:/');
-                if (rootNode.hasClass('cy-expand-collapse-collapsed-node') && ecApiRef.current) {
-                    try { ecApiRef.current.expand(rootNode); } catch (_) { /* */ }
-                }
-                recomputeEdges(cy, rawEdgesRef.current);
-                applyEdgeVisibility(cy, edgeModeRef.current);
-                await runElkLayout(cy);
-
-                // Auto-focus expanded/collapsed namespace
-                if (evtType === 'expand' || evtType === 'collapse') {
-                    cy.elements().removeClass('highlighted ' + NEIGHBOR_CLASSES);
-                    target.addClass('highlighted');
-                    graphSelectedElement.value = {
-                        type: 'namespace', id: target.id(), data: nsSelectionData(target),
-                    };
-                    graphPanelOpen.value = true;
-                }
-
-                // Update breadcrumb to the expanded/collapsed node
-                if (ns) {
-                    const levels = namespaceLevels(ns);
-                    setBreadcrumb(levels.map(l => ({
-                        label: l === '/' ? '/' : l.split('/').filter(Boolean).pop(),
-                        ns: l,
-                    })));
-                }
-            });
-
-            // Click canvas background — clear highlight, exit focus, close panel
-            cy.on('tap', (evt) => {
-                if (evt.target === cy) {
-                    cy.elements().removeClass('highlighted ' + NEIGHBOR_CLASSES);
-                    graphSelectedElement.value = null;
-                    graphPanelOpen.value = false;
-                    if (focusedNodeRef.current) {
-                        exitFocusMode(cy);
-                        focusedNodeRef.current = null;
-                    }
-                }
-            });
-
-            // Edge visibility update on node selection change
-            cy.on('select unselect', 'node', () => {
-                if (edgeModeRef.current === 'selected') {
-                    applyEdgeVisibility(cy, 'selected');
-                }
-            });
-
-            // Semantic zoom
-            let lastZoomBand = 'full';
-            cy.on('zoom', () => {
-                const z = cy.zoom();
-                const band = z < 0.4 ? 'minimal' : z < 0.8 ? 'reduced' : 'full';
-                if (band !== lastZoomBand) {
-                    lastZoomBand = band;
-                    cy.startBatch();
-                    cy.elements().removeClass('zoom-minimal zoom-reduced');
-                    if (band !== 'full') cy.elements().addClass('zoom-' + band);
-                    cy.endBatch();
-                }
-            });
-
-            // ── Drag containment & push ────────────────────────────
-            // Leaf / collapsed NS: prevent entering sibling expanded NS, push on contact.
-            // Expanded NS: push overlapping siblings when dragged.
-            {
-                let dragState = null;
-                let constraining = false;  // re-entrancy guard
-
-                cy.on('grab', 'node', (evt) => {
-                    const node = evt.target;
-                    if (node.hasClass('spacer-node') || node.hasClass('port-node')) return;
-                    if (!node.data('parent')) { dragState = null; return; }
-
-                    const isExpandedNs = node.hasClass('namespace') &&
-                        !node.hasClass('cy-expand-collapse-collapsed-node') && node.isParent();
-
-                    if (isExpandedNs) {
-                        const bb = node.boundingBox();
-                        dragState = {
-                            type: 'expanded-ns',
-                            nodeId: node.id(),
-                            prevCenter: { x: (bb.x1 + bb.x2) / 2, y: (bb.y1 + bb.y2) / 2 },
-                        };
-                    } else if (node.hasClass('leaf-node') ||
-                               node.hasClass('cy-expand-collapse-collapsed-node')) {
-                        dragState = {
-                            type: 'leaf',
-                            nodeId: node.id(),
-                            prevPos: { ...node.position() },
-                            siblingBBs: getSiblingExpandedNs(cy, node),
-                            dims: getNodeDimensions(node),
-                        };
-                    } else {
-                        dragState = null;
-                    }
-                });
-
-                cy.on('position', 'node', (evt) => {
-                    if (!dragState || constraining) return;
-                    const node = evt.target;
-                    if (!node.grabbed()) return;
-                    if (node.id() !== dragState.nodeId) return;
-
-                    constraining = true;
-                    try {
-                        if (dragState.type === 'leaf') {
-                            const pos = node.position();
-                            // Constrain against expanded NS siblings (can't enter them)
-                            if (dragState.siblingBBs.length > 0) {
-                                const { pos: newPos, pushes } = constrainPosition(
-                                    pos, dragState.dims, dragState.siblingBBs, dragState.prevPos
-                                );
-                                if (newPos.x !== pos.x || newPos.y !== pos.y) {
-                                    node.position(newPos);
-                                }
-                                for (const push of pushes) {
-                                    cascadePush(cy, push.node, push.dx, push.dy);
-                                }
-                            }
-                            // Push any overlapping siblings (leaf, collapsed NS, expanded NS)
-                            const currPos = node.position();
-                            const biasX = currPos.x - dragState.prevPos.x;
-                            const biasY = currPos.y - dragState.prevPos.y;
-                            pushOverlappingSiblings(cy, node, biasX, biasY);
-                            dragState.prevPos = currPos;
-                            for (const sib of dragState.siblingBBs) {
-                                sib.bb = sib.node.boundingBox();
-                            }
-                        } else if (dragState.type === 'expanded-ns') {
-                            const bb = node.boundingBox();
-                            const centerX = (bb.x1 + bb.x2) / 2;
-                            const centerY = (bb.y1 + bb.y2) / 2;
-                            const dx = centerX - dragState.prevCenter.x;
-                            const dy = centerY - dragState.prevCenter.y;
-                            pushOverlappingSiblings(cy, node, dx, dy);
-                            dragState.prevCenter = { x: centerX, y: centerY };
-                        }
-                    } finally {
-                        constraining = false;
-                    }
-                });
-
-                cy.on('free', 'node', () => {
-                    dragState = null;
-                });
-            }
-
-            // ── NS border resize ────────────────────────────────────
-            // Allow users to drag expanded NS borders to resize them.
-            // Uses invisible spacer nodes at NS extents to control
-            // compound node auto-sizing.
-            {
-                const RESIZE_THRESHOLD = 12; // px from border to trigger resize
-                let resizeState = null; // { nsId, edge, startModel, startBB }
-                const container = containerRef.current;
-
-                /** Find if cursor (model coords) is near an expanded NS border. */
-                function findNsBorder(mx, my) {
-                    let best = null;
-                    let bestDist = RESIZE_THRESHOLD / cy.zoom();
-                    cy.nodes('.namespace').forEach(n => {
-                        if (n.hasClass('cy-expand-collapse-collapsed-node')) return;
-                        if (n.data('fullNs') === '/') return; // don't resize root
-                        const bb = n.boundingBox();
-                        // Check if cursor is inside or very near the NS box
-                        const inY = my >= bb.y1 - bestDist && my <= bb.y2 + bestDist;
-                        const inX = mx >= bb.x1 - bestDist && mx <= bb.x2 + bestDist;
-                        if (!inX || !inY) return;
-
-                        const dL = Math.abs(mx - bb.x1);
-                        const dR = Math.abs(mx - bb.x2);
-                        const dT = Math.abs(my - bb.y1);
-                        const dB = Math.abs(my - bb.y2);
-                        const minD = Math.min(dL, dR, dT, dB);
-                        if (minD < bestDist) {
-                            bestDist = minD;
-                            let edge;
-                            if (minD === dL) edge = 'left';
-                            else if (minD === dR) edge = 'right';
-                            else if (minD === dT) edge = 'top';
-                            else edge = 'bottom';
-                            best = { nsNode: n, edge, bb };
-                        }
-                    });
-                    return best;
-                }
-
-                function getCursorForEdge(edge) {
-                    if (edge === 'left' || edge === 'right') return 'ew-resize';
-                    return 'ns-resize';
-                }
-
-                /** Ensure spacer nodes exist at current NS extents. */
-                function ensureSpacers(nsNode) {
-                    const nsId = nsNode.id();
-                    const bb = nsNode.boundingBox();
-                    const spacerIds = [
-                        nsId + ':spacer:tl', nsId + ':spacer:tr',
-                        nsId + ':spacer:bl', nsId + ':spacer:br',
-                    ];
-                    const positions = [
-                        { x: bb.x1 + 2, y: bb.y1 + 2 },
-                        { x: bb.x2 - 2, y: bb.y1 + 2 },
-                        { x: bb.x1 + 2, y: bb.y2 - 2 },
-                        { x: bb.x2 - 2, y: bb.y2 - 2 },
-                    ];
-                    for (let i = 0; i < 4; i++) {
-                        const spacer = cy.getElementById(spacerIds[i]);
-                        if (!spacer || spacer.length === 0) {
-                            cy.add({
-                                group: 'nodes',
-                                data: { id: spacerIds[i], parent: nsId, label: '', isSpacer: true },
-                                classes: 'spacer-node',
-                                position: positions[i],
-                            });
-                        } else {
-                            spacer.position(positions[i]);
-                        }
-                    }
-                    return spacerIds;
-                }
-
-                container.addEventListener('mousemove', (e) => {
-                    if (resizeState) {
-                        // Active resize — move spacer nodes
-                        e.preventDefault();
-                        e.stopPropagation();
-                        const rect = container.getBoundingClientRect();
-                        const rx = e.clientX - rect.left;
-                        const ry = e.clientY - rect.top;
-                        const zoom = cy.zoom();
-                        const pan = cy.pan();
-                        const mx = (rx - pan.x) / zoom;
-                        const my = (ry - pan.y) / zoom;
-
-                        const { edge, spacerIds, startBB } = resizeState;
-                        const tl = cy.getElementById(spacerIds[0]);
-                        const tr = cy.getElementById(spacerIds[1]);
-                        const bl = cy.getElementById(spacerIds[2]);
-                        const br = cy.getElementById(spacerIds[3]);
-
-                        if (edge === 'right') {
-                            const newX = Math.max(mx, startBB.x1 + 40);
-                            tr.position({ x: newX, y: tr.position().y });
-                            br.position({ x: newX, y: br.position().y });
-                        } else if (edge === 'left') {
-                            const newX = Math.min(mx, startBB.x2 - 40);
-                            tl.position({ x: newX, y: tl.position().y });
-                            bl.position({ x: newX, y: bl.position().y });
-                        } else if (edge === 'bottom') {
-                            const newY = Math.max(my, startBB.y1 + 30);
-                            bl.position({ x: bl.position().x, y: newY });
-                            br.position({ x: br.position().x, y: newY });
-                        } else if (edge === 'top') {
-                            const newY = Math.min(my, startBB.y2 - 30);
-                            tl.position({ x: tl.position().x, y: newY });
-                            tr.position({ x: tr.position().x, y: newY });
-                        }
-                        return;
-                    }
-
-                    // Not resizing — update cursor based on proximity to NS borders
-                    const rect = container.getBoundingClientRect();
-                    const rx = e.clientX - rect.left;
-                    const ry = e.clientY - rect.top;
-                    const zoom = cy.zoom();
-                    const pan = cy.pan();
-                    const mx = (rx - pan.x) / zoom;
-                    const my = (ry - pan.y) / zoom;
-
-                    const hit = findNsBorder(mx, my);
-                    if (hit) {
-                        container.style.cursor = getCursorForEdge(hit.edge);
-                    } else {
-                        container.style.cursor = '';
-                    }
-                });
-
-                container.addEventListener('mousedown', (e) => {
-                    if (e.button !== 0) return;
-                    const rect = container.getBoundingClientRect();
-                    const rx = e.clientX - rect.left;
-                    const ry = e.clientY - rect.top;
-                    const zoom = cy.zoom();
-                    const pan = cy.pan();
-                    const mx = (rx - pan.x) / zoom;
-                    const my = (ry - pan.y) / zoom;
-
-                    const hit = findNsBorder(mx, my);
-                    if (!hit) return;
-
-                    e.preventDefault();
-                    e.stopPropagation();
-
-                    const spacerIds = ensureSpacers(hit.nsNode);
-                    resizeState = {
-                        nsId: hit.nsNode.id(),
-                        edge: hit.edge,
-                        spacerIds,
-                        startBB: { ...hit.bb },
-                    };
-                    container.style.cursor = getCursorForEdge(hit.edge);
-                    // Disable cy panning during resize
-                    cy.userPanningEnabled(false);
-                });
-
-                const endResize = () => {
-                    if (!resizeState) return;
-                    const nsId = resizeState.nsId;
-                    resizeState = null;
-                    container.style.cursor = '';
-                    cy.userPanningEnabled(true);
-
-                    // Push siblings that overlap after resize (with cascading)
-                    const nsNode = cy.getElementById(nsId);
-                    if (nsNode && nsNode.length > 0) {
-                        pushOverlappingSiblings(cy, nsNode, 0, 0);
-                    }
-                };
-                container.addEventListener('mouseup', endResize);
-                container.addEventListener('mouseleave', endResize);
-            }
-
-            // Hover tooltips — leaf nodes
-            cy.on('mouseover', 'node.leaf-node', (evt) => {
-                const data = evt.target.data();
-                const pos = evt.renderedPosition;
-                const info = nodeIndexRef.current.get(data.fqn);
-                const lines = [data.fqn];
-                if (data.memberName) lines.push('Member: ' + data.memberName);
-                lines.push('Status: ' + data.statusStr);
-                if (info) {
-                    lines.push(info.pub + ' pub, ' + info.sub + ' sub, ' + info.srv + ' srv');
-                }
-                if (data.memberName) {
-                    const storeNode = nodes.value.get(data.memberName);
-                    if (storeNode?.pid) lines.push('PID: ' + storeNode.pid);
-                }
-                setTooltip({ text: lines.join('\n'), x: pos.x + 15, y: pos.y + 15 });
-            });
-
-            // Hover tooltips — edges
-            cy.on('mouseover', 'edge', (evt) => {
-                const data = evt.target.data();
-                const mp = evt.target.renderedMidpoint();
-                const pos = mp || evt.renderedPosition || { x: 0, y: 0 };
-                const lines = data.topicList ? data.topicList.split('\n').slice(0, 10) : [];
-                if (data.topicCount > 10) lines.push('... and ' + (data.topicCount - 10) + ' more');
-                setTooltip({ text: lines.join('\n'), x: pos.x + 15, y: pos.y + 15 });
-            });
-
-            cy.on('mouseout', 'node, edge', () => {
-                setTooltip(null);
-            });
-
-            // Pan/zoom clears tooltip and updates scrollbars
-            cy.on('viewport', () => {
-                setTooltip(null);
-                updateScrollbars(cy, hThumbRef.current, vThumbRef.current);
-            });
-
-            // Two-finger trackpad: pan vs zoom.
-            // Browsers set ctrlKey=true for pinch-to-zoom gestures on trackpads.
-            // Two-finger scroll (same direction) → pan. Pinch (ctrlKey) → zoom.
-            if (containerRef.current._wheelHandler) {
-                containerRef.current.removeEventListener('wheel', containerRef.current._wheelHandler);
-            }
-            const wheelHandler = (e) => {
-                e.preventDefault();
-                if (e.ctrlKey) {
-                    // Pinch-to-zoom (trackpad) or Ctrl+scroll (mouse) → zoom at cursor
-                    const zoomFactor = Math.pow(1.01, -e.deltaY);
-                    const rect = containerRef.current.getBoundingClientRect();
-                    cy.zoom({
-                        level: cy.zoom() * zoomFactor,
-                        renderedPosition: { x: e.clientX - rect.left, y: e.clientY - rect.top },
-                    });
-                } else {
-                    // Two-finger scroll (same direction) or mouse wheel → pan
-                    cy.panBy({ x: -e.deltaX, y: -e.deltaY });
-                }
-            };
-            containerRef.current._wheelHandler = wheelHandler;
-            containerRef.current.addEventListener('wheel', wheelHandler, { passive: false });
-
-            cyRef.current = cy;
-            ecApiRef.current = ecApi;
-        }
-
-        const cy = cyRef.current;
-
-        // Update theme
-        cy.style(getCyStyle(isDark));
-
-        // State machine: false → 'pending' → true
-        //   false:   first run — load elements, schedule deferred collapse
-        //   pending: collapse/layout in progress — skip SSE-triggered re-runs
-        //   true:    ready for incremental updates
-        if (initializedRef.current === 'pending') {
-            // Setup in progress — ignore SSE updates until collapse/layout completes
-            console.log('[GraphView] skipping SSE update (init pending)');
-            return;
-        }
-
-        if (!initializedRef.current) {
-            // ── First run: full element load → collapse → edges → layout ──
-            // Mark 'pending' immediately so SSE-triggered re-runs are skipped
-            // while the deferred collapse/layout is in progress.
-            initializedRef.current = 'pending';
-            cy.json({ elements: nodeElements });
-            loadedLeafIdsRef.current = new Set(
-                nodeElements.filter(e => e.classes && e.classes.includes('leaf-node')).map(e => e.data.id)
-            );
-            const leafCount = loadedLeafIdsRef.current.size;
-            const nsCount = cy.nodes('.namespace').length;
-            console.log('[GraphView] init: loaded %d leaf nodes, %d namespaces', leafCount, nsCount);
-            cy.nodes('.leaf-node').forEach(ele => {
-                const info = nodeIndex.get(ele.data('fqn'));
-                if (info) {
-                    ele.data('statusStr', info.status);
-                    ele.style('background-color', statusToColor(info.status, isDark));
-                }
-            });
-
-            // Collapse top-level namespaces by default (root always expanded).
-            // Deferred so the expand-collapse extension can process the elements.
-            setTimeout(async () => {
-                let collapsed = 0;
-                if (ecApiRef.current) {
-                    batchRef.current = true;
-                    try {
-                        const rootChildren = cy.nodes('.namespace').filter(n => {
-                            return n.data('parent') === 'ns:/';
-                        });
-                        if (rootChildren.length > 3) {
-                            rootChildren.forEach(n => {
-                                try { ecApiRef.current.collapse(n); collapsed++; } catch (_e) { /* */ }
-                            });
-                        }
-                    } catch (_e) { /* ignore */ }
-                    batchRef.current = false;
-                }
-                console.log('[GraphView] init: collapsed %d top-level namespaces', collapsed);
-                recomputeEdges(cy, rawEdgesRef.current);
-                applyEdgeVisibility(cy, edgeModeRef.current);
-                await runElkLayout(cy, true); // fit on initial load
-                initializedRef.current = true;
-                console.log('[GraphView] init: complete');
-                // Force re-render so any updates that arrived during 'pending'
-                // (and were skipped by the early-return) get processed.
-                setInitDoneCounter(c => c + 1);
-            }, 100);
-        } else {
-            // ── Subsequent SSE updates: in-place update or rebuild ──
-            // Compare against loadedLeafIdsRef (not cy.nodes) because the
-            // expand-collapse extension removes child elements from cy on
-            // collapse, making cy.nodes('.leaf-node') return fewer than loaded.
-            const prevIds = loadedLeafIdsRef.current;
-            const newIds = new Set(
-                nodeElements
-                    .filter(e => e.classes && e.classes.includes('leaf-node'))
-                    .map(e => e.data.id)
-            );
-            const changed = prevIds.size !== newIds.size
-                || [...prevIds].some(id => !newIds.has(id));
-
-            if (changed) {
-                console.log('[GraphView] update: node set changed (%d → %d leaves), rebuilding',
-                    prevIds.size, newIds.size);
-                // Node set changed — save EXPANDED set, rebuild, collapse rest.
-                // New namespaces (not previously known) default to collapsed.
-                const expandedSet = new Set();
-                cy.nodes('.namespace').forEach(n => {
-                    if (!n.hasClass('cy-expand-collapse-collapsed-node')) {
-                        expandedSet.add(n.data('fullNs'));
-                    }
-                });
-                expandedSet.add('/'); // root always expanded
-                console.log('[GraphView] rebuild: saving expanded set:', [...expandedSet]);
-
-                cy.json({ elements: nodeElements });
-                loadedLeafIdsRef.current = newIds;
-
-                // Deferred collapse — the expand-collapse extension needs a
-                // tick after cy.json() to register new elements, matching the
-                // initial-load pattern (setTimeout).
-                setTimeout(async () => {
-                    batchRef.current = true;
-                    // Collapse all namespaces not in expandedSet (deepest first
-                    // so children are collapsed before parents)
-                    let collapsed = 0;
-                    if (ecApiRef.current) {
-                        const nsNodes = [];
-                        cy.nodes('.namespace').forEach(n => nsNodes.push(n));
-                        nsNodes.sort((a, b) => {
-                            const aDepth = (a.data('fullNs') || '').split('/').length;
-                            const bDepth = (b.data('fullNs') || '').split('/').length;
-                            return bDepth - aDepth;
-                        });
-                        for (const n of nsNodes) {
-                            if (!expandedSet.has(n.data('fullNs'))) {
-                                try {
-                                    ecApiRef.current.collapse(n);
-                                    collapsed++;
-                                } catch (e) {
-                                    console.warn('[GraphView] collapse failed for', n.data('fullNs'), e.message);
-                                }
-                            }
-                        }
-                    }
-                    batchRef.current = false;
-                    console.log('[GraphView] rebuild: collapsed', collapsed, 'namespaces');
-                    recomputeEdges(cy, rawEdgesRef.current);
-                    applyEdgeVisibility(cy, edgeModeRef.current);
-                    await runElkLayout(cy);
-                }, 0);
-            } else {
-                // Same node set — recompute edges in case topic connections changed
-                console.log('[GraphView] update: node set unchanged, updating edges only');
-                recomputeEdges(cy, rawEdgesRef.current);
-                applyEdgeVisibility(cy, edgeModeRef.current);
-            }
-        }
-
-    }, [nodeElements, rawEdges, view, initDoneCounter]);
-
-    // Status-only updates — lightweight color sync on every nodesMap change.
-    // Decoupled from the structural effect so SSE state events don't trigger
-    // expensive graph rebuilds. Also fires after structural changes and init.
-    useEffect(() => {
-        if (view !== 'graph' || !cyRef.current) return;
-        const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-        const cy = cyRef.current;
-        cy.startBatch();
-        cy.nodes('.leaf-node').forEach(ele => {
-            const memberName = ele.data('memberName');
-            if (memberName) {
-                const storeNode = nodesMap.get(memberName);
-                const statusStr = storeNode ? getStatusString(storeNode.status) : 'unknown';
-                ele.data('statusStr', statusStr);
-                ele.style('background-color', statusToColor(statusStr, isDark));
+        if (view !== 'graph' || !hasSnap || !containerRef.current || cyRef.current) return;
+        const cy = cytoscape({
+            container: containerRef.current,
+            elements: [],
+            style: getCyStyle(isDarkTheme()),
+            layout: { name: 'preset' },
+            minZoom: 0.05,
+            maxZoom: 4,
+            wheelSensitivity: 0.3,
+            autoungrabify: true,
+            boxSelectionEnabled: false,
+        });
+        cyRef.current = cy;
+        keyRef.current = null;
+        firstLayout.current = true;
+        setCyInst(cy);
+        // The panel opening or closing resizes the canvas; an element just
+        // jumped to stays centred through it.
+        const ro = new ResizeObserver(() => {
+            cy.resize();
+            const f = centreRef.current;
+            if (f && Date.now() - f.at < 1500) {
+                const ele = cy.getElementById(f.id);
+                if (ele.length) cy.center(ele);
             }
         });
-        cy.endBatch();
-    }, [nodesMap, nodeElements, view, initDoneCounter]);
+        ro.observe(containerRef.current);
+        return () => {
+            ro.disconnect();
+            cy.destroy();
+            cyRef.current = null;
+            setCyInst(null);
+        };
+    }, [view, hasSnap]);
 
-    // Jump-to-node: listen for 'graph-jump' custom events from the panel.
-    // Handles collapsed namespaces by expanding ancestors first.
+    // Interaction handlers; they read the latest index through a ref.
+    const idxRef = useRef(idx);
+    idxRef.current = idx;
     useEffect(() => {
-        if (view !== 'graph') return;
-
-        function onGraphJump(evt) {
-            let targetId = evt.detail;
-            if (!targetId || !cyRef.current) return;
-
-            // Port nodes → resolve to parent namespace
-            if (targetId.startsWith('outport:ns:') || targetId.startsWith('inport:ns:')) {
-                const ns = targetId.replace(/^(?:out|in)port:ns:/, '');
-                console.log('[GraphView] jump: port %s → ns:%s', targetId, ns);
-                targetId = 'ns:' + ns;
-            }
-
-            const cy = cyRef.current;
-            const ele = cy.getElementById(targetId);
-
-            // If not found, expand ancestor namespaces to reveal it.
-            if (!ele || ele.length === 0) {
-                let nsPath = null;
-                if (targetId.startsWith('node:')) {
-                    const fqn = targetId.substring(5);
-                    const lastSlash = fqn.lastIndexOf('/');
-                    nsPath = lastSlash <= 0 ? '/' : fqn.substring(0, lastSlash);
-                } else if (targetId.startsWith('ns:')) {
-                    nsPath = targetId.substring(3);
-                }
-
-                if (nsPath && ecApiRef.current) {
-                    const levels = namespaceLevels(nsPath);
-                    let expanded = false;
-                    for (const ns of levels) {
-                        if (ns === '/') continue;
-                        const nsNode = cy.getElementById('ns:' + ns);
-                        if (nsNode && nsNode.length > 0 && nsNode.hasClass('cy-expand-collapse-collapsed-node')) {
-                            try { ecApiRef.current.expand(nsNode); expanded = true; } catch (_) { /* */ }
-                        }
-                    }
-
-                    if (expanded) {
-                        recomputeEdges(cy, rawEdgesRef.current);
-                        applyEdgeVisibility(cy, edgeModeRef.current);
-                        runElkLayout(cy).then(() => {
-                            const retryEle = cy.getElementById(targetId);
-                            if (retryEle && retryEle.length > 0) {
-                                performJump(cy, retryEle);
-                            } else {
-                                console.warn('[GraphView] jump: target not found after expand: %s', targetId);
-                            }
-                        });
-                        return;
-                    }
-                }
-                console.warn('[GraphView] jump: target not found: %s', targetId);
+        const cy = cyRef.current;
+        if (!cy) return;
+        const onTap = (evt) => {
+            const ele = evt.target;
+            if (ele === cy) {
+                graphSelectedElement.value = null;
+                cy.elements().removeClass('faded');
                 return;
             }
-
-            performJump(cy, ele);
-        }
-
-        function performJump(cy, target) {
-            cy.animate({ center: { eles: target }, duration: 300 });
-            cy.elements().removeClass('highlighted ' + NEIGHBOR_CLASSES);
-
-            if (target.hasClass('leaf-node') ||
-                (target.hasClass('namespace') && target.hasClass('cy-expand-collapse-collapsed-node'))) {
-                const { path, inputNeighbors, outputNeighbors } = traceEdgePaths(target);
-                path.addClass('highlighted');
-                inputNeighbors.forEach(n => {
-                    n.addClass(outputNeighbors.contains(n) ? 'neighbor-bidir' : 'neighbor-input');
-                });
-                outputNeighbors.forEach(n => {
-                    if (!inputNeighbors.contains(n)) n.addClass('neighbor-output');
-                });
-                const buildEndpoints = (col) => col.map(n => ({
-                    id: n.id(), label: n.data('label') || n.id(),
-                    fqn: n.data('fqn'), memberName: n.data('memberName'),
-                    isNs: n.hasClass('namespace'), fullNs: n.data('fullNs'),
-                }));
-                const epData = {
-                    inputEndpoints: buildEndpoints(inputNeighbors),
-                    outputEndpoints: buildEndpoints(outputNeighbors),
-                };
-                graphSelectedElement.value = target.hasClass('leaf-node')
-                    ? { type: 'node', id: target.id(), data: { ...target.data(), ...epData } }
-                    : { type: 'namespace', id: target.id(), data: nsSelectionData(target, epData) };
-            } else if (target.hasClass('namespace')) {
-                target.addClass('highlighted');
-                graphSelectedElement.value = {
-                    type: 'namespace', id: target.id(), data: nsSelectionData(target),
-                };
-            }
+            graphSelectedElement.value = selectionOf(ele);
             graphPanelOpen.value = true;
-        }
-
-        document.addEventListener('graph-jump', onGraphJump);
-        return () => document.removeEventListener('graph-jump', onGraphJump);
-    }, [view]);
-
-    // Expand/collapse namespace: listen for 'graph-expand-ns' custom events from the panel.
-    // detail: { nsId: 'ns:/foo', action: 'expand'|'expand-all'|'collapse' }
-    useEffect(() => {
-        if (view !== 'graph') return;
-        const onExpandNs = async (evt) => {
-            const cy = cyRef.current;
-            const api = ecApiRef.current;
-            if (!cy || !api) return;
-            const { nsId, action } = evt.detail;
-            const target = cy.getElementById(nsId);
-            if (!target || target.length === 0) return;
-
-            batchRef.current = true;
-            try {
-                if (action === 'collapse') {
-                    if (target.isParent() && !target.hasClass('cy-expand-collapse-collapsed-node')) {
-                        api.collapse(target);
-                    }
-                } else if (action === 'expand') {
-                    // One layer: expand target, then collapse direct child namespaces
-                    if (target.hasClass('cy-expand-collapse-collapsed-node')) {
-                        api.expand(target);
-                    }
-                    target.children('.namespace').forEach(child => {
-                        if (child.isParent() && !child.hasClass('cy-expand-collapse-collapsed-node')) {
-                            try { api.collapse(child); } catch (_) { /* */ }
-                        }
-                    });
-                } else if (action === 'expand-all') {
-                    // Recursive: expand target and all descendant namespaces
-                    const expandDescendants = (node) => {
-                        if (node.hasClass('cy-expand-collapse-collapsed-node')) {
-                            api.expand(node);
-                        }
-                        node.children('.namespace').forEach(child => expandDescendants(child));
-                    };
-                    expandDescendants(target);
-                }
-            } catch (_) { /* */ }
-            batchRef.current = false;
-            recomputeEdges(cy, rawEdgesRef.current);
-            applyEdgeVisibility(cy, edgeModeRef.current);
-            await runElkLayout(cy);
-            cy.elements().removeClass('highlighted ' + NEIGHBOR_CLASSES);
-            target.addClass('highlighted');
-            graphSelectedElement.value = {
-                type: 'namespace', id: target.id(), data: nsSelectionData(target),
-            };
         };
-        document.addEventListener('graph-expand-ns', onExpandNs);
-        return () => document.removeEventListener('graph-expand-ns', onExpandNs);
-    }, [view]);
-
-    // Handle resize
-    useEffect(() => {
-        if (view !== 'graph' || !cyRef.current) return;
-        const onResize = () => {
-            if (cyRef.current) cyRef.current.resize();
+        const onDblTap = (evt) => {
+            const ele = evt.target;
+            if (ele !== cy && ele.hasClass && ele.hasClass('group')) toggleGroup(ele.id());
         };
-        window.addEventListener('resize', onResize);
-        // Also resize when view becomes active
-        const t = setTimeout(onResize, 50);
+        const onOver = (evt) => {
+            const text = tooltipFor(evt.target, idxRef.current);
+            if (!text) return;
+            const p = evt.renderedPosition || evt.target.renderedPosition?.() || { x: 0, y: 0 };
+            setTooltip({ text, x: p.x, y: p.y });
+        };
+        const onOut = () => setTooltip(null);
+        cy.on('tap', onTap);
+        cy.on('dbltap', onDblTap);
+        cy.on('mouseover', 'node, edge', onOver);
+        cy.on('mouseout', 'node, edge', onOut);
+        cy.on('viewport', onOut);
         return () => {
-            window.removeEventListener('resize', onResize);
-            clearTimeout(t);
+            cy.off('tap', onTap);
+            cy.off('dbltap', onDblTap);
+            cy.off('mouseover', 'node, edge', onOver);
+            cy.off('mouseout', 'node, edge', onOut);
+            cy.off('viewport', onOut);
         };
-    }, [view]);
+    }, [cyInst]);
 
-    // Cleanup on unmount
+    // Draw: lay out on a change of shape, update data otherwise.
     useEffect(() => {
-        return () => {
-            if (cyRef.current) {
-                cyRef.current.destroy();
-                cyRef.current = null;
-                ecApiRef.current = null;
-                initializedRef.current = false;
-            }
-        };
-    }, []);
-
-    // Scrollbar drag-to-pan interaction
-    useEffect(() => {
-        function setupDrag(thumb, axis) {
-            if (!thumb) return () => {};
-            let dragging = false;
-            let startPos = 0;
-            let startScroll = 0;
-
-            const onDown = (e) => {
-                if (!cyRef.current) return;
-                dragging = true;
-                startPos = axis === 'h' ? e.clientX : e.clientY;
-                const bb = cyRef.current.elements().boundingBox();
-                const ext = cyRef.current.extent();
-                startScroll = axis === 'h' ? (ext.x1 - bb.x1) / bb.w : (ext.y1 - bb.y1) / bb.h;
-                thumb.setPointerCapture(e.pointerId);
-                thumb.parentNode.classList.add('dragging');
-                e.preventDefault();
-            };
-            const onMove = (e) => {
-                if (!dragging || !cyRef.current) return;
-                const cy = cyRef.current;
-                const bb = cy.elements().boundingBox();
-                const track = thumb.parentNode;
-                const trackSize = axis === 'h' ? track.clientWidth : track.clientHeight;
-                const delta = (axis === 'h' ? e.clientX : e.clientY) - startPos;
-                const scrollDelta = delta / trackSize;
-                const newFrac = startScroll + scrollDelta;
-                const zoom = cy.zoom();
-                if (axis === 'h') {
-                    const targetX = bb.x1 + newFrac * bb.w;
-                    cy.pan({ x: -targetX * zoom + cy.width() / 2, y: cy.pan().y });
-                } else {
-                    const targetY = bb.y1 + newFrac * bb.h;
-                    cy.pan({ x: cy.pan().x, y: -targetY * zoom + cy.height() / 2 });
-                }
-            };
-            const onUp = (e) => {
-                if (!dragging) return;
-                dragging = false;
-                thumb.releasePointerCapture(e.pointerId);
-                thumb.parentNode.classList.remove('dragging');
-            };
-
-            thumb.addEventListener('pointerdown', onDown);
-            thumb.addEventListener('pointermove', onMove);
-            thumb.addEventListener('pointerup', onUp);
-            return () => {
-                thumb.removeEventListener('pointerdown', onDown);
-                thumb.removeEventListener('pointermove', onMove);
-                thumb.removeEventListener('pointerup', onUp);
-            };
-        }
-
-        const cleanH = setupDrag(hThumbRef.current, 'h');
-        const cleanV = setupDrag(vThumbRef.current, 'v');
-        return () => { cleanH(); cleanV(); };
-    }, [snap]); // re-bind when snap changes (refs might be new)
-
-    // ─── Control handlers ─────────────────────────────────────────────────
-
-    const handleFit = useCallback(() => {
-        if (cyRef.current) cyRef.current.fit(undefined, 40);
-    }, []);
-
-    const handleExpandAll = useCallback(async () => {
-        if (ecApiRef.current) {
-            try {
-                // Exit focus mode
-                if (focusedNodeRef.current && cyRef.current) {
-                    exitFocusMode(cyRef.current);
-                    focusedNodeRef.current = null;
-                }
-                batchRef.current = true;
-                ecApiRef.current.expandAll();
-                batchRef.current = false;
-                if (cyRef.current) {
-                    recomputeEdges(cyRef.current, rawEdgesRef.current);
-                    applyEdgeVisibility(cyRef.current, edgeModeRef.current);
-                    await runElkLayout(cyRef.current);
-                }
-            } catch (_e) {
-                batchRef.current = false;
-            }
-        }
-    }, []);
-
-    const handleCollapseAll = useCallback(async () => {
-        if (ecApiRef.current) {
-            try {
-                // Exit focus mode
-                if (focusedNodeRef.current && cyRef.current) {
-                    exitFocusMode(cyRef.current);
-                    focusedNodeRef.current = null;
-                }
-                batchRef.current = true;
-                ecApiRef.current.collapseAll();
-                // Re-expand root — root namespace always stays expanded
-                const rootNode = cyRef.current && cyRef.current.getElementById('ns:/');
-                if (rootNode && rootNode.hasClass('cy-expand-collapse-collapsed-node')) {
-                    try { ecApiRef.current.expand(rootNode); } catch (_e) { /* */ }
-                }
-                batchRef.current = false;
-                if (cyRef.current) {
-                    recomputeEdges(cyRef.current, rawEdgesRef.current);
-                    applyEdgeVisibility(cyRef.current, edgeModeRef.current);
-                    await runElkLayout(cyRef.current);
-                }
-            } catch (_e) {
-                batchRef.current = false;
-            }
-        }
-    }, []);
-
-    const handleToggleInfra = useCallback(() => {
-        setShowInfra(v => !v);
-    }, []);
-
-    const handleEdgeMode = useCallback((mode) => {
-        setEdgeMode(mode);
-        if (cyRef.current) {
-            applyEdgeVisibility(cyRef.current, mode);
-        }
-    }, []);
-
-    const handleBreadcrumbNav = useCallback(async (ns) => {
-        if (!cyRef.current) return;
         const cy = cyRef.current;
-        // Find the namespace node and fit to it
-        const nsNode = cy.getElementById('ns:' + ns);
-        if (nsNode && nsNode.length > 0) {
-            // Expand this namespace if collapsed
-            if (ecApiRef.current && nsNode.hasClass('cy-expand-collapse-collapsed-node')) {
-                try { ecApiRef.current.expand(nsNode); } catch (_e) { /* */ }
-            }
-            recomputeEdges(cy, rawEdgesRef.current);
-            applyEdgeVisibility(cy, edgeModeRef.current);
-            // Fit to the compound node (includes all descendants)
-            cy.animate({ fit: { eles: nsNode, padding: 40 }, duration: 300 });
-        } else if (ns === '/') {
-            cy.animate({ fit: { eles: cy.elements(), padding: 40 }, duration: 300 });
+        if (!cy || !scene) return;
+        const key = structureKey(scene);
+        if (key === keyRef.current) {
+            cy.batch(() => {
+                for (const e of scene.edges.values()) {
+                    const ce = cy.getElementById(e.id);
+                    if (ce.length) {
+                        const routed = ce.hasClass('routed');
+                        ce.data(edgeData(e));
+                        ce.classes(edgeClasses(e) + (routed ? ' routed' : ''));
+                    }
+                }
+                for (const c of scene.channels.values()) {
+                    cy.getElementById(c.id).data('status', c.status);
+                }
+            });
+            return;
         }
-        // Update breadcrumb
-        const levels = namespaceLevels(ns);
-        const crumbs = levels.map(l => ({
-            label: l === '/' ? '/' : l.split('/').filter(Boolean).pop(),
-            ns: l,
-        }));
-        setBreadcrumb(crumbs);
+        const seq = ++layoutSeq.current;
+        setLaying(true);
+        layoutScene(scene).then((layout) => {
+            if (seq !== layoutSeq.current || cyRef.current !== cy) return;
+            const els = toElements(scene, layout, nodes.value, opts);
+            cy.batch(() => {
+                cy.elements().remove();
+                cy.add(els);
+            });
+            keyRef.current = key;
+            if (firstLayout.current) {
+                fitCapped(cy);
+                firstLayout.current = false;
+            }
+            applySelection(cy);
+            if (pendingJump.current) {
+                const target = pendingJump.current;
+                pendingJump.current = null;
+                focusOn(cy, target);
+            }
+            setLaying(false);
+        }).catch((e) => {
+            console.error('[graph] layout failed:', e);
+            setLaying(false);
+        });
+    }, [scene, cyInst]);
+
+    // Member states change between snapshots (SSE): restyle in place.
+    useEffect(() => {
+        const cy = cyInst;
+        if (!cy) return;
+        cy.batch(() => {
+            cy.nodes('.ros').forEach((ele) => {
+                const state = stateOf({ role: ele.data('role'), memberId: ele.data('memberId') }, nodesMap);
+                if (state !== ele.data('state')) {
+                    ele.removeClass('state-' + ele.data('state'));
+                    ele.data('state', state);
+                    ele.addClass('state-' + state);
+                }
+            });
+        });
+    }, [nodesMap, cyInst]);
+
+    // Theme.
+    useEffect(() => {
+        const cy = cyRef.current;
+        if (cy) cy.style(getCyStyle(isDarkTheme()));
+    }, [theme.value]);
+
+    // Selection: highlight its neighbourhood.
+    const selected = graphSelectedElement.value;
+    useEffect(() => { if (cyRef.current) applySelection(cyRef.current); }, [selected]);
+
+    function applySelection(cy) {
+        const sel = graphSelectedElement.peek();
+        cy.elements().removeClass('faded').unselect();
+        if (!sel) return;
+        const ele = elementForSelection(cy, sel);
+        if (!ele || ele.empty()) return;
+        ele.select();
+        const keep = neighbourhood(cy, ele);
+        cy.elements().not(keep).addClass('faded');
+    }
+
+    function elementForSelection(cy, sel) {
+        if (sel.type === 'node') {
+            const n = cy.getElementById(nodeId(sel.id));
+            if (n.length) return n;
+            // A container is its box.
+            return cy.getElementById(containerGroupId(sel.id));
+        }
+        if (sel.type === 'group' || sel.type === 'bundle') return cy.getElementById(sel.id);
+        return cy.getElementById(channelId(sel.type, sel.id));
+    }
+
+    function focusOn(cy, sel) {
+        graphSelectedElement.value = sel;
+        graphPanelOpen.value = true;
+        // After the panel has opened and narrowed the canvas.
+        setTimeout(() => {
+            if (cy.destroyed()) return;
+            cy.resize();
+            const ele = elementForSelection(cy, sel);
+            if (ele && ele.length) {
+                cy.zoom(Math.max(cy.zoom(), 1));
+                cy.center(ele);
+                centreRef.current = { id: ele.id(), at: Date.now() };
+            }
+        }, 60);
+    }
+
+    const toggleGroup = useCallback((gid) => {
+        setCollapsed((prev) => {
+            const next = new Set(prev || []);
+            if (next.has(gid)) next.delete(gid); else next.add(gid);
+            return next;
+        });
     }, []);
 
-    // ─── Render ───────────────────────────────────────────────────────────
+    /** Expand everything that hides `fqn`, then select it. */
+    const jumpToNode = useCallback((fqn) => {
+        const node = idxRef.current.nodes.get(fqn);
+        if (!node) return;
+        const hiding = new Set(namespaceLevels(getNamespace(fqn)).map(nsGroupId));
+        if (node.container) {
+            hiding.add(containerGroupId(node.container));
+            for (const l of namespaceLevels(getNamespace(node.container))) hiding.add(nsGroupId(l));
+        }
+        const sel = { type: 'node', id: fqn, data: { fqn, memberId: node.member_id } };
+        const cy = cyRef.current;
+        if (collapsed && [...hiding].some(g => collapsed.has(g))) {
+            pendingJump.current = sel;
+            setCollapsed(new Set([...collapsed].filter(g => !hiding.has(g))));
+        } else if (cy) {
+            focusOn(cy, sel);
+        }
+    }, [collapsed]);
+
+    // Events from the panel.
+    useEffect(() => {
+        const onJump = (e) => jumpToNode(e.detail);
+        const onGroup = (e) => {
+            const { groupId, action } = e.detail || {};
+            if (!groupId) return;
+            setCollapsed((prev) => {
+                const next = new Set(prev || []);
+                if (action === 'collapse') next.add(groupId);
+                else if (action === 'expand') next.delete(groupId);
+                else if (action === 'expand-all') {
+                    // The group and every group under its path.
+                    const path = groupId.replace(/^g:(ns|c):/, '');
+                    for (const g of [...next]) {
+                        const p = g.replace(/^g:(ns|c):/, '');
+                        if (path === '/' || p === path || p.startsWith(path + '/')) next.delete(g);
+                    }
+                }
+                return next;
+            });
+        };
+        document.addEventListener('graph-jump', onJump);
+        document.addEventListener('graph-group', onGroup);
+        return () => {
+            document.removeEventListener('graph-jump', onJump);
+            document.removeEventListener('graph-group', onGroup);
+        };
+    }, [jumpToNode]);
+
+    const setOpt = (k) => (e) => setOpts({ ...opts, [k]: e.target.checked });
+
+    const collapseAll = () => {
+        if (!snap) return;
+        const all = new Set();
+        for (const n of snap.nodes || []) {
+            const levels = namespaceLevels(getNamespace(n.fqn));
+            if (levels.length > 1) all.add(nsGroupId(levels[1]));
+        }
+        setCollapsed(all);
+    };
+
+    const onSearch = (e) => {
+        e.preventDefault();
+        const q = search.trim();
+        if (!q || !snap) return;
+        const exact = idx.nodes.get(q);
+        const hit = exact || (snap.nodes || []).find(n => n.fqn.includes(q));
+        if (hit) jumpToNode(hit.fqn);
+    };
 
     if (!snap) {
         return html`
@@ -1274,40 +610,69 @@ export function GraphView() {
         `;
     }
 
+    const counts = scene
+        ? `${(snap.nodes || []).length} nodes, ${(snap.topics || []).length} topics`
+            + (snap.traffic ? '' : ' · traffic not measured (interception off)')
+        : '';
+
     return html`
         <div class="graph-view">
             <div class="graph-toolbar">
-                <${Breadcrumb} path=${breadcrumb} onNavigate=${handleBreadcrumbNav} />
+                <form class="graph-search" onSubmit=${onSearch}>
+                    <input type="search" placeholder="Find node..." value=${search}
+                        onInput=${(e) => setSearch(e.target.value)} list="graph-node-names" />
+                    <datalist id="graph-node-names">
+                        ${(snap.nodes || []).map(n => html`<option key=${n.fqn} value=${n.fqn} />`)}
+                    </datalist>
+                </form>
                 <div class="graph-controls">
-                    <span class="graph-stats">${statsText}</span>
-                    <label class="graph-infra-toggle">
-                        <input type="checkbox" checked=${showInfra}
-                            onChange=${handleToggleInfra} />
-                        <span>Infra</span>
+                    <span class="graph-stats">${laying ? 'laying out… ' : ''}${counts}</span>
+                    <label class="graph-infra-toggle" title="rosout, parameter events, tf, clock, diagnostics, parameter services">
+                        <input type="checkbox" checked=${opts.infra} onChange=${setOpt('infra')} /><span>Infra</span>
                     </label>
-                    <div class="graph-edge-toggle">
-                        <button class="graph-btn ${edgeMode === 'all' ? 'active' : ''}"
-                            onClick=${() => handleEdgeMode('all')} title="Show all edges">All</button>
-                        <button class="graph-btn ${edgeMode === 'selected' ? 'active' : ''}"
-                            onClick=${() => handleEdgeMode('selected')} title="Show selected node edges">Sel</button>
-                        <button class="graph-btn ${edgeMode === 'none' ? 'active' : ''}"
-                            onClick=${() => handleEdgeMode('none')} title="Hide all edges">None</button>
-                    </div>
-                    <button class="graph-btn" onClick=${handleFit} title="Fit to screen">Fit</button>
-                    <button class="graph-btn" onClick=${handleExpandAll} title="Expand all groups">Expand All</button>
-                    <button class="graph-btn" onClick=${handleCollapseAll} title="Collapse all groups">Collapse All</button>
+                    <label class="graph-infra-toggle" title="Names with a segment starting with _ (ros2 --include-hidden)">
+                        <input type="checkbox" checked=${opts.hidden} onChange=${setOpt('hidden')} /><span>Hidden</span>
+                    </label>
+                    <label class="graph-infra-toggle">
+                        <input type="checkbox" checked=${opts.services} onChange=${setOpt('services')} /><span>Services</span>
+                    </label>
+                    <label class="graph-infra-toggle">
+                        <input type="checkbox" checked=${opts.actions} onChange=${setOpt('actions')} /><span>Actions</span>
+                    </label>
+                    <label class="graph-infra-toggle" title="Topics and services with nobody on the receiving side (mostly debug output)">
+                        <input type="checkbox" checked=${opts.unused} onChange=${setOpt('unused')} /><span>Unused outputs</span>
+                    </label>
+                    <label class="graph-infra-toggle">
+                        <input type="checkbox" checked=${opts.labels} onChange=${setOpt('labels')} /><span>Labels</span>
+                    </label>
+                    <button class="graph-btn" onClick=${() => cyRef.current && fitCapped(cyRef.current)} title="Fit to screen">Fit</button>
+                    <button class="graph-btn" onClick=${() => setCollapsed(new Set())} title="Expand every group">Expand all</button>
+                    <button class="graph-btn" onClick=${collapseAll} title="Collapse top-level namespaces">Collapse all</button>
                 </div>
             </div>
             <div class="graph-canvas-wrapper">
                 <div class="graph-canvas" ref=${containerRef}></div>
                 ${tooltip && html`<${Tooltip} ...${tooltip} />`}
-                <div class="graph-scrollbar graph-scrollbar-h">
-                    <div class="graph-scrollbar-thumb" ref=${hThumbRef}></div>
-                </div>
-                <div class="graph-scrollbar graph-scrollbar-v">
-                    <div class="graph-scrollbar-thumb" ref=${vThumbRef}></div>
-                </div>
+                <${Legend} traffic=${snap.traffic} />
             </div>
+        </div>
+    `;
+}
+
+function Legend({ traffic }) {
+    return html`
+        <div class="graph-legend">
+            <span><i class="lg-node running"></i>running</span>
+            <span><i class="lg-node loading"></i>starting</span>
+            <span><i class="lg-node failed"></i>failed</span>
+            <span><i class="lg-node stopped"></i>stopped</span>
+            <span><i class="lg-node foreign"></i>not ours</span>
+            ${traffic ? html`
+                <span><i class="lg-edge flowing"></i>flowing</span>
+                <span><i class="lg-edge silent"></i>silent</span>
+                <span><i class="lg-edge warning"></i>warning</span>
+                <span><i class="lg-edge incompatible"></i>QoS mismatch</span>
+            ` : html`<span><i class="lg-edge unmeasured"></i>not measured</span>`}
         </div>
     `;
 }

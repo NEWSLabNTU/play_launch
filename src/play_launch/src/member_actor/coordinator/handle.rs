@@ -645,17 +645,22 @@ impl MemberHandle {
     // --- Parameter operations (Phase 24) ---
 
     /// Get all parameters for a node. Creates a temporary ParameterProxy.
-    pub async fn get_parameters(&self, member_name: &str) -> Result<Vec<ParamEntry>> {
+    pub async fn get_parameters(
+        &self,
+        member_name: &str,
+        ros_fqn: Option<String>,
+    ) -> Result<Vec<ParamEntry>> {
         let ros_node = self
             .ros_node()
             .ok_or_else(|| eyre::eyre!("ROS node not available"))?;
 
-        let fqn_map = self.node_fqn_map.read().await;
-        let fqn = fqn_map
-            .get(member_name)
-            .ok_or_else(|| eyre::eyre!("Node '{}' not running or FQN unknown", member_name))?
-            .clone();
-        drop(fqn_map);
+        // `ros_fqn` is an unnamed node's real name; the FQN map holds its
+        // launch key (#0017).
+        let fqn = match ros_fqn {
+            Some(fqn) => Some(fqn),
+            None => self.known_fqn(member_name).await,
+        }
+        .ok_or_else(|| eyre::eyre!("Node '{}' not running or FQN unknown", member_name))?;
 
         debug!("Getting parameters for {} (FQN: {})", member_name, fqn);
 
@@ -669,6 +674,7 @@ impl MemberHandle {
     pub async fn set_parameter(
         &self,
         member_name: &str,
+        ros_fqn: Option<String>,
         name: &str,
         value: ParamValue,
     ) -> Result<SetParamResult> {
@@ -676,12 +682,13 @@ impl MemberHandle {
             .ros_node()
             .ok_or_else(|| eyre::eyre!("ROS node not available"))?;
 
-        let fqn_map = self.node_fqn_map.read().await;
-        let fqn = fqn_map
-            .get(member_name)
-            .ok_or_else(|| eyre::eyre!("Node '{}' not running or FQN unknown", member_name))?
-            .clone();
-        drop(fqn_map);
+        // `ros_fqn` is an unnamed node's real name; the FQN map holds its
+        // launch key (#0017).
+        let fqn = match ros_fqn {
+            Some(fqn) => Some(fqn),
+            None => self.known_fqn(member_name).await,
+        }
+        .ok_or_else(|| eyre::eyre!("Node '{}' not running or FQN unknown", member_name))?;
 
         debug!(
             "Setting parameter '{}' on {} (FQN: {})",
@@ -704,45 +711,11 @@ impl MemberHandle {
             .clone()
     }
 
-    /// Build a full graph snapshot of all topics and services.
-    pub async fn build_graph_snapshot(&self) -> Result<crate::ros::graph_builder::GraphSnapshot> {
-        let ros_node = self
-            .ros_node()
-            .ok_or_else(|| eyre::eyre!("ROS node not available"))?;
-
-        // Build reverse map: FQN → member_name
-        let fqn_map = self.node_fqn_map.read().await;
-        let fqn_to_member: std::collections::HashMap<String, String> = fqn_map
-            .iter()
-            .map(|(member, fqn)| (fqn.clone(), member.clone()))
-            .collect();
-        drop(fqn_map);
-
-        // Synchronous rcl work, O(topics + services): off the async workers.
-        tokio::task::spawn_blocking(move || {
-            crate::ros::graph_builder::build_graph_snapshot(&ros_node, &fqn_to_member)
-        })
-        .await?
-    }
-
-    /// Get topics and services for a single node.
-    pub async fn get_node_topics(
-        &self,
-        member_name: &str,
-    ) -> Result<crate::ros::graph_builder::NodeTopics> {
-        let ros_node = self
-            .ros_node()
-            .ok_or_else(|| eyre::eyre!("ROS node not available"))?;
-
-        let fqn_map = self.node_fqn_map.read().await;
-        let fqn = fqn_map
-            .get(member_name)
-            .ok_or_else(|| eyre::eyre!("Node '{}' not running or FQN unknown", member_name))?
-            .clone();
-        drop(fqn_map);
-
-        debug!("Getting topics for {} (FQN: {})", member_name, fqn);
-
-        crate::ros::graph_builder::build_node_topics(&ros_node, &fqn)
+    /// The member's FQN-map entry: the ROS name of a named node, a container
+    /// or a loaded composable. An unnamed node's entry is its launch key
+    /// (#0017), not a ROS name; the web layer resolves those itself
+    /// (`web::handlers::unnamed_fqn`).
+    pub async fn known_fqn(&self, member_id: &str) -> Option<String> {
+        self.node_fqn_map.read().await.get(member_id).cloned()
     }
 }

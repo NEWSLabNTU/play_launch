@@ -1,4 +1,10 @@
-// graph-styles.js — Cytoscape stylesheet definition.
+// graph-styles.js — the Cytoscape stylesheet for the graph view (phase 108).
+//
+// Node fill is the member's state, edge colour the endpoint's traffic,
+// edge width the rate. Sizes come from graph-layout.js's SIZES, so what is
+// drawn is what ELK laid out.
+
+import { SIZES } from './graph-layout.js';
 
 /** A theme token's current value (theme.css), or `fallback` when unset. */
 function token(name, fallback) {
@@ -6,314 +12,227 @@ function token(name, fallback) {
     return v || fallback;
 }
 
+/** Colours for a member's state; shared with the panel's legend. */
+export function stateColor(state, isDark) {
+    switch (state) {
+        case 'running': case 'loaded':
+            return isDark ? '#22c55e' : '#16a34a';
+        case 'loading': case 'pending': case 'starting':
+            return isDark ? '#fbbf24' : '#d97706';
+        case 'failed':
+            return isDark ? '#ef4444' : '#dc2626';
+        case 'stopped': case 'unloaded': case 'blocked':
+            return isDark ? '#9ca3af' : '#6b7280';
+        default:
+            return isDark ? '#6b7280' : '#9ca3af';
+    }
+}
+
+/** Colours for traffic on an edge or a topic. */
+export function trafficColor(status, isDark) {
+    switch (status) {
+        case 'flowing': return isDark ? '#60a5fa' : '#2563eb';
+        case 'silent': return isDark ? '#6b7280' : '#9ca3af';
+        case 'warning': return isDark ? '#fbbf24' : '#d97706';
+        case 'incompatible': return isDark ? '#f87171' : '#dc2626';
+        default: return isDark ? '#6b7280' : '#9ca3af';
+    }
+}
+
+/** Edge width from a rate: 1 px silent, ~4 px at 100 Hz, capped at 6. */
+export function rateWidth(hz) {
+    if (!hz || hz <= 0) return 1.2;
+    return Math.min(6, 1.5 + Math.log10(1 + hz) * 1.3);
+}
+
 export function getCyStyle(isDark) {
-    // The colours the rest of the page uses come from theme.css, so the
-    // graph follows a palette change there (phase 105 W5: they were
-    // repeated here). The graph's own colours stay below.
     const bg = token('--bg-primary', isDark ? '#1a1d23' : '#ffffff');
+    const text = token('--text-primary', isDark ? '#e5e7eb' : '#1f2937');
     const textMuted = token('--text-secondary', isDark ? '#8a8d91' : '#6c757d');
-    const borderColor = token('--border-color', isDark ? '#3a3d45' : '#dee2e6');
     const nsBorder = isDark ? '#556677' : '#a0b4c8';
-    const edgeColor = isDark ? '#6b7280' : '#9ca3af';
-    const danglingEdge = isDark ? '#fbbf24' : '#d97706';
-    const defaultNode = isDark ? '#818cf8' : '#6366f1';
+    const containerBorder = isDark ? '#a78bfa' : '#7c3aed';
+    const nodeFill = isDark ? '#2a2f3a' : '#ffffff';
+    const serviceColor = isDark ? '#c084fc' : '#9333ea';
+    const actionColor = isDark ? '#f472b6' : '#db2777';
+
+    const nsShade = (ele) => {
+        const depth = ele.data('depth') || 0;
+        if (isDark) {
+            const v = Math.min(30 + depth * 8, 62);
+            return `rgb(${v},${v + 2},${v + 5})`;
+        }
+        const v = Math.max(246 - depth * 8, 206);
+        return `rgb(${v},${v - 1},${v - 3})`;
+    };
 
     return [
-        // Namespace compound nodes — opaque background masks cross-namespace edges.
-        // Depth-based shading: deeper namespaces are slightly different so
-        // multi-level nesting is visually distinguishable.
         {
-            selector: 'node.namespace',
+            selector: 'node.group',
             style: {
                 'shape': 'round-rectangle',
-                'background-color': function(ele) {
-                    const ns = ele.data('fullNs');
-                    const depth = ns === '/' ? 0 : ns.split('/').filter(Boolean).length;
-                    if (isDark) {
-                        // Dark: base #1e2128, lighter per level
-                        const base = 30;
-                        const step = 8;
-                        const v = Math.min(base + depth * step, 62);
-                        return 'rgb(' + v + ',' + (v + 2) + ',' + (v + 5) + ')';
-                    } else {
-                        // Light: base #f1f3f5, darker per level
-                        const base = 243;
-                        const step = 10;
-                        const v = Math.max(base - depth * step, 203);
-                        return 'rgb(' + v + ',' + (v - 2) + ',' + (v - 4) + ')';
-                    }
-                },
+                'background-color': nsShade,
                 'background-opacity': 1,
                 'border-color': nsBorder,
-                'border-width': 2,
-                'border-style': 'solid',
-                'label': function(ele) {
-                    return '\u25BE ' + (ele.data('label') || '');
-                },
+                'border-width': 1.5,
+                'label': 'data(title)',
                 'text-valign': 'top',
                 'text-halign': 'center',
-                'text-margin-y': -6,
-                'font-size': '14px',
+                'text-margin-y': -3,
+                'font-size': '12px',
                 'font-weight': 'bold',
                 'color': textMuted,
-                'padding': '16px',
-                'min-width': '60px',
-                'min-height': '40px',
-                'text-max-width': '140px',
-                'text-wrap': 'ellipsis',
+                'padding': '12px',
+                'min-zoomed-font-size': 6,
+                'events': 'yes',
             },
         },
-        // Collapsed namespace nodes
         {
-            selector: 'node.namespace.cy-expand-collapse-collapsed-node',
+            selector: 'node.group.container',
             style: {
-                'border-style': 'solid',
+                'border-color': containerBorder,
                 'border-width': 2,
-                'label': function(ele) {
-                    const cc = ele.data('childCount');
-                    const label = ele.data('label') || '';
-                    return cc > 0 ? '\u25B8 ' + label + ' (' + cc + ')' : '\u25B8 ' + label;
-                },
+                'border-style': 'solid',
+                'background-color': isDark ? '#251f36' : '#f6f2ff',
             },
         },
-        // Leaf nodes (ROS nodes)
         {
-            selector: 'node.leaf-node',
+            selector: 'node.group.collapsed',
+            style: {
+                // A leaf: ELK sized it, so no compound padding on top.
+                'padding': '0px',
+                'text-valign': 'center',
+                'text-margin-y': 0,
+                'width': 'data(w)',
+                'height': 'data(h)',
+                'border-style': 'double',
+                'border-width': 3,
+            },
+        },
+        {
+            selector: 'node.ros',
             style: {
                 'shape': 'round-rectangle',
-                'background-color': defaultNode,
-                'border-color': borderColor,
-                'border-width': 1,
+                'width': 'data(w)',
+                'height': 'data(h)',
+                'background-color': nodeFill,
+                'border-width': 2.5,
+                'border-color': (ele) => stateColor(ele.data('state'), isDark),
                 'label': 'data(label)',
                 'text-valign': 'center',
                 'text-halign': 'center',
-                'font-size': '12px',
-                'color': '#fff',
-                'width': function(ele) {
-                    const label = ele.data('label') || '';
-                    return Math.max(label.length * 8 + 16, 50);
-                },
-                'height': 32,
-                'padding': '6px',
-                'text-max-width': '120px',
-                'text-wrap': 'ellipsis',
+                'font-size': '11px',
+                'color': text,
+                'min-zoomed-font-size': 5,
             },
         },
-        // Status-colored leaf nodes — darker greens for white text contrast
         {
-            selector: 'node.status-running, node.status-loaded',
-            style: { 'background-color': isDark ? '#15803d' : '#166534' },
+            selector: 'node.ros.foreign',
+            style: { 'border-style': 'dashed', 'border-color': textMuted },
         },
         {
-            selector: 'node.status-stopped, node.status-unloaded',
-            style: { 'background-color': isDark ? '#4b5563' : '#6b7280' },
+            selector: 'node.ros.own',
+            style: { 'border-style': 'dotted', 'border-color': textMuted },
         },
         {
-            selector: 'node.status-failed',
-            style: { 'background-color': isDark ? '#ef4444' : '#dc2626' },
+            selector: 'node.ros.state-failed',
+            style: { 'background-color': isDark ? '#3b1d1d' : '#fef2f2' },
         },
         {
-            selector: 'node.status-loading, node.status-pending',
-            style: { 'background-color': isDark ? '#d97706' : '#b45309' },
-        },
-        {
-            selector: 'node.status-blocked',
-            style: { 'background-color': isDark ? '#6b7280' : '#94a3b8' },
-        },
-        // Selected node highlight
-        {
-            selector: 'node.leaf-node:selected',
+            selector: 'node.port',
             style: {
-                'border-color': isDark ? '#3b82f6' : '#0d6efd',
-                'border-width': 3,
-                'overlay-opacity': 0.1,
-            },
-        },
-        // Namespace highlighted on click
-        {
-            selector: 'node.namespace.highlighted',
-            style: {
-                'border-color': isDark ? '#60a5fa' : '#3b82f6',
-                'border-width': 3,
-                'border-style': 'solid',
-            },
-        },
-        // Port nodes (small implicit circles on NS border for edge bundling)
-        {
-            selector: 'node.port-node',
-            style: {
-                'width': 8,
-                'height': 8,
-                'shape': 'ellipse',
-                'background-color': isDark ? '#6b7280' : '#9ca3af',
+                'shape': 'rectangle',
+                'width': SIZES.port,
+                'height': SIZES.port,
+                'background-color': textMuted,
                 'border-width': 0,
                 'label': '',
-                'opacity': 0.6,
-                'min-width': '0px',
-                'min-height': '0px',
-                'padding': '0px',
-                'events': 'no',
+                'z-compound-depth': 'top',
+                'events': 'yes',
             },
         },
-        // Spacer nodes (invisible anchors for NS border resize)
+        { selector: 'node.port.service', style: { 'background-color': serviceColor, 'shape': 'diamond' } },
+        { selector: 'node.port.action', style: { 'background-color': actionColor, 'shape': 'diamond' } },
         {
-            selector: 'node.spacer-node',
+            selector: 'node.channel',
             style: {
-                'width': 1,
-                'height': 1,
                 'shape': 'ellipse',
-                'background-opacity': 0,
-                'border-width': 0,
+                'width': SIZES.channel,
+                'height': SIZES.channel,
+                'background-color': (ele) => trafficColor(ele.data('status'), isDark),
+                'border-width': 1,
+                'border-color': bg,
                 'label': '',
-                'opacity': 0,
-                'events': 'no',
-                'min-width': '0px',
-                'min-height': '0px',
-                'padding': '0px',
+                'z-compound-depth': 'top',
             },
         },
-        // Unified edge style
+        {
+            selector: 'node.channel.labelled',
+            style: {
+                'label': 'data(label)',
+                'font-size': '9px',
+                'color': textMuted,
+                'text-valign': 'bottom',
+                'text-margin-y': 2,
+                'min-zoomed-font-size': 8,
+            },
+        },
+        { selector: 'node.channel.service', style: { 'shape': 'diamond', 'background-color': serviceColor } },
+        { selector: 'node.channel.action', style: { 'shape': 'star', 'background-color': actionColor } },
         {
             selector: 'edge',
             style: {
-                'curve-style': 'bezier',
-                'line-color': edgeColor,
-                'target-arrow-shape': 'triangle',
-                'target-arrow-color': edgeColor,
-                'width': function(ele) {
-                    const c = ele.data('topicCount') || 1;
-                    return Math.min(1.5 + Math.log2(c) * 1.2, 7);
-                },
-                'opacity': 0.5,
-                'arrow-scale': 0.8,
-                'font-size': '10px',
-                'color': textMuted,
-                'text-rotation': 'autorotate',
-                'text-background-color': bg,
-                'text-background-opacity': 0.85,
-                'text-background-padding': '2px',
-            },
-        },
-        // Branch edges: leaf/NS ↔ port (thin, no arrow, smooth bezier curves)
-        {
-            selector: 'edge.branch-edge',
-            style: {
-                'curve-style': 'bezier',
-                'line-style': 'dotted',
-                'width': 1,
-                'opacity': 0.15,
+                'curve-style': 'straight',
+                'width': (ele) => rateWidth(ele.data('rate')),
+                'line-color': (ele) => trafficColor(ele.data('status'), isDark),
                 'target-arrow-shape': 'none',
+                'opacity': 0.85,
+                'z-compound-depth': 'top',
             },
         },
-        // Trunk edges: port → external (thicker, aggregated)
         {
-            selector: 'edge.trunk-edge',
+            // The route ELK chose, through its bend points.
+            selector: 'edge.routed',
             style: {
-                'width': function(ele) {
-                    const c = ele.data('topicCount') || 1;
-                    return Math.min(2 + Math.log2(c) * 1.5, 8);
-                },
-                'opacity': 0.8,
+                'curve-style': 'segments',
+                'segment-weights': (ele) => ele.data('segW'),
+                'segment-distances': (ele) => ele.data('segD'),
+                'edge-distances': 'node-position',
             },
         },
-        // Edge labels on selection
+        {
+            // Topics between two collapsed boxes, drawn as one edge.
+            selector: 'edge.bundle',
+            style: {
+                'width': (ele) => Math.min(8, 1.5 + Math.log2(1 + ele.data('count'))),
+                'target-arrow-shape': 'triangle',
+                'target-arrow-color': (ele) => trafficColor(ele.data('status'), isDark),
+                'arrow-scale': 0.8,
+                'opacity': 0.7,
+            },
+        },
+        { selector: 'edge.unmeasured', style: { 'line-style': 'dashed', 'line-dash-pattern': [5, 3] } },
+        { selector: 'edge.service', style: { 'line-color': serviceColor, 'line-style': 'dotted', 'width': 1.5 } },
+        { selector: 'edge.action', style: { 'line-color': actionColor, 'line-style': 'dotted', 'width': 1.5 } },
+        {
+            selector: 'edge.in',
+            style: {
+                'target-arrow-shape': 'triangle',
+                'target-arrow-color': (ele) => trafficColor(ele.data('status'), isDark),
+                'arrow-scale': 0.6,
+            },
+        },
+        { selector: '.faded', style: { 'opacity': 0.12 } },
+        {
+            selector: 'node:selected',
+            style: { 'overlay-color': isDark ? '#93c5fd' : '#3b82f6', 'overlay-opacity': 0.25, 'overlay-padding': 4 },
+        },
+        {
+            selector: 'node.group:selected',
+            style: { 'overlay-opacity': 0, 'border-color': isDark ? '#93c5fd' : '#3b82f6', 'border-width': 3 },
+        },
         {
             selector: 'edge:selected',
-            style: {
-                'label': 'data(label)',
-                'line-color': isDark ? '#60a5fa' : '#3b82f6',
-                'target-arrow-color': isDark ? '#60a5fa' : '#3b82f6',
-                'opacity': 1,
-            },
-        },
-        // Dangling edges (amber)
-        {
-            selector: 'edge.dangling-edge',
-            style: {
-                'line-color': danglingEdge,
-                'target-arrow-color': danglingEdge,
-                'line-style': 'dashed',
-            },
-        },
-        // Click-to-highlight: ego node border
-        {
-            selector: 'node.leaf-node.highlighted, node.namespace.highlighted',
-            style: {
-                'border-color': isDark ? '#60a5fa' : '#3b82f6',
-                'border-width': 3,
-            },
-        },
-        // Neighbor highlighting: input (publishers to ego) — amber
-        {
-            selector: 'node.neighbor-input',
-            style: {
-                'border-color': isDark ? '#fbbf24' : '#d97706',
-                'border-width': 2,
-                'border-opacity': 0.8,
-            },
-        },
-        // Neighbor highlighting: output (subscribers from ego) — violet
-        {
-            selector: 'node.neighbor-output',
-            style: {
-                'border-color': isDark ? '#c084fc' : '#9333ea',
-                'border-width': 2,
-                'border-opacity': 0.8,
-            },
-        },
-        // Neighbor highlighting: bidirectional — amber border + violet outer ring
-        {
-            selector: 'node.neighbor-bidir',
-            style: {
-                'border-color': isDark ? '#fbbf24' : '#d97706',
-                'border-width': 3,
-                'border-opacity': 1,
-                'underlay-color': isDark ? '#c084fc' : '#9333ea',
-                'underlay-padding': 6,
-                'underlay-opacity': 0.55,
-            },
-        },
-        // Click-to-highlight: highlighted edges get accent color
-        {
-            selector: 'edge.highlighted',
-            style: {
-                'line-color': isDark ? '#60a5fa' : '#3b82f6',
-                'target-arrow-color': isDark ? '#60a5fa' : '#3b82f6',
-                'opacity': 1,
-            },
-        },
-        // Click-to-highlight: branch edges become visible when highlighted
-        {
-            selector: 'edge.branch-edge.highlighted',
-            style: {
-                'line-style': 'solid',
-                'width': 2,
-                'opacity': 0.8,
-                'line-color': isDark ? '#60a5fa' : '#3b82f6',
-            },
-        },
-        // Focus mode — faded elements
-        {
-            selector: '.faded',
-            style: { 'opacity': 0.08, 'events': 'yes' },
-        },
-        // Semantic zoom — minimal (very zoomed out)
-        {
-            selector: 'node.leaf-node.zoom-minimal',
-            style: { 'label': '', 'width': 16, 'height': 16, 'shape': 'ellipse' },
-        },
-        {
-            selector: 'node.namespace.zoom-minimal',
-            style: { 'font-size': '10px' },
-        },
-        {
-            selector: 'edge.zoom-minimal',
-            style: { 'width': 1, 'opacity': 0.3 },
-        },
-        // Semantic zoom — reduced
-        {
-            selector: 'node.leaf-node.zoom-reduced',
-            style: { 'font-size': '10px' },
+            style: { 'overlay-color': isDark ? '#93c5fd' : '#3b82f6', 'overlay-opacity': 0.3 },
         },
     ];
 }

@@ -566,7 +566,10 @@ pub async fn get_node_parameters(
     Path(name): Path<String>,
 ) -> Response {
     let coordinator = &state.member_handle;
-    match coordinator.get_parameters(&name).await {
+    match coordinator
+        .get_parameters(&name, unnamed_fqn(&state, &name).await)
+        .await
+    {
         Ok(params) => Json(params).into_response(),
         Err(e) => {
             let msg = e.to_string();
@@ -595,7 +598,12 @@ pub async fn set_node_parameter(
 ) -> Response {
     let coordinator = &state.member_handle;
     match coordinator
-        .set_parameter(&name, &body.name, body.value)
+        .set_parameter(
+            &name,
+            unnamed_fqn(&state, &name).await,
+            &body.name,
+            body.value,
+        )
         .await
     {
         Ok(result) => Json(result).into_response(),
@@ -826,47 +834,144 @@ pub async fn set_event_recording(
 
 // ===== Graph API (Phase 25) =====
 
-/// Get the full communication graph snapshot (all topics + services).
+/// The members as the graph matches them (phase 108).
+async fn graph_members(state: &WebState) -> Vec<crate::ros::graph_builder::MemberRef> {
+    use crate::{
+        member_actor::MemberType,
+        ros::graph_builder::{MemberRef, NodeRole},
+    };
+    let members = state.member_handle.list_members().await;
+    let lookup = build_container_lookup(&members);
+    let mut out = Vec::with_capacity(members.len());
+    for m in &members {
+        let role = match m.member_type {
+            MemberType::Node => NodeRole::Process,
+            MemberType::Container => NodeRole::Container,
+            MemberType::ComposableNode => NodeRole::Composable,
+        };
+        let container_fqn = m.target_container.as_deref().and_then(|target| {
+            let (id, _) = resolve_container(&lookup, target)?;
+            lookup
+                .iter()
+                .find(|(_, (cid, _))| cid == id)
+                .map(|(fqn, _)| fqn.clone())
+        });
+        // An unnamed node's FQN-map entry is its launch key, not a ROS name
+        // (#0017), so it is matched by the interceptor or its namespace.
+        let unnamed = role == NodeRole::Process && !m.ros_name_known;
+        let fqn = if unnamed {
+            None
+        } else {
+            state.member_handle.known_fqn(&m.id).await
+        };
+        out.push(MemberRef {
+            id: m.id.clone(),
+            role,
+            fqn,
+            model_fqn: model_fqn_of(&m.id),
+            namespace: m.namespace.clone().unwrap_or_else(|| "/".into()),
+            unnamed,
+            container_fqn,
+        });
+    }
+    out
+}
+
+/// The model FQN in a member id (`node:/gc/talker-1#2` -> `/gc/talker-1`),
+/// which is the key the interceptor reports a process by.
+fn model_fqn_of(id: &str) -> String {
+    let path = id.split_once(':').map_or(id, |(_, p)| p);
+    path.split('#').next().unwrap_or(path).to_string()
+}
+
+fn traffic_rows(state: &WebState) -> Option<Vec<crate::ros::graph_builder::TrafficRow>> {
+    let rx = state.entities.as_ref()?;
+    let snap = rx.borrow().clone();
+    Some(crate::ros::graph_builder::TrafficRow::from_entities(&snap))
+}
+
+/// One graph read, assembled (phase 108). Off the async workers: the rcl
+/// queries are synchronous and O(topics + nodes).
+pub(super) async fn graph_snapshot(
+    state: &WebState,
+) -> eyre::Result<crate::ros::graph_builder::GraphSnapshot> {
+    let ros_node = state
+        .member_handle
+        .ros_node()
+        .ok_or_else(|| eyre::eyre!("ROS node not available"))?;
+    let members = graph_members(state).await;
+    let traffic = traffic_rows(state);
+    let own_prefix = format!("/play_launch_{}", std::process::id());
+    tokio::task::spawn_blocking(move || {
+        let raw = crate::ros::graph_builder::read_graph(&ros_node)?;
+        Ok(crate::ros::graph_builder::assemble(
+            raw,
+            &members,
+            traffic.as_deref(),
+            &own_prefix,
+        ))
+    })
+    .await?
+}
+
+/// The whole graph: nodes with their endpoints, topics with traffic,
+/// services and actions.
 pub async fn get_graph(State(state): State<Arc<WebState>>) -> Response {
-    let coordinator = &state.member_handle;
-    match coordinator.build_graph_snapshot().await {
+    match graph_snapshot(&state).await {
         Ok(snapshot) => Json(snapshot).into_response(),
-        Err(e) => {
-            let msg = e.to_string();
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": msg })),
-            )
-                .into_response()
-        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
-/// Get topics and services for a single node.
+/// One member's slice of the graph: the node(s) it is, and the topics,
+/// services and actions they name. The same snapshot the graph view reads.
 pub async fn get_node_topics(
     State(state): State<Arc<WebState>>,
     Path(name): Path<String>,
 ) -> Response {
-    let coordinator = &state.member_handle;
-    match coordinator.get_node_topics(&name).await {
-        Ok(topics) => Json(topics).into_response(),
-        Err(e) => {
-            let msg = e.to_string();
-            if msg.contains("not running") || msg.contains("FQN unknown") {
-                (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(json!({ "error": msg })),
-                )
-                    .into_response()
-            } else {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": msg })),
-                )
-                    .into_response()
-            }
-        }
+    match graph_snapshot(&state).await {
+        Ok(snapshot) => match snapshot.node_slice(&name) {
+            Some(slice) => Json(slice).into_response(),
+            None => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "error": format!("Node '{name}' is not on the ROS graph, or its ROS name is unknown")
+                })),
+            )
+                .into_response(),
+        },
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
+}
+
+/// An unnamed member's ROS name, for the parameter calls: its FQN-map entry
+/// is its launch key (#0017), so the name comes from the interceptor, else
+/// from the graph's namespace match.
+async fn unnamed_fqn(state: &WebState, member_id: &str) -> Option<String> {
+    let member = state.member_handle.get_member_state(member_id).await?;
+    if member.member_type != crate::member_actor::MemberType::Node || member.ros_name_known {
+        return None;
+    }
+    if let Some(rows) = traffic_rows(state)
+        && let Some(fqn) =
+            crate::ros::graph_builder::interception_fqn(&rows, &model_fqn_of(member_id))
+    {
+        return Some(fqn);
+    }
+    let snapshot = graph_snapshot(state).await.ok()?;
+    snapshot
+        .nodes
+        .into_iter()
+        .find(|n| n.member_id.as_deref() == Some(member_id))
+        .map(|n| n.fqn)
 }
 
 /// Get the launch tree (scope table + node→scope mapping).

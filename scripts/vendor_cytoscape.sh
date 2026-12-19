@@ -8,7 +8,6 @@
 # Sources:
 #   cytoscape        — native ESM from jsdelivr (pinned version)
 #   elk.bundled      — UMD from jsdelivr, wrapped as ESM (manual vendor)
-#   cytoscape-expand-collapse — ESM bundle from esm.sh
 #
 # Usage:
 #   ./scripts/vendor_cytoscape.sh           # download + verify + install
@@ -28,7 +27,6 @@ VENDOR_DIR="$(cd "$(dirname "$0")/.." && pwd)/src/play_launch/src/web/assets/js/
 
 declare -A SOURCES=(
   [cytoscape.esm.min.js]="https://cdn.jsdelivr.net/npm/cytoscape@3.33.1/dist/cytoscape.esm.min.mjs"
-  [cytoscape-expand-collapse.js]="https://esm.sh/cytoscape-expand-collapse@4.1.1/es2022/cytoscape-expand-collapse.bundle.mjs"
 )
 
 # elk.bundled.esm.js is manually vendored (UMD → ESM wrapper) — not auto-downloaded.
@@ -40,7 +38,6 @@ ELK_CHECKSUM="911c9d483da910a5f9d384c3c85a608608dca8f8f375ed3f6b39f9dd9e2cbf16"
 
 declare -A CHECKSUMS=(
   [cytoscape.esm.min.js]="9c30e9956c6e068bdd740f8e2d92be46ec9b6f89525fcd78208cd26a852e96c4"
-  [cytoscape-expand-collapse.js]="a6d6252a52179e77352870256d2c353618d3a785dd55acb89cf3bfd48df87ff7"
 )
 
 # ─── Functions ───────────────────────────────────────────────────────────────

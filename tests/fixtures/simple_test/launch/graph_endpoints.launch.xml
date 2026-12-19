@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<!-- Phase 108: the graph's endpoint lists against `ros2 node info`.
+
+     One of each kind of thing the listing got wrong: a node the launch file
+     does not name (its key is not its ROS name, #0017), composables in a
+     container, a remapped subscription, an action server (listed by
+     `ros2 node info` as one action, not its `_action/*` parts) and a service
+     server (absent from every list before).
+-->
+<launch>
+  <node_container pkg="rclcpp_components" exec="component_container" name="ge_container" namespace="/ge">
+    <composable_node pkg="composition" plugin="composition::Talker" name="ctalker" namespace="/ge"/>
+    <composable_node pkg="composition" plugin="composition::Listener" name="clistener" namespace="/ge"/>
+  </node_container>
+  <node pkg="demo_nodes_cpp" exec="talker" namespace="/ge"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="named_listener" namespace="/ge">
+    <remap from="chatter" to="remapped_chatter"/>
+  </node>
+  <node pkg="action_tutorials_cpp" exec="fibonacci_action_server" name="fib_server" namespace="/ge"/>
+  <node pkg="demo_nodes_cpp" exec="add_two_ints_server" name="adder" namespace="/ge"/>
+</launch>
