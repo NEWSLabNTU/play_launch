@@ -523,9 +523,11 @@ fn sub_contract(
 
 /// One `links.<name>` as the model carries it (phase 97).
 pub(crate) fn link_contract(l: &ros_launch_manifest_types::LinkDecl) -> model::LinkContract {
-    let source = l.max_transport.source.as_ref();
+    // `None`: read from the launch tree and unresolved (rlm v0.3.53), which
+    // the value rules already report as an error.
+    let source = l.max_transport.as_ref().and_then(|b| b.source.as_ref());
     model::LinkContract {
-        max_transport_ms: l.max_transport.ms().unwrap_or(0.0),
+        max_transport_ms: l.max_transport.as_ref().and_then(|b| b.ms()).unwrap_or(0.0),
         synced: l.clock == ros_launch_manifest_types::LinkClock::Synced,
         source: source.map(|s| s.kind.as_str().to_string()),
         run: source
