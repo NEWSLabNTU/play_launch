@@ -6,7 +6,7 @@ allowance heavily.
 
 [semantic versioning]: https://semver.org/
 
-## Unreleased
+## 0.45.0 - 2026-12-19
 
 - **Fixed:** a subscriber's per-manifest `publish-age-*` finding is dropped
   where the model walk decides it by resolving the contract's node key to
