@@ -3510,6 +3510,122 @@ fn depends_on_is_judged_on_the_merged_tree() {
     }
 }
 
+/// rlm v0.3.55 (register K38): a subscriber's `max_publish_age` is judged
+/// on the resolved tree. The root's ekf names no source; its topic's
+/// publisher, the relay, is in the child contract, whose driver states
+/// `source_latency`. 2 + 2 + 3 = 7ms, past the ekf's 6ms. rlm's
+/// per-manifest rule reads the age as unknown in the root, so only the
+/// model's walk reports it, in text and in `--format json`.
+#[test]
+fn publish_age_is_judged_on_the_resolved_tree() {
+    let out = check_fixture("contract_publish_age");
+    let hits: Vec<&str> = out
+        .lines()
+        .filter(|l| l.contains("warning[publish-age-exceeds]"))
+        .collect();
+    assert_eq!(hits.len(), 1, "{out}");
+    assert!(
+        hits[0].contains(
+            "subscriber '/ekf/imu' takes topic '/sensing/imu/relayed', whose samples may be \
+             published as old as 7ms, past its `max_publish_age` of 6ms"
+        ),
+        "{out}"
+    );
+    // rlm's per-manifest rules of the same release reach the output too.
+    assert!(out.contains("note[outages-unproven]"), "{out}");
+
+    let launch =
+        fixtures::repo_root().join("tests/fixtures/contract_publish_age/launch/bringup.launch.xml");
+    let (code, json) = check_launch(&launch, &["--format", "json"]);
+    assert_eq!(code, 0, "{json}");
+    for needle in [
+        "\"rule\": \"publish-age-exceeds\"",
+        "\"path\": \"sub_endpoints./ekf/imu.max_publish_age\"",
+        "\"rule\": \"outages-unproven\"",
+    ] {
+        assert!(json.contains(needle), "expected `{needle}`:\n{json}");
+    }
+}
+
+/// The same tree with the driver's `source_latency` removed: an aperiodic
+/// origin's age is unbounded, and the walk names the missing fact by the
+/// model's entity.
+#[test]
+fn publish_age_names_the_missing_source_latency() {
+    let (_tmp, dir) = fixture_copy("contract_publish_age");
+    let contract = dir.join("sensing.contract.yaml");
+    let text = std::fs::read_to_string(&contract).unwrap();
+    let edited = text.replacen("{ data: { source_latency: 2ms } }", "{ data: {} }", 1);
+    assert_ne!(text, edited, "the fixture's driver moved");
+    std::fs::write(&contract, edited).unwrap();
+    let (code, out) = check_launch(&dir.join("bringup.launch.xml"), &[]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        out.matches("warning[publish-age-unbounded]").count(),
+        1,
+        "{out}"
+    );
+    assert!(
+        out.contains("`source_latency` of publisher '/sensing/imu/imu_driver/data'"),
+        "{out}"
+    );
+    assert!(!out.contains("publish-age-exceeds"), "{out}");
+}
+
+/// A subscriber both rlm's per-manifest rule and the tree's walk judge (the
+/// ekf in the driver's own contract) is reported once, by the tree.
+#[test]
+fn publish_age_judged_in_one_manifest_is_reported_once() {
+    let (_tmp, dir) = fixture_copy("contract_publish_age");
+    std::fs::write(
+        dir.join("bringup.contract.yaml"),
+        "# The ekf moved into the child contract.\nnodes: {}\n",
+    )
+    .unwrap();
+    let launch = dir.join("bringup.launch.xml");
+    let text = std::fs::read_to_string(&launch).unwrap();
+    std::fs::write(
+        &launch,
+        text.replacen(
+            "  <node pkg=\"demo_nodes_cpp\" exec=\"listener\" name=\"ekf\"/>\n",
+            "",
+            1,
+        ),
+    )
+    .unwrap();
+    let sensing = dir.join("sensing.launch.xml");
+    let text = std::fs::read_to_string(&sensing).unwrap();
+    std::fs::write(
+        &sensing,
+        text.replacen(
+            "</launch>",
+            "  <node pkg=\"demo_nodes_cpp\" exec=\"listener\" name=\"ekf\"/>\n</launch>",
+            1,
+        ),
+    )
+    .unwrap();
+    let contract = dir.join("sensing.contract.yaml");
+    let text = std::fs::read_to_string(&contract).unwrap();
+    let edited = text
+        .replacen(
+            "  monitor:\n",
+            "  ekf:\n    sub: { imu: { max_publish_age: 6ms, max_latency: 5ms, max_outage: 15ms } }\n  monitor:\n",
+            1,
+        )
+        .replacen(
+            "pub: [relay/out] }",
+            "pub: [relay/out], sub: [ekf/imu] }",
+            1,
+        );
+    std::fs::write(&contract, edited).unwrap();
+    let (_, out) = check_launch(&launch, &[]);
+    assert_eq!(out.matches("[publish-age-exceeds]").count(), 1, "{out}");
+    assert!(
+        out.contains("subscriber '/sensing/imu/ekf/imu' takes topic '/sensing/imu/relayed'"),
+        "{out}"
+    );
+}
+
 /// The same fixture with the hop's `max_outage` at 80ms: 80 + 15 fits the
 /// end's 100, so nothing is reported (the rule is not always on).
 #[test]

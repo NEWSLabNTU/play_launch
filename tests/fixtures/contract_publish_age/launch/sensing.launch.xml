@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<launch>
+  <node pkg="demo_nodes_cpp" exec="talker" name="imu_driver"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="relay"/>
+  <node pkg="demo_nodes_cpp" exec="talker" name="ticker"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="monitor"/>
+</launch>

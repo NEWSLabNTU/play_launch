@@ -322,6 +322,7 @@ fn pub_contract(p: &EndpointProps, topic_qos: Option<&QosDecl>) -> Option<model:
         && !aperiodic
         && p.count.is_none()
         && p.created.is_none()
+        && p.source_latency.is_none()
     {
         return None;
     }
@@ -332,6 +333,8 @@ fn pub_contract(p: &EndpointProps, topic_qos: Option<&QosDecl>) -> Option<model:
         max_rate_hz: p.max_rate_hz.hz(),
         qos,
         aperiodic,
+        // rlm v0.3.55: where the age of this publisher's samples starts.
+        source_latency_ms: p.source_latency.ms(),
         sources: BTreeMap::new(),
     })
 }
@@ -453,7 +456,9 @@ fn sub_contract(
         && p.max_rate_hz.is_none()
         && p.max_latency.is_none()
         && p.max_outage.is_none()
+        && p.max_publish_age.is_none()
         && p.availability.is_none()
+        && p.outages.is_none()
         && p.on_violation.is_none()
         && qos.is_none()
         && !state
@@ -477,9 +482,17 @@ fn sub_contract(
         max_rate_hz: p.max_rate_hz.hz(),
         max_latency_ms: p.max_latency.ms(),
         max_outage_ms: p.max_outage.ms(),
+        // rlm v0.3.55: how old a sample may be when published, judged over
+        // the whole tree by `derive::publish_ages` (`check`).
+        max_publish_age_ms: p.max_publish_age.ms(),
         availability: p.availability.map(|a| model::AvailabilityContract {
             min: a.min,
             over_ms: a.over.as_millis_f64(),
+        }),
+        // rlm v0.3.55 (rlm #38): how often outage episodes may begin.
+        outages: p.outages.map(|o| model::OutagesContract {
+            max: o.max,
+            in_ms: o.within.as_millis_f64(),
         }),
         state,
         required,
@@ -623,6 +636,8 @@ fn qos_contract(q: &QosDecl) -> model::Qos {
 fn model_field(rest: &str) -> String {
     const MS: &[&str] = &[
         "max_outage",
+        "max_publish_age",
+        "source_latency",
         "max_transport",
         "max_latency",
         "min_latency",
@@ -656,6 +671,8 @@ fn model_field(rest: &str) -> String {
         "arrival_curve.rate" => return "arrival_curve.rate_hz".to_string(),
         // rlm v0.3.48: `availability: { min, over }`, the window in ms.
         "availability.over" => return "availability.over_ms".to_string(),
+        // rlm v0.3.55: `outages: { max, in }`, the window in ms.
+        "outages.in" => return "outages.in_ms".to_string(),
         "trigger.timer.jitter" => return "timer_jitter_ms".to_string(),
         // rlm v0.3.33 (phase 107 D): `dwell: { min, max }` is `min_dwell`'s
         // new spelling; the model keeps the old field names.
@@ -1538,6 +1555,22 @@ pub fn build_system_model(
             depends_on: t.depends_on.clone(),
             qos: t.qos.as_ref().map(qos_contract),
             on_silence_after_ms: t.on_silence_after_ms,
+            // rlm v0.3.55: an external producer's source latency
+            // (`external: { side: pub, source_latency }`), from the first
+            // declaring scope that states it.
+            source_latency_ms: index
+                .manifests
+                .values()
+                .flat_map(|m| {
+                    m.manifest
+                        .topics
+                        .iter()
+                        .filter(|(k, _)| super::manifest_loader::qualify_name(&m.ns, k) == *fqn_t)
+                        .filter_map(|(_, d)| d.source_latency)
+                        .collect::<Vec<_>>()
+                })
+                .next()
+                .map(|d| d.as_millis_f64()),
             sources: index
                 .manifests
                 .values()

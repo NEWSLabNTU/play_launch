@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<!-- rlm v0.3.55: a subscriber's publish age across scopes. The root's ekf
+     states max_publish_age on its imu input and names no source; the child
+     scope (/sensing/imu) starts the driver and the relay whose output the
+     ekf takes. Only the resolved tree holds both. -->
+<launch>
+  <node pkg="demo_nodes_cpp" exec="listener" name="ekf"/>
+  <group>
+    <push-ros-namespace namespace="sensing/imu"/>
+    <include file="sensing.launch.xml"/>
+  </group>
+</launch>

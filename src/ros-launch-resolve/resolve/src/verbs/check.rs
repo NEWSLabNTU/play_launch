@@ -370,6 +370,10 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
     // and a run's startup times, and only from a run.
     let recovery = crate::ros::recovery::check_recovery(&index, &dump, inputs.against.as_deref());
     index.merge_diagnostics.extend(recovery);
+    // rlm v0.3.55: a subscriber's `max_publish_age`, judged on the resolved
+    // model, where a remap in another launch file binds its publisher.
+    let model = crate::ros::sched_derive::pre_sched_model(&dump, Some(&index));
+    crate::ros::publish_age::check_publish_ages(&mut index, &model);
 
     // Phase 85 D6: the declared endpoints against a recorded run's.
     if let Some(run) = &inputs.against {

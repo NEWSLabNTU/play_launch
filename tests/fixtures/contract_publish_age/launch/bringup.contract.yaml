@@ -1,0 +1,19 @@
+# rlm v0.3.55 (register K38): the ekf requires its IMU samples to be at
+# most 6ms old when published, naming no source. The topic's publisher is
+# declared in the child contract, so rlm's per-manifest rule reads the age
+# as unknown here; the resolved model composes it: the driver's
+# source_latency 2ms, the relay's hop 2ms and its path 3ms, 7ms, past 6ms.
+# A warning: exit 0.
+
+nodes:
+  ekf:
+    sub:
+      imu:
+        max_publish_age: 6ms
+        max_latency: 5ms
+        max_outage: 15ms
+
+topics:
+  /sensing/imu/relayed:
+    type: sensor_msgs/msg/Imu
+    sub: [ekf/imu]

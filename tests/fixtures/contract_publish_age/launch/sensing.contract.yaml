@@ -1,0 +1,23 @@
+# The child scope (/sensing/imu): the driver, where the age starts, and the
+# relay, which copies its input's stamp. The monitor states how often its
+# input's outages may begin (rlm v0.3.55, register K39), which is monitored,
+# not proven (`outages-unproven`).
+
+nodes:
+  imu_driver:
+    pub: { data: { source_latency: 2ms } }
+    paths: { read: { trigger: aperiodic, output: [data] } }
+  relay:
+    sub: { in: { max_latency: 2ms } }
+    pub: { out: {} }
+    paths: { fwd: { trigger: { input: [in] }, output: [out], max_latency: 3ms } }
+  ticker:
+    pub: { out: {} }
+    paths: { tick: { trigger: { timer: { rate: 10Hz } }, output: [out] } }
+  monitor:
+    sub: { in: { max_latency: 10ms, outages: { max: 2, in: 1s } } }
+
+topics:
+  data: { type: sensor_msgs/msg/Imu, pub: [imu_driver/data], sub: [relay/in] }
+  relayed: { type: sensor_msgs/msg/Imu, pub: [relay/out] }
+  tick: { type: std_msgs/msg/Header, pub: [ticker/out], sub: [monitor/in] }

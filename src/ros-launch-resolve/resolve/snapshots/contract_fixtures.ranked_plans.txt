@@ -3968,6 +3968,58 @@ RankedPlan {
     ],
     warnings: [],
 }
+== contract_publish_age/launch/bringup.launch.xml
+RankedPlan {
+    items: [
+        RankItem {
+            node: "/sensing/imu/relay",
+            path: "fwd",
+            fine_group: 0,
+            coarse_group: None,
+            tie_group: Some(
+                0,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=3)",
+        },
+        RankItem {
+            node: "/sensing/imu/ticker",
+            path: "tick",
+            fine_group: 1,
+            coarse_group: None,
+            tie_group: Some(
+                1,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=100)",
+        },
+    ],
+    warnings: [],
+}
+== contract_publish_age/launch/sensing.launch.xml
+RankedPlan {
+    items: [
+        RankItem {
+            node: "/relay",
+            path: "fwd",
+            fine_group: 0,
+            coarse_group: None,
+            tie_group: Some(
+                0,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=3)",
+        },
+        RankItem {
+            node: "/ticker",
+            path: "tick",
+            fine_group: 1,
+            coarse_group: None,
+            tie_group: Some(
+                1,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=100)",
+        },
+    ],
+    warnings: [],
+}
 == contract_rates/launch/bringup.launch.xml
 RankedPlan {
     items: [

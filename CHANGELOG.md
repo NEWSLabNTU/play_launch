@@ -8,6 +8,20 @@ allowance heavily.
 
 ## Unreleased
 
+- **Changed:** ros-launch-manifest v0.3.55 (from v0.3.54).
+- **Added:** a subscriber's publish age (rlm v0.3.55, register K38).
+  `sub.<e>.max_publish_age`, `pub.<e>.source_latency` and
+  `topics.<t>.external.source_latency` reach the SystemModel, and
+  `check` judges every `max_publish_age` on the resolved tree with rlm's
+  `derive::publish_ages`: `publish-age-exceeds` and
+  `publish-age-unbounded` (warnings) as cross-scope findings, so a
+  subscriber whose publisher a remap binds in another contract is judged.
+  Where the tree decides a subscriber, rlm's per-manifest finding for it is
+  dropped. rlm's per-manifest `source-latency-forwarder`,
+  `outages-unverified`, `outages-unproven` and `outage-aperiodic` reach
+  the output as every rlm rule does. `sub.<e>.outages` reaches the model
+  (`outages: { max, in_ms }`); its run-time monitor is #0125 and
+  `source_latency`'s is #0131.
 - **Changed:** ros-launch-manifest v0.3.54 (from v0.3.53).
 - **Added:** an event chain's `route: earliest` (rlm v0.3.54,
   autoware-contract #119). `chain-latency`, `chain-sampling-feasibility`,
