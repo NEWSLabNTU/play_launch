@@ -277,12 +277,18 @@ if (mode === 'phone') {
 // Every page fits the window: nothing makes the page itself scroll
 // sideways (a wide table or tree scrolls inside its own box). Measured at
 // this run's size, phone or desktop.
+// Every page's tab is on screen and is what a tap at its centre hits.
+const tabs = await evaluate(`[...document.querySelectorAll('.nav-tab')].map(t => {
+    const r = t.getBoundingClientRect();
+    const hit = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    return [t.textContent.trim(), r.left >= 0 && r.right <= innerWidth && !!hit && t.contains(hit)];
+})`);
 const widths = {};
 for (const view of ['health', 'nodes', 'graph', 'launch-tree', 'entities', 'chains', 'diagnostics']) {
     await evaluate(`location.hash = '#/${view}'`);
     await sleep(1500);
     widths[view] = await evaluate('[document.documentElement.scrollWidth, innerWidth]');
 }
-console.log(JSON.stringify({ elements, errors, phone, history, widths }));
+console.log(JSON.stringify({ elements, errors, phone, history, widths, tabs }));
 ws.close();
 stop(0);

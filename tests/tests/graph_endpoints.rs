@@ -772,6 +772,13 @@ fn the_graph_carries_traffic_and_the_page_draws_it() {
     // scroll sideways on a phone, and the Health, Entities and Chains tables
     // made their pages two to four screens wide.
     for (size, run) in [("phone", &phone), ("desktop", &page)] {
+        // And every page's tab can be tapped: on a phone the last three were
+        // clipped off the header.
+        let tabs = run["tabs"].as_array().expect("tabs");
+        assert_eq!(tabs.len(), 7, "{size}: {tabs:?}");
+        for t in tabs {
+            assert_eq!(t[1], true, "{size}: tab {} is off screen or covered", t[0]);
+        }
         for (view, w) in run["widths"].as_object().expect("page widths") {
             let (doc, win) = (w[0].as_f64().unwrap(), w[1].as_f64().unwrap());
             assert!(

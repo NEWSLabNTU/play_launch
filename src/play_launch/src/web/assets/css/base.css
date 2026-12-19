@@ -111,10 +111,11 @@ button:hover:not(:disabled) {
 }
 
 /* Narrow screens. The badge groups are hidden: they wrapped the header to
- * a quarter of a phone's height (phase 105 W5). Two short rows instead: the
- * title with the header's buttons, then the tabs, a strip that swipes
- * sideways on its own. The header used to be one row that scrolled as a
- * whole, so the Record and theme buttons sat off screen. */
+ * a quarter of a phone's height (phase 105 W5). The title with the header's
+ * buttons, then the tabs, wrapping onto a second line rather than scrolling:
+ * every page stays one tap away. A scrolling strip was tried and, as a grid
+ * item, grew to its content's width and was clipped instead, so the last
+ * three pages could not be reached. */
 @media (max-width: 768px) {
     header {
         display: grid;
@@ -142,20 +143,16 @@ button:hover:not(:disabled) {
 
     .nav-tabs {
         grid-area: tabs;
-        flex-wrap: nowrap;
+        flex-wrap: wrap;
+        min-width: 0;
         margin: 0;
-        overflow-x: auto;
-        scrollbar-width: none;
-    }
-
-    .nav-tabs::-webkit-scrollbar {
-        display: none;
+        gap: 2px;
+        padding-bottom: 4px;
     }
 
     .nav-tab {
-        padding: 8px 12px;
+        padding: 8px 10px;
         white-space: nowrap;
-        flex-shrink: 0;
     }
 
     .left-panel.with-sidebar {
