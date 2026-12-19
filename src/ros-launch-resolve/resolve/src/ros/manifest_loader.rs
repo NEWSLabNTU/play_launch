@@ -6419,8 +6419,13 @@ fn derive_criticality_from_hazards(
 /// The subscriber side is a REQUIREMENT, not a copy, so it is never
 /// "derivable" — but the same deletion leaves it unchecked, so a subscriber
 /// asking for more than the graph delivers is **`derived-rate-hierarchy`**
-/// (warning). `rate-hierarchy` keeps its name for the declared-topic-rate
-/// form; this is the form that survives the declaration's retirement.
+/// (error). `rate-hierarchy` keeps its name for the declared-topic-rate
+/// form; this is the form that survives the declaration's retirement, and it
+/// is judged as that form is: an error, a `state` subscriber exempt. The
+/// derived rate is the exact sum of its publishers' (any unknown contributor
+/// makes it unknown, and it is not derived), so a requirement above it is as
+/// certain a contradiction as a `max_rate` below it, which
+/// `check_cross_scope_max_rate` reports as `error[rate-hierarchy]`.
 fn derive_and_check_endpoint_rates(
     index: &mut ManifestIndex,
     graph: &super::manifest_graph::GlobalDataflowGraph,
@@ -6477,13 +6482,14 @@ fn derive_and_check_endpoint_rates(
                     .nodes
                     .get(&node_fqn)
                     .and_then(|n| n.subscribers.get(&ep))
+                    .filter(|p| !p.state.unwrap_or(false))
                     .and_then(|p| p.min_rate_hz.hz())
                 && needed > hz
                 && !agrees(needed, hz)
             {
                 diags.push(Diagnostic {
                     rule_id: "derived-rate-hierarchy".to_string(),
-                    severity: Severity::Warning,
+                    severity: Severity::Error,
                     message: format!(
                         "subscriber '{sub_ref}' requires min_rate {needed} Hz on '{fqn}', but \
                          the timers that drive it derive only {hz:.4} Hz. The requirement \

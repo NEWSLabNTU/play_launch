@@ -15,6 +15,12 @@ allowance heavily.
   traffic light decompressor under `camera_namespace`) was reported twice,
   once per judgement. Tests `a_node_outside_its_scope_namespace_is_reported_once`,
   `an_undecided_subscriber_keeps_its_finding`.
+- **Changed:** `derived-rate-hierarchy` is an error, as `rate-hierarchy` is.
+  A subscriber's `min_rate` above the derived rate is as certain a
+  contradiction as a `max_rate` below it (the derived rate is the exact sum
+  of the publishers' rates, unknown when any is), and was only a warning
+  because it began as a census verdict (phase 70 W3). A `state` subscriber
+  is exempt, as in the declared-rate form.
 - **Changed:** ros-launch-manifest v0.3.57 (from v0.3.56).
 - **Changed:** an external producer's `source_latency` read from a launch
   configuration no launch file sets is no longer `error[var-unset]` (rlm

@@ -1309,6 +1309,12 @@ fn rate_propagation_and_service_response_have_rules_that_fire() {
         out.contains("derives 200.0000 Hz"),
         "a fan-in without `sync:` must SUM its input rates:\n{out}"
     );
+    // A requirement above the derived rate is as certain a contradiction as a
+    // `max_rate` below it (`error[rate-hierarchy]`), so it is an error too.
+    assert!(
+        out.contains("error[derived-rate-hierarchy]"),
+        "a subscriber's min_rate above the derived rate is an error:\n{out}"
+    );
 }
 
 /// Phase 71: the fault-reaction arithmetic on a chain that fits, and on
