@@ -113,3 +113,10 @@ test-group = "isolated-container"
 [profile.ci]
 slow-timeout = { period = "30s", terminate-after = 2 }
 fail-fast = true
+
+# Two launches of the graph fixture; the traffic run then opens the page in
+# headless Chrome. Each waits up to 45 s for its assertion, which names
+# what did not match.
+[[profile.default.overrides]]
+filter = "binary(graph_endpoints)"
+slow-timeout = { period = "60s", terminate-after = 2 }

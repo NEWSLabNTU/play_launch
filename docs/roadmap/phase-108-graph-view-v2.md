@@ -177,10 +177,39 @@ simulator (136 nodes, 563 topics, 783 services):
 The parameter calls reach an unnamed node by its real name too
 (`web::handlers::unnamed_fqn`): the FQN map holds its launch key.
 
-Test: `tests/tests/graph_endpoints.rs` compares every node's six lists with
-`ros2 node info --include-hidden` on `graph_endpoints.launch.xml`, and
-checks the unnamed node's slice and parameters; with action reassembly
-disabled it fails.
+Tests (the coverage gaps closed the same day):
+
+- `tests/tests/graph_endpoints.rs`, two runs of `graph_endpoints.launch.xml`.
+  With interception off: every node's six lists against
+  `ros2 node info --include-hidden`, every `/ge/` topic's publishers and
+  subscribers, with reliability and durability, against
+  `ros2 topic info -v`, each service and action entry against the node
+  lists (Humble's CLI has no `service info`), no traffic on any topic, and
+  the unnamed node's slice and parameters. With interception on: both 1 Hz
+  talkers and the listener's take rate on their endpoints, `/ge/chatter`
+  flowing at 2 Hz and `/ge/remapped_chatter` silent, then the page itself,
+  opened in headless Chrome by `tests/web/graph_render.mjs` (boxes, the
+  composables inside the container box, member state, ports on the right
+  side of their node, topic vertices with their status, the edges through
+  them, nothing hidden or infra drawn by default, no console error). It
+  prints `SKIP:` and checks no page where there is no Chrome (`CHROME`
+  names one).
+- `tests/web/` (`node --test`, run by `just check-web-ui`): the scene
+  (`graph-model.js`: groups, ports, channels, filters, collapse and
+  bundles, traffic status), the node cards' counts (`endpointCounts`, moved
+  there out of `store.js`, which cannot load outside a browser) and the
+  layout (`graph-layout.js` under ELK in Node: sizes, containment, port
+  sides, edge routes).
+- Negative controls, each failing the test named: action reassembly
+  disabled; every topic endpoint reported `volatile` (the topic
+  comparison); a flowing topic reported silent (the traffic run); the page
+  drawing every node's state as unknown (the render check); the edge routes
+  not relative to the root, the port sides swapped, a take deficit
+  colouring an edge, the unused-output rule inverted, and infra counted on
+  the node cards (the unit tests).
+- Headless Chrome on a desktop session waited out D-Bus's 25 s reply
+  timeout before its first request, in about two runs of three, so the
+  script starts it with no D-Bus (0.3 s).
 
 ### W3, measured so far
 

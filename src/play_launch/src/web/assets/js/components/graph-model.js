@@ -393,3 +393,41 @@ export function endpointsOf(nodes) {
     for (const [k, v] of Object.entries(sections)) out[k] = [...v].sort();
     return out;
 }
+
+/**
+ * Per-member endpoint counts from the snapshot, keyed by member id, for the
+ * node cards. Hidden names and infrastructure (rosout, parameter events and
+ * services, tf, clock, diagnostics) are not counted, as the Topics tab does
+ * not show them by default, nor are helper nodes. `dangling`: a topic of the
+ * node with nobody on the other side.
+ * @returns {Map<string, {pub: number, sub: number, srv: number, dangling: number}>}
+ */
+export function endpointCounts(snap) {
+    if (!snap || !snap.nodes) return new Map();
+    const topics = new Map((snap.topics || []).map(t => [t.name, t]));
+    const services = new Map((snap.services || []).map(s => [s.name, s]));
+    const plain = (e) => e && !e.hidden && !e.infra;
+
+    const counts = new Map();
+    for (const node of snap.nodes) {
+        if (!node.member_id || node.role === 'helper') continue;
+        if (!counts.has(node.member_id)) counts.set(node.member_id, { pub: 0, sub: 0, srv: 0, dangling: 0 });
+        const c = counts.get(node.member_id);
+        for (const name of node.endpoints.publishers) {
+            const t = topics.get(name);
+            if (!plain(t)) continue;
+            c.pub++;
+            if (t.subscribers.length === 0) c.dangling++;
+        }
+        for (const name of node.endpoints.subscribers) {
+            const t = topics.get(name);
+            if (!plain(t)) continue;
+            c.sub++;
+            if (t.publishers.length === 0) c.dangling++;
+        }
+        for (const name of node.endpoints.servers) {
+            if (plain(services.get(name))) c.srv++;
+        }
+    }
+    return counts;
+}

@@ -1538,6 +1538,10 @@ check-web-ui:
     echo "=== TypeScript type check ==="
     npm run typecheck
 
+    echo ""
+    echo "=== Web UI unit tests (tests/web) ==="
+    npm run test:web
+
 # C++ packages to lint/format
 cpp_packages := "src/play_launch_container"
 

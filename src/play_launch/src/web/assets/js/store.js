@@ -3,6 +3,7 @@
 
 import { signal, computed, effect } from './vendor/signals.module.js';
 import { pageVisible } from './hooks.js';
+import { endpointCounts } from './components/graph-model.js';
 
 // --- Node state ---
 
@@ -114,43 +115,8 @@ export const nodeList = computed(() => Array.from(nodes.value.values()));
 
 export const nodeCount = computed(() => nodes.value.size);
 
-/** Per-member endpoint counts from the graph snapshot (phase 108), keyed by
- * member id. Hidden names and infrastructure (rosout, parameter events and
- * services, tf, clock, diagnostics) are not counted, as the Topics tab does
- * not show them by default. `dangling`: a topic of the node with nobody on
- * the other side.
- * @returns {Map<string, {pub: number, sub: number, srv: number, dangling: number}>}
- */
-export const nodeTopicCounts = computed(() => {
-    const snap = graphSnapshot.value;
-    if (!snap || !snap.nodes) return new Map();
-    const topics = new Map((snap.topics || []).map(t => [t.name, t]));
-    const services = new Map((snap.services || []).map(s => [s.name, s]));
-    const plain = (e) => e && !e.hidden && !e.infra;
-
-    const counts = new Map();
-    for (const node of snap.nodes) {
-        if (!node.member_id || node.role === 'helper') continue;
-        if (!counts.has(node.member_id)) counts.set(node.member_id, { pub: 0, sub: 0, srv: 0, dangling: 0 });
-        const c = counts.get(node.member_id);
-        for (const name of node.endpoints.publishers) {
-            const t = topics.get(name);
-            if (!plain(t)) continue;
-            c.pub++;
-            if (t.subscribers.length === 0) c.dangling++;
-        }
-        for (const name of node.endpoints.subscribers) {
-            const t = topics.get(name);
-            if (!plain(t)) continue;
-            c.sub++;
-            if (t.publishers.length === 0) c.dangling++;
-        }
-        for (const name of node.endpoints.servers) {
-            if (plain(services.get(name))) c.srv++;
-        }
-    }
-    return counts;
-});
+/** Per-member endpoint counts for the node cards (`endpointCounts`). */
+export const nodeTopicCounts = computed(() => endpointCounts(graphSnapshot.value));
 
 // --- Helpers ---
 

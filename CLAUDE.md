@@ -787,6 +787,13 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   is ambiguous and its real node goes unmatched; and a `take_deficit` flag
   does not colour an edge or a topic (on Autoware it coloured most of them).
   The `cytoscape-expand-collapse` extension is gone; collapse is the scene's.
+  Tests: `graph_endpoints.rs` also compares each topic's endpoints with
+  `ros2 topic info -v`, checks traffic in a run with interception on, and
+  opens the page in headless Chrome (`tests/web/graph_render.mjs`, which
+  starts Chrome with no D-Bus: on a desktop session it otherwise waits out
+  D-Bus's 25 s reply timeout before its first request); the scene, layout
+  and node-card counts have `node --test` unit tests in `tests/web/`, run
+  by `just check-web-ui`.
 
 - **2026-12-19**: **Feedback loops** (rlm v0.3.52, rlm
   `docs/design/feedback-loops.md`, reviewed by nros 142 as RFC-0155's
