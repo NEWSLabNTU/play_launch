@@ -430,8 +430,8 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "ros-launch-manifest-check"
-version = "0.32.0"
-source = "git+https://github.com/NEWSLabNTU/ros-launch-manifest.git?tag=v0.3.56#ec961df0f99fec19d03700cfefa84a8573bfe7a6"
+version = "0.33.0"
+source = "git+https://github.com/NEWSLabNTU/ros-launch-manifest.git?tag=v0.3.57#ce7e543d5c5c8983e4f9cf7e78c65e6f6d4216e2"
 dependencies = [
  "codespan-reporting",
  "petgraph",
@@ -444,8 +444,8 @@ dependencies = [
 
 [[package]]
 name = "ros-launch-manifest-derive"
-version = "0.32.0"
-source = "git+https://github.com/NEWSLabNTU/ros-launch-manifest.git?tag=v0.3.56#ec961df0f99fec19d03700cfefa84a8573bfe7a6"
+version = "0.33.0"
+source = "git+https://github.com/NEWSLabNTU/ros-launch-manifest.git?tag=v0.3.57#ce7e543d5c5c8983e4f9cf7e78c65e6f6d4216e2"
 dependencies = [
  "ros-launch-manifest-model",
  "ros-launch-manifest-sched",
@@ -454,8 +454,8 @@ dependencies = [
 
 [[package]]
 name = "ros-launch-manifest-model"
-version = "0.32.0"
-source = "git+https://github.com/NEWSLabNTU/ros-launch-manifest.git?tag=v0.3.56#ec961df0f99fec19d03700cfefa84a8573bfe7a6"
+version = "0.33.0"
+source = "git+https://github.com/NEWSLabNTU/ros-launch-manifest.git?tag=v0.3.57#ce7e543d5c5c8983e4f9cf7e78c65e6f6d4216e2"
 dependencies = [
  "indexmap",
  "ros-launch-manifest-sched",
@@ -468,8 +468,8 @@ dependencies = [
 
 [[package]]
 name = "ros-launch-manifest-rlx"
-version = "0.32.0"
-source = "git+https://github.com/NEWSLabNTU/ros-launch-manifest.git?tag=v0.3.56#ec961df0f99fec19d03700cfefa84a8573bfe7a6"
+version = "0.33.0"
+source = "git+https://github.com/NEWSLabNTU/ros-launch-manifest.git?tag=v0.3.57#ce7e543d5c5c8983e4f9cf7e78c65e6f6d4216e2"
 dependencies = [
  "sha2",
  "unicode-normalization",
@@ -477,8 +477,8 @@ dependencies = [
 
 [[package]]
 name = "ros-launch-manifest-sched"
-version = "0.32.0"
-source = "git+https://github.com/NEWSLabNTU/ros-launch-manifest.git?tag=v0.3.56#ec961df0f99fec19d03700cfefa84a8573bfe7a6"
+version = "0.33.0"
+source = "git+https://github.com/NEWSLabNTU/ros-launch-manifest.git?tag=v0.3.57#ce7e543d5c5c8983e4f9cf7e78c65e6f6d4216e2"
 dependencies = [
  "ros-launch-manifest-types",
  "serde",
@@ -488,8 +488,8 @@ dependencies = [
 
 [[package]]
 name = "ros-launch-manifest-types"
-version = "0.32.0"
-source = "git+https://github.com/NEWSLabNTU/ros-launch-manifest.git?tag=v0.3.56#ec961df0f99fec19d03700cfefa84a8573bfe7a6"
+version = "0.33.0"
+source = "git+https://github.com/NEWSLabNTU/ros-launch-manifest.git?tag=v0.3.57#ce7e543d5c5c8983e4f9cf7e78c65e6f6d4216e2"
 dependencies = [
  "ros-launch-manifest-rlx",
  "serde",

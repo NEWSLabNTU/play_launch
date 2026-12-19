@@ -674,9 +674,9 @@ pub(crate) fn parse_scope_instance(
     };
     let resolution = first.resolve_values(&lookup);
     let mut manifest = parse_manifest_str_with_values(source, Some(&resolution.values))?;
-    for r in &mut manifest.value_refs {
-        r.resolved = resolution.values.get(&r.path).cloned();
-    }
+    // The number, and (rlm v0.3.57) the unset configurations that left an
+    // external producer's source latency unknown instead of `var-unset`.
+    resolution.annotate(&mut manifest.value_refs);
     let tag = instance_tag(instances, &scope.ns);
     // A value under an item this instance's conditions drop is not read,
     // and a `let:` entry is an error only where a value that is read uses

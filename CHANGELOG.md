@@ -8,6 +8,17 @@ allowance heavily.
 
 ## Unreleased
 
+- **Changed:** ros-launch-manifest v0.3.57 (from v0.3.56).
+- **Changed:** an external producer's `source_latency` read from a launch
+  configuration no launch file sets is no longer `error[var-unset]` (rlm
+  v0.3.57, register K38): a deployment without that producer (no camera
+  driver) has no number to give. `parse_scope_instance` copies the
+  evaluation onto the contract with `Resolution::annotate`, which records
+  the unset configurations on the reference; model_builder lowers them into
+  `TopicContract::source_latency_unset`, so the subscriber's
+  `max_publish_age` is `publish-age-unbounded` (a warning) naming the
+  configuration. A publisher's own `source_latency` keeps the error. Test
+  `publish_age_names_an_unset_external_source_latency_configuration`.
 - **Changed:** ros-launch-manifest v0.3.56 (from v0.3.55).
 - **Added:** an external producer's `source_latency` read from the launch
   tree (rlm v0.3.56, register K38). `topics.<t>.external.source_latency`

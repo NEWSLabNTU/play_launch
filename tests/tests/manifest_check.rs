@@ -3588,6 +3588,40 @@ fn publish_age_reads_an_external_source_latency_from_the_launch_tree() {
     assert!(!out.contains("publish-age-"), "{out}");
 }
 
+/// rlm v0.3.57 (register K38): an external producer's `source_latency`
+/// read from a launch configuration no launch file sets is unknown, not
+/// `var-unset`: a deployment without that sensor has no number to give, so
+/// the ekf's `max_publish_age` is `publish-age-unbounded`, naming the
+/// configuration. A publisher's own `source_latency` keeps the error.
+#[test]
+fn publish_age_names_an_unset_external_source_latency_configuration() {
+    let (_tmp, dir) = fixture_copy("contract_publish_age");
+    std::fs::write(
+        dir.join("bringup.contract.yaml"),
+        "nodes:\n  ekf:\n    sub:\n      cloud: { max_publish_age: 6ms, max_latency: 5ms }\n\n\
+         topics:\n  /points:\n    type: sensor_msgs/msg/PointCloud2\n    sub: [ekf/cloud]\n    \
+         external: { side: pub, source_latency: $(var scan_period) ms + 1ms }\n",
+    )
+    .unwrap();
+    let launch = dir.join("bringup.launch.xml");
+    let (code, out) = check_launch(&launch, &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("var-unset"), "{out}");
+    let hits: Vec<&str> = out
+        .lines()
+        .filter(|l| l.contains("warning[publish-age-unbounded]"))
+        .collect();
+    assert_eq!(hits.len(), 1, "{out}");
+    assert!(
+        hits[0].contains("subscriber '/ekf/cloud' requires samples of topic '/points'")
+            && hits[0].contains(
+                "`external.source_latency` of topic '/points' (it reads the launch \
+                 configuration `scan_period`, which no launch file sets)"
+            ),
+        "{out}"
+    );
+}
+
 /// The same tree with the driver's `source_latency` removed: an aperiodic
 /// origin's age is unbounded, and the walk names the missing fact by the
 /// model's entity.

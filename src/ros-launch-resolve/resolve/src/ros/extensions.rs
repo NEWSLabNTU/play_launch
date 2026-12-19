@@ -935,6 +935,7 @@ pub(crate) fn record_ext_reads(index: &mut ManifestIndex) {
                     want: dim,
                     node: node.map(str::to_string),
                     resolved: Some(v),
+                    unset: Vec::new(),
                 },
             ));
         }

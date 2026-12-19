@@ -1597,6 +1597,32 @@ pub fn build_system_model(
                             )
                     })
                 }),
+            // rlm v0.3.57: the launch configurations no launch file sets that
+            // left it without a value: no producer in this deployment to
+            // give a number, so the publish age is unbounded, naming them.
+            source_latency_unset: if source_latency_ms.is_some() {
+                Vec::new()
+            } else {
+                let mut names: Vec<String> = Vec::new();
+                for m in index.manifests.values() {
+                    for k in m.manifest.topics.keys() {
+                        if super::manifest_loader::qualify_name(&m.ns, k) != *fqn_t {
+                            continue;
+                        }
+                        let path = format!("topics.{k}.external.source_latency");
+                        for r in m.manifest.value_refs.iter().filter(|r| {
+                            r.path == path || r.path.strip_suffix(".duration") == Some(&path)
+                        }) {
+                            for n in &r.unset {
+                                if !names.contains(n) {
+                                    names.push(n.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+                names
+            },
             sources: index
                 .manifests
                 .values()
