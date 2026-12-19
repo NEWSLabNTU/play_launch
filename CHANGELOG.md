@@ -8,6 +8,17 @@ allowance heavily.
 
 ## Unreleased
 
+- **Changed:** ros-launch-manifest v0.3.56 (from v0.3.55).
+- **Added:** an external producer's `source_latency` read from the launch
+  tree (rlm v0.3.56, register K38). `topics.<t>.external.source_latency`
+  takes the endpoint form's bound syntax; each declaring scope evaluates it
+  against the launch tree like any contract value, model_builder lowers the
+  first scope's value into `TopicContract::source_latency_ms` and records
+  its reads in `sources` under `source_latency_ms`. A reference that no
+  scope gives a value (`TopicContract::source_latency_unknown`, and
+  `PubContract::source_latency_unknown` for a publisher's) leaves the
+  publish age unknown: no `publish-age-*` finding, never read as 0. Test
+  `publish_age_reads_an_external_source_latency_from_the_launch_tree`.
 - **Changed:** ros-launch-manifest v0.3.55 (from v0.3.54).
 - **Added:** a subscriber's publish age (rlm v0.3.55, register K38).
   `sub.<e>.max_publish_age`, `pub.<e>.source_latency` and

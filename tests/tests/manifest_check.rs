@@ -3547,6 +3547,47 @@ fn publish_age_is_judged_on_the_resolved_tree() {
     }
 }
 
+/// rlm v0.3.56 (register K38): an external producer's `source_latency`
+/// read from the launch tree, evaluated in its declaring scope: a scan period
+/// of 6ms plus 1ms is 7ms, past the ekf's 6ms; at 5ms it meets it.
+#[test]
+fn publish_age_reads_an_external_source_latency_from_the_launch_tree() {
+    let (_tmp, dir) = fixture_copy("contract_publish_age");
+    std::fs::write(
+        dir.join("bringup.contract.yaml"),
+        "nodes:\n  ekf:\n    sub:\n      cloud: { max_publish_age: 6ms, max_latency: 5ms }\n\n\
+         topics:\n  /points:\n    type: sensor_msgs/msg/PointCloud2\n    sub: [ekf/cloud]\n    \
+         external: { side: pub, source_latency: $(var scan_period) ms + 1ms }\n",
+    )
+    .unwrap();
+    let launch = dir.join("bringup.launch.xml");
+    let text = std::fs::read_to_string(&launch).unwrap();
+    let with_arg = |period: &str| {
+        text.replacen(
+            "<launch>\n",
+            &format!("<launch>\n  <arg name=\"scan_period\" default=\"{period}\"/>\n"),
+            1,
+        )
+    };
+    std::fs::write(&launch, with_arg("6")).unwrap();
+    let (code, out) = check_launch(&launch, &[]);
+    assert_eq!(code, 0, "{out}");
+    let hits: Vec<&str> = out
+        .lines()
+        .filter(|l| l.contains("warning[publish-age-exceeds]"))
+        .collect();
+    assert_eq!(hits.len(), 1, "{out}");
+    assert!(
+        hits[0].contains("subscriber '/ekf/cloud' takes topic '/points'")
+            && hits[0].contains("as old as 7ms"),
+        "{out}"
+    );
+    assert!(!out.contains("publish-age-unbounded"), "{out}");
+    std::fs::write(&launch, with_arg("5")).unwrap();
+    let (_, out) = check_launch(&launch, &[]);
+    assert!(!out.contains("publish-age-"), "{out}");
+}
+
 /// The same tree with the driver's `source_latency` removed: an aperiodic
 /// origin's age is unbounded, and the walk names the missing fact by the
 /// model's entity.

@@ -335,6 +335,8 @@ fn pub_contract(p: &EndpointProps, topic_qos: Option<&QosDecl>) -> Option<model:
         aperiodic,
         // rlm v0.3.55: where the age of this publisher's samples starts.
         source_latency_ms: p.source_latency.ms(),
+        // rlm v0.3.56: set by the caller, which holds the scope's reads.
+        source_latency_unknown: false,
         sources: BTreeMap::new(),
     })
 }
@@ -673,6 +675,9 @@ fn model_field(rest: &str) -> String {
         "availability.over" => return "availability.over_ms".to_string(),
         // rlm v0.3.55: `outages: { max, in }`, the window in ms.
         "outages.in" => return "outages.in_ms".to_string(),
+        // rlm v0.3.56: an external producer's source latency, read from the
+        // launch tree; the model keeps it flat on the topic.
+        "external.source_latency" => return "source_latency_ms".to_string(),
         "trigger.timer.jitter" => return "timer_jitter_ms".to_string(),
         // rlm v0.3.33 (phase 107 D): `dwell: { min, max }` is `min_dwell`'s
         // new spelling; the model keeps the old field names.
@@ -707,6 +712,14 @@ fn model_field(rest: &str) -> String {
 /// Phase 94: where each value of the contract entry at `prefix` that was
 /// read from the launch tree came from, keyed by the model field it fills.
 /// Empty for an entry whose numbers are all written.
+/// Whether the contract value at `path` (its bare or `.duration` spelling)
+/// reads the launch tree and has no value in this scope (rlm v0.3.56).
+fn read_without_value(manifest: &ros_launch_manifest_types::Manifest, path: &str) -> bool {
+    manifest.value_refs.iter().any(|r| {
+        (r.path == path || r.path.strip_suffix(".duration") == Some(path)) && r.resolved.is_none()
+    })
+}
+
 fn value_sources(
     manifest: &ros_launch_manifest_types::Manifest,
     prefix: &str,
@@ -1549,6 +1562,18 @@ pub fn build_system_model(
                     .collect(),
             },
         );
+        let source_latency_ms = index
+            .manifests
+            .values()
+            .flat_map(|m| {
+                m.manifest
+                    .topics
+                    .iter()
+                    .filter(|(k, _)| super::manifest_loader::qualify_name(&m.ns, k) == *fqn_t)
+                    .filter_map(|(_, d)| d.source_latency.ms())
+                    .collect::<Vec<_>>()
+            })
+            .next();
         let tc = model::TopicContract {
             rate_hz: t.rate_hz,
             lossless: t.lossless,
@@ -1557,20 +1582,21 @@ pub fn build_system_model(
             on_silence_after_ms: t.on_silence_after_ms,
             // rlm v0.3.55: an external producer's source latency
             // (`external: { side: pub, source_latency }`), from the first
-            // declaring scope that states it.
-            source_latency_ms: index
-                .manifests
-                .values()
-                .flat_map(|m| {
-                    m.manifest
-                        .topics
-                        .iter()
-                        .filter(|(k, _)| super::manifest_loader::qualify_name(&m.ns, k) == *fqn_t)
-                        .filter_map(|(_, d)| d.source_latency)
-                        .collect::<Vec<_>>()
-                })
-                .next()
-                .map(|d| d.as_millis_f64()),
+            // declaring scope that states it; since v0.3.56 a bound that may
+            // be read from the launch tree, evaluated in that scope.
+            source_latency_ms,
+            // rlm v0.3.56: read from the launch tree in a declaring scope and
+            // given a value in none: unknown, never 0.
+            source_latency_unknown: source_latency_ms.is_none()
+                && index.manifests.values().any(|m| {
+                    m.manifest.topics.keys().any(|k| {
+                        super::manifest_loader::qualify_name(&m.ns, k) == *fqn_t
+                            && read_without_value(
+                                &m.manifest,
+                                &format!("topics.{k}.external.source_latency"),
+                            )
+                    })
+                }),
             sources: index
                 .manifests
                 .values()
@@ -1667,7 +1693,17 @@ pub fn build_system_model(
             let node_fqn = resolve_node_ref(&structure.nodes, &fqn(&m.ns, name));
             for (ep, props) in &decl.publishers {
                 let ep_ref = format!("{node_fqn}/{ep}");
-                if let Some(mut c) = pub_contract(props, topic_qos_of.get(&ep_ref)) {
+                // rlm v0.3.56: a `source_latency` read from the launch tree
+                // with no value here is unknown, not unstated.
+                let sl_unknown = props.source_latency.is_none()
+                    && read_without_value(
+                        &m.manifest,
+                        &format!("nodes.{name}.pub.{ep}.source_latency"),
+                    );
+                let c = pub_contract(props, topic_qos_of.get(&ep_ref))
+                    .or_else(|| sl_unknown.then(model::PubContract::default));
+                if let Some(mut c) = c {
+                    c.source_latency_unknown = sl_unknown;
                     c.sources = value_sources(&m.manifest, &format!("nodes.{name}.pub.{ep}"));
                     contracts.pub_endpoints.insert(ep_ref, c);
                 }
