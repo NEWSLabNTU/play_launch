@@ -8,6 +8,13 @@ allowance heavily.
 
 ## Unreleased
 
+- **Fixed:** a subscriber's per-manifest `publish-age-*` finding is dropped
+  where the model walk decides it by resolving the contract's node key to
+  its FQN (`resolve_node_fqn`), not by joining it to the scope's
+  namespace. A node whose `namespace` adds to the scope's (Autoware's
+  traffic light decompressor under `camera_namespace`) was reported twice,
+  once per judgement. Tests `a_node_outside_its_scope_namespace_is_reported_once`,
+  `an_undecided_subscriber_keeps_its_finding`.
 - **Changed:** ros-launch-manifest v0.3.57 (from v0.3.56).
 - **Changed:** an external producer's `source_latency` read from a launch
   configuration no launch file sets is no longer `error[var-unset]` (rlm
