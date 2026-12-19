@@ -49,3 +49,15 @@ called guaranteed), Analysed (the library's bound, unchecked; the
 development default) and Unbounded (each missing fact named). The
 certificate format is defined in milestone M3, rlm#30. The library's
 output is shaped to that format, and the format is not fixed here first.
+
+**Dispatch is a per-realizer input (rlm proof plan section 7, rlm PR
+#39).** The plan's dispatch rule is nano-ros's executor: re-pick the most
+urgent queued job after each callback, with one extra pass in four named
+cases. play_launch realizes on stock rclcpp, whose executors take a
+snapshot of ready handles at each polling point and work through it by
+handle type and registration order (Casini et al. 2019), with no re-pick.
+The library therefore takes the dispatch model as an input from the
+realizer and must not hard-code nano-ros's. The two counting windows of
+the same section apply to both: half-open η(Δ) = ⌈(Δ + J)/T⌉ for
+interference and busy periods; the closed ⌊(t + J)/T⌋ + 1 for start times
+and occupancy; η for occupancy only where the item leaves first (C ≥ 1).
