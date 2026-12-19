@@ -631,7 +631,7 @@ export function HealthView() {
                 ${snap && openIssues.length === 0 ? html`
                     <div class="hl-calm"><span class="hl-check">✓</span> No open issues</div>
                 ` : openIssues.length > 0 && html`
-                    <table class="hl-table">
+                    <table class="hl-table hl-issues">
                         <thead>
                             <tr>
                                 <th>severity</th>

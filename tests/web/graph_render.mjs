@@ -274,6 +274,15 @@ if (mode === 'phone') {
     await sleep(2000);
     phone.expandAllFits = await evaluate(`${findCy}.nodes('.collapsed').length === 0 && ${fits}`);
 }
-console.log(JSON.stringify({ elements, errors, phone, history }));
+// Every page fits the window: nothing makes the page itself scroll
+// sideways (a wide table or tree scrolls inside its own box). Measured at
+// this run's size, phone or desktop.
+const widths = {};
+for (const view of ['health', 'nodes', 'graph', 'launch-tree', 'entities', 'chains', 'diagnostics']) {
+    await evaluate(`location.hash = '#/${view}'`);
+    await sleep(1500);
+    widths[view] = await evaluate('[document.documentElement.scrollWidth, innerWidth]');
+}
+console.log(JSON.stringify({ elements, errors, phone, history, widths }));
 ws.close();
 stop(0);

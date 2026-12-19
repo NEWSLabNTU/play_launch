@@ -768,6 +768,18 @@ fn the_graph_carries_traffic_and_the_page_draws_it() {
     // assumed, used to cover it.
     let phone = render(&chrome, base, "phone");
     assert!(phone["fatal"].is_null(), "{phone}");
+    // Every page fits a phone and a desktop window: the header used to
+    // scroll sideways on a phone, and the Health, Entities and Chains tables
+    // made their pages two to four screens wide.
+    for (size, run) in [("phone", &phone), ("desktop", &page)] {
+        for (view, w) in run["widths"].as_object().expect("page widths") {
+            let (doc, win) = (w[0].as_f64().unwrap(), w[1].as_f64().unwrap());
+            assert!(
+                doc <= win,
+                "{view} is {doc} px wide in a {win} px {size} window"
+            );
+        }
+    }
     let p = &phone["phone"];
     assert_eq!(p["opened"], true, "tapping a node opens the panel: {p}");
     assert_eq!(

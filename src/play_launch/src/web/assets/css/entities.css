@@ -104,6 +104,15 @@
     white-space: nowrap;
 }
 
+/* A long topic or node name wraps rather than widening the table past the
+ * window. */
+.ent-table td.ent-topic,
+.ent-table td.ent-node {
+    min-width: 14em;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
 .ent-row {
     background: var(--bg-primary);
     cursor: pointer;
@@ -193,4 +202,36 @@
     text-align: center;
     color: var(--text-muted);
     padding: 16px;
+}
+
+/* Phone: a table of many columns scrolls inside its own box, the first
+ * column (the topic or endpoint) pinned, so the page never scrolls
+ * sideways; the filters above it wrap. */
+@media (max-width: 768px) {
+    .ent-table {
+        display: block;
+        max-width: 100%;
+        overflow-x: auto;
+    }
+
+    /* Names stay on one line: the box scrolls, so nothing needs to
+     * squeeze them. */
+    .ent-table td,
+    .ent-table td.ent-topic,
+    .ent-table td.ent-node {
+        min-width: 0;
+        white-space: nowrap;
+    }
+
+    /* The topic stays in view as the numbers scroll under it, cut short
+     * with an ellipsis (its full name is in the row's detail). */
+    .ent-table td.ent-topic {
+        position: sticky;
+        left: 0;
+        z-index: 1;
+        max-width: 55vw;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        background: var(--bg-secondary);
+    }
 }

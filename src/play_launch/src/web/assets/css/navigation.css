@@ -166,3 +166,15 @@
 .badge-clickable { cursor: pointer; }
 .badge-clickable:hover { filter: brightness(1.1); }
 .badge-failed { background: #dc2626; color: #fff; }
+
+/* Phone: the node list's sort, filter and bulk buttons wrap rather than run
+ * past the screen. */
+@media (max-width: 768px) {
+    .view-header {
+        flex-wrap: wrap;
+    }
+
+    .bulk-operations {
+        flex-wrap: wrap;
+    }
+}

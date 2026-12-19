@@ -110,13 +110,30 @@ button:hover:not(:disabled) {
     opacity: 0.7;
 }
 
-/* Narrow screens. The header stays one row: its badge groups wrapped it
- * to a quarter of a phone's height and covered the panel's title and close
- * button (phase 105 W5). The tabs scroll sideways instead. */
+/* Narrow screens. The badge groups are hidden: they wrapped the header to
+ * a quarter of a phone's height (phase 105 W5). Two short rows instead: the
+ * title with the header's buttons, then the tabs, a strip that swipes
+ * sideways on its own. The header used to be one row that scrolled as a
+ * whole, so the Record and theme buttons sat off screen. */
 @media (max-width: 768px) {
     header {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas:
+            "title controls"
+            "tabs tabs";
+        gap: 4px 8px;
+        padding: 6px 8px 0;
+    }
+
+    header h1 {
+        grid-area: title;
+    }
+
+    .header-controls {
+        grid-area: controls;
         flex-wrap: nowrap;
-        overflow-x: auto;
+        gap: 8px;
     }
 
     .header-controls .badge-group {
@@ -124,13 +141,21 @@ button:hover:not(:disabled) {
     }
 
     .nav-tabs {
+        grid-area: tabs;
         flex-wrap: nowrap;
-        margin-left: 8px;
+        margin: 0;
+        overflow-x: auto;
+        scrollbar-width: none;
+    }
+
+    .nav-tabs::-webkit-scrollbar {
+        display: none;
     }
 
     .nav-tab {
-        padding: 6px 10px;
+        padding: 8px 12px;
         white-space: nowrap;
+        flex-shrink: 0;
     }
 
     .left-panel.with-sidebar {

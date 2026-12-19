@@ -95,6 +95,7 @@
     padding: 10px;
     border: 1px solid var(--border-color);
     vertical-align: top;
+    overflow-wrap: anywhere;
 }
 
 .diagnostics-table tbody tr:hover {
@@ -184,7 +185,11 @@
     border-radius: 4px;
     font-size: 0.7rem;
     color: var(--text-primary);
-    overflow-x: auto;
+
+    /* Wrapped, so a long value line cannot widen the table past the
+     * window. */
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
     max-height: 200px;
     overflow-y: auto;
 }

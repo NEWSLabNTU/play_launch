@@ -517,3 +517,21 @@
 .lt-export-name { padding: 2px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-primary); color: var(--text-primary); }
 .lt-export-form { padding: 2px 4px; }
 .lt-export-cmd { margin: 4px 0 0; padding: 4px 8px; background: var(--bg-secondary); border-radius: 4px; font-family: var(--font-mono); font-size: 0.85em; white-space: pre-wrap; word-break: break-all; }
+
+/* Phone: the Launch page's Expand all, Collapse all and Copy command wrap
+ * under the title instead of running past the screen. The tree keeps its
+ * own sideways scroll: a deep include chain is wider than any phone. */
+@media (max-width: 768px) {
+    .lt-header {
+        flex-wrap: wrap;
+    }
+
+    .lt-actions {
+        margin-left: 0;
+        flex-wrap: wrap;
+    }
+
+    .lt-btn {
+        min-height: 32px;
+    }
+}

@@ -243,9 +243,98 @@
     color: var(--text-secondary);
 }
 
+/* Phone. The open issues are cards: severity and kind, then the subject,
+ * the title, two lines of detail, and since-when with Show. Every other
+ * table here is numbers in columns: it scrolls inside its own box with
+ * its first column pinned, so the page never scrolls sideways. */
 @media (max-width: 768px) {
-    .hl-detail { display: none; }
-    .hl-subject-cell { max-width: 160px; }
+    .hl-table {
+        display: block;
+        max-width: 100%;
+        overflow-x: auto;
+    }
+
+    .hl-table th:first-child,
+    .hl-table td:first-child {
+        position: sticky;
+        left: 0;
+        z-index: 1;
+        background: var(--bg-secondary);
+    }
+
+    .hl-table.hl-issues,
+    .hl-table.hl-issues tbody {
+        display: block;
+        overflow: visible;
+        border: none;
+    }
+
+    .hl-table.hl-issues thead {
+        display: none;
+    }
+
+    .hl-table.hl-issues tr.hl-row {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        grid-template-areas:
+            "sev kind since"
+            "subject subject subject"
+            "title title title"
+            "detail detail detail"
+            "link link link";
+        gap: 2px 8px;
+        margin-bottom: 8px;
+        padding: 8px 10px;
+        border: 1px solid var(--border-color);
+        border-radius: 6px;
+        background: var(--bg-primary);
+    }
+
+    .hl-table.hl-issues tr.hl-row td {
+        display: block;
+        position: static;
+        padding: 0;
+        border: none;
+        background: none;
+        min-width: 0;
+        max-width: none;
+        overflow-wrap: anywhere;
+    }
+
+    .hl-table.hl-issues td:nth-child(1) { grid-area: sev; }
+    .hl-table.hl-issues td.hl-kind { grid-area: kind; color: var(--text-secondary); }
+    .hl-table.hl-issues td.hl-since { grid-area: since; color: var(--text-muted); }
+    .hl-table.hl-issues td.hl-subject-cell { grid-area: subject; }
+    .hl-table.hl-issues td.hl-title { grid-area: title; font-weight: 600; }
+
+    .hl-table.hl-issues td.hl-detail {
+        grid-area: detail;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+        white-space: normal;
+        color: var(--text-secondary);
+    }
+
+    .hl-table.hl-issues td.hl-detail:empty { display: none; }
+    .hl-table.hl-issues td.hl-link { grid-area: link; }
+    .hl-table.hl-issues td.hl-link:empty { display: none; }
+
+    .hl-table.hl-issues .hl-subject {
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+
+    .hl-show {
+        min-height: 36px;
+    }
+
+    /* The host's key-value list: the value wraps under a narrow key. */
+    .hl-kv th {
+        white-space: normal;
+        padding-right: 8px;
+    }
 }
 
 /* Logs section */
@@ -286,7 +375,7 @@
 /* --- host ---------------------------------------------------------------- */
 .hl-kv { border-collapse: collapse; font-size: 13px; }
 .hl-kv th { text-align: left; font-weight: 500; color: var(--text-secondary); padding: 3px 16px 3px 0; vertical-align: top; white-space: nowrap; }
-.hl-kv td { padding: 3px 0; color: var(--text-primary); }
+.hl-kv td { padding: 3px 0; color: var(--text-primary); overflow-wrap: anywhere; }
 .hl-mono { font-family: monospace; font-size: 12px; }
 
 /* --- resources ------------------------------------------------------------ */
