@@ -722,6 +722,25 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
 
 ## Key Recent Changes
 
+- **2026-12-19**: **Deployment link bounds, lazy lets, deviations under a
+  dropped item** (rlm v0.3.53). `links.<l>.max_transport` reads the launch
+  tree like any duration (rlm `LinkDecl::max_transport` is now
+  `Option<Bound>`; `model_builder::link_contract` charges 0 for an
+  unresolved one, which the value rules already report). rlm's
+  `filter_manifest` records what each `if:`/`unless:` drops in
+  `Manifest::undeclared` (event chains and node paths included);
+  `contract_values::parse_scope_instance` reports
+  `Resolution::errors_where(|p| !kept.undeclared_at(p))`, so a value under a
+  dropped item is not read and a `let:` entry is an error only where a kept
+  value reads it (`a_let_read_only_by_a_dropped_chain_is_not_evaluated`).
+  `acknowledge::apply` skips `deviation-stale` for an entry whose `at` is
+  undeclared in every scope of its contract
+  (`an_entry_under_an_undeclared_item_is_not_stale`). On the Autoware 2.1.0
+  contracts, planning_simulator goes from 2 errors / 31 warnings to 1 / 29
+  (the scan-period let and the two lidar_to_control_cmd deviations);
+  autoware.launch.xml is unchanged (1 / 53 / 28 deviated, the chain still
+  judged at 449.52 ms).
+
 - **2026-12-19**: **Feedback loops** (rlm v0.3.52, rlm
   `docs/design/feedback-loops.md`, reviewed by nros 142 as RFC-0155's
   owner). An event chain whose one input topic is its one output is a

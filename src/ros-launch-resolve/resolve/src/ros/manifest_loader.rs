@@ -12343,6 +12343,43 @@ topics:
         assert_eq!(unknown("true"), 1);
     }
 
+    // -- rlm v0.3.53: a let read only under a dropped event chain --
+
+    const LAZY_LET: &str = r#"args:
+  use_lidar: { type: bool, default: false }
+let:
+  scan: 60 s / $(param /s/lidar rotation_speed)
+  age: $(let scan) + 50ms
+event_chains:
+  lidar_chain:
+    if: $(var use_lidar)
+    trigger: { input: [/s/in] }
+    output: [/s/out]
+    max_latency: $(let age)
+"#;
+
+    #[test]
+    fn a_let_read_only_by_a_dropped_chain_is_not_evaluated() {
+        let unknown = |use_lidar: &str| {
+            let mut s = scope(0, "lazy_let", "manifest.launch.xml", "/s", None);
+            s.args
+                .insert("use_lidar".to_string(), use_lidar.to_string());
+            let index = inline_index(&make_dump(vec![s]), &[("lazy_let", LAZY_LET)]);
+            index
+                .merge_diagnostics
+                .iter()
+                .filter(|d| d.rule_id == "param-node-unknown")
+                .map(|d| d.path.clone())
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            unknown("false").is_empty(),
+            "the chain is not declared: nothing reads the entry"
+        );
+        // Declared, and the LiDAR is not in the launch tree: the entry's error.
+        assert_eq!(unknown("true"), vec!["let.scan".to_string()]);
+    }
+
     // -- Issue #0119: a server declared external in another scope --
 
     #[test]

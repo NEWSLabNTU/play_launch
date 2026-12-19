@@ -8,6 +8,25 @@ allowance heavily.
 
 ## Unreleased
 
+- **Changed:** ros-launch-manifest v0.3.53 (from v0.3.52).
+  `links.<l>.max_transport` may read the launch tree
+  (`$(var hop_same_host) ms`, `$(param …)`, `$(let …)`) like every other
+  duration; it was refused as "required" on the parser's first pass. The
+  value is evaluated per scope instance like the rest; until then the link
+  has no number.
+- **Fixed:** a `let:` entry is evaluated lazily. One the launch tree cannot
+  answer (`param-node-unknown`, `param-unset`, ...) is an error only when
+  a value declared in this launch configuration reads it, directly or
+  through another entry, so an entry read only by an event chain whose
+  `if:` is false (a LiDAR driver's parameter in a tree that launches no
+  sensing) is no longer an error. A value under a dropped event chain or
+  node path is not evaluated either (#0118 covered nodes, topics, services
+  and actions only).
+- **Fixed:** a `deviations[]` entry whose `at` lies under an item an
+  `if:`/`unless:` drops in every scope of its contract is not
+  `deviation-stale`: the finding cannot occur where the item is not
+  declared. It is judged in the configurations that declare the item.
+
 - **Fixed (#0115):** the reaction walk (`fault-reaction-time`,
   `degradation-level-time`, criticality's `reacts`) leaves a path that
   declares a `safe_state` through its `emits` only, not through its status

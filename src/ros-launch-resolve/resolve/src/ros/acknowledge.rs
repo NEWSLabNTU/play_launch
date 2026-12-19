@@ -12,7 +12,10 @@
 //! - an ERROR that matches stays where it is, and the entry is reported as
 //!   `error[deviation-error]`: an error cannot be acknowledged;
 //! - an entry that matches nothing is `warning[deviation-stale]`, so an
-//!   acknowledgement cannot outlive its finding.
+//!   acknowledgement cannot outlive its finding -- unless its `at` lies
+//!   under an item an `if:`/`unless:` drops in every scope of its contract
+//!   (rlm v0.3.53): the finding cannot occur there, so the entry is not
+//!   judged in this launch configuration.
 //!
 //! **Which contract's entries a diagnostic is matched against.** A per-scope
 //! diagnostic (`ResolvedManifest::diagnostics`, from rlm's own rules) belongs
@@ -92,6 +95,22 @@ impl Entry<'_> {
         d.rule_id == *rule_names::accepted(&self.decl.rule)
             && d.path == rule_names::accepted_path(&self.decl.at)
     }
+}
+
+/// Whether the entry's `at` lies under an item an `if:`/`unless:` drops in
+/// every scope its contract is bound to (rlm v0.3.53, `Manifest::undeclared`).
+/// The finding cannot occur where the item is not declared, so the entry is
+/// not judged in this launch configuration: it is not `deviation-stale`
+/// (`event_chains.lidar_to_control_cmd` under `if: $(var launch_sensing)`,
+/// checked in a configuration that launches no sensing).
+fn undeclared_everywhere(index: &ManifestIndex, e: &Entry) -> bool {
+    let at = rule_names::accepted_path(&e.decl.at);
+    let mut bound = index
+        .manifests
+        .values()
+        .filter(|m| m.contract_path == e.contract_path)
+        .peekable();
+    bound.peek().is_some() && bound.all(|m| m.manifest.undeclared_at(&at))
 }
 
 /// Match every contract's `acknowledged:` entries against the index's
@@ -244,7 +263,7 @@ pub fn apply(index: &mut ManifestIndex) {
                 path: format!("deviations[{}]", e.index),
                 span: None,
             });
-        } else if !used.contains(&key) {
+        } else if !used.contains(&key) && !undeclared_everywhere(index, e) {
             out.push(Diagnostic {
                 rule_id: "deviation-stale".to_string(),
                 severity: Severity::Warning,
@@ -329,6 +348,47 @@ mod tests {
             .iter()
             .map(|d| (d.rule_id.as_str(), d.path.as_str()))
             .collect()
+    }
+
+    /// rlm v0.3.53: an entry naming an item an `if:` drops in every scope of
+    /// its contract is not judged there; one naming a declared item that
+    /// matches nothing is still stale, and so is one whose item another
+    /// scope of the same contract declares.
+    #[test]
+    fn an_entry_under_an_undeclared_item_is_not_stale() {
+        let bound = |id: usize, undeclared: &[&str]| {
+            let mut s = scope(
+                id,
+                "a",
+                vec![
+                    ack("chain-latency", "event_chains.c"),
+                    ack("chain-latency", "event_chains.d"),
+                ],
+                Vec::new(),
+            );
+            s.manifest.undeclared = undeclared.iter().map(|u| u.to_string()).collect();
+            s
+        };
+        let mut index = ManifestIndex::default();
+        index.manifests.insert(0, bound(0, &["event_chains.c"]));
+        apply(&mut index);
+        assert_eq!(
+            rules(&index.merge_diagnostics),
+            vec![("deviation-stale", "deviations[1]")]
+        );
+        // The same contract bound twice, the chain declared in one scope:
+        // judged there, and stale.
+        let mut index = ManifestIndex::default();
+        index.manifests.insert(0, bound(0, &["event_chains.c"]));
+        index.manifests.insert(1, bound(1, &[]));
+        apply(&mut index);
+        assert_eq!(
+            rules(&index.merge_diagnostics),
+            vec![
+                ("deviation-stale", "deviations[0]"),
+                ("deviation-stale", "deviations[1]")
+            ]
+        );
     }
 
     #[test]
