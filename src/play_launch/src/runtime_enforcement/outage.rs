@@ -16,6 +16,13 @@
 //! at most `(1 - min) * over`; a breach is reported as soon as a window's
 //! budget is spent, and again only after the window has recovered.
 //!
+//! **Outages** `{ max, in }` (rlm v0.3.55, register K39): an outage
+//! episode starts in a gap between on-time takes the instant its silence,
+//! accrued as `max_outage`'s is, passes the topic's nominal gap (plus the
+//! allowance, in the first gap); one start per gap at most. At most `max`
+//! may start in any half-open window `[s, s + in)`. The reference is rlm's
+//! `conformance::episode_starts`.
+//!
 //! The monitor is fed in time order. The engine holds a take whose on-time
 //! verdict is not known yet (its publish not read, since every process
 //! drains its own ring) and advances the monitor no further than it, so a
@@ -33,6 +40,9 @@ pub struct OutageBound {
     pub allowance_ns: u64,
     /// `availability`: (`min`, `over` in ns).
     pub availability: Option<(f64, u64)>,
+    /// `outages`: (`max`, `in` in ns, the nominal gap in ns). Only where
+    /// the nominal gap is known; the engine logs the rest as unverified.
+    pub outages: Option<(u32, u64, u64)>,
 }
 
 /// One finding.
@@ -45,6 +55,16 @@ pub enum OutageFinding {
         /// The first interval, from the subscription's creation.
         first: bool,
         /// When it passed.
+        at_ns: u64,
+    },
+    /// More than `max` outage episodes started in a window of `in`.
+    Outages {
+        /// Episodes started in the window ending at `at_ns`.
+        count: usize,
+        max: u32,
+        in_ns: u64,
+        nominal_ns: u64,
+        /// When the episode that broke the bound started.
         at_ns: u64,
     },
     /// A window of `over` holds more down-time than `(1 - min) * over`.
@@ -74,6 +94,11 @@ pub struct OutageMonitor {
     down: VecDeque<(u64, u64)>,
     outage_reported: bool,
     availability_reported: bool,
+    /// The current gap has started an episode.
+    episode_open: bool,
+    /// Episode starts, oldest first, pruned to the window.
+    episodes: VecDeque<u64>,
+    outages_reported: bool,
 }
 
 impl OutageMonitor {
@@ -89,6 +114,9 @@ impl OutageMonitor {
             down: VecDeque::new(),
             outage_reported: false,
             availability_reported: false,
+            episode_open: false,
+            episodes: VecDeque::new(),
+            outages_reported: false,
         }
     }
 
@@ -107,21 +135,26 @@ impl OutageMonitor {
         let mut out = Vec::new();
         if now_ns > self.last_ns {
             let len = now_ns - self.last_ns;
+            if self.expected {
+                out.extend(self.check_episode(len));
+            }
             if self.expected
                 && let Some(threshold) = self.threshold_ns()
+                && self.down_open.is_none()
+                && self.accrued_ns + len > threshold
             {
-                if self.down_open.is_none() && self.accrued_ns + len > threshold {
-                    let start = self.last_ns + threshold.saturating_sub(self.accrued_ns);
-                    self.down_open = Some(start);
-                    if !self.outage_reported {
-                        self.outage_reported = true;
-                        out.push(OutageFinding::Outage {
-                            bound_ns: threshold,
-                            first: self.first,
-                            at_ns: start,
-                        });
-                    }
+                let start = self.last_ns + threshold.saturating_sub(self.accrued_ns);
+                self.down_open = Some(start);
+                if !self.outage_reported {
+                    self.outage_reported = true;
+                    out.push(OutageFinding::Outage {
+                        bound_ns: threshold,
+                        first: self.first,
+                        at_ns: start,
+                    });
                 }
+            }
+            if self.expected {
                 self.accrued_ns += len;
             }
             self.last_ns = now_ns;
@@ -137,7 +170,53 @@ impl OutageMonitor {
         self.accrued_ns = 0;
         self.first = false;
         self.outage_reported = false;
+        self.episode_open = false;
         out
+    }
+
+    /// The next `len` of expected time, from `last_ns`: does it start an
+    /// episode, and does that episode break `outages`?
+    fn check_episode(&mut self, len: u64) -> Vec<OutageFinding> {
+        let Some((max, in_ns, nominal_ns)) = self.bound.outages else {
+            return Vec::new();
+        };
+        let threshold = nominal_ns
+            + if self.first {
+                self.bound.allowance_ns
+            } else {
+                0
+            };
+        if self.episode_open || self.accrued_ns + len <= threshold {
+            return Vec::new();
+        }
+        self.episode_open = true;
+        let start = self.last_ns + threshold.saturating_sub(self.accrued_ns);
+        // Half-open windows: an earlier start shares one with this one only
+        // when it is less than `in` before it.
+        while self
+            .episodes
+            .front()
+            .is_some_and(|&e| start.saturating_sub(e) >= in_ns)
+        {
+            self.episodes.pop_front();
+        }
+        self.episodes.push_back(start);
+        let count = self.episodes.len();
+        if count > max as usize {
+            if !self.outages_reported {
+                self.outages_reported = true;
+                return vec![OutageFinding::Outages {
+                    count,
+                    max,
+                    in_ns,
+                    nominal_ns,
+                    at_ns: start,
+                }];
+            }
+        } else {
+            self.outages_reported = false;
+        }
+        Vec::new()
     }
 
     /// The publisher is (or is no longer) expected to send: outside such a
@@ -210,7 +289,80 @@ mod tests {
             max_outage_ns: Some(outage_ms * MS),
             allowance_ns: 0,
             availability: None,
+            outages: None,
         }
+    }
+
+    /// `outages: { max, in }` over a nominal gap of `nominal_ms`, no
+    /// `max_outage`.
+    fn episodes(max: u32, in_ms: u64, nominal_ms: u64) -> OutageMonitor {
+        OutageMonitor::new(
+            OutageBound {
+                max_outage_ns: None,
+                allowance_ns: 0,
+                availability: None,
+                outages: Some((max, in_ms * MS, nominal_ms * MS)),
+            },
+            0,
+        )
+    }
+
+    fn outages(found: &[OutageFinding]) -> Vec<u64> {
+        found
+            .iter()
+            .filter_map(|f| match f {
+                OutageFinding::Outages { at_ns, .. } => Some(at_ns / MS),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_episode_starts_when_a_gap_passes_the_nominal_gap() {
+        // rlm's k39-outages-window-boundary: 10 Hz, 10ms max_latency, so a
+        // nominal gap of 110ms. Takes at 101, 201, 301, then none until
+        // 501: the gap from 301 passes 110ms at 411.
+        let mut m = episodes(1, 1000, 110);
+        let mut found = Vec::new();
+        for at in [101, 201, 301, 501, 601] {
+            found.extend(m.on_time_take(at * MS));
+        }
+        assert!(outages(&found).is_empty(), "one episode in 1s is allowed");
+        assert_eq!(
+            m.episodes.iter().map(|e| e / MS).collect::<Vec<_>>(),
+            vec![411]
+        );
+    }
+
+    #[test]
+    fn more_episodes_than_max_in_a_window_is_reported_and_the_window_is_half_open() {
+        // Episodes start at 311, 811 and 1311 (gaps from 201, 701, 1201).
+        // 311 and 1311 are exactly 1s apart: no window [s, s + 1s) holds all
+        // three, so two per second holds.
+        let mut found = Vec::new();
+        let mut m = episodes(2, 1000, 110);
+        for at in [
+            101, 201, 401, 501, 601, 701, 901, 1001, 1101, 1201, 1401, 1501, 1601,
+        ] {
+            found.extend(m.on_time_take(at * MS));
+        }
+        found.extend(m.advance(1651 * MS));
+        assert!(outages(&found).is_empty(), "{found:?}");
+        // One per second does not: 811 shares a window with 311.
+        let mut found = Vec::new();
+        let mut m = episodes(1, 1000, 110);
+        for at in [101, 201, 401, 501, 601, 701, 901] {
+            found.extend(m.on_time_take(at * MS));
+        }
+        assert_eq!(outages(&found), vec![811]);
+    }
+
+    #[test]
+    fn one_gap_starts_one_episode_however_long() {
+        let mut m = episodes(1, 10_000, 110);
+        let found = m.advance(5_000 * MS);
+        assert!(outages(&found).is_empty());
+        assert_eq!(m.episodes.len(), 1);
     }
 
     #[test]
@@ -277,6 +429,7 @@ mod tests {
             allowance_ns: 0,
             // 90% of 1 s: 100 ms of down-time allowed per window.
             availability: Some((0.9, 1000 * MS)),
+            outages: None,
         };
         let mut m = OutageMonitor::new(b, 0);
         m.on_time_take(0);

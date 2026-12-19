@@ -402,6 +402,22 @@ fn checks_of(
             }
         }
         ["nodes", _, "srv", _, "max_response"] => out.push("response-blocking".to_string()),
+        // rlm v0.3.55 (register K38): a subscriber's publish age, judged on
+        // the launch tree, and the origin fact it starts from.
+        ["nodes", _, "sub", _, "max_publish_age"] => {
+            out.push("publish-age-exceeds".to_string());
+        }
+        ["nodes", _, "pub", _, "source_latency"] => {
+            out.push("publish-age-exceeds (where an age starts)".to_string());
+            out.push("runtime monitor (source-latency-runtime)".to_string());
+        }
+        ["topics", .., "external", "source_latency"] => {
+            out.push("publish-age-exceeds (where an age starts)".to_string());
+        }
+        // rlm v0.3.55 (register K39): how often outage episodes begin.
+        ["nodes", _, "sub", _, "outages", "in"] => {
+            out.push("runtime monitor (outages-runtime)".to_string());
+        }
         _ => {}
     }
     out

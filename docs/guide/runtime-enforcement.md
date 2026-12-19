@@ -259,7 +259,7 @@ cause.
 
 ## The rules
 
-Seventeen rule ids. "Contract field" is what a rule reads to have an opinion;
+Twenty-eight rule ids. "Contract field" is what a rule reads to have an opinion;
 a rule with none is comparing the running system against itself.
 
 | rule id | severity | reads | fires when |
@@ -270,6 +270,10 @@ a rule with none is comparing the running system against itself.
 | `rate-hierarchy-runtime` | error | `nodes.<n>.pub.<e>.min_rate` | a publisher left a gap between two publishes, or has been silent, longer than `1 / min_rate` plus the release jitter of the timer producing it. Without a stated jitter the bound is unverified: logged once as `rate-unverified`, never counted as a violation |
 | `outage-runtime` | error | `nodes.<n>.sub.<e>.max_outage`, `max_latency`; the platform file's `discovery.allowance` | a subscription went longer than `max_outage` with no on-time take, a take being on time when it comes within `max_latency` of its publish (every take is, with no `max_latency` or over a link whose clocks are not synced). The clock starts when the subscription is created, not at its first take, so a first sample that never arrives counts; the discovery allowance widens the first interval only. Reported once per interval, the moment it passes the bound |
 | `availability-runtime` | error | `nodes.<n>.sub.<e>.availability` | in some window of `over`, the time the subscription spent past its `max_outage` exceeded `(1 - min) × over`. Reported when the budget is spent, and again only after the window recovers |
+| `outages-runtime` | error | `nodes.<n>.sub.<e>.outages`, `max_latency`; the producing timers' rate and release jitter | more than `max` outage episodes started in a window of `in`. An episode starts in a gap between on-time takes the moment the gap passes the topic's nominal gap: the fastest producing timer's period plus its jitter, plus the subscriber's `max_latency` (the discovery allowance widens the first gap). One episode per gap, however long; the window is half-open, so two starts exactly `in` apart never share one. Reported once, and again only after the window has recovered |
+| `outages-unverified` | log only | `nodes.<n>.sub.<e>.outages` | the topic's nominal gap is unknown (a producing timer's jitter or the subscriber's `max_latency` is unstated), so an episode cannot be told from a healthy gap; never counted as a violation |
+| `source-latency-runtime` | error | `nodes.<n>.pub.<e>.source_latency` | a publisher published a sample later after the instant its `header.stamp` names than its `source_latency` allows. The publish is timed on the wall clock |
+| `source-latency-unverified` | log only | `nodes.<n>.pub.<e>.source_latency` | the publisher's messages carry no `header.stamp`, or stamps more than an hour from the wall clock (a node on `use_sim_time`, or a stamp counted from boot), so the age is not observable and the bound is not judged |
 | `lossless-runtime` | error / warning | `topics.<t>.lossless`, the subscribers' `max_latency` | error: on a `lossless` topic, a subscriber never took a sample within 1 s of its publish, or took it later than its `max_latency`. Each publish is matched to its takes by `header.stamp`; a subscription is charged from its creation plus the discovery allowance. warning: a DDS `MESSAGE_LOST` event |
 | `arrival-curve-runtime` | error | `sub.<e>.arrival_curve`, `sub.<e>.min_interarrival`, `srv.<e>.min_interarrival` | a subscription took more messages in a window than its arrival curve allows, or two takes closer than its `min_interarrival`; a service server took two requests closer than its `min_interarrival` |
 | `lossless-unmonitored` | log only | `topics.<t>.lossless` | the topic's messages carry no `header.stamp`, so loss cannot be observed; the bound is unverified, never counted as a violation |

@@ -36,10 +36,83 @@ pub struct SubTransmission {
     pub max_outage_ms: Option<f64>,
     /// `availability`: (`min`, `over` in ms).
     pub availability: Option<(f64, f64)>,
+    /// `outages` (rlm v0.3.55, register K39): (`max`, `in` in ms), at most
+    /// `max` outage episodes start in any window `in`.
+    pub outages: Option<(u32, f64)>,
+    /// The topic's nominal gap, ms (rlm `consequence::outage_nominal_gap_ms`:
+    /// the fastest producing timer's period plus its release jitter, plus
+    /// this subscriber's `max_latency`), the gap an outage episode exceeds.
+    /// `None` when a fact it needs is unstated: `outages` is then
+    /// unverified, never defaulted.
+    pub nominal_gap_ms: Option<f64>,
     /// The link the hop crosses shares one clock at both ends (or names
     /// no link: one host's `CLOCK_MONOTONIC`). Where it does not, only
     /// arrivals can be timed and every take counts as on time.
     pub synced: bool,
+}
+
+use ros_launch_manifest_types::consequence::{TimerProducer, outage_nominal_gap_ms};
+
+/// The timers producing the topic subscriber `sub_ref` takes, in the model:
+/// every timer path whose output is one of the topic's publishers, with its
+/// release jitter (rlm `consequence::topic_timer_producers`, over the whole
+/// launch tree rather than one manifest, since the producer is often in
+/// another launch file).
+fn model_timer_producers(m: &model::SystemModel, sub_ref: &str) -> Vec<TimerProducer> {
+    let Some(topic) = m
+        .structure
+        .topics
+        .values()
+        .find(|t| t.subscribers.iter().any(|s| s == sub_ref))
+    else {
+        return Vec::new();
+    };
+    m.contracts
+        .node_paths
+        .values()
+        .filter(|p| p.output.iter().any(|o| topic.publishers.contains(o)))
+        .filter_map(|p| match p.trigger {
+            Some(ros_launch_manifest_sched::EffectiveTrigger::Timer { rate_hz }) => {
+                Some(TimerProducer {
+                    rate_hz,
+                    jitter_ms: p.timer_jitter_ms,
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// [`model_timer_producers`] over the merged contract index (for
+/// `from_manifest_index`, the test reference).
+#[allow(dead_code)]
+fn index_timer_producers(index: &ManifestIndex, sub_ref: &str) -> Vec<TimerProducer> {
+    let Some(topic) = index
+        .topics
+        .values()
+        .find(|t| t.subscribers.iter().any(|s| s == sub_ref))
+    else {
+        return Vec::new();
+    };
+    index
+        .node_paths
+        .iter()
+        .filter(|p| {
+            p.path
+                .output
+                .iter()
+                .any(|o| topic.publishers.contains(&format!("{}/{o}", p.node_fqn)))
+        })
+        .filter_map(|p| match &p.path.trigger {
+            Some(ros_launch_manifest_types::Trigger::Timer { rate_hz, .. }) => {
+                Some(TimerProducer {
+                    rate_hz: *rate_hz,
+                    jitter_ms: p.path.timer_jitter().and_then(|b| b.ms()),
+                })
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// What the engine needs of one scope path.
@@ -104,6 +177,10 @@ pub struct ContractView {
     /// for every subscriber that states `max_latency`, `max_outage` or
     /// `availability` (rlm v0.3.48; `max_age` before).
     pub sub_transmission: HashMap<String, SubTransmission>,
+    /// `"<node FQN>/<endpoint>"` -> a publisher's `source_latency`, ms (rlm
+    /// v0.3.55, register K38): how old its samples may be when published,
+    /// from the instant their stamp names.
+    pub pub_source_latency_ms: HashMap<String, f64>,
     /// The target's `discovery.allowance`, ms (rlm v0.3.48): added to the
     /// first interval of every `max_outage`.
     pub discovery_allowance_ms: Option<f64>,
@@ -459,11 +536,23 @@ impl ContractView {
                         );
                     }
                 }
+                for (ep, props) in &node.publishers {
+                    if let Some(ms) = props.source_latency.ms() {
+                        view.pub_source_latency_ms
+                            .insert(format!("{node_fqn}/{ep}"), ms);
+                    }
+                }
                 for (ep, props) in &node.subscribers {
+                    let ep_ref = format!("{node_fqn}/{ep}");
                     let t = SubTransmission {
                         max_latency_ms: props.max_latency.ms(),
                         max_outage_ms: props.max_outage.ms(),
                         availability: props.availability.map(|a| (a.min, a.over.as_millis_f64())),
+                        outages: props.outages.map(|o| (o.max, o.within.as_millis_f64())),
+                        nominal_gap_ms: outage_nominal_gap_ms(
+                            &index_timer_producers(index, &ep_ref),
+                            props.max_latency.ms(),
+                        ),
                         synced: props.link.as_deref().is_none_or(|l| {
                             index.manifests.values().all(|m| {
                                 m.manifest.links.get(l).is_none_or(|d| {
@@ -475,6 +564,7 @@ impl ContractView {
                     if t.max_latency_ms.is_some()
                         || t.max_outage_ms.is_some()
                         || t.availability.is_some()
+                        || t.outages.is_some()
                     {
                         view.sub_transmission.insert(format!("{node_fqn}/{ep}"), t);
                     }
@@ -773,18 +863,32 @@ impl ContractView {
             }
         }
         view.discovery_allowance_ms = m.meta.discovery_allowance_ms;
+        for (ep_ref, c) in &m.contracts.pub_endpoints {
+            if let Some(ms) = c.source_latency_ms {
+                view.pub_source_latency_ms.insert(ep_ref.clone(), ms);
+            }
+        }
         for (ep_ref, c) in &m.contracts.sub_endpoints {
             let t = SubTransmission {
                 max_latency_ms: c.max_latency_ms,
                 max_outage_ms: c.max_outage_ms,
                 availability: c.availability.map(|a| (a.min, a.over_ms)),
+                outages: c.outages.map(|o| (o.max, o.in_ms)),
+                nominal_gap_ms: outage_nominal_gap_ms(
+                    &model_timer_producers(m, ep_ref),
+                    c.max_latency_ms,
+                ),
                 synced: c
                     .link
                     .as_ref()
                     .and_then(|l| m.contracts.links.get(l))
                     .is_none_or(|l| l.synced),
             };
-            if t.max_latency_ms.is_some() || t.max_outage_ms.is_some() || t.availability.is_some() {
+            if t.max_latency_ms.is_some()
+                || t.max_outage_ms.is_some()
+                || t.availability.is_some()
+                || t.outages.is_some()
+            {
                 view.sub_transmission.insert(ep_ref.clone(), t);
             }
             if let Some(min) = c.min_rate_hz {

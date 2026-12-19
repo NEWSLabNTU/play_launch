@@ -33,6 +33,18 @@ more than it states goes unnoticed in `launch --enforce-rules`.
 - rlm's run-time conformance cases for K38, when rlm ships them, pass in
   `runtime_enforcement::tests::rlm_trace_conformance`.
 
+## Status (2026-12-19)
+
+At an origin, done: `ContractView::pub_source_latency_ms` and
+`RuleEngine::check_source_latency` (`source-latency-runtime`;
+`source-latency-unverified` for a message with no stamp, and for stamps
+more than an hour from the wall clock, which are not wall-clock time).
+The publish is timed on `CLOCK_MONOTONIC` and turned into wall-clock time
+by the offset the engine reads at start. Open: an external topic's
+`source_latency`, which has no in-tree publish to time; what a first
+in-tree take is charged (the transport on top of the source latency) needs
+a definition from rlm first. rlm ships no K38 run-time trace yet.
+
 Outage frequency (`sub.outages`, K39), the other run-time check of
 v0.3.55, is #0125's; its traces are skipped in `rlm_trace_conformance`
 until that monitor lands.

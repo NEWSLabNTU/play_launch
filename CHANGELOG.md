@@ -20,8 +20,20 @@ allowance heavily.
   dropped. rlm's per-manifest `source-latency-forwarder`,
   `outages-unverified`, `outages-unproven` and `outage-aperiodic` reach
   the output as every rlm rule does. `sub.<e>.outages` reaches the model
-  (`outages: { max, in_ms }`); its run-time monitor is #0125 and
-  `source_latency`'s is #0131.
+  (`outages: { max, in_ms }`).
+- **Added:** the run-time monitors of rlm v0.3.55. `outages-runtime`
+  counts outage episodes per subscription: an episode starts where a gap
+  between on-time takes passes the topic's nominal gap (rlm's
+  `outage_nominal_gap_ms` over the producing timers of the whole tree),
+  once per gap, and more than `max` starting in a half-open window of `in`
+  is a violation; without a stated jitter or `max_latency` it is
+  `outages-unverified`, logged once. rlm's `k39-*` traces run through the
+  engine in `rlm_trace_conformance` (they were skipped). At an origin,
+  `source-latency-runtime` times each publish against its `header.stamp`
+  on the wall clock; a message with no stamp, or a stamp more than an hour
+  from the wall clock (`use_sim_time`), is `source-latency-unverified`,
+  logged once. An external topic's `source_latency` has no run-time
+  monitor yet (#0131).
 - **Changed:** ros-launch-manifest v0.3.54 (from v0.3.53).
 - **Added:** an event chain's `route: earliest` (rlm v0.3.54,
   autoware-contract #119). `chain-latency`, `chain-sampling-feasibility`,

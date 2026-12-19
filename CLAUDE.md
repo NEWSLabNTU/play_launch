@@ -722,6 +722,22 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
 
 ## Key Recent Changes
 
+- **2026-12-19**: **The run-time monitors of rlm v0.3.55** (registers K38,
+  K39; issues #0125, #0131). `outages-runtime`: `OutageMonitor` counts
+  outage episodes (`check_episode`): one starts where a gap between
+  on-time takes passes the topic's nominal gap
+  (`consequence::outage_nominal_gap_ms` over the producing timers of the
+  whole tree, `view::model_timer_producers`), once per gap, and more than
+  `max` in a half-open window of `in` is a violation; `outages-unverified`
+  (log only) without a jitter or `max_latency`. rlm's `k39-*` traces run
+  in `rlm_trace_conformance`. `source-latency-runtime` times a publish at
+  an origin against its stamp on the wall clock (the engine's
+  `realtime_offset_ns`); no stamp, or one more than an hour off
+  (`use_sim_time`), is `source-latency-unverified` (log only). Two things
+  a later change must keep: the episode clock accrues whenever the
+  publisher is expected, whether or not `max_outage` is stated; and an
+  external topic's `source_latency` is not monitored (#0131 open).
+
 - **2026-12-19**: **Earliest routes** (rlm v0.3.54, autoware-contract #119).
   An event chain's `route: earliest` judges its bounds on the route that
   delivers first. `manifest_graph::critical_path`, `critical_path_with` and

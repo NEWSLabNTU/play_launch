@@ -317,6 +317,10 @@ pub struct RuleEngine {
     /// Tracked once per `rule_id+fqn` to suppress repeated identical
     /// violations from spamming the log.
     seen: HashMap<(String, String), u64>,
+    /// `CLOCK_REALTIME - CLOCK_MONOTONIC`, ns, read when the engine starts:
+    /// turns a publish's monotonic time into the wall-clock time a
+    /// `header.stamp` is written in, for `source-latency-runtime`.
+    realtime_offset_ns: i128,
     /// Event chain -> the spread of its observed latencies (`max_jitter`).
     chain_jitter: HashMap<String, timing::JitterSpread>,
     /// `route: earliest` event chain -> the input stamps whose first output
@@ -438,6 +442,7 @@ impl RuleEngine {
             first_error: Arc::new(Mutex::new(None)),
             absent_topics: AbsentTopics::default(),
             seen: HashMap::new(),
+            realtime_offset_ns: realtime_minus_monotonic_ns(),
             chain_jitter: HashMap::new(),
             chain_first_out: HashMap::new(),
             chain_stamps: HashMap::new(),
@@ -575,6 +580,9 @@ impl RuleEngine {
         }
         self.observe_hazards(event);
 
+        if matches!(event.kind, EventKind::Publish) {
+            self.check_source_latency(event);
+        }
         let entry = self.state.entry(event.topic_hash).or_default();
         match event.kind {
             EventKind::Publish => {
@@ -1220,7 +1228,9 @@ impl RuleEngine {
         let chosen = refs_of(&self.handle_owner, &topic.subscribers, topic_hash, handle)
             .into_iter()
             .filter_map(|r| Some((r.clone(), *self.view.sub_transmission.get(r)?)))
-            .filter(|(_, t)| t.max_outage_ms.is_some() || t.max_latency_ms.is_some())
+            .filter(|(_, t)| {
+                t.max_outage_ms.is_some() || t.max_latency_ms.is_some() || t.outages.is_some()
+            })
             .max_by(|a, b| {
                 a.1.max_outage_ms
                     .unwrap_or(f64::INFINITY)
@@ -1229,10 +1239,31 @@ impl RuleEngine {
         let Some((sub_ref, t)) = chosen else {
             return;
         };
+        // `outages` (rlm v0.3.55, register K39) is judged against the
+        // topic's nominal gap; where a fact it needs is unstated (a producing
+        // timer's jitter, the subscriber's `max_latency`) it is unverified,
+        // logged once, never filled with a constant (register K12).
+        let outages = match (t.outages, t.nominal_gap_ms) {
+            (Some((max, in_ms)), Some(gap)) => Some((max, ns(in_ms), ns(gap))),
+            (Some(_), None) => {
+                let key = ("outages-unverified".to_string(), sub_ref.clone());
+                if self.seen.insert(key, ts).is_none() {
+                    warn!(
+                        "[runtime] subscriber '{sub_ref}' on '{fqn}' states `outages`, but the \
+                         topic's nominal gap is not known (a producing timer's jitter or the \
+                         subscriber's `max_latency` is unstated), so an outage episode cannot \
+                         be told from a healthy gap: not judged (outages-unverified)"
+                    );
+                }
+                None
+            }
+            (None, _) => None,
+        };
         let bound = outage::OutageBound {
             max_outage_ns: t.max_outage_ms.map(ns),
             allowance_ns,
             availability: t.availability.map(|(min, over)| (min, ns(over))),
+            outages,
         };
         self.outages.insert(
             (topic_hash, handle),
@@ -1377,6 +1408,23 @@ impl RuleEngine {
                     },
                     at_ns,
                 ),
+                outage::OutageFinding::Outages {
+                    count,
+                    max,
+                    in_ns,
+                    nominal_ns,
+                    at_ns,
+                } => (
+                    "outages-runtime",
+                    format!(
+                        "topic '{topic}': subscriber '{sub_ref}' had {count} outage episodes \
+                         (gaps between on-time takes past the topic's nominal {:.2} ms) start \
+                         within {:.2} ms, over the {max} its outages allows",
+                        ms(nominal_ns),
+                        ms(in_ns)
+                    ),
+                    at_ns,
+                ),
                 outage::OutageFinding::Availability {
                     down_ns,
                     budget_ns,
@@ -1401,6 +1449,92 @@ impl RuleEngine {
                 topic.to_string(),
                 message,
                 at,
+            );
+        }
+    }
+
+    /// `source-latency-runtime` (rlm v0.3.55, register K38): at an origin,
+    /// a publish's age, from the instant its `header.stamp` names to the
+    /// publish, is at most the publisher's `source_latency`. The publish is
+    /// timed on `CLOCK_MONOTONIC` and the stamp is wall-clock time, so the
+    /// age is judged on the engine's realtime offset; a stamp more than an
+    /// hour from the wall clock is not wall-clock time (a node on
+    /// `use_sim_time`, a stamp counted from boot), and the bound is then
+    /// logged once as unverified, never judged against a constant; so is a
+    /// message with no stamp.
+    fn check_source_latency(&mut self, event: &InterceptionEvent) {
+        if self.view.pub_source_latency_ms.is_empty() {
+            return;
+        }
+        let Some(fqn) = self.topic_hash_to_fqn.get(&event.topic_hash) else {
+            return;
+        };
+        let Some(topic) = self.view.topics.get(fqn) else {
+            return;
+        };
+        // The publisher's own bound (register K15); with the owner unknown,
+        // the weakest on the topic, and none if any candidate states none.
+        let refs = refs_of(
+            &self.handle_owner,
+            &topic.publishers,
+            event.topic_hash,
+            event.handle,
+        );
+        let mut bound: Option<(f64, String)> = None;
+        for r in refs {
+            let Some(&ms) = self.view.pub_source_latency_ms.get(r) else {
+                return;
+            };
+            if bound.as_ref().is_none_or(|(b, _)| ms > *b) {
+                bound = Some((ms, r.clone()));
+            }
+        }
+        let Some((bound_ms, pub_ref)) = bound else {
+            return;
+        };
+        let fqn = fqn.clone();
+        // No stamp: the sample names no instant, so its age cannot be
+        // observed (issue #0131; register K12).
+        if event.stamp_sec == 0 && event.stamp_nanosec == 0 {
+            let key = ("source-latency-unverified".to_string(), pub_ref.clone());
+            if self.seen.insert(key, event.monotonic_ns).is_none() {
+                warn!(
+                    "[runtime] publisher '{pub_ref}' on '{fqn}' states `source_latency`, but its \
+                     messages carry no header.stamp, so their age cannot be observed: not \
+                     judged (source-latency-unverified)"
+                );
+            }
+            return;
+        }
+        let stamp_ns = event.stamp_sec as i128 * 1_000_000_000 + event.stamp_nanosec as i128;
+        let wall_ns = event.monotonic_ns as i128 + self.realtime_offset_ns;
+        let age_ns = wall_ns - stamp_ns;
+        const HOUR_NS: i128 = 3_600 * 1_000_000_000;
+        if age_ns.abs() > HOUR_NS {
+            let key = ("source-latency-unverified".to_string(), pub_ref.clone());
+            if self.seen.insert(key, event.monotonic_ns).is_none() {
+                warn!(
+                    "[runtime] publisher '{pub_ref}' on '{fqn}' states `source_latency`, but its \
+                     header.stamp is {:.0} s from the wall clock, so it is not wall-clock time \
+                     (use_sim_time, or a stamp counted from boot): not judged \
+                     (source-latency-unverified)",
+                    age_ns as f64 / 1e9
+                );
+            }
+            return;
+        }
+        let age_ms = age_ns as f64 / 1e6;
+        if age_ms > bound_ms {
+            self.emit(
+                "source-latency-runtime".to_string(),
+                Severity::Error,
+                pub_ref.clone(),
+                format!(
+                    "topic '{fqn}': publisher '{pub_ref}' published a sample {age_ms:.2} ms after \
+                     the instant its header.stamp names, past its source_latency of \
+                     {bound_ms:.2} ms"
+                ),
+                event.monotonic_ns,
             );
         }
     }
@@ -3209,6 +3343,20 @@ fn refs_of<'a>(
     }
 }
 
+/// `CLOCK_REALTIME - CLOCK_MONOTONIC`, ns.
+fn realtime_minus_monotonic_ns() -> i128 {
+    let read = |clock| {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `ts` is a valid out-pointer; both clocks always exist.
+        unsafe { libc::clock_gettime(clock, &mut ts) };
+        ts.tv_sec as i128 * 1_000_000_000 + ts.tv_nsec as i128
+    };
+    read(libc::CLOCK_REALTIME) - read(libc::CLOCK_MONOTONIC)
+}
+
 fn split_endpoint_ref(ep_ref: &str) -> Option<(String, String)> {
     let pos = ep_ref.rfind('/')?;
     let node = &ep_ref[..pos];
@@ -4936,7 +5084,60 @@ mod tests {
             max_outage_ms: outage_ms,
             availability: None,
             synced: true,
+            ..Default::default()
         }
+    }
+
+    /// `source-latency-runtime` (rlm v0.3.55): a publish's age from its
+    /// stamp, on the wall clock, against the publisher's `source_latency`.
+    #[test]
+    fn a_publish_older_than_its_source_latency_is_reported() {
+        use crate::interception::EventKind::Publish;
+        let mut view = sub_view(view::SubTransmission::default(), false);
+        view.pub_source_latency_ms.insert("/p/out".into(), 4.0);
+        let (mut re, tmp) = trace_engine(view, "srclat");
+        // Stamp k is 1 s + k ns; publish at `at` ms. Choose the offset so
+        // that a publish's age is exactly `age` ms.
+        let set_age = |re: &mut RuleEngine, stamp: u32, at_ms: u64, age_ms: i128| {
+            re.realtime_offset_ns =
+                1_000_000_000 + stamp as i128 - at_ms as i128 * 1_000_000 + age_ms * 1_000_000;
+        };
+        set_age(&mut re, 1, 100, 3);
+        re.observe(&ev(Publish, "/t", 1, 100, 1));
+        assert!(!violations(&mut re, &tmp).contains("source-latency-runtime"));
+        set_age(&mut re, 2, 110, 6);
+        re.observe(&ev(Publish, "/t", 1, 110, 2));
+        let out = violations(&mut re, &tmp);
+        assert!(out.contains("source-latency-runtime"), "{out}");
+        assert!(out.contains("6.00 ms"), "{out}");
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // A stamp that is not wall-clock time (sim time) is not judged.
+        let mut view = sub_view(view::SubTransmission::default(), false);
+        view.pub_source_latency_ms.insert("/p/out".into(), 4.0);
+        let (mut re, tmp) = trace_engine(view, "srclat_sim");
+        re.realtime_offset_ns = 1_800_000_000_000_000_000;
+        re.observe(&ev(Publish, "/t", 1, 100, 1));
+        assert!(!violations(&mut re, &tmp).contains("source-latency-runtime"));
+        assert!(
+            re.seen
+                .keys()
+                .any(|(r, _)| r == "source-latency-unverified")
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // Nor is a message with no stamp.
+        let mut view = sub_view(view::SubTransmission::default(), false);
+        view.pub_source_latency_ms.insert("/p/out".into(), 4.0);
+        let (mut re, tmp) = trace_engine(view, "srclat_nostamp");
+        re.observe(&ev(Publish, "/t", 1, 100, 0));
+        assert!(!violations(&mut re, &tmp).contains("source-latency-runtime"));
+        assert!(
+            re.seen
+                .keys()
+                .any(|(r, _)| r == "source-latency-unverified")
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// Feed one subscription (handle 9, created at 0) a publish each
@@ -5079,6 +5280,17 @@ mod tests {
         lossless: bool,
         tag: &str,
     ) -> String {
+        run_sub_trace_with(t, availability, None, lossless, tag)
+    }
+
+    /// [`run_sub_trace`] with `outages`: (`max`, `in` ms, the nominal gap).
+    fn run_sub_trace_with(
+        t: &ros_launch_manifest_check::conformance::SubTrace,
+        availability: Option<(f64, f64)>,
+        outages: Option<(u32, f64, Option<f64>)>,
+        lossless: bool,
+        tag: &str,
+    ) -> String {
         use crate::interception::EventKind::{Publish, SubscriptionInit, Take};
         enum Step {
             Expect(bool),
@@ -5090,6 +5302,8 @@ mod tests {
                 max_latency_ms: t.max_latency_ms,
                 max_outage_ms: t.max_outage_ms,
                 availability,
+                outages: outages.map(|(max, in_ms, _)| (max, in_ms)),
+                nominal_gap_ms: outages.and_then(|(_, _, gap)| gap),
                 synced: t.synced,
             },
             lossless,
@@ -5131,7 +5345,10 @@ mod tests {
             t.end_ms * 1_000_000
         };
         re.tick(end);
-        let out = violations(&mut re, &tmp);
+        let mut out = violations(&mut re, &tmp);
+        if re.seen.keys().any(|(rule, _)| rule == "outages-unverified") {
+            out.push_str("\noutages-unverified");
+        }
         let _ = std::fs::remove_dir_all(&tmp);
         out
     }
@@ -5150,9 +5367,6 @@ mod tests {
         for (i, case) in cases.iter().enumerate() {
             let tag = format!("conf{i}");
             let got = match &case.check {
-                // rlm v0.3.55 (K39): `sub.outages` has no run-time monitor
-                // yet; issue #0125 implements it and lets these traces in.
-                TraceCheck::Outages { .. } => continue,
                 TraceCheck::Outage(t) => {
                     let out = run_sub_trace(t, None, false, &tag);
                     if out.contains("outage-runtime") {
@@ -5169,6 +5383,27 @@ mod tests {
                     let out = run_sub_trace(trace, Some((*min, *over_ms)), false, &tag);
                     if out.contains("availability-runtime") {
                         Verdict::Violated
+                    } else {
+                        Verdict::Holds
+                    }
+                }
+                TraceCheck::Outages {
+                    trace,
+                    max,
+                    in_ms,
+                    nominal_gap_ms,
+                } => {
+                    let out = run_sub_trace_with(
+                        trace,
+                        None,
+                        Some((*max, *in_ms, *nominal_gap_ms)),
+                        false,
+                        &tag,
+                    );
+                    if out.contains("outages-runtime") {
+                        Verdict::Violated
+                    } else if out.contains("outages-unverified") {
+                        Verdict::Unverified
                     } else {
                         Verdict::Holds
                     }
