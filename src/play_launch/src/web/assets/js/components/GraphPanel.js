@@ -250,5 +250,5 @@ export function GraphPanel() {
         content = html`<${ChannelDetail} key=${sel.type + sel.id} kind=${sel.type} name=${sel.id} />`;
     }
 
-    return html`<div class="right-panel open">${content}</div>`;
+    return html`<div class="right-panel open graph-panel">${content}</div>`;
 }

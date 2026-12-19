@@ -137,6 +137,25 @@ button:hover:not(:disabled) {
         display: none;
     }
 
+    /* The graph page's panel is a bottom sheet: the graph stays visible
+     * and tappable above it, so a box's Expand and Collapse, and a
+     * double tap, act on what the user can see. Every other page's panel
+     * covers its list. */
+    .left-panel.graph-container.with-sidebar {
+        display: block;
+        width: 100%;
+        min-width: 0;
+        height: calc(100% - 45dvh);
+    }
+
+    body .right-panel.open.graph-panel {
+        top: auto;
+        height: 45dvh;
+        border-left: none;
+        border-top: 1px solid var(--border-color);
+        box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.15);
+    }
+
     /* `body` for specificity: panels.css loads later and sets the width. */
     body .right-panel.open {
         position: fixed;

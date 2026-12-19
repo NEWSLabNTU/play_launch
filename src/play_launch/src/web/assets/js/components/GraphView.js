@@ -260,6 +260,15 @@ function tooltipFor(ele, idx) {
 }
 
 /** Fit the graph, but zoom a small graph in no further than 1.5. */
+/** Whether an element's centre is inside the visible part of the canvas. */
+function inView(cy, ele) {
+    const e = cy.extent();
+    const b = ele.boundingBox();
+    const x = (b.x1 + b.x2) / 2;
+    const y = (b.y1 + b.y2) / 2;
+    return x >= e.x1 && x <= e.x2 && y >= e.y1 && y <= e.y2;
+}
+
 function fitCapped(cy) {
     cy.fit(undefined, 30);
     if (cy.zoom() > 1.5) {
@@ -358,7 +367,14 @@ export function GraphView() {
             if (f && Date.now() - f.at < 1500) {
                 const ele = cy.getElementById(f.id);
                 if (ele.length) cy.center(ele);
+                return;
             }
+            // The canvas shrank under the selection (on a phone the panel
+            // is a bottom sheet that takes the lower part of the screen):
+            // keep the selected element in view.
+            const sel = graphSelectedElement.peek();
+            const ele = sel && elementForSelection(cy, sel);
+            if (ele && ele.length && !inView(cy, ele)) cy.center(ele);
         });
         ro.observe(containerRef.current);
         return () => {

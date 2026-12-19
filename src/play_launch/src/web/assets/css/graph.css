@@ -2,7 +2,7 @@
 
 /* Container in the main layout — override left-panel defaults */
 .graph-container {
-    height: calc(100vh - 45px);
+    height: 100%;
     overflow: hidden;
     padding: 0;
 }
@@ -269,4 +269,37 @@
 .topics-note {
     font-size: 0.7rem;
     color: var(--text-secondary);
+}
+
+/* Phones: the toolbar is one row that scrolls sideways, and the legend is
+ * hidden, so the canvas keeps the screen (above the panel's bottom sheet
+ * when one is open). */
+@media (max-width: 768px) {
+    .graph-toolbar,
+    .graph-controls {
+        flex-wrap: nowrap;
+    }
+
+    .graph-toolbar {
+        overflow-x: auto;
+        gap: 8px;
+        padding: 6px 8px;
+    }
+
+    .graph-search {
+        flex: 0 0 auto;
+    }
+
+    .graph-search input {
+        width: 140px;
+    }
+
+    .graph-controls > * {
+        flex: 0 0 auto;
+        white-space: nowrap;
+    }
+
+    .graph-legend {
+        display: none;
+    }
 }

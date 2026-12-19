@@ -758,6 +758,25 @@ fn the_graph_carries_traffic_and_the_page_draws_it() {
         "the close button is not covered: {p}"
     );
     assert_eq!(p["closed"], true, "tapping it closes the panel: {p}");
+    // A box's panel is a bottom sheet: the graph stays in view above it, and
+    // its Collapse acts on the box (a desktop double-clicks; a phone used
+    // to get a full-screen panel and could not expand anything).
+    assert_eq!(
+        p["graphAboveSheet"], true,
+        "the graph stays visible above the sheet: {p}"
+    );
+    assert_eq!(
+        p["boxInView"], true,
+        "the tapped box stays in view above the sheet: {p}"
+    );
+    assert_eq!(
+        p["collapseReachable"], true,
+        "the sheet's Collapse is tappable: {p}"
+    );
+    assert_eq!(
+        p["collapsedByButton"], true,
+        "Collapse collapsed the box: {p}"
+    );
 }
 
 /// The graph page as `tests/web/graph_render.mjs` saw it, `mode` "" for a

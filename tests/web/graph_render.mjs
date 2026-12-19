@@ -154,6 +154,37 @@ if (mode === 'phone') {
         await sleep(500);
         phone.closed = await evaluate(`!document.querySelector('.right-panel.open')`);
     }
+    // A box: its panel is a bottom sheet, the graph stays visible above it,
+    // and the sheet's Collapse acts on it.
+    await evaluate(`${findCy}.getElementById('g:ns:/ge').emit('tap')`);
+    await sleep(800);
+    Object.assign(phone, await evaluate(`(() => {
+        const panel = document.querySelector('.right-panel.open');
+        const graph = document.querySelector('.graph-container');
+        const p = panel && panel.getBoundingClientRect();
+        const g = graph && graph.getBoundingClientRect();
+        const btn = panel && [...panel.querySelectorAll('button')].find(b => b.textContent.trim() === 'Collapse');
+        let collapseReachable = false;
+        if (btn) {
+            const b = btn.getBoundingClientRect();
+            const hit = document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2);
+            collapseReachable = !!hit && (hit === btn || btn.contains(hit));
+        }
+        if (collapseReachable) btn.click();
+        const cy = ${findCy};
+        const ext = cy.extent();
+        const bb = cy.getElementById('g:ns:/ge').boundingBox();
+        const cx = (bb.x1 + bb.x2) / 2, cyy = (bb.y1 + bb.y2) / 2;
+        return {
+            boxInView: cx >= ext.x1 && cx <= ext.x2 && cyy >= ext.y1 && cyy <= ext.y2,
+            boxSheet: p ? [p.top, p.bottom] : null,
+            graphVisible: g ? [g.top, g.bottom] : null,
+            graphAboveSheet: !!(p && g && g.height > 150 && g.bottom <= p.top + 1),
+            collapseReachable,
+        };
+    })()`));
+    await sleep(1500);
+    phone.collapsedByButton = await evaluate(`${findCy}.getElementById('g:ns:/ge').hasClass('collapsed')`);
 }
 console.log(JSON.stringify({ elements, errors, phone }));
 ws.close();
