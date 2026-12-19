@@ -116,10 +116,19 @@ jobs:
         # sed below dirties the tree; build.rs embeds it in
         # `play_launch --version`, which is how a nightly names its commit.
         DESCRIBE=$(git describe --tags --match 'v*' --always --dirty)
-        # A nightly's version is Python's only: Cargo's stays the release's,
-        # since PEP 440's `.dev` is not semver.
         VERSION="${{ needs.plan.outputs.version }}"
         sed -i "0,/^version = .*/s//version = \"$VERSION\"/" pyproject.toml
+        # A nightly's binary names the nightly too, in semver's spelling
+        # (PEP 440's `0.46.0.dev<stamp>` is `0.46.0-dev.<stamp>`), so
+        # `play_launch --version` reads the version pip installed. The lock
+        # is edited with it: the member's version is recorded there.
+        if [ "${{ needs.plan.outputs.nightly }}" = "true" ]; then
+          SEMVER=$(echo "$VERSION" | sed 's/\.dev/-dev./')
+          sed -i "0,/^version = .*/s//version = \"$SEMVER\"/" src/play_launch/Cargo.toml
+          sed -i '/^name = "play_launch"$/{n;s/^version = .*/version = "'"$SEMVER"'"/}' Cargo.lock
+          grep -m1 '^version' src/play_launch/Cargo.toml
+          grep -A1 '^name = "play_launch"$' Cargo.lock
+        fi
         echo "Building $VERSION for $ROS on ${{ matrix.arch }}"
         # Set up architecture-specific variables
         if [ "${{ matrix.arch }}" = "arm64" ]; then
