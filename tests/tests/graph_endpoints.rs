@@ -601,20 +601,7 @@ fn the_graph_carries_traffic_and_the_page_draws_it() {
         eprintln!("SKIP: graph_endpoints: no Chrome to render the graph page (set CHROME)");
         return;
     };
-    let profile = tempfile::TempDir::new().unwrap();
-    let script = fixtures::repo_root().join("tests/web/graph_render.mjs");
-    let out = Command::new("node")
-        .arg(&script)
-        .arg(&chrome)
-        .arg(profile.path())
-        .arg(format!("{base}/#/graph"))
-        .arg("n:/ge/clistener")
-        .arg("25000")
-        .output()
-        .expect("node, to drive Chrome");
-    let text = String::from_utf8_lossy(&out.stdout);
-    let page: Value =
-        serde_json::from_str(text.trim()).unwrap_or_else(|e| panic!("render output ({e}): {text}"));
+    let page = render(&chrome, base, "");
     assert!(page["fatal"].is_null(), "{page}");
     let errors: Vec<&str> = page["errors"]
         .as_array()
@@ -758,4 +745,36 @@ fn the_graph_carries_traffic_and_the_page_draws_it() {
     ] {
         assert!(edges.contains(&(s, t)), "no edge {s} -> {t}: {edges:?}");
     }
+
+    // On a phone the panel covers the page, so its close button is the only
+    // way back. The page header, taller there than the 50 px the layout
+    // assumed, used to cover it.
+    let phone = render(&chrome, base, "phone");
+    assert!(phone["fatal"].is_null(), "{phone}");
+    let p = &phone["phone"];
+    assert_eq!(p["opened"], true, "tapping a node opens the panel: {p}");
+    assert_eq!(
+        p["closeReachable"], true,
+        "the close button is not covered: {p}"
+    );
+    assert_eq!(p["closed"], true, "tapping it closes the panel: {p}");
+}
+
+/// The graph page as `tests/web/graph_render.mjs` saw it, `mode` "" for a
+/// desktop window or "phone".
+fn render(chrome: &str, base: &str, mode: &str) -> Value {
+    let profile = tempfile::TempDir::new().unwrap();
+    let script = fixtures::repo_root().join("tests/web/graph_render.mjs");
+    let out = Command::new("node")
+        .arg(&script)
+        .arg(chrome)
+        .arg(profile.path())
+        .arg(format!("{base}/#/graph"))
+        .arg("n:/ge/clistener")
+        .arg("25000")
+        .arg(mode)
+        .output()
+        .expect("node, to drive Chrome");
+    let text = String::from_utf8_lossy(&out.stdout);
+    serde_json::from_str(text.trim()).unwrap_or_else(|e| panic!("render output ({e}): {text}"))
 }

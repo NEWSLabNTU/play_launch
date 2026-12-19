@@ -140,7 +140,7 @@ button:hover:not(:disabled) {
     /* `body` for specificity: panels.css loads later and sets the width. */
     body .right-panel.open {
         position: fixed;
-        top: 50px;
+        top: var(--header-height, 50px);
         left: 0;
         right: 0;
         bottom: 0;
@@ -150,6 +150,14 @@ button:hover:not(:disabled) {
 
     .panel-resizer {
         display: none;
+    }
+
+    /* The panel covers the page here, so its close button is the way back:
+     * a finger-sized target. */
+    .panel-close-btn {
+        font-size: 1.75rem;
+        min-width: 44px;
+        min-height: 44px;
     }
 }
 

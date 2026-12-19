@@ -133,6 +133,19 @@ function App() {
 // Mount the app
 render(html`<${App} />`, document.getElementById('app'));
 
+// Everything below the header is placed at its REAL height (`--header-height`).
+// The layout assumed 50 px; on a phone the header is about twice that, and
+// since the header is drawn above the main container, it covered the top of
+// every page and the side panel's title and close button, leaving no way out
+// of a panel.
+const headerEl = document.querySelector('header');
+if (headerEl) {
+    const setHeaderHeight = () => document.documentElement.style.setProperty(
+        '--header-height', headerEl.getBoundingClientRect().height + 'px');
+    setHeaderHeight();
+    new ResizeObserver(setHeaderHeight).observe(headerEl);
+}
+
 // Expose store on window for debugging (browser console: store.nodes.value)
 /** @type {any} */ (window).store = store;
 

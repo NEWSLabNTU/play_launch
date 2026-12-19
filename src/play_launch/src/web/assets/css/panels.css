@@ -25,7 +25,7 @@
 
 .panel-resizer {
     position: fixed;
-    top: 50px;
+    top: var(--header-height, 50px);
     right: var(--right-panel-width);
     width: 0;
     bottom: 0;
@@ -46,7 +46,7 @@
 
 .right-panel {
     position: fixed;
-    top: 50px;
+    top: var(--header-height, 50px);
     right: 0;
     width: 0;
     bottom: 0;

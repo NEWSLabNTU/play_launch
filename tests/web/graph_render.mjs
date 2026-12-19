@@ -1,7 +1,12 @@
 // Open the web UI's graph page in headless Chrome and print what it drew, as
 // JSON, for `tests/tests/graph_endpoints.rs`.
 //
-// Usage: node graph_render.mjs <chrome> <profile-dir> <url> <wait-for-id> [timeout-ms]
+// Usage: node graph_render.mjs <chrome> <profile-dir> <url> <wait-for-id> [timeout-ms] [phone]
+//
+// With `phone`, the page is a 390x844 touch screen, and once the node is
+// drawn it is tapped: the output's `phone` says whether the side panel
+// opened, whether its close button is the element at its own centre (not
+// covered by the page header), and whether tapping it closed the panel.
 //
 // Prints `{ elements, errors }`: every Cytoscape element (id, parent,
 // classes, data, bounding box) once `<wait-for-id>` is drawn, and every
@@ -13,7 +18,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const [chromeBin, profile, url, waitFor, timeoutMs = '25000'] = process.argv.slice(2);
+const [chromeBin, profile, url, waitFor, timeoutMs = '25000', mode = ''] = process.argv.slice(2);
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const deadline = Date.now() + Number(timeoutMs);
 
@@ -96,6 +101,10 @@ const evaluate = async (expression) => {
 
 await send('Runtime.enable');
 await send('Page.enable');
+if (mode === 'phone') {
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await send('Emulation.setTouchEmulationEnabled', { enabled: true });
+}
 await send('Page.navigate', { url });
 const findCy = `(() => {
     for (const el of document.querySelectorAll('div')) if (el._cyreg && el._cyreg.cy) return el._cyreg.cy;
@@ -127,6 +136,25 @@ const elements = await evaluate(`(() => {
         return out;
     });
 })()`);
-console.log(JSON.stringify({ elements, errors }));
+let phone = null;
+if (mode === 'phone') {
+    await evaluate(`${findCy}.getElementById(${JSON.stringify(waitFor)}).emit('tap')`);
+    await sleep(800);
+    phone = await evaluate(`(() => {
+        const panel = document.querySelector('.right-panel.open');
+        const btn = panel && panel.querySelector('.panel-close-btn');
+        if (!btn) return { opened: !!panel, closeReachable: false, closed: false };
+        const b = btn.getBoundingClientRect();
+        const hit = document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2);
+        const closeReachable = !!hit && (hit === btn || btn.contains(hit));
+        if (closeReachable) hit.click();
+        return { opened: true, closeReachable, closeRect: [b.left, b.top, b.right, b.bottom], hit: hit ? hit.tagName + '.' + hit.className : null };
+    })()`);
+    if (phone.closeReachable) {
+        await sleep(500);
+        phone.closed = await evaluate(`!document.querySelector('.right-panel.open')`);
+    }
+}
+console.log(JSON.stringify({ elements, errors, phone }));
 ws.close();
 stop(0);
