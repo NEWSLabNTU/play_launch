@@ -24,3 +24,12 @@ The library of #0124 is checked three ways (RFC-0154 D8, L-a and L-b):
 - **Bounded checks:** bounded model checking (or property tests with
   exhaustive small domains) of the arithmetic's invariants: monotonicity of
   the fixed point, termination, no overflow at the stated bounds.
+
+**Proof plan (rlm `docs/design/proof-plan.md`, approved 2026-12-19).**
+This issue is the plan's "link 1": the executable Lean model and the Rust
+library agree on generated contracts. That finds bugs and proves nothing
+about any one build. Per-build soundness is "link 2", the certificate the
+library emits (#0124, format in rlm#30), so this suite need not aim at
+proof. POET joins MAST as an untrusted cross-check: the plan runs it on
+the same plans as the Lean RTA port (milestone M4, rlm#31). A disagreement
+with either is still a defect in one of them until shown otherwise.

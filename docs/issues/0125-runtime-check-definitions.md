@@ -25,3 +25,14 @@ time out) that both realizers run, so a monitor that disagrees with the
 definition fails in either repository. rlm's conformance traces
 (`runtime_enforcement::tests::rlm_trace_conformance`) are the starting
 point; the detection time is the part they do not pin today.
+
+**Outage frequency (rlm#38, proof plan decision 2).** Silence and
+availability along a chain do not compose from per-hop `max_outage` alone,
+because the hops can take turns being silent. rlm plans a fact bounding how
+often outages occur: per hop, at most n outage episodes start in any
+window W. The proposed episode is a gap between on-time takes longer than
+the topic's nominal gap (derived period plus jitter). The key's name and
+its exact definition of an episode belong to rlm#38. Once the key exists,
+its run-time monitor definition, with its detection time, belongs here, in
+the same test table as the other checks. Its composition proof is
+milestone M9 (rlm#36).

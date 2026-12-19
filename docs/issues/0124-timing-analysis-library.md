@@ -36,3 +36,16 @@ Order (note §12.3 Q13): nano-ros splits `nros-orchestration-ir`; the engine
 moves here with its tests and the textbook task sets under a path override;
 both realizers switch on one tag; then the view formats (`nros-rt-views`)
 move. The two copies never both live (note §8).
+
+**Certificates (rlm proof plan, `docs/design/proof-plan.md`, approved
+2026-12-19; umbrella rlm#22).** The library is UNTRUSTED. For each build it
+emits a certificate holding the values it found: response times, busy
+windows, request counts and chain terms. A Lean-proved checker in rlm
+verifies it with inequality checks after the fixed point (for each
+fixed point x, f(x) <= x, so the least fixed point is at most x). It never
+reruns the analysis. A report names one of three verdict levels:
+Certified (the checker accepted the certificate; only this level may be
+called guaranteed), Analysed (the library's bound, unchecked; the
+development default) and Unbounded (each missing fact named). The
+certificate format is defined in milestone M3, rlm#30. The library's
+output is shaped to that format, and the format is not fixed here first.
