@@ -308,6 +308,12 @@ treatment.
 
 ### 5.7 Where the code lives
 
+**Superseded 2026-12-19** (rlm PR #21, shared timing note section 12,
+signed off for play_launch): the arithmetic does not go into rlm. It lives
+in one play_launch library in the ROS-free layer-2 workspace, which
+nano-ros calls too (issue #0124); the Linux task-set builder below stays
+as written (#0130). The original text:
+
 - rlm, new module `sched::rta`: job streams, interferer list, blocking
   terms, the fixed point and the holistic loop. Pure arithmetic over a
   task set; no Linux in it. A Zephyr task set uses the same code with its

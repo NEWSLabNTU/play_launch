@@ -17,6 +17,27 @@ tracker of its own. Name the repo in the issue body. `ros-launch-resolve` and
 
 ## Open
 
+**#0130** -- the Linux task-set builder and its terms. See
+`0130-linux-task-set-builder.md`.
+
+**#0129** -- a sound analysis for multi-core clusters. See
+`0129-multi-core-cluster-analysis.md`.
+
+**#0128** -- best-case response times, so max_jitter is judged. See
+`0128-best-case-response-times.md`.
+
+**#0127** -- differential, mutation and bounded testing of the analysis arithmetic. See
+`0127-analysis-differential-and-mutation-testing.md`.
+
+**#0126** -- linux monitors in the container, including availability and lossless. See
+`0126-linux-monitors-availability-lossless.md`.
+
+**#0125** -- each run-time check defined once, with its detection time and a shared test table. See
+`0125-runtime-check-definitions.md`.
+
+**#0124** -- one timing analysis library both realizers call. See
+`0124-timing-analysis-library.md`.
+
 **#0123** -- two container-loading tests (`container_executors`'s
 `observable_keeps_component_container_isolateds_thread_per_component`,
 `launch_export`'s `command_form_loads_one_composable_into_its_container`)
