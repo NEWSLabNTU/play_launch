@@ -87,6 +87,53 @@
     height: 100%;
 }
 
+/* The display options: inline in the toolbar on a wide screen, behind a
+ * "Filters" button on a phone. */
+.graph-options {
+    display: contents;
+}
+
+.graph-opts-toggle {
+    display: none;
+}
+
+/* Zoom in, zoom out and fit, over the canvas's lower right corner. */
+.graph-zoom {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.graph-zoom-btn {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    color: var(--text-primary);
+    font-size: 1.1rem;
+    line-height: 1;
+    cursor: pointer;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+.graph-zoom-btn.fit {
+    font-size: 0.7rem;
+}
+
+.graph-zoom-btn:hover {
+    background: var(--bg-tertiary);
+}
+
+.sheet-handle {
+    display: none;
+}
+
 /* Tooltip */
 .graph-tooltip {
     position: absolute;
@@ -275,28 +322,119 @@
  * hidden, so the canvas keeps the screen (above the panel's bottom sheet
  * when one is open). */
 @media (max-width: 768px) {
+    /* One row: search, Filters, Expand all, Collapse all, each a finger's
+     * width. The options open below it; nothing scrolls sideways, so no
+     * button is off screen. */
     .graph-toolbar,
     .graph-controls {
         flex-wrap: nowrap;
     }
 
     .graph-toolbar {
-        overflow-x: auto;
-        gap: 8px;
+        position: relative;
+        gap: 6px;
         padding: 6px 8px;
     }
 
     .graph-search {
-        flex: 0 0 auto;
+        flex: 1 1 auto;
+        min-width: 0;
     }
 
     .graph-search input {
-        width: 140px;
+        width: 100%;
+        min-height: 36px;
+        font-size: 16px; /* below 16px, iOS zooms the page on focus */
+    }
+
+    .graph-controls {
+        gap: 6px;
     }
 
     .graph-controls > * {
         flex: 0 0 auto;
         white-space: nowrap;
+    }
+
+    .graph-btn {
+        min-height: 36px;
+        padding: 4px 8px;
+    }
+
+    .graph-stats {
+        display: none;
+    }
+
+    .graph-opts-toggle {
+        display: inline-block;
+    }
+
+    .graph-opts-toggle.active {
+        background: var(--border-color);
+    }
+
+    .graph-options {
+        display: none;
+    }
+
+    .graph-options.open {
+        position: absolute;
+        top: 100%;
+        left: 0;
+        right: 0;
+        z-index: 60;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 16px;
+        padding: 8px 12px;
+        background: var(--bg-secondary);
+        border-bottom: 1px solid var(--border-color);
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+    }
+
+    .graph-options.open .graph-infra-toggle {
+        min-height: 40px;
+        font-size: 0.9rem;
+    }
+
+    .graph-zoom {
+        gap: 8px;
+    }
+
+    .graph-zoom-btn {
+        width: 44px;
+        height: 44px;
+        font-size: 1.4rem;
+    }
+
+    .graph-zoom-btn.fit {
+        font-size: 0.8rem;
+    }
+
+    /* The bottom sheet's handle: tap to make it taller or shorter. A
+     * taller sheet covers more of the graph; it does not move it. */
+    .sheet-handle {
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        flex-shrink: 0;
+        width: 100%;
+        height: 24px;
+        padding: 0;
+        border: none;
+        background: transparent;
+        cursor: pointer;
+    }
+
+    .sheet-handle span {
+        width: 40px;
+        height: 5px;
+        border-radius: 3px;
+        background: var(--border-color);
+    }
+
+    body .right-panel.open.graph-panel.tall {
+        height: 85dvh;
     }
 
     .graph-legend {

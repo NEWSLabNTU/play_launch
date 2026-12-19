@@ -224,6 +224,7 @@ function BundleDetail({ data }) {
 export function GraphPanel() {
     const sel = graphSelectedElement.value;
     const isOpen = graphPanelOpen.value;
+    const [tall, setTall] = useState(false);
 
     useEscape(() => graphPanelOpen.value, close);
 
@@ -237,7 +238,7 @@ export function GraphPanel() {
                 <button class="panel-close-btn" onClick=${() => { graphPanelOpen.value = false; }}>×</button>
             </div>
             <div class="graph-panel-hint">
-                <div>Click a node, a box, a topic or an edge to inspect it. Double-click a box to collapse or expand it.</div>
+                <div>Click or tap a node, a box, a topic or an edge to inspect it. Double-click or double-tap a box to collapse or expand it.</div>
             </div>
         `;
     } else if (sel.type === 'node') {
@@ -250,5 +251,13 @@ export function GraphPanel() {
         content = html`<${ChannelDetail} key=${sel.type + sel.id} kind=${sel.type} name=${sel.id} />`;
     }
 
-    return html`<div class="right-panel open graph-panel">${content}</div>`;
+    // On a phone the panel is a bottom sheet; its handle makes it taller or
+    // shorter. The graph above it does not move either way.
+    return html`
+        <div class="right-panel open graph-panel ${tall ? 'tall' : ''}">
+            <button class="sheet-handle" aria-label=${tall ? 'Make the panel shorter' : 'Make the panel taller'}
+                onClick=${() => setTall(!tall)}><span></span></button>
+            ${content}
+        </div>
+    `;
 }

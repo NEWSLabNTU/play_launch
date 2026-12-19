@@ -260,21 +260,100 @@ function tooltipFor(ele, idx) {
 }
 
 /** Fit the graph, but zoom a small graph in no further than 1.5. */
-/** Whether an element's centre is inside the visible part of the canvas. */
-function inView(cy, ele) {
-    const e = cy.extent();
-    const b = ele.boundingBox();
-    const x = (b.x1 + b.x2) / 2;
-    const y = (b.y1 + b.y2) / 2;
-    return x >= e.x1 && x <= e.x2 && y >= e.y1 && y <= e.y2;
-}
-
 function fitCapped(cy) {
     cy.fit(undefined, 30);
     if (cy.zoom() > 1.5) {
         cy.zoom(1.5);
         cy.center();
     }
+}
+
+/** Zoom by `factor` about the canvas centre. */
+function zoomBy(cy, factor) {
+    const level = Math.min(cy.maxZoom(), Math.max(cy.minZoom(), cy.zoom() * factor));
+    cy.zoom({ level, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } });
+}
+
+/** How far a finger moves, in px, to double the zoom in the one-finger
+ *  zoom gesture. */
+const DRAG_ZOOM_PX = 120;
+
+/** How long after a touch tap a second one makes it a double tap. */
+const DOUBLE_TAP_MS = 350;
+
+/**
+ * One-finger zoom, as map apps do it: tap, then touch again and drag down to
+ * zoom in, up to zoom out, about the point first touched. Cytoscape has
+ * pinch only, which needs two hands on a phone held in one.
+ *
+ * Capture-phase listeners on the container see each touch before Cytoscape
+ * does. The second touch's moves are kept from Cytoscape (it would pan);
+ * its start and end reach it, so a double tap that does not move stays a
+ * double tap. `onSecond` is called when a second touch starts in time,
+ * `onZoomed` when it zoomed, so the tap and double tap Cytoscape then
+ * reports are ignored.
+ */
+function installDragZoom(cy, { onSecond, onZoomed }) {
+    const el = cy.container();
+    let lastTap = null; // { t, x, y } of the last one-finger touch that ended without moving
+    let start = null; // { x, y, z, moved, zooming } while a second touch is down
+    let first = null; // the first touch's start, to tell a tap from a drag
+    const pt = (e) => {
+        const r = el.getBoundingClientRect();
+        const t = e.touches[0] || e.changedTouches[0];
+        return { x: t.clientX - r.left, y: t.clientY - r.top };
+    };
+    const onStart = (e) => {
+        if (e.touches.length !== 1) { start = null; first = null; return; }
+        const p = pt(e);
+        if (lastTap && Date.now() - lastTap.t < DOUBLE_TAP_MS && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 40) {
+            start = { x: p.x, y: p.y, z: cy.zoom(), zooming: false };
+            lastTap = null;
+            onSecond();
+        } else {
+            first = { x: p.x, y: p.y, t: Date.now() };
+        }
+    };
+    const onMove = (e) => {
+        if (!start) {
+            if (first && e.touches.length === 1) {
+                const p = pt(e);
+                if (Math.hypot(p.x - first.x, p.y - first.y) > 10) first = null;
+            }
+            return;
+        }
+        if (e.touches.length !== 1) { start = null; return; }
+        e.stopPropagation();
+        e.preventDefault();
+        const p = pt(e);
+        const dy = p.y - start.y;
+        if (!start.zooming && Math.abs(dy) < 8) return;
+        start.zooming = true;
+        const level = Math.min(cy.maxZoom(), Math.max(cy.minZoom(), start.z * Math.pow(2, dy / DRAG_ZOOM_PX)));
+        cy.zoom({ level, renderedPosition: { x: start.x, y: start.y } });
+    };
+    const onEnd = (e) => {
+        if (start) {
+            if (start.zooming) onZoomed();
+            start = null;
+            return;
+        }
+        if (first && e.touches.length === 0 && Date.now() - first.t < 300) {
+            lastTap = { t: Date.now(), x: first.x, y: first.y };
+        }
+        first = null;
+    };
+    const opts = { capture: true, passive: false };
+    el.addEventListener('touchstart', onStart, opts);
+    el.addEventListener('touchmove', onMove, opts);
+    el.addEventListener('touchend', onEnd, opts);
+    el.addEventListener('touchcancel', onEnd, opts);
+    return () => {
+        el.removeEventListener('touchstart', onStart, opts);
+        el.removeEventListener('touchmove', onMove, opts);
+        el.removeEventListener('touchend', onEnd, opts);
+        el.removeEventListener('touchcancel', onEnd, opts);
+    };
 }
 
 function selectionOf(ele) {
@@ -316,6 +395,25 @@ export function GraphView() {
     const view = currentView.value;
     const pendingJump = useRef(null);
     const centreRef = useRef(null);
+    // What the next layout keeps still: a box's top-left corner where it
+    // was on screen (one box expanded or collapsed), or the whole graph
+    // fitted (Expand all, Collapse all).
+    const anchorRef = useRef(null);
+    const fitNextRef = useRef(false);
+    const suppressTapUntil = useRef(0);
+    const [showOpts, setShowOpts] = useState(false);
+    // A touch tap opens the panel only once the double-tap window has
+    // passed: on a phone the panel is a bottom sheet over the lower part of
+    // the screen, and opened at once it would take the second touch of a
+    // double tap (or of the one-finger zoom) meant for the graph.
+    const pendingOpen = useRef(null);
+    const cancelPendingOpen = (restore) => {
+        const p = pendingOpen.current;
+        if (!p) return;
+        clearTimeout(p.timer);
+        pendingOpen.current = null;
+        if (restore) graphSelectedElement.value = p.prev;
+    };
 
     const idx = useMemo(() => indexSnapshot(snap), [snap]);
 
@@ -359,25 +457,30 @@ export function GraphView() {
         keyRef.current = null;
         firstLayout.current = true;
         setCyInst(cy);
-        // The panel opening or closing resizes the canvas; an element just
-        // jumped to stays centred through it.
+        // The panel opening or closing resizes the canvas. Cytoscape keeps
+        // the pan, so the graph stays where it is on screen; only an
+        // element just jumped to (search, a row in the panel) is kept
+        // centred through it.
         const ro = new ResizeObserver(() => {
             cy.resize();
             const f = centreRef.current;
             if (f && Date.now() - f.at < 1500) {
                 const ele = cy.getElementById(f.id);
                 if (ele.length) cy.center(ele);
-                return;
             }
-            // The canvas shrank under the selection (on a phone the panel
-            // is a bottom sheet that takes the lower part of the screen):
-            // keep the selected element in view.
-            const sel = graphSelectedElement.peek();
-            const ele = sel && elementForSelection(cy, sel);
-            if (ele && ele.length && !inView(cy, ele)) cy.center(ele);
         });
         ro.observe(containerRef.current);
+        const removeDragZoom = installDragZoom(cy, {
+            // A second touch: the first was not a tap to inspect.
+            onSecond: () => cancelPendingOpen(false),
+            // It zoomed: neither touch selects anything.
+            onZoomed: () => {
+                cancelPendingOpen(true);
+                suppressTapUntil.current = Date.now() + 400;
+            },
+        });
         return () => {
+            removeDragZoom();
             ro.disconnect();
             cy.destroy();
             cyRef.current = null;
@@ -391,17 +494,35 @@ export function GraphView() {
     useEffect(() => {
         const cy = cyRef.current;
         if (!cy) return;
+        const suppressed = () => Date.now() < suppressTapUntil.current;
         const onTap = (evt) => {
+            if (suppressed()) return;
             const ele = evt.target;
             if (ele === cy) {
                 graphSelectedElement.value = null;
                 cy.elements().removeClass('faded');
                 return;
             }
+            const touch = (evt.originalEvent?.type || '').startsWith('touch');
+            if (touch && !graphPanelOpen.peek()) {
+                cancelPendingOpen(false);
+                const prev = graphSelectedElement.peek();
+                graphSelectedElement.value = selectionOf(ele);
+                pendingOpen.current = {
+                    prev,
+                    timer: setTimeout(() => {
+                        pendingOpen.current = null;
+                        graphPanelOpen.value = true;
+                    }, DOUBLE_TAP_MS),
+                };
+                return;
+            }
             graphSelectedElement.value = selectionOf(ele);
             graphPanelOpen.value = true;
         };
         const onDblTap = (evt) => {
+            if (suppressed()) return;
+            cancelPendingOpen(false);
             const ele = evt.target;
             if (ele !== cy && ele.hasClass && ele.hasClass('group')) toggleGroup(ele.id());
         };
@@ -457,9 +578,18 @@ export function GraphView() {
                 cy.add(els);
             });
             keyRef.current = key;
-            if (firstLayout.current) {
+            const anchor = anchorRef.current;
+            anchorRef.current = null;
+            if (firstLayout.current || fitNextRef.current) {
                 fitCapped(cy);
                 firstLayout.current = false;
+                fitNextRef.current = false;
+            } else if (anchor) {
+                const ele = cy.getElementById(anchor.id);
+                if (ele.length) {
+                    const b = ele.renderedBoundingBox({ includeLabels: false });
+                    cy.panBy({ x: anchor.x - b.x1, y: anchor.y - b.y1 });
+                }
             }
             applySelection(cy);
             if (pendingJump.current) {
@@ -538,7 +668,16 @@ export function GraphView() {
         }, 60);
     }
 
+    /** Keep box `gid` where it is on screen through the next layout. */
+    const anchorOn = (gid) => {
+        const ele = cyRef.current?.getElementById(gid);
+        if (!ele || !ele.length) return;
+        const b = ele.renderedBoundingBox({ includeLabels: false });
+        anchorRef.current = { id: gid, x: b.x1, y: b.y1 };
+    };
+
     const toggleGroup = useCallback((gid) => {
+        anchorOn(gid);
         setCollapsed((prev) => {
             const next = new Set(prev || []);
             if (next.has(gid)) next.delete(gid); else next.add(gid);
@@ -571,6 +710,7 @@ export function GraphView() {
         const onGroup = (e) => {
             const { groupId, action } = e.detail || {};
             if (!groupId) return;
+            anchorOn(groupId);
             setCollapsed((prev) => {
                 const next = new Set(prev || []);
                 if (action === 'collapse') next.add(groupId);
@@ -603,7 +743,13 @@ export function GraphView() {
             const levels = namespaceLevels(getNamespace(n.fqn));
             if (levels.length > 1) all.add(nsGroupId(levels[1]));
         }
+        fitNextRef.current = true;
         setCollapsed(all);
+    };
+
+    const expandAll = () => {
+        fitNextRef.current = true;
+        setCollapsed(new Set());
     };
 
     const onSearch = (e) => {
@@ -643,6 +789,9 @@ export function GraphView() {
                 </form>
                 <div class="graph-controls">
                     <span class="graph-stats">${laying ? 'laying out… ' : ''}${counts}</span>
+                    <button class="graph-btn graph-opts-toggle ${showOpts ? 'active' : ''}"
+                        onClick=${() => setShowOpts(!showOpts)} aria-expanded=${showOpts}>Filters ▾</button>
+                    <div class="graph-options ${showOpts ? 'open' : ''}">
                     <label class="graph-infra-toggle" title="rosout, parameter events, tf, clock, diagnostics, parameter services">
                         <input type="checkbox" checked=${opts.infra} onChange=${setOpt('infra')} /><span>Infra</span>
                     </label>
@@ -661,13 +810,21 @@ export function GraphView() {
                     <label class="graph-infra-toggle">
                         <input type="checkbox" checked=${opts.labels} onChange=${setOpt('labels')} /><span>Labels</span>
                     </label>
-                    <button class="graph-btn" onClick=${() => cyRef.current && fitCapped(cyRef.current)} title="Fit to screen">Fit</button>
-                    <button class="graph-btn" onClick=${() => setCollapsed(new Set())} title="Expand every group">Expand all</button>
+                    </div>
+                    <button class="graph-btn" onClick=${expandAll} title="Expand every group">Expand all</button>
                     <button class="graph-btn" onClick=${collapseAll} title="Collapse top-level namespaces">Collapse all</button>
                 </div>
             </div>
             <div class="graph-canvas-wrapper">
                 <div class="graph-canvas" ref=${containerRef}></div>
+                <div class="graph-zoom">
+                    <button class="graph-zoom-btn" aria-label="Zoom in" title="Zoom in"
+                        onClick=${() => cyRef.current && zoomBy(cyRef.current, 1.5)}>+</button>
+                    <button class="graph-zoom-btn" aria-label="Zoom out" title="Zoom out"
+                        onClick=${() => cyRef.current && zoomBy(cyRef.current, 1 / 1.5)}>−</button>
+                    <button class="graph-zoom-btn fit" aria-label="Fit to screen" title="Fit to screen"
+                        onClick=${() => cyRef.current && fitCapped(cyRef.current)}>Fit</button>
+                </div>
                 ${tooltip && html`<${Tooltip} ...${tooltip} />`}
                 <${Legend} traffic=${snap.traffic} />
             </div>

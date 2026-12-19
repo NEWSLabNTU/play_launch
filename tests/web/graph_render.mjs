@@ -6,7 +6,9 @@
 // With `phone`, the page is a 390x844 touch screen, and once the node is
 // drawn it is tapped: the output's `phone` says whether the side panel
 // opened, whether its close button is the element at its own centre (not
-// covered by the page header), and whether tapping it closed the panel.
+// covered by the page header), and whether tapping it closed the panel;
+// then the bottom sheet, double tap, one-finger zoom, a single tap, and the
+// toolbar's Expand all and Collapse all, each as one boolean or ratio.
 //
 // Prints `{ elements, errors }`: every Cytoscape element (id, parent,
 // classes, data, bounding box) once `<wait-for-id>` is drawn, and every
@@ -154,10 +156,13 @@ if (mode === 'phone') {
         await sleep(500);
         phone.closed = await evaluate(`!document.querySelector('.right-panel.open')`);
     }
-    // A box: its panel is a bottom sheet, the graph stays visible above it,
-    // and the sheet's Collapse acts on it.
+    // A box: its panel is a bottom sheet, the graph stays visible above it
+    // and does not move, and the sheet's Collapse acts on it.
+    const viewport = `JSON.stringify([${findCy}.pan(), ${findCy}.zoom()])`;
+    const before = await evaluate(viewport);
     await evaluate(`${findCy}.getElementById('g:ns:/ge').emit('tap')`);
     await sleep(800);
+    phone.graphStill = (await evaluate(viewport)) === before;
     Object.assign(phone, await evaluate(`(() => {
         const panel = document.querySelector('.right-panel.open');
         const graph = document.querySelector('.graph-container');
@@ -171,12 +176,7 @@ if (mode === 'phone') {
             collapseReachable = !!hit && (hit === btn || btn.contains(hit));
         }
         if (collapseReachable) btn.click();
-        const cy = ${findCy};
-        const ext = cy.extent();
-        const bb = cy.getElementById('g:ns:/ge').boundingBox();
-        const cx = (bb.x1 + bb.x2) / 2, cyy = (bb.y1 + bb.y2) / 2;
         return {
-            boxInView: cx >= ext.x1 && cx <= ext.x2 && cyy >= ext.y1 && cyy <= ext.y2,
             boxSheet: p ? [p.top, p.bottom] : null,
             graphVisible: g ? [g.top, g.bottom] : null,
             graphAboveSheet: !!(p && g && g.height > 150 && g.bottom <= p.top + 1),
@@ -185,6 +185,75 @@ if (mode === 'phone') {
     })()`));
     await sleep(1500);
     phone.collapsedByButton = await evaluate(`${findCy}.getElementById('g:ns:/ge').hasClass('collapsed')`);
+    await evaluate(`document.querySelector('.panel-close-btn').click()`);
+    await sleep(500);
+
+    // Real touches from here: Chrome's emulated touch screen, so Cytoscape
+    // and the page see what a finger produces.
+    const touch = async (seq) => {
+        for (const [type, pts] of seq) {
+            await send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], i) => ({ x, y, id: i })) });
+            await sleep(16);
+        }
+    };
+    const centreOf = async (id) => evaluate(`(() => {
+        const cy = ${findCy};
+        const r = cy.container().getBoundingClientRect();
+        const b = cy.getElementById(${JSON.stringify(id)}).renderedBoundingBox();
+        return [r.left + (b.x1 + b.x2) / 2, r.top + (b.y1 + b.y2) / 2];
+    })()`);
+    const panelOpen = `!!document.querySelector('.right-panel.open')`;
+
+    // A double tap on a collapsed box expands it, and the sheet does not
+    // open in between to take the second touch.
+    const [bx, by] = await centreOf('g:ns:/ge');
+    await touch([['touchStart', [[bx, by]]], ['touchEnd', []]]);
+    await sleep(100);
+    await touch([['touchStart', [[bx, by]]], ['touchEnd', []]]);
+    await sleep(1500);
+    phone.doubleTapExpanded = !(await evaluate(`${findCy}.getElementById('g:ns:/ge').hasClass('collapsed')`));
+    phone.doubleTapNoPanel = !(await evaluate(panelOpen));
+
+    // One finger zooms: tap, touch again and drag down.
+    const z0 = await evaluate(`${findCy}.zoom()`);
+    const [zx, zy] = await evaluate(`(() => { const r = ${findCy}.container().getBoundingClientRect(); return [r.left + r.width / 2, r.top + 40]; })()`);
+    await touch([['touchStart', [[zx, zy]]], ['touchEnd', []]]);
+    await sleep(100);
+    await touch([['touchStart', [[zx, zy]]], ['touchMove', [[zx, zy + 5]]], ['touchMove', [[zx, zy + 60]]],
+        ['touchMove', [[zx, zy + 120]]], ['touchEnd', []]]);
+    await sleep(600);
+    phone.dragZoomRatio = (await evaluate(`${findCy}.zoom()`)) / z0;
+    phone.dragZoomNoPanel = !(await evaluate(panelOpen));
+
+    // A single tap opens the sheet, once the double-tap window has passed.
+    await evaluate(`document.querySelector('.graph-zoom-btn.fit').click()`);
+    await sleep(300);
+    const [tx, ty] = await centreOf(waitFor);
+    await touch([['touchStart', [[tx, ty]]], ['touchEnd', []]]);
+    await sleep(800);
+    phone.singleTapOpens = await evaluate(panelOpen);
+    await evaluate(`document.querySelector('.panel-close-btn')?.click()`);
+    await sleep(500);
+
+    // Every toolbar button is on screen and tappable, and Expand all and
+    // Collapse all fit the result to the screen.
+    phone.toolbarReachable = await evaluate(`[...document.querySelectorAll('.graph-toolbar button')].every(b => {
+        const r = b.getBoundingClientRect();
+        if (r.right > innerWidth || r.left < 0) return false;
+        const hit = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        return !!hit && (hit === b || b.contains(hit));
+    })`);
+    const fits = `(() => { const cy = ${findCy}; const e = cy.extent(); const b = cy.elements().boundingBox();
+        return b.x1 >= e.x1 - 1 && b.x2 <= e.x2 + 1 && b.y1 >= e.y1 - 1 && b.y2 <= e.y2 + 1; })()`;
+    const button = (t) => `[...document.querySelectorAll('.graph-toolbar button')].find(b => b.textContent.trim() === ${JSON.stringify(t)}).click()`;
+    await evaluate(`${findCy}.zoom(3)`);
+    await evaluate(button('Collapse all'));
+    await sleep(2000);
+    phone.collapseAllFits = await evaluate(`${findCy}.getElementById('g:ns:/ge').hasClass('collapsed') && ${fits}`);
+    await evaluate(`${findCy}.zoom(3)`);
+    await evaluate(button('Expand all'));
+    await sleep(2000);
+    phone.expandAllFits = await evaluate(`${findCy}.nodes('.collapsed').length === 0 && ${fits}`);
 }
 console.log(JSON.stringify({ elements, errors, phone }));
 ws.close();

@@ -766,8 +766,8 @@ fn the_graph_carries_traffic_and_the_page_draws_it() {
         "the graph stays visible above the sheet: {p}"
     );
     assert_eq!(
-        p["boxInView"], true,
-        "the tapped box stays in view above the sheet: {p}"
+        p["graphStill"], true,
+        "the sheet opening does not move the graph: {p}"
     );
     assert_eq!(
         p["collapseReachable"], true,
@@ -777,6 +777,39 @@ fn the_graph_carries_traffic_and_the_page_draws_it() {
         p["collapsedByButton"], true,
         "Collapse collapsed the box: {p}"
     );
+    // Touch gestures. The sheet used to open on the first tap of a double
+    // tap and take the second touch, so a box in the lower half could not
+    // be expanded by double tap, and there was no one-finger zoom.
+    assert_eq!(
+        p["doubleTapExpanded"], true,
+        "a double tap expands a box: {p}"
+    );
+    assert_eq!(
+        p["doubleTapNoPanel"], true,
+        "a double tap does not open the sheet: {p}"
+    );
+    let ratio = p["dragZoomRatio"].as_f64().unwrap_or(0.0);
+    assert!(ratio > 1.5, "tap, touch again and drag down zooms in: {p}");
+    assert_eq!(
+        p["dragZoomNoPanel"], true,
+        "the zoom gesture opens no sheet: {p}"
+    );
+    assert_eq!(
+        p["singleTapOpens"], true,
+        "a single tap opens the sheet: {p}"
+    );
+    // The toolbar is one row a finger can reach, and Expand all and
+    // Collapse all show their result (they used to keep the old viewport,
+    // which after Expand all showed a corner of edges).
+    assert_eq!(
+        p["toolbarReachable"], true,
+        "every toolbar button is on screen: {p}"
+    );
+    assert_eq!(
+        p["collapseAllFits"], true,
+        "Collapse all fits the result: {p}"
+    );
+    assert_eq!(p["expandAllFits"], true, "Expand all fits the result: {p}");
 }
 
 /// The graph page as `tests/web/graph_render.mjs` saw it, `mode` "" for a
