@@ -17,6 +17,15 @@ tracker of its own. Name the repo in the issue body. `ros-launch-resolve` and
 
 ## Open
 
+**#0134** -- an unknown read wait at an input-triggered reader is charged 0 ms
+on the route (L4). See `0134-unknown-read-wait-charged-zero.md`.
+
+**#0133** -- the newest PyPI release reads rlm v0.3.36 (L4's CI needs
+v0.3.51+). See `0133-pypi-release-behind-rlm.md`.
+
+**#0132** -- `launch_selection`'s exclude test hangs past 60 s under the full
+suite. See `0132-launch-selection-hangs-under-load.md`.
+
 **#0131** -- monitor `source_latency` at an origin (rlm v0.3.55). See
 `0131-source-latency-runtime-monitor.md`.
 
