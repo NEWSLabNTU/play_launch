@@ -17,6 +17,9 @@ tracker of its own. Name the repo in the issue body. `ros-launch-resolve` and
 
 ## Open
 
+**#0131** -- monitor `source_latency` at an origin (rlm v0.3.55). See
+`0131-source-latency-runtime-monitor.md`.
+
 **#0130** -- the Linux task-set builder and its terms. See
 `0130-linux-task-set-builder.md`.
 

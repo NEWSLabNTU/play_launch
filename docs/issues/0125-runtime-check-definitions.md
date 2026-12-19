@@ -40,4 +40,5 @@ topic, as for `max_outage`. An unstated timer jitter or no `max_latency`
 makes the check `outages-unverified`: logged once, never a violation (K12).
 The monitor is reportable at the `max + 1`-th start in a window. play_launch
 implements it when it bumps to v0.3.55, where rlm's `k39-*` traces reach
-`rlm_trace_conformance`.
+`rlm_trace_conformance`. The bump landed without the monitor: those traces
+are skipped there (`TraceCheck::Outages`) until this issue lets them in.
