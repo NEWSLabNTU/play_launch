@@ -5,15 +5,11 @@ import { html } from '../html.js';
 import { diagnostics, currentView } from '../store.js';
 import { usePoll, pageVisible } from '../hooks.js';
 import { clickable } from '../a11y.js';
+import { orderDiagnostics, LEVEL_FILTER_OPTIONS } from './diagnostics-model.js';
 
-const LEVEL_PRIORITY = {
-    'OK': 0, 'Ok': 0,
-    'WARNING': 1, 'Warning': 1,
-    'ERROR': 2, 'Error': 2,
-    'STALE': 3, 'Stale': 3,
+const LEVEL_FILTER_LABEL = {
+    ALL: 'All levels', STALE: 'Stale and worse', WARNING: 'Warning and worse', ERROR: 'Errors only',
 };
-
-const LEVEL_FILTER_OPTIONS = ['ALL', 'OK', 'WARNING', 'ERROR', 'STALE'];
 
 function formatRelativeTime(timestamp) {
     const now = new Date();
@@ -119,6 +115,16 @@ export function DiagnosticsView() {
     const [sortDir, setSortDir] = useState('desc');
     const [levelFilter, setLevelFilter] = useState('ALL');
     const [filterTerm, setFilterTerm] = useState('');
+    // Rows whose values are shown. On a phone a row is a card and its values
+    // are folded until tapped; on a wide screen they are always shown.
+    const [open, setOpen] = useState(() => new Set());
+    const toggleOpen = useCallback((key) => {
+        setOpen(prev => {
+            const next = new Set(prev);
+            if (next.has(key)) next.delete(key); else next.add(key);
+            return next;
+        });
+    }, []);
 
     const view = currentView.value;
     const diags = diagnostics.value;
@@ -169,40 +175,10 @@ export function DiagnosticsView() {
         });
     }, []);
 
-    const sorted = useMemo(() => {
-        let data = [...diags];
-
-        // Level filter
-        if (levelFilter !== 'ALL') {
-            const minPriority = LEVEL_PRIORITY[levelFilter] ?? 0;
-            data = data.filter(d => (LEVEL_PRIORITY[d.level] ?? 0) >= minPriority);
-        }
-
-        // Text filter
-        if (filterTerm) {
-            const lower = filterTerm.toLowerCase();
-            data = data.filter(d => {
-                const str = (d.hardware_id + ' ' + d.name + ' ' + (d.message || '')).toLowerCase();
-                return str.includes(lower);
-            });
-        }
-
-        // Sort
-        data.sort((a, b) => {
-            let cmp;
-            if (sortCol === 'level') {
-                cmp = (LEVEL_PRIORITY[a.level] ?? 0) - (LEVEL_PRIORITY[b.level] ?? 0);
-                if (cmp === 0) cmp = a.name.localeCompare(b.name);
-            } else if (sortCol === 'timestamp') {
-                cmp = new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime();
-            } else {
-                cmp = (a[sortCol] || '').localeCompare(b[sortCol] || '');
-            }
-            return sortDir === 'asc' ? cmp : -cmp;
-        });
-
-        return data;
-    }, [diags, sortCol, sortDir, levelFilter, filterTerm]);
+    const sorted = useMemo(
+        () => orderDiagnostics(diags, { sortCol, sortDir, levelFilter, filterTerm }),
+        [diags, sortCol, sortDir, levelFilter, filterTerm],
+    );
 
     const sortClass = (col) => {
         if (sortCol !== col) return 'sortable';
@@ -215,7 +191,7 @@ export function DiagnosticsView() {
                 <h2 style="margin:0;">System Diagnostics</h2>
                 <select class="diag-level-select" value=${levelFilter}
                     onChange=${(e) => setLevelFilter(e.target.value)}>
-                    ${LEVEL_FILTER_OPTIONS.map(l => html`<option key=${l} value=${l}>${l}</option>`)}
+                    ${LEVEL_FILTER_OPTIONS.map(l => html`<option key=${l} value=${l}>${LEVEL_FILTER_LABEL[l]}</option>`)}
                 </select>
                 <input type="text" class="diagnostics-search" placeholder="Filter diagnostics..."
                     value=${filterTerm} onInput=${(e) => setFilterTerm(e.target.value)} />
@@ -236,17 +212,28 @@ export function DiagnosticsView() {
                     ${sorted.length === 0 && html`
                         <tr><td colspan="7" class="no-diagnostics">No diagnostics available</td></tr>
                     `}
-                    ${sorted.map(diag => html`
-                        <tr key=${diag.hardware_id + '/' + diag.name}>
-                            <td>${diag.hardware_id}</td>
-                            <td>${diag.name}</td>
-                            <td><span class="diag-level diag-level-${diag.level.toLowerCase()}">${diag.level}</span></td>
-                            <td><${LevelStrip} history=${history[`${diag.hardware_id}/${diag.name}`]} /></td>
-                            <td>${diag.message || ''}</td>
-                            <td class="diag-values"><${DiagValues} values=${diag.values} /></td>
+                    ${sorted.map(diag => {
+                        const key = diag.hardware_id + '/' + diag.name;
+                        const nValues = diag.values ? Object.keys(diag.values).length : 0;
+                        return html`
+                        <tr key=${key} class=${'diag-row diag-row-' + diag.level.toLowerCase() + (open.has(key) ? ' open' : '')}>
+                            <td class="diag-hw">${diag.hardware_id}</td>
+                            <td class="diag-name">${diag.name}</td>
+                            <td class="diag-level-cell"><span class="diag-level diag-level-${diag.level.toLowerCase()}">${diag.level}</span></td>
+                            <td class="diag-strip"><${LevelStrip} history=${history[key]} /></td>
+                            <td class="diag-message">${diag.message || ''}</td>
+                            <td class="diag-values">
+                                ${nValues > 0 && html`
+                                    <button class="diag-values-toggle" aria-expanded=${open.has(key)}
+                                        onClick=${() => toggleOpen(key)}>
+                                        ${open.has(key) ? 'Hide' : 'Show'} ${nValues} value${nValues === 1 ? '' : 's'}
+                                    </button>`}
+                                <div class="diag-values-body"><${DiagValues} values=${diag.values} /></div>
+                            </td>
                             <td class="diag-timestamp">${formatRelativeTime(diag.timestamp)}</td>
                         </tr>
-                    `)}
+                    `;
+                    })}
                 </tbody>
             </table>
         </div>

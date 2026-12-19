@@ -58,6 +58,30 @@ function disconnect() {
     }
 }
 
+/** The assets version the page loaded with (`x-play-launch-assets`). */
+let loadedAssets = null;
+
+/**
+ * On every (re)connect, ask the server which assets it serves. A
+ * play_launch restarted with another build serves other ones, and a page
+ * still running the old modules against it misbehaves in ways that look
+ * like bugs in the new build, so the page reloads itself instead. The
+ * first answer is the page's own version.
+ */
+async function checkAssets() {
+    try {
+        const r = await fetch('/', { method: 'HEAD', cache: 'no-store' });
+        const v = r.headers.get('x-play-launch-assets');
+        if (!v) return;
+        if (loadedAssets === null) {
+            loadedAssets = v;
+        } else if (v !== loadedAssets) {
+            console.info('[sse] play_launch now serves other assets: reloading the page');
+            window.location.reload();
+        }
+    } catch (_) { /* the next reconnect asks again */ }
+}
+
 /** Create a fresh EventSource and wire up handlers. */
 function connect() {
     disconnect();
@@ -69,6 +93,7 @@ function connect() {
     eventSource.onopen = () => {
         console.debug('[sse] Connected to /api/state/updates');
         connected.value = true;
+        checkAssets();
         resetKeepAlive();
         // Full resync on every (re)connect to cover missed events. The
         // header's figures arrive on the stream itself.

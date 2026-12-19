@@ -237,3 +237,161 @@
     font-weight: 700;
     color: var(--text-3, #6b7280);
 }
+
+/* A row's values: always shown on a wide screen; behind a toggle on a
+ * phone, where each row is a card. */
+.diag-values-toggle {
+    display: none;
+}
+
+/* Phone: each diagnostic is a card, nothing scrolls sideways. Name and
+ * level on the first line, hardware id and age on the second, then the
+ * message, the level history, and the values folded under a button. The
+ * card's left edge carries its level's colour. */
+@media (max-width: 768px) {
+    .diagnostics-view {
+        padding: 8px;
+    }
+
+    .diagnostics-header {
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 8px;
+    }
+
+    .diagnostics-header h2 {
+        width: 100%;
+        font-size: 1.1rem;
+    }
+
+    .diag-level-select,
+    .diagnostics-search {
+        flex: 1 1 0;
+        min-width: 0;
+        min-height: 40px;
+        font-size: 16px; /* below 16px, iOS zooms the page on focus */
+    }
+
+    .diagnostics-table,
+    .diagnostics-table tbody {
+        display: block;
+        border: none;
+    }
+
+    .diagnostics-table thead {
+        display: none;
+    }
+
+    .diagnostics-table tr.diag-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas:
+            "name level"
+            "hw time"
+            "msg msg"
+            "strip strip"
+            "values values";
+        gap: 2px 8px;
+        margin-bottom: 8px;
+        padding: 8px 10px;
+        border: 1px solid var(--border-color);
+        border-left: 4px solid var(--border-color);
+        border-radius: 6px;
+        background: var(--bg-secondary);
+    }
+
+    .diagnostics-table tr.diag-row-error {
+        border-left-color: #dc2626;
+    }
+
+    .diagnostics-table tr.diag-row-warning,
+    .diagnostics-table tr.diag-row-warn {
+        border-left-color: #d97706;
+    }
+
+    .diagnostics-table tr.diag-row-stale {
+        border-left-color: #6b7280;
+    }
+
+    .diagnostics-table tr.diag-row-ok {
+        border-left-color: #16a34a;
+    }
+
+    .diagnostics-table tr.diag-row td {
+        display: block;
+        padding: 0;
+        border: none;
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+
+    .diagnostics-table td.diag-name {
+        grid-area: name;
+        font-weight: 600;
+    }
+
+    .diagnostics-table td.diag-level-cell {
+        grid-area: level;
+        justify-self: end;
+    }
+
+    .diagnostics-table td.diag-hw {
+        grid-area: hw;
+        font-size: 0.75rem;
+        color: var(--text-muted);
+    }
+
+    .diagnostics-table td.diag-timestamp {
+        grid-area: time;
+        justify-self: end;
+        font-size: 0.75rem;
+        color: var(--text-muted);
+    }
+
+    .diagnostics-table td.diag-message {
+        grid-area: msg;
+    }
+
+    .diagnostics-table td.diag-message:empty {
+        display: none;
+    }
+
+    .diagnostics-table td.diag-strip {
+        grid-area: strip;
+    }
+
+    .diagnostics-table td.diag-values {
+        grid-area: values;
+    }
+
+    .diag-values-toggle {
+        display: inline-block;
+        min-height: 36px;
+        padding: 4px 10px;
+        background: var(--bg-tertiary);
+        border: 1px solid var(--border-color);
+        border-radius: 4px;
+        color: var(--text-primary);
+        font-size: 0.8rem;
+        cursor: pointer;
+    }
+
+    .diag-values-body {
+        display: none;
+        margin-top: 6px;
+    }
+
+    .diag-row.open .diag-values-body {
+        display: block;
+    }
+
+    .diag-values-body pre {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        max-width: 100%;
+    }
+
+    .no-diagnostics {
+        display: block;
+    }
+}

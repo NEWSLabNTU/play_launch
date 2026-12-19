@@ -148,7 +148,32 @@ impl WebState {
 }
 
 /// Serve embedded static files
-async fn serve_static(path: &str) -> Response {
+/// One hash over every embedded asset: what the page compares when it
+/// reconnects, to tell a play_launch with other assets from the one that
+/// served it (`x-play-launch-assets`, `sse.js::checkAssets`).
+fn assets_version() -> &'static str {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION.get_or_init(|| {
+        use std::hash::{Hash, Hasher};
+        let mut names: Vec<_> = Assets::iter().collect();
+        names.sort();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for name in names {
+            name.hash(&mut h);
+            if let Some(f) = Assets::get(&name) {
+                f.metadata.sha256_hash().hash(&mut h);
+            }
+        }
+        format!("{:016x}", h.finish())
+    })
+}
+
+/// An embedded file. `Cache-Control: no-cache` with an `ETag` of its own
+/// hash: a browser keeps a copy but asks before using it, so a reload after
+/// a rebuild never mixes old and new modules (which is what an open tab on
+/// an old build looks like after play_launch restarts), and an unchanged
+/// file costs a 304.
+async fn serve_static(path: &str, headers: &axum::http::HeaderMap) -> Response {
     let path = if path.is_empty() || path == "/" {
         "index.html"
     } else {
@@ -157,10 +182,36 @@ async fn serve_static(path: &str) -> Response {
 
     match Assets::get(path) {
         Some(content) => {
+            let etag = format!(
+                "\"{}\"",
+                content
+                    .metadata
+                    .sha256_hash()
+                    .iter()
+                    .take(12)
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+            );
+            let common = [
+                (header::CACHE_CONTROL, "no-cache".to_string()),
+                (header::ETAG, etag.clone()),
+                (
+                    header::HeaderName::from_static("x-play-launch-assets"),
+                    assets_version().to_string(),
+                ),
+            ];
+            if headers
+                .get(header::IF_NONE_MATCH)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.split(',').any(|t| t.trim() == etag))
+            {
+                return (StatusCode::NOT_MODIFIED, common).into_response();
+            }
             let mime = mime_guess::from_path(path).first_or_octet_stream();
             (
                 StatusCode::OK,
-                [(header::CONTENT_TYPE, mime.as_ref())],
+                common,
+                [(header::CONTENT_TYPE, mime.as_ref().to_string())],
                 content.data.into_owned(),
             )
                 .into_response()
@@ -170,13 +221,16 @@ async fn serve_static(path: &str) -> Response {
 }
 
 /// Handler for the root path - serves index.html
-async fn index_handler() -> Response {
-    serve_static("index.html").await
+async fn index_handler(headers: axum::http::HeaderMap) -> Response {
+    serve_static("index.html", &headers).await
 }
 
 /// Handler for static assets
-async fn static_handler(axum::extract::Path(path): axum::extract::Path<String>) -> Response {
-    serve_static(&path).await
+async fn static_handler(
+    axum::extract::Path(path): axum::extract::Path<String>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    serve_static(&path, &headers).await
 }
 
 /// Create the web server router
