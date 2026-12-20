@@ -55,7 +55,7 @@ pub struct ExportInputs {
     pub launch_file: Option<String>,
     pub launch_arguments: Vec<String>,
     pub parser: ParserBackend,
-    pub contracts: Option<PathBuf>,
+    pub contracts: Vec<PathBuf>,
     pub no_provider_contracts: bool,
     pub sched: Option<PathBuf>,
     pub target: String,
@@ -124,7 +124,7 @@ pub async fn export(inputs: ExportInputs) -> Result<ExportReport> {
                 arg_binding: super::parse_launch_arguments(&launch_arguments)
                     .into_iter()
                     .collect(),
-                contracts: inputs.contracts.as_deref(),
+                contracts: &inputs.contracts,
                 no_provider_contracts: inputs.no_provider_contracts,
                 sched: inputs.sched.as_deref(),
                 system: None,
@@ -801,7 +801,7 @@ async fn verify(
         launch_path: Some(&launch_path),
         bringup_root: None,
         arg_binding: BTreeMap::new(),
-        contracts: None,
+        contracts: &[],
         no_provider_contracts: true,
         sched: None,
         system: None,

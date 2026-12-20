@@ -1,0 +1,159 @@
+# rlm v0.3.61.
+#
+# grid joins the scan cut from the cloud with that cloud exactly: one source
+# message, no sync-feasibility (autoware-contract #124). cls joins an image
+# and a camera_info from two independent timers exactly: no common source,
+# sync-feasibility.
+#
+# dc checks its polled twist queue in the cloud callback: `correct` reads it
+# and is its fault reaction (#123). The hop is the cloud's next release
+# (100 ms) + 10 ms = 110 ms, within 110 ms.
+#
+# The handler's heartbeat /s/state is guarded at the gate, whose reaction is
+# its 10 Hz heartbeat timer (sys.contract.yaml states the chain).
+nodes:
+  lidar:
+    pub:
+      cloud: {}
+      left: {}
+      right: {}
+    paths:
+      tick:
+        trigger: { timer: { rate: 10Hz } }
+        output: [cloud, left, right]
+        max_latency: 2ms
+  scan:
+    sub:
+      cloud: {}
+    pub:
+      scan: {}
+    paths:
+      cut:
+        trigger: { input: [cloud] }
+        output: [scan]
+        max_latency: 2ms
+  grid:
+    sub:
+      scan: {}
+      cloud: {}
+    pub:
+      map: {}
+    paths:
+      update:
+        trigger: { input: [scan, cloud] }
+        sync: { policy: exact, max_interval: 0ms }
+        output: [map]
+        max_latency: 5ms
+  cam:
+    pub:
+      image: {}
+    paths:
+      grab:
+        trigger: { timer: { rate: 10Hz } }
+        output: [image]
+        max_latency: 2ms
+  info:
+    pub:
+      info: {}
+    paths:
+      tick:
+        trigger: { timer: { rate: 10Hz } }
+        output: [info]
+        max_latency: 2ms
+  cls:
+    sub:
+      image: {}
+      info: {}
+    pub:
+      lights: {}
+    paths:
+      classify:
+        trigger: { input: [image, info] }
+        sync: { policy: exact, max_interval: 0ms }
+        output: [lights]
+        max_latency: 5ms
+  imu:
+    pub:
+      twist: {}
+    paths:
+      tick:
+        trigger: { timer: { rate: 50Hz } }
+        output: [twist]
+        max_latency: 1ms
+  dc:
+    sub:
+      cloud: {}
+      twist:
+        sampled: true
+        buffer: queue
+        max_outage: 90ms
+        fault_reaction: { on: omission, reaction: correct, within: 110ms }
+    pub:
+      out: {}
+    paths:
+      correct:
+        trigger: { input: [cloud] }
+        reads: [twist]
+        output: [out]
+        max_latency: 10ms
+  gate:
+    sub:
+      state:
+        sampled: true
+        max_outage: 500ms
+        fault_reaction: { on: omission, reaction: heartbeat, within: 200ms }
+    pub:
+      cmd: {}
+    paths:
+      heartbeat:
+        trigger: { timer: { rate: 10Hz } }
+        reads: [state]
+        output: [cmd]
+        max_latency: 100ms
+
+topics:
+  /s/cloud:
+    type: sensor_msgs/msg/PointCloud2
+    pub: [lidar/cloud]
+    sub: [scan/cloud, grid/cloud, dc/cloud]
+  /s/left:
+    type: std_msgs/msg/Empty
+    pub: [lidar/left]
+  /s/right:
+    type: std_msgs/msg/Empty
+    pub: [lidar/right]
+  /s/scan:
+    type: sensor_msgs/msg/LaserScan
+    pub: [scan/scan]
+    sub: [grid/scan]
+  /s/map:
+    type: nav_msgs/msg/OccupancyGrid
+    pub: [grid/map]
+    external: sub
+  /s/image:
+    type: sensor_msgs/msg/Image
+    pub: [cam/image]
+    sub: [cls/image]
+  /s/info:
+    type: sensor_msgs/msg/CameraInfo
+    pub: [info/info]
+    sub: [cls/info]
+  /s/lights:
+    type: std_msgs/msg/Empty
+    pub: [cls/lights]
+    external: sub
+  /s/twist:
+    type: geometry_msgs/msg/TwistWithCovarianceStamped
+    pub: [imu/twist]
+    sub: [dc/twist]
+  /s/out:
+    type: sensor_msgs/msg/PointCloud2
+    pub: [dc/out]
+    external: sub
+  /s/state:
+    type: std_msgs/msg/Empty
+    sub: [gate/state]
+  /s/cmd:
+    type: std_msgs/msg/Empty
+    pub: [gate/cmd]
+    external: sub

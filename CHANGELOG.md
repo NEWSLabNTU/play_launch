@@ -8,6 +8,38 @@ allowance heavily.
 
 ## Unreleased
 
+- **Changed:** ros-launch-manifest v0.3.61 (from v0.3.60).
+- **Added:** a fault reaction may be an input-triggered path that reads the
+  faulty input (rlm v0.3.61, register K42, autoware-contract #123): a
+  node that checks a polled queue in another input's callback.
+  `reaction-unreachable` accepts it, `reaction-within` and the walk's
+  first hop charge its trigger's next release (`read_wait_ms`), and the
+  message names the wait.
+- **Changed:** `sync-feasibility` judges an exact join by a common source,
+  not by a window (rlm v0.3.61, register K43, autoware-contract #124). An
+  exact join whose inputs have no common upstream topic, and no common
+  timer release (one path publishing both), is reported; one whose input
+  reaches a producer outside the tree is not judged.
+- **Fixed:** a chain that starts at a guarded topic is that guard's
+  reaction, and its first hop is now charged as the hazard walk charges it:
+  a timer reaction its tick, a reading one its trigger's next release
+  (autoware-contract #33: `system.gate_heartbeat_stop` was judged on the
+  heartbeat timer's 100 ms latency alone).
+- **Added:** a node key may hold `$(var …)` (rlm v0.3.61, design issue 62,
+  autoware-contract #29); the value lookup substitutes it with the scope's
+  arguments before resolving the node.
+- **Fixed:** a deviation of a cross-scope finding that names a node by its
+  FQN (`sync-feasibility`, `sync-budget`) matches the contract's own key
+  (`nodes.<key>.paths.<p>.sync`), in each scope the contract is bound to,
+  as for a per-scope finding (autoware-contract #84).
+- **Added:** `--contracts` is repeatable (autoware-contract #36): the
+  roots are searched in the order given and the first that has a contract
+  or platform file supplies it, so a deployment overrides single files of
+  a shared set. `ContractSources::overlays` replaces `overlay`;
+  `discover_overlay_roots`.
+- Fixture `contract_v061`; tests
+  `v061_exact_joins_reading_reactions_and_included_twice`,
+  `contracts_roots_are_searched_in_order`.
 - **Changed:** ros-launch-manifest v0.3.60 (from v0.3.59): an endpoint
   dropped by its `if:` leaves its node's paths' `reads`, `output` and
   `trigger.input`, and a path left with no trigger input goes with it

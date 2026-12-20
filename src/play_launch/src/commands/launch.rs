@@ -71,7 +71,7 @@ pub fn handle_launch(cmd_args: &LaunchCommandArgs) -> Result<()> {
                 // field existed.
                 bringup_root: None,
                 arg_binding,
-                contracts: args.common.contract_opts.contracts.as_deref(),
+                contracts: &args.common.contract_opts.contracts,
                 no_provider_contracts: args.common.contract_opts.no_provider_contracts,
                 sched: args.common.sched_opts.sched.as_deref(),
                 system: None,

@@ -1,0 +1,26 @@
+# rlm v0.3.61 (autoware-contract #33): the chain starts at the guarded
+# /s/state; the gate, outside this scope, is reached by the reaction walk.
+# Its reaction is the gate's 10 Hz heartbeat timer: 100 ms tick + 100 ms =
+# 200 ms, over 150 ms. Before, the walk charged the 100 ms alone.
+nodes:
+  handler:
+    pub:
+      state: {}
+    paths:
+      tick:
+        trigger: { timer: { rate: 10Hz } }
+        output: [state]
+        max_latency: 2ms
+
+event_chains:
+  s.heartbeat_stop:
+    trigger: { input: [/s/state] }
+    output: [/s/cmd]
+    max_latency: 150ms
+
+topics:
+  /s/state:
+    type: std_msgs/msg/Empty
+    pub: [handler/state]
+  /s/cmd:
+    type: std_msgs/msg/Empty

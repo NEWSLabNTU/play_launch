@@ -455,6 +455,12 @@ channels, first-hit-wins, **no merging across channels**:
    (and `<stem>.contract.yaml`). Overlay-root discovery, first existing of:
    `--contracts <dir>` → `$PLAY_LAUNCH_CONTRACTS` → `$XDG_CONFIG_HOME/play_launch/contracts`
    (default `~/.config/play_launch/contracts`) → `/etc/play_launch/contracts`.
+   `--contracts` may be given more than once (autoware-contract #36): the
+   roots are searched in the order given and the first that has the file
+   supplies it, so a deployment overrides single files of a shared contract
+   set (`--contracts my-vehicle --contracts autoware-contract`) without
+   copying the rest. Files are never merged; each is taken whole from one
+   root.
 3. **Provider sidecar**: installed next to the launch file
    (`share/<pkg>/launch/...`, read-only) — the package's shipped default.
 

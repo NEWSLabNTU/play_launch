@@ -50,6 +50,10 @@ pub(crate) struct ScopeLookup<'a> {
     pub manifest: &'a Manifest,
     /// The contract's file name, for a `default:`'s provenance.
     pub contract_file: &'a str,
+    /// The scope's resolved contract arguments: a node key may hold
+    /// `$(var …)` (rlm v0.3.61, design issue 62, autoware-contract #29), and
+    /// the first parse, which this lookup reads, has not substituted it.
+    pub args: HashMap<String, String>,
 }
 
 /// Up to three names within a small edit distance of `want`, nearest first.
@@ -77,7 +81,16 @@ fn or_list(names: &[String]) -> String {
 
 impl ScopeLookup<'_> {
     fn fqn_of(&self, key: &str) -> String {
-        resolve_node_fqn(self.index, self.scope.id, &self.scope.ns, key)
+        // A key written with `$(var …)` names the node its scope's argument
+        // gives it (rlm v0.3.61); left as written where it does not
+        // substitute, the load reports that.
+        let key = if key.contains("$(") {
+            ros_launch_manifest_types::substitute_str(key, &self.args)
+                .unwrap_or_else(|_| key.to_string())
+        } else {
+            key.to_string()
+        };
+        resolve_node_fqn(self.index, self.scope.id, &self.scope.ns, &key)
     }
 
     /// The contract node key whose launch FQN is `fqn`, when there is one.
@@ -665,12 +678,18 @@ pub(crate) fn parse_scope_instance(
             Vec::new(),
         ));
     }
+    let args = if first.args.is_empty() {
+        HashMap::new()
+    } else {
+        ros_launch_manifest_types::resolve_args(&first.args, &scope.args).unwrap_or_default()
+    };
     let lookup = ScopeLookup {
         index,
         scope,
         variables: &dump.variables,
         manifest: &first,
         contract_file,
+        args,
     };
     let resolution = first.resolve_values(&lookup);
     let mut manifest = parse_manifest_str_with_values(source, Some(&resolution.values))?;
@@ -764,6 +783,8 @@ pub(crate) fn ext_value(
         variables: &index.launch_variables,
         manifest: &m.manifest,
         contract_file: &file,
+        // The loaded contract: its node keys are already substituted.
+        args: HashMap::new(),
     };
     m.manifest.evaluate_text(text, key, want, node, &lookup)
 }

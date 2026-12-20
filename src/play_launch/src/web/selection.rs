@@ -45,7 +45,7 @@ pub struct LaunchSource {
     pub launch_file: Option<String>,
     pub launch_arguments: Vec<String>,
     pub parser: ros_launch_resolve::verbs::ParserBackend,
-    pub contracts: Option<PathBuf>,
+    pub contracts: Vec<PathBuf>,
     pub no_provider_contracts: bool,
     pub sched: Option<PathBuf>,
     pub target: String,
@@ -78,7 +78,7 @@ impl LaunchSource {
                 )
                 .into_iter()
                 .collect(),
-                contracts: self.contracts.as_deref(),
+                contracts: &self.contracts,
                 no_provider_contracts: self.no_provider_contracts,
                 sched: self.sched.as_deref(),
                 system: None,

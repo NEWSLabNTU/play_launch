@@ -23,7 +23,10 @@
 //! diagnostic (`ManifestIndex::merge_diagnostics`) names no scope -- `Diagnostic`
 //! has no field for one, and the loader's rules compute over the merged
 //! graph -- so it is matched against every contract's entries, the first
-//! (lowest scope id) that matches winning. The two `reaction-unguarded`
+//! (lowest scope id) that matches winning. Where it names a node by its
+//! launch FQN, an entry may name it by the contract's own key, as a
+//! per-scope finding does (`nodes.<key>.paths.<p>.sync`; autoware-contract
+//! #84): the key resolves to that FQN in the entry's scope. The two `reaction-unguarded`
 //! warnings that motivated this are cross-scope; their paths are the
 //! contract's own (`hazards.<h>.reaction`), so two contracts that both name a
 //! hazard `h` would match each other's entry. That is the price of a
@@ -95,6 +98,56 @@ impl Entry<'_> {
         d.rule_id == *rule_names::accepted(&self.decl.rule)
             && d.path == rule_names::accepted_path(&self.decl.at)
     }
+
+    /// [`Self::matches`] for a cross-scope diagnostic, which names a node by
+    /// its launch FQN (`nodes./perception/…/occlusion_predictor.paths.p.sync`,
+    /// `sync-feasibility`, `sync-budget`) where the contract names it by
+    /// its own key (`nodes.occlusion_predictor.paths.p.sync`, the form a
+    /// per-scope rule reports). The local form matches every instance whose
+    /// key resolves to that FQN in a scope the contract is bound to
+    /// (autoware-contract #84): one entry for a launch file included per
+    /// camera, as for a per-scope finding.
+    fn matches_cross_scope(&self, d: &Diagnostic, keys: &NodeKeys) -> bool {
+        // Each scope's own entry, its `at` substituted for that scope (a key
+        // may hold `$(var …)`, rlm v0.3.59/v0.3.61), its key resolved there.
+        if self.matches(d) {
+            return true;
+        }
+        if d.rule_id != *rule_names::accepted(&self.decl.rule) {
+            return false;
+        }
+        let at = rule_names::accepted_path(&self.decl.at);
+        let Some(rest) = at.strip_prefix("nodes.") else {
+            return false;
+        };
+        if rest.starts_with('/') {
+            return false;
+        }
+        let (key, tail) = rest.split_once('.').unwrap_or((rest, ""));
+        keys.get(&(self.scope_id, key.to_string()))
+            .is_some_and(|fqn| {
+                let full = if tail.is_empty() {
+                    format!("nodes.{fqn}")
+                } else {
+                    format!("nodes.{fqn}.{tail}")
+                };
+                d.path == full
+            })
+    }
+}
+
+/// `(scope, node key)` -> the FQN that key resolves to in that scope.
+type NodeKeys = BTreeMap<(usize, String), String>;
+
+fn node_keys(index: &ManifestIndex) -> NodeKeys {
+    let mut out = NodeKeys::new();
+    for (id, m) in &index.manifests {
+        for key in m.manifest.nodes.keys() {
+            let fqn = super::manifest_loader::resolve_node_fqn(index, *id, &m.ns, key);
+            out.insert((*id, key.clone()), fqn);
+        }
+    }
+    out
 }
 
 /// Whether the entry's `at` lies under an item an `if:`/`unless:` drops in
@@ -160,14 +213,21 @@ pub fn apply(index: &mut ManifestIndex) {
     let mut on_error: BTreeSet<(PathBuf, usize)> = BTreeSet::new();
     let mut acked: Vec<Acknowledged> = Vec::new();
 
+    let keys = node_keys(index);
     let mut sort = |diags: Vec<Diagnostic>,
-                    entries: &[Entry],
+                    entries: &[&Entry],
                     scope_id: Option<usize>,
                     acked: &mut Vec<Acknowledged>|
      -> Vec<Diagnostic> {
         let mut kept = Vec::with_capacity(diags.len());
         for (position, d) in diags.into_iter().enumerate() {
-            let Some(e) = entries.iter().find(|e| e.matches(&d)) else {
+            // A cross-scope diagnostic (no scope) may name a node by its FQN
+            // where the entry names it by the contract's key (#84).
+            let found = match scope_id {
+                Some(_) => entries.iter().find(|e| e.matches(&d)),
+                None => entries.iter().find(|e| e.matches_cross_scope(&d, &keys)),
+            };
+            let Some(e) = found else {
                 kept.push(d);
                 continue;
             };
@@ -192,10 +252,16 @@ pub fn apply(index: &mut ManifestIndex) {
     for (id, entries) in &per_scope {
         let m = index.manifests.get_mut(id).expect("scope listed above");
         let diags = std::mem::take(&mut m.diagnostics);
-        m.diagnostics = sort(diags, entries, Some(*id), &mut acked);
+        let entries: Vec<&Entry> = entries.iter().collect();
+        m.diagnostics = sort(diags, &entries, Some(*id), &mut acked);
     }
+    // A cross-scope diagnostic is matched against every scope's entries,
+    // lowest scope first, each as its scope substituted it (#84): a
+    // contract bound to several scopes names a node by a key that resolves
+    // differently in each.
+    let every: Vec<&Entry> = per_scope.values().flatten().collect();
     let diags = std::mem::take(&mut index.merge_diagnostics);
-    index.merge_diagnostics = sort(diags, &all, None, &mut acked);
+    index.merge_diagnostics = sort(diags, &every, None, &mut acked);
 
     let mut out: Vec<Diagnostic> = Vec::new();
     for e in &all {

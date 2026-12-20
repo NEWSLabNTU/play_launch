@@ -22,7 +22,7 @@ pub struct DumpInputs {
     /// `KEY:=VALUE` launch arguments.
     pub launch_arguments: Vec<String>,
     /// Overlay root for user-supplied contracts.
-    pub contracts: Option<PathBuf>,
+    pub contracts: Vec<PathBuf>,
     /// Disable the provider-sidecar channel.
     pub no_provider_contracts: bool,
     /// Scheduling platform file (v2 `.yaml` or legacy `.toml`).

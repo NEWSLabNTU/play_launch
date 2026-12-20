@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<!-- rlm v0.3.61: an exact join judged by a common source (autoware-contract
+     #124), a fault reaction that reads its input (#123), a chain that starts
+     at a guarded topic charged its reaction's tick (#33), and a launch file
+     included twice whose contract names its node from the include's argument
+     (#29) and deviates a cross-scope finding by that key (#84). -->
+<launch>
+  <node pkg="demo_nodes_cpp" exec="talker"   name="lidar"   namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="scan"    namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="grid"    namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="talker"   name="cam"     namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="talker"   name="info"    namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="cls"     namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="talker"   name="imu"     namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="dc"      namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="gate"    namespace="/s"/>
+  <include file="$(dirname)/sys.launch.xml"/>
+  <include file="$(dirname)/mon.launch.xml">
+    <arg name="suffix" value="a"/>
+  </include>
+  <include file="$(dirname)/mon.launch.xml">
+    <arg name="suffix" value="b"/>
+  </include>
+</launch>

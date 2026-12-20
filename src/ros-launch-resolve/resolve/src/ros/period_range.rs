@@ -773,7 +773,7 @@ mod tests {
             &dump,
             &ContractSources {
                 target: Default::default(),
-                overlay: None,
+                overlays: Vec::new(),
                 provider: true,
                 lock: Default::default(),
                 process_per_composable: false,
@@ -781,7 +781,11 @@ mod tests {
                 // Phase 107 C: the fixture's mechanisms are its platform
                 // file's.
                 realization: crate::ros::sched_loader::platform_realization(
-                    &dump, None, None, true, "posix",
+                    &dump,
+                    None,
+                    &[],
+                    true,
+                    "posix",
                 ),
             },
         )

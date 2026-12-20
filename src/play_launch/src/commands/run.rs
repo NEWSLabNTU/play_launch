@@ -410,7 +410,7 @@ async fn run_direct(
     let resolved_sched = ros_launch_resolve::ros::sched_loader::resolve_platform_file(
         launch_dump,
         common.sched_opts.sched.as_deref(),
-        sched_sources.overlay.as_deref(),
+        &sched_sources.overlays,
         sched_sources.provider,
         &common.sched_opts.target,
     );

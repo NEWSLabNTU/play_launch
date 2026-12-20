@@ -2457,11 +2457,11 @@ pub fn root_scope(dump: &LaunchDump) -> Option<&crate::ros::launch_dump::ScopeEn
 pub fn platform_supervision(
     dump: &LaunchDump,
     explicit: Option<&Path>,
-    overlay_root: Option<&Path>,
+    overlay_roots: &[PathBuf],
     provider: bool,
     target: &str,
 ) -> Option<ros_launch_manifest_types::SupervisionPlatform> {
-    let resolved = resolve_platform_file(dump, explicit, overlay_root, provider, target)?;
+    let resolved = resolve_platform_file(dump, explicit, overlay_roots, provider, target)?;
     ros_launch_manifest_sched::parse_platform_file(&resolved.path)
         .ok()?
         .supervision
@@ -2474,11 +2474,11 @@ pub fn platform_supervision(
 pub fn platform_realization(
     dump: &LaunchDump,
     explicit: Option<&Path>,
-    overlay_root: Option<&Path>,
+    overlay_roots: &[PathBuf],
     provider: bool,
     target: &str,
 ) -> Option<ros_launch_manifest_types::realization::Realization> {
-    let resolved = resolve_platform_file(dump, explicit, overlay_root, provider, target)?;
+    let resolved = resolve_platform_file(dump, explicit, overlay_roots, provider, target)?;
     ros_launch_manifest_sched::parse_platform_file(&resolved.path)
         .ok()?
         .realization
@@ -2490,11 +2490,11 @@ pub fn platform_realization(
 pub fn platform_target(
     dump: &LaunchDump,
     explicit: Option<&Path>,
-    overlay_root: Option<&Path>,
+    overlay_roots: &[PathBuf],
     provider: bool,
     target: &str,
 ) -> crate::ros::manifest_loader::TargetFacts {
-    let platform = resolve_platform_file(dump, explicit, overlay_root, provider, target)
+    let platform = resolve_platform_file(dump, explicit, overlay_roots, provider, target)
         .and_then(|r| ros_launch_manifest_sched::parse_platform_file(&r.path).ok());
     crate::ros::manifest_loader::TargetFacts {
         name: Some(target.to_string()),
@@ -2509,7 +2509,7 @@ pub fn platform_target(
 pub fn resolve_platform_file(
     dump: &LaunchDump,
     explicit: Option<&Path>,
-    overlay_root: Option<&Path>,
+    overlay_roots: &[PathBuf],
     provider: bool,
     target: &str,
 ) -> Option<ResolvedPlatformFile> {
@@ -2526,15 +2526,18 @@ pub fn resolve_platform_file(
         return None;
     };
 
-    if let Some(root) = overlay_root
-        && let Some(path) = resolve_platform_overlay_path(scope, root, target)
-        && path.exists()
-    {
-        info!("Scheduling platform file [overlay]: {}", path.display());
-        return Some(ResolvedPlatformFile {
-            path,
-            channel: PlatformFileChannel::Overlay,
-        });
+    // The first overlay root (in the order given, autoware-contract #36)
+    // that has one.
+    for root in overlay_roots {
+        if let Some(path) = resolve_platform_overlay_path(scope, root, target)
+            && path.exists()
+        {
+            info!("Scheduling platform file [overlay]: {}", path.display());
+            return Some(ResolvedPlatformFile {
+                path,
+                channel: PlatformFileChannel::Overlay,
+            });
+        }
     }
 
     if provider
@@ -2550,7 +2553,7 @@ pub fn resolve_platform_file(
 
     debug!(
         "platform file: no channel resolved a file for target `{target}` \
-         (overlay_root={overlay_root:?}, provider={provider}) — scheduling disabled"
+         (overlay_roots={overlay_roots:?}, provider={provider}) — scheduling disabled"
     );
     None
 }
@@ -4545,9 +4548,14 @@ resources:
         std::fs::create_dir_all(&overlay_root).unwrap();
         let explicit = tmp.path().join("explicit.system.posix.yaml");
 
-        let resolved =
-            resolve_platform_file(&dump, Some(&explicit), Some(&overlay_root), true, "posix")
-                .expect("explicit path always resolves");
+        let resolved = resolve_platform_file(
+            &dump,
+            Some(&explicit),
+            std::slice::from_ref(&overlay_root),
+            true,
+            "posix",
+        )
+        .expect("explicit path always resolves");
         assert_eq!(resolved.channel, PlatformFileChannel::Explicit);
         assert_eq!(resolved.path, explicit);
     }
@@ -4577,8 +4585,14 @@ resources:
 
         let dump = dump_with_root_scope(Some("mypkg"), "bringup.launch.xml", Some(&launch_file));
 
-        let resolved = resolve_platform_file(&dump, None, Some(&overlay_root), true, "posix")
-            .expect("overlay file present");
+        let resolved = resolve_platform_file(
+            &dump,
+            None,
+            std::slice::from_ref(&overlay_root),
+            true,
+            "posix",
+        )
+        .expect("overlay file present");
         assert_eq!(resolved.channel, PlatformFileChannel::Overlay);
         assert_eq!(
             resolved.path,
@@ -4604,7 +4618,7 @@ resources:
         let dump = dump_with_root_scope(Some("mypkg"), "bringup.launch.xml", Some(&launch_file));
 
         // No overlay root at all — provider sidecar is the only channel.
-        let resolved = resolve_platform_file(&dump, None, None, true, "posix")
+        let resolved = resolve_platform_file(&dump, None, &[], true, "posix")
             .expect("provider sidecar present");
         assert_eq!(resolved.channel, PlatformFileChannel::Provider);
         assert_eq!(resolved.path, launch_dir.join("bringup.system.posix.yaml"));
@@ -4631,7 +4645,7 @@ resources:
         let dump = dump_with_root_scope(Some("mypkg"), "bringup.launch.xml", Some(&launch_file));
 
         // provider: false — the existing sidecar must be ignored.
-        assert!(resolve_platform_file(&dump, None, None, false, "posix").is_none());
+        assert!(resolve_platform_file(&dump, None, &[], false, "posix").is_none());
 
         // But the overlay channel is unaffected by the provider gate.
         let overlay_root = root.join("overlay");
@@ -4641,8 +4655,14 @@ resources:
             "target: posix\npriority_assignment: manual\n",
         )
         .unwrap();
-        let resolved = resolve_platform_file(&dump, None, Some(&overlay_root), false, "posix")
-            .expect("overlay resolves regardless of the provider gate");
+        let resolved = resolve_platform_file(
+            &dump,
+            None,
+            std::slice::from_ref(&overlay_root),
+            false,
+            "posix",
+        )
+        .expect("overlay resolves regardless of the provider gate");
         assert_eq!(resolved.channel, PlatformFileChannel::Overlay);
     }
 
@@ -4664,7 +4684,7 @@ resources:
 
         let dump = dump_with_root_scope(Some("mypkg"), "bringup.launch.xml", Some(&launch_file));
 
-        assert!(resolve_platform_file(&dump, None, None, true, "zephyr").is_none());
+        assert!(resolve_platform_file(&dump, None, &[], true, "zephyr").is_none());
     }
 
     #[test]
@@ -4679,8 +4699,17 @@ resources:
         let dump = dump_with_root_scope(Some("mypkg"), "bringup.launch.xml", Some(&launch_file));
         let overlay_root = tmp.path().join("overlay");
 
-        assert!(resolve_platform_file(&dump, None, Some(&overlay_root), true, "posix").is_none());
-        assert!(resolve_platform_file(&dump, None, None, true, "posix").is_none());
+        assert!(
+            resolve_platform_file(
+                &dump,
+                None,
+                std::slice::from_ref(&overlay_root),
+                true,
+                "posix"
+            )
+            .is_none()
+        );
+        assert!(resolve_platform_file(&dump, None, &[], true, "posix").is_none());
     }
 
     #[test]
@@ -4689,6 +4718,6 @@ resources:
         // or unresolved origin) — provider lookup can't determine a
         // directory; overlay still works if configured, but here it isn't.
         let dump = dump_with_root_scope(Some("mypkg"), "bringup.launch.xml", None);
-        assert!(resolve_platform_file(&dump, None, None, true, "posix").is_none());
+        assert!(resolve_platform_file(&dump, None, &[], true, "posix").is_none());
     }
 }

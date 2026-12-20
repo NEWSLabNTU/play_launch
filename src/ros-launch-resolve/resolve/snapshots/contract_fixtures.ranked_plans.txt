@@ -5762,6 +5762,164 @@ RankedPlan {
     ],
     warnings: [],
 }
+== contract_v061/launch/bringup.launch.xml
+RankedPlan {
+    items: [
+        RankItem {
+            node: "/s/scan",
+            path: "cut",
+            fine_group: 0,
+            coarse_group: None,
+            tie_group: Some(
+                0,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=2)",
+        },
+        RankItem {
+            node: "/s/cls",
+            path: "classify",
+            fine_group: 1,
+            coarse_group: None,
+            tie_group: Some(
+                1,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=5)",
+        },
+        RankItem {
+            node: "/s/grid",
+            path: "update",
+            fine_group: 1,
+            coarse_group: None,
+            tie_group: Some(
+                1,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=5)",
+        },
+        RankItem {
+            node: "/s/dc",
+            path: "correct",
+            fine_group: 2,
+            coarse_group: None,
+            tie_group: Some(
+                2,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=10)",
+        },
+        RankItem {
+            node: "/s/imu",
+            path: "tick",
+            fine_group: 3,
+            coarse_group: None,
+            tie_group: Some(
+                3,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=20)",
+        },
+        RankItem {
+            node: "/s/mon_a",
+            path: "join",
+            fine_group: 3,
+            coarse_group: None,
+            tie_group: Some(
+                3,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=20)",
+        },
+        RankItem {
+            node: "/s/mon_b",
+            path: "join",
+            fine_group: 3,
+            coarse_group: None,
+            tie_group: Some(
+                3,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=20)",
+        },
+        RankItem {
+            node: "/s/cam",
+            path: "grab",
+            fine_group: 4,
+            coarse_group: None,
+            tie_group: Some(
+                4,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=100)",
+        },
+        RankItem {
+            node: "/s/gate",
+            path: "heartbeat",
+            fine_group: 4,
+            coarse_group: None,
+            tie_group: Some(
+                4,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=100)",
+        },
+        RankItem {
+            node: "/s/handler",
+            path: "tick",
+            fine_group: 4,
+            coarse_group: None,
+            tie_group: Some(
+                4,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=100)",
+        },
+        RankItem {
+            node: "/s/info",
+            path: "tick",
+            fine_group: 4,
+            coarse_group: None,
+            tie_group: Some(
+                4,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=100)",
+        },
+        RankItem {
+            node: "/s/lidar",
+            path: "tick",
+            fine_group: 4,
+            coarse_group: None,
+            tie_group: Some(
+                4,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=100)",
+        },
+    ],
+    warnings: [],
+}
+== contract_v061/launch/mon.launch.xml
+RankedPlan {
+    items: [
+        RankItem {
+            node: "/s/mon_a",
+            path: "join",
+            fine_group: 0,
+            coarse_group: None,
+            tie_group: Some(
+                0,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=20)",
+        },
+    ],
+    warnings: [],
+}
+== contract_v061/launch/sys.launch.xml
+RankedPlan {
+    items: [
+        RankItem {
+            node: "/s/handler",
+            path: "tick",
+            fine_group: 0,
+            coarse_group: None,
+            tie_group: Some(
+                0,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=100)",
+        },
+    ],
+    warnings: [],
+}
 == contract_values_dimension/launch/bringup.launch.xml
 RankedPlan {
     items: [],

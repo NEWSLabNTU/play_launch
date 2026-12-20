@@ -459,8 +459,11 @@ pub struct CheckArgs {
     /// Overlay root for user-supplied contracts, mirroring the launch tree:
     /// <dir>/<pkg>/launch/<stem>.contract.yaml. Checked before provider
     /// sidecars.
+    /// Repeatable (autoware-contract #36): the roots are searched in the
+    /// order given and the first that has a file wins, so a deployment's
+    /// root given first overrides single files of a shared one given after.
     #[arg(long, value_name = "PATH")]
-    pub contracts: Option<PathBuf>,
+    pub contracts: Vec<PathBuf>,
 
     /// Disable the provider-sidecar channel for BOTH contracts
     /// (<stem>.contract.yaml) and scheduling platform files
@@ -639,8 +642,11 @@ pub struct ResolveArgs {
     pub bringup_root: Option<PathBuf>,
 
     /// Overlay root for user-supplied contracts (see `check --contracts`).
+    /// Repeatable (autoware-contract #36): the roots are searched in the
+    /// order given and the first that has a file wins, so a deployment's
+    /// root given first overrides single files of a shared one given after.
     #[arg(long, value_name = "PATH")]
-    pub contracts: Option<PathBuf>,
+    pub contracts: Vec<PathBuf>,
 
     /// Disable the provider-sidecar channel (see `check`).
     #[arg(long)]
@@ -804,8 +810,11 @@ pub struct ExportArgs {
     pub parser: ParserBackend,
 
     /// Overlay root for user-supplied contracts (see `check --contracts`).
+    /// Repeatable (autoware-contract #36): the roots are searched in the
+    /// order given and the first that has a file wins, so a deployment's
+    /// root given first overrides single files of a shared one given after.
     #[arg(long, value_name = "PATH")]
-    pub contracts: Option<PathBuf>,
+    pub contracts: Vec<PathBuf>,
 
     /// Disable the provider-sidecar channel (see `check`).
     #[arg(long)]
@@ -1171,8 +1180,11 @@ pub struct ContractOptions {
     /// Overlay root for user-supplied contracts, mirroring the launch tree:
     /// <dir>/<pkg>/launch/<stem>.contract.yaml. Checked before provider
     /// sidecars.
+    /// Repeatable (autoware-contract #36): the roots are searched in the
+    /// order given and the first that has a file wins, so a deployment's
+    /// root given first overrides single files of a shared one given after.
     #[arg(long, value_name = "PATH")]
-    pub contracts: Option<PathBuf>,
+    pub contracts: Vec<PathBuf>,
 
     /// Disable the provider-sidecar channel for BOTH contracts
     /// (<stem>.contract.yaml) and scheduling platform files
@@ -1363,7 +1375,7 @@ impl Default for WebOptions {
 impl Default for ContractOptions {
     fn default() -> Self {
         Self {
-            contracts: None,
+            contracts: Vec::new(),
             no_provider_contracts: false,
             enforce_rules: EnforceMode::Warn,
             interception: None,
@@ -1464,8 +1476,8 @@ impl CommonOptions {
         &self,
     ) -> eyre::Result<ros_launch_resolve::ros::manifest_loader::ContractSources> {
         Ok(ros_launch_resolve::ros::manifest_loader::ContractSources {
-            overlay: ros_launch_resolve::ros::manifest_loader::discover_overlay_root(
-                self.contract_opts.contracts.as_deref(),
+            overlays: ros_launch_resolve::ros::manifest_loader::discover_overlay_roots(
+                &self.contract_opts.contracts,
             )?,
             provider: !self.contract_opts.no_provider_contracts,
             lock: Default::default(),

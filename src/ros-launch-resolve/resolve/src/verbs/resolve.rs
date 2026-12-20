@@ -26,7 +26,7 @@ pub struct ResolveInputs {
     /// Bringup package root that `meta.inputs[].path` are recorded relative to.
     pub bringup_root: Option<PathBuf>,
     /// Overlay root for user-supplied contracts.
-    pub contracts: Option<PathBuf>,
+    pub contracts: Vec<PathBuf>,
     /// Disable the provider-sidecar channel.
     pub no_provider_contracts: bool,
     /// Scheduling platform file (v2 `.yaml` or legacy `.toml`).
@@ -84,7 +84,7 @@ pub fn run(inputs: ResolveInputs) -> Result<()> {
         launch_path: Some(&launch_path),
         bringup_root: inputs.bringup_root.as_deref(),
         arg_binding,
-        contracts: inputs.contracts.as_deref(),
+        contracts: &inputs.contracts,
         no_provider_contracts: inputs.no_provider_contracts,
         sched: inputs.sched.as_deref(),
         system: inputs.system.as_deref(),

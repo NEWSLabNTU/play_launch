@@ -3660,6 +3660,117 @@ fn chains_are_judged_in_their_modes_and_from_a_request() {
     assert!(!out.contains("$(var camera)"), "{out}");
 }
 
+/// rlm v0.3.61. An exact join is judged by a common source, not a window
+/// (autoware-contract #124); a fault reaction may be a path that reads the
+/// input (#123), charged its trigger's next release; a chain that starts at
+/// a guarded topic is charged its reaction's tick (#33); a launch file
+/// included twice names its node from its argument (#29) and deviates a
+/// cross-scope finding by that key (#84).
+#[test]
+fn v061_exact_joins_reading_reactions_and_included_twice() {
+    let (_tmp, dir) = fixture_copy("contract_v061");
+    let launch = dir.join("bringup.launch.xml");
+    let (code, out) = check_launch(&launch, &[]);
+    assert_eq!(code, 0, "{out}");
+    let line = |needle: &str| out.lines().find(|l| l.contains(needle)).map(str::to_string);
+    // #124: the scan and the cloud it was cut from match; an image and a
+    // camera_info from two timers do not.
+    assert_eq!(line("path 'update' on /s/grid"), None, "{out}");
+    assert!(
+        line("warning[sync-feasibility]: path 'classify' on /s/cls is an exact join")
+            .is_some_and(|l| l.contains("no common upstream topic")),
+        "{out}"
+    );
+    // #123: `correct` reads the twist and is its reaction: 100 + 10 ms.
+    assert!(!out.contains("reaction-unreachable"), "{out}");
+    assert!(!out.contains("reaction-within"), "{out}");
+    // #33: the heartbeat timer's tick is charged on the chain's first hop.
+    assert!(
+        line("warning[chain-latency]: event chain 's.heartbeat_stop'")
+            .is_some_and(|l| l.contains("(+100.00ms sampling) = 200.00ms")),
+        "{out}"
+    );
+    // #29 and #84: two instances, each deviated by the contract's own key.
+    for s in ["a", "b"] {
+        assert!(
+            out.contains(&format!(
+                "deviation[sync-feasibility]: path 'join' on /s/mon_{s} "
+            )),
+            "{out}"
+        );
+    }
+    assert!(!out.contains("deviation-stale"), "{out}");
+    assert!(!out.contains("$(var suffix)"), "{out}");
+
+    // #123: the hop is judged against `within`, naming the wait.
+    let contract = dir.join("bringup.contract.yaml");
+    let text = std::fs::read_to_string(&contract).unwrap();
+    std::fs::write(&contract, text.replace("within: 110ms", "within: 100ms")).unwrap();
+    let (code, out) = check_launch(&launch, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.lines()
+            .find(|l| l.contains("error[reaction-within]"))
+            .is_some_and(|l| l.contains("110.00ms") && l.contains("trigger's next release")),
+        "{out}"
+    );
+}
+
+/// autoware-contract #36: `--contracts` is repeatable. The roots are
+/// searched in the order given, the first that has a file supplying it, so a
+/// deployment's root overrides single files of a shared one.
+#[test]
+fn contracts_roots_are_searched_in_order() {
+    let (_tmp, dir) = fixture_copy("contract_v061");
+    let launch = dir.join("bringup.launch.xml");
+    let roots = tempfile::tempdir().unwrap();
+    let (first, second) = (roots.path().join("deploy"), roots.path().join("base"));
+    for root in [&first, &second] {
+        std::fs::create_dir_all(root.join("_/launch")).unwrap();
+    }
+    // The shared root carries every contract; the deployment only a bringup
+    // whose chain has a looser bound.
+    for f in ["bringup", "sys", "mon"] {
+        let name = format!("{f}.contract.yaml");
+        std::fs::copy(dir.join(&name), second.join("_/launch").join(&name)).unwrap();
+    }
+    let sys = std::fs::read_to_string(dir.join("sys.contract.yaml")).unwrap();
+    std::fs::write(
+        first.join("_/launch/sys.contract.yaml"),
+        sys.replace("max_latency: 150ms", "max_latency: 250ms"),
+    )
+    .unwrap();
+    let (code, out) = check_launch(
+        &launch,
+        &[
+            "--no-provider-contracts",
+            "--contracts",
+            first.to_str().unwrap(),
+            "--contracts",
+            second.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("4 contract(s): 4 overlay, 0 provider"),
+        "{out}"
+    );
+    // The deployment's sys contract won: its chain meets 250 ms.
+    assert!(!out.contains("event chain 's.heartbeat_stop'"), "{out}");
+    // Given the other way round, the shared one wins.
+    let (_, out) = check_launch(
+        &launch,
+        &[
+            "--no-provider-contracts",
+            "--contracts",
+            second.to_str().unwrap(),
+            "--contracts",
+            first.to_str().unwrap(),
+        ],
+    );
+    assert!(out.contains("event chain 's.heartbeat_stop'"), "{out}");
+}
+
 /// rlm v0.3.58 (register K38): a subscriber reached by two routes states
 /// the larger of their bounds with `max(…)`, each route read from the
 /// launch tree. The topic's samples are 7ms old: `max(6ms, 8ms)` meets it,

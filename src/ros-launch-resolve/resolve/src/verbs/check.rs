@@ -51,7 +51,7 @@ pub struct CheckInputs {
     /// `KEY:=VALUE` launch arguments.
     pub launch_arguments: Vec<String>,
     /// Overlay root for user-supplied contracts.
-    pub contracts: Option<PathBuf>,
+    pub contracts: Vec<PathBuf>,
     /// Disable the provider-sidecar channel.
     pub no_provider_contracts: bool,
     /// Scheduling platform file (v2 `.yaml` or legacy `.toml`).
@@ -143,7 +143,7 @@ impl CheckInputs {
     fn contract_sources(&self) -> eyre::Result<manifest_loader::ContractSources> {
         Ok(manifest_loader::ContractSources {
             target: Default::default(),
-            overlay: manifest_loader::discover_overlay_root(self.contracts.as_deref())?,
+            overlays: manifest_loader::discover_overlay_roots(&self.contracts)?,
             provider: !self.no_provider_contracts,
             lock: if self.update_lock {
                 crate::ros::rlm_lock::LockMode::Update
@@ -236,7 +236,7 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
     sources.supervision = crate::ros::sched_loader::platform_supervision(
         &dump,
         inputs.sched.as_deref(),
-        sources.overlay.as_deref(),
+        &sources.overlays,
         sources.provider,
         &inputs.target,
     );
@@ -244,14 +244,14 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
     sources.realization = crate::ros::sched_loader::platform_realization(
         &dump,
         inputs.sched.as_deref(),
-        sources.overlay.as_deref(),
+        &sources.overlays,
         sources.provider,
         &inputs.target,
     );
     sources.target = crate::ros::sched_loader::platform_target(
         &dump,
         inputs.sched.as_deref(),
-        sources.overlay.as_deref(),
+        &sources.overlays,
         sources.provider,
         &inputs.target,
     );
@@ -315,7 +315,7 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
     let resolved_platform = crate::ros::sched_loader::resolve_platform_file(
         &dump,
         inputs.sched.as_deref(),
-        sources.overlay.as_deref(),
+        &sources.overlays,
         sources.provider,
         &inputs.target,
     );
@@ -437,8 +437,8 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
     // same silent exit 0 it got when the graph was empty.
     if index.manifests.is_empty() && index.load_diagnostics.is_empty() {
         crate::say!(
-            "No manifests found (overlay={:?}, provider={})",
-            sources.overlay,
+            "No manifests found (overlays={:?}, provider={})",
+            sources.overlays,
             sources.provider
         );
         if index.merge_diagnostics.is_empty() {

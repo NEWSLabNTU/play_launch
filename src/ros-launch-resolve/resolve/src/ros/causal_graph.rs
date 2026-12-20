@@ -935,7 +935,7 @@ event_chains:
 
         let sources = ContractSources {
             target: Default::default(),
-            overlay: Some(tmp.path().to_path_buf()),
+            overlays: vec![tmp.path().to_path_buf()],
             provider: false,
             lock: Default::default(),
             process_per_composable: false,

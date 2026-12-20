@@ -29,7 +29,7 @@ pub struct ModelBuildInputs<'a> {
     /// which broke for a relative or non-standard launch path.
     pub bringup_root: Option<&'a Path>,
     pub arg_binding: BTreeMap<String, String>,
-    pub contracts: Option<&'a Path>,
+    pub contracts: &'a [PathBuf],
     pub no_provider_contracts: bool,
     pub sched: Option<&'a Path>,
     pub system: Option<&'a Path>,
@@ -64,30 +64,30 @@ pub fn build_checked_model(
         process_per_composable,
     } = inputs;
 
-    let overlay = manifest_loader::discover_overlay_root(contracts)?;
+    let overlays = manifest_loader::discover_overlay_roots(contracts)?;
     let supervision = crate::ros::sched_loader::platform_supervision(
         dump,
         sched,
-        overlay.as_deref(),
+        &overlays,
         !no_provider_contracts,
         target,
     );
     let realization = crate::ros::sched_loader::platform_realization(
         dump,
         sched,
-        overlay.as_deref(),
+        &overlays,
         !no_provider_contracts,
         target,
     );
     let target_facts = crate::ros::sched_loader::platform_target(
         dump,
         sched,
-        overlay.as_deref(),
+        &overlays,
         !no_provider_contracts,
         target,
     );
     let sources = crate::ros::manifest_loader::ContractSources {
-        overlay,
+        overlays,
         provider: !no_provider_contracts,
         lock: Default::default(),
         process_per_composable,
@@ -173,7 +173,7 @@ pub fn build_checked_model(
     let resolved_platform = sched_loader::resolve_platform_file(
         dump,
         sched,
-        sources.overlay.as_deref(),
+        &sources.overlays,
         sources.provider,
         target,
     );
@@ -436,7 +436,7 @@ mod tests {
             launch_path: None,
             bringup_root: Some(bringup.path()),
             arg_binding: BTreeMap::new(),
-            contracts: None,
+            contracts: &[],
             no_provider_contracts: true,
             sched: None,
             system: None,

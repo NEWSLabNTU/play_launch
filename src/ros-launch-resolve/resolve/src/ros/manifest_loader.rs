@@ -50,8 +50,11 @@ impl fmt::Display for ContractChannel {
 /// disk.
 #[derive(Debug, Clone, Default)]
 pub struct ContractSources {
-    /// Overlay root (`--contracts <dir>`). `None` disables the overlay channel.
-    pub overlay: Option<PathBuf>,
+    /// Overlay roots (`--contracts <dir>`, repeatable since
+    /// autoware-contract #36), searched in order: the first that has a
+    /// contract or platform file for a scope supplies it. Empty disables the
+    /// overlay channel.
+    pub overlays: Vec<PathBuf>,
     /// Whether the provider-sidecar channel is enabled (on by default;
     /// `--no-provider-contracts` sets this to `false`).
     pub provider: bool,
@@ -187,6 +190,25 @@ pub fn discover_overlay_root(explicit: Option<&Path>) -> eyre::Result<Option<Pat
 
     debug!("overlay root: none of the standard locations exist (no overlay)");
     Ok(None)
+}
+
+/// The overlay roots for `--contracts` given `explicit` times (repeatable,
+/// autoware-contract #36): each must be a directory, and they are kept in
+/// the order given, the first that has a file for a scope supplying it. With
+/// none given, the one root [`discover_overlay_root`] finds, if any.
+pub fn discover_overlay_roots(explicit: &[PathBuf]) -> eyre::Result<Vec<PathBuf>> {
+    if explicit.is_empty() {
+        return Ok(discover_overlay_root(None)?.into_iter().collect());
+    }
+    let mut out: Vec<PathBuf> = Vec::new();
+    for p in explicit {
+        if let Some(root) = discover_overlay_root(Some(p))?
+            && !out.contains(&root)
+        {
+            out.push(root);
+        }
+    }
+    Ok(out)
 }
 
 /// A loaded and resolved manifest bound to a specific scope.
@@ -1183,8 +1205,8 @@ pub fn load_manifests(
         );
     } else {
         debug!(
-            "No manifests found (overlay={:?}, provider={})",
-            sources.overlay, sources.provider
+            "No manifests found (overlays={:?}, provider={})",
+            sources.overlays, sources.provider
         );
     }
 
@@ -1945,6 +1967,55 @@ fn check_sync_feasibility_on_derived_rates(index: &mut ManifestIndex) {
         let EffectiveTrigger::Input(endpoints) = np.path.effective_trigger() else {
             continue;
         };
+        // rlm v0.3.61 (register K43, autoware-contract #124): an exact join
+        // matches equal stamps only, so no window applies. It is feasible
+        // where its inputs carry one source message's stamp; judged here as
+        // a common upstream topic, and only where every input's ancestry is
+        // known to its timers (one that reaches a producer outside the tree,
+        // a camera publishing an image and its camera_info, may share that
+        // producer's stamp, which the tree cannot show).
+        if sync.policy == SyncPolicy::Exact {
+            let inputs: Vec<String> = endpoints
+                .iter()
+                .filter_map(|ep| {
+                    sub_topic
+                        .get(&format!("{}/{ep}", np.node_fqn))
+                        .map(|(t, ..)| t.clone())
+                })
+                .collect();
+            if inputs.len() == endpoints.len()
+                && inputs.len() >= 2
+                && let Some(ancestries) = inputs
+                    .iter()
+                    .map(|t| upstream_topics(index, &sub_topic, t))
+                    .collect::<Option<Vec<_>>>()
+            {
+                let common = ancestries
+                    .iter()
+                    .skip(1)
+                    .fold(ancestries[0].clone(), |acc, a| {
+                        acc.intersection(a).cloned().collect()
+                    });
+                if common.is_empty() {
+                    diags.push(Diagnostic {
+                        rule_id: "sync-feasibility".to_string(),
+                        severity: Severity::Warning,
+                        message: format!(
+                            "path '{}' on {} is an exact join (`sync.policy: exact`) of {}, \
+                             which have no common upstream topic: an exact join matches equal \
+                             stamps only, and inputs that do not carry one source message's \
+                             stamp never match",
+                            np.path_name,
+                            np.node_fqn,
+                            inputs.join(", "),
+                        ),
+                        path: format!("nodes.{}.paths.{}.sync", np.node_fqn, np.path_name),
+                        span: None,
+                    });
+                }
+            }
+            continue;
+        }
         let mut rates: Vec<f64> = Vec::new();
         for ep in &endpoints {
             let Some((_, declared, derived)) = sub_topic.get(&format!("{}/{ep}", np.node_fqn))
@@ -1963,7 +2034,8 @@ fn check_sync_feasibility_on_derived_rates(index: &mut ManifestIndex) {
         }
         let period_ms = 1000.0 / slowest;
         let (field, window) = match sync.policy {
-            SyncPolicy::Exact | SyncPolicy::Approximate => {
+            SyncPolicy::Exact => continue,
+            SyncPolicy::Approximate => {
                 let Some(w) = sync.max_interval.map(|d| d.as_millis_f64()) else {
                     continue;
                 };
@@ -1993,6 +2065,59 @@ fn check_sync_feasibility_on_derived_rates(index: &mut ManifestIndex) {
     }
     diags.sort_by(|a, b| a.path.cmp(&b.path));
     index.merge_diagnostics.extend(diags);
+}
+
+/// The sources whose stamp can reach `topic` (rlm v0.3.61, register K43):
+/// `topic` itself and, through every path that publishes it, the topics
+/// that trigger that path, transitively. A path no input triggers (a timer)
+/// starts a stamp of its own and ends the walk there; it is a source too,
+/// written `<node>/<path>@release`, so two outputs of one release (a
+/// simulator's camera step publishing an image and its camera_info) share
+/// it. `None` when the walk meets a topic whose stamp the tree cannot trace:
+/// one with no publisher in the tree (an external producer) or a publisher
+/// no path names as an output.
+fn upstream_topics(
+    index: &ManifestIndex,
+    sub_topic: &HashMap<String, (String, Option<f64>, Option<f64>)>,
+    topic: &str,
+) -> Option<BTreeSet<String>> {
+    use ros_launch_manifest_types::EffectiveTrigger;
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut todo: Vec<String> = vec![topic.to_string()];
+    while let Some(t) = todo.pop() {
+        if !seen.insert(t.clone()) {
+            continue;
+        }
+        let rt = index.topics.get(&t)?;
+        if rt.publishers.is_empty() {
+            return None;
+        }
+        for pub_ref in &rt.publishers {
+            let (node, ep) = split_endpoint_ref_for_check(pub_ref)?;
+            let producers: Vec<&ResolvedNodePath> = index
+                .node_paths
+                .iter()
+                .filter(|p| p.node_fqn == node && p.path.output.contains(&ep))
+                .collect();
+            if producers.is_empty() {
+                return None;
+            }
+            for p in producers {
+                if let EffectiveTrigger::Input(eps) = p.path.effective_trigger() {
+                    for e in eps {
+                        if let Some((up, ..)) = sub_topic.get(&format!("{node}/{e}")) {
+                            todo.push(up.clone());
+                        } else {
+                            return None;
+                        }
+                    }
+                } else {
+                    seen.insert(format!("{node}/{}@release", p.path_name));
+                }
+            }
+        }
+    }
+    Some(seen)
 }
 
 // ---------------------------------------------------------------------------
@@ -3136,14 +3261,26 @@ fn walk_with(
             // At the guard, a reaction that is a timer path (a watchdog,
             // rlm K34) is released by its next tick, not by the message:
             // the first hop is a sampling hop too, charged its period and
-            // jitter (`consequence::reaction_start`'s `Polled`).
-            let polled_at_guard = at_guard
-                && props.is_some_and(|p| p.on_violation.is_some())
+            // jitter (`consequence::reaction_start`'s `Polled`). A reaction
+            // that reads the input (rlm v0.3.61, K42, autoware-contract
+            // #123) is released by its own trigger: the hop is charged the
+            // reader's read wait (`path_onward` on a sampled input path).
+            //
+            // An event chain that starts at a guarded topic is that guard's
+            // reaction, so its first hop is charged the same way
+            // (autoware-contract #33: `system.gate_heartbeat_stop` was judged
+            // on the heartbeat timer's 100 ms latency alone, without the tick
+            // it waits for).
+            let at_reaction_start =
+                at_guard || (cx.fewest_reads && cx.starts.iter().any(|s| s == topic_fqn));
+            let polled_at_guard = at_reaction_start
+                && ov.is_some()
                 && !hop_paths.is_empty()
                 && hop_paths.iter().all(|p| {
                     matches!(
                         ros_launch_manifest_types::consequence::reaction_start(&p.path, &ep),
                         ros_launch_manifest_types::consequence::ReactionStart::Polled { .. }
+                            | ros_launch_manifest_types::consequence::ReactionStart::Read
                     )
                 });
             let cached = !at_guard
@@ -4356,9 +4493,11 @@ fn check_fault_reaction(
             };
             // rlm K34 (v0.3.44, design issue 60): a reaction is a path the
             // subscription triggers, or a timer path that polls it (a
-            // watchdog); only a path that is neither is unreachable.
+            // watchdog); since v0.3.61 (K42, autoware-contract #123) also an
+            // input-triggered path that reads it. Only a path that is none of
+            // these is unreachable.
             use ros_launch_manifest_types::consequence::{
-                ReactionStart, reaction_hop_ms, reaction_start,
+                ReactionStart, reaction_hop_reading_ms, reaction_start,
             };
             let start = reaction_start(&reaction.path, &ep);
             if start == ReactionStart::Unreachable {
@@ -4367,8 +4506,8 @@ fn check_fault_reaction(
                     severity: Severity::Error,
                     message: format!(
                         "subscriber '{sub_ref}' declares reaction '{}', but that path's trigger \
-                         does not include '{ep}' and it is not a timer path that polls it — the \
-                         violation would never start it",
+                         does not include '{ep}', it is not a timer path that polls it, and it \
+                         does not read it (`reads:`) -- the violation would never start it",
                         ov.reaction
                     ),
                     path: format!("{at}.reaction"),
@@ -4376,16 +4515,27 @@ fn check_fault_reaction(
                 });
             }
             // The hop `within` bounds: max_latency, plus one period and the
-            // timer's jitter for a polled reaction.
-            if let (Some(within), Some(hop)) =
-                (ov.within.ms(), reaction_hop_ms(&reaction.path, &ep))
-                && hop > within
+            // timer's jitter for a polled reaction, plus the read wait (its
+            // trigger's next release) for a reading one.
+            let read_wait = match start {
+                ReactionStart::Read => graph.read_wait_ms(&node_fqn, &reaction.path_name),
+                _ => None,
+            };
+            if let (Some(within), Some(hop)) = (
+                ov.within.ms(),
+                reaction_hop_reading_ms(&reaction.path, &ep, read_wait),
+            ) && hop > within
             {
-                let polled = match start {
-                    ReactionStart::Polled { sampling_ms } => format!(
+                let polled = match (start, read_wait) {
+                    (ReactionStart::Polled { sampling_ms }, _) => format!(
                         " (max_latency {:.2}ms + {sampling_ms:.2}ms waiting for its timer's \
                          next tick)",
                         hop - sampling_ms
+                    ),
+                    (ReactionStart::Read, Some(wait)) => format!(
+                        " (max_latency {:.2}ms + {wait:.2}ms waiting for its trigger's next \
+                         release, which reads '{ep}')",
+                        hop - wait
                     ),
                     _ => String::new(),
                 };
@@ -8046,12 +8196,14 @@ fn resolve_contract_path(
     scope: &ScopeEntry,
     sources: &ContractSources,
 ) -> Option<(PathBuf, ContractChannel)> {
-    // 1. Overlay — <overlay-root>/<pkg>/launch/<stem>.contract.yaml
-    if let Some(overlay_root) = &sources.overlay
-        && let Some(path) = resolve_overlay_path(scope, overlay_root)
-        && path.exists()
-    {
-        return Some((path, ContractChannel::Overlay));
+    // 1. Overlay — <overlay-root>/<pkg>/launch/<stem>.contract.yaml, the
+    //    first root (in the order given) that has one.
+    for overlay_root in &sources.overlays {
+        if let Some(path) = resolve_overlay_path(scope, overlay_root)
+            && path.exists()
+        {
+            return Some((path, ContractChannel::Overlay));
+        }
     }
 
     // 2. Provider — <launch-file-dir>/<stem>.contract.yaml
@@ -9064,7 +9216,7 @@ mod tests {
         }
         let sources = ContractSources {
             target: Default::default(),
-            overlay: Some(tmp.path().to_path_buf()),
+            overlays: vec![tmp.path().to_path_buf()],
             provider: false,
             lock: Default::default(),
             process_per_composable: false,
@@ -10794,7 +10946,7 @@ mod tests {
         }
         let sources = ContractSources {
             target: Default::default(),
-            overlay: Some(tmp.path().to_path_buf()),
+            overlays: vec![tmp.path().to_path_buf()],
             provider: false,
             lock: Default::default(),
             process_per_composable: false,
@@ -11420,7 +11572,7 @@ mod tests {
         // Both channels present — overlay wins.
         let sources = ContractSources {
             target: Default::default(),
-            overlay: Some(overlay_root.clone()),
+            overlays: vec![overlay_root.clone()],
             provider: true,
             lock: Default::default(),
             process_per_composable: false,
@@ -11434,7 +11586,7 @@ mod tests {
         // Overlay removed — provider wins.
         let sources = ContractSources {
             target: Default::default(),
-            overlay: None,
+            overlays: Vec::new(),
             provider: true,
             lock: Default::default(),
             process_per_composable: false,
@@ -11461,7 +11613,7 @@ mod tests {
         let dump = make_dump(vec![scope]);
         let sources = ContractSources {
             target: Default::default(),
-            overlay: None,
+            overlays: Vec::new(),
             provider: true,
             lock: Default::default(),
             process_per_composable: false,
@@ -11488,7 +11640,7 @@ mod tests {
         // on disk but must not be picked up.
         let sources = ContractSources {
             target: Default::default(),
-            overlay: None,
+            overlays: Vec::new(),
             provider: false,
             lock: Default::default(),
             process_per_composable: false,
@@ -11513,7 +11665,7 @@ mod tests {
         let dump = make_dump(vec![scope]);
         let sources = ContractSources {
             target: Default::default(),
-            overlay: Some(overlay_root),
+            overlays: vec![overlay_root],
             provider: false,
             lock: Default::default(),
             process_per_composable: false,
@@ -11779,7 +11931,7 @@ event_chains:
         }
         let sources = ContractSources {
             target: Default::default(),
-            overlay: Some(tmp.path().to_path_buf()),
+            overlays: vec![tmp.path().to_path_buf()],
             provider: false,
             lock: Default::default(),
             process_per_composable: false,
@@ -12452,7 +12604,7 @@ services:
     // -- Issue #0118: a dropped node's values are not read --
 
     const DROPPED_NODE: &str = r#"args:
-  use_mon: { type: bool, default: false }
+  use_mon: { type: bool }
 nodes:
   src:
     pub: { out: {} }
@@ -12490,7 +12642,7 @@ topics:
     // -- rlm v0.3.53: a let read only under a dropped event chain --
 
     const LAZY_LET: &str = r#"args:
-  use_lidar: { type: bool, default: false }
+  use_lidar: { type: bool }
 let:
   scan: 60 s / $(param /s/lidar rotation_speed)
   age: $(let scan) + 50ms

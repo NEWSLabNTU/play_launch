@@ -1,0 +1,5 @@
+<?xml version="1.0"?>
+<launch>
+  <arg name="suffix" default="a"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="mon_$(var suffix)" namespace="/s"/>
+</launch>

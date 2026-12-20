@@ -1,0 +1,38 @@
+# rlm v0.3.61 (design issue 62, autoware-contract #29): one contract for a
+# launch file included twice; its node is named from the include's argument.
+# The join's 10 ms timeout cannot span the 10 Hz inputs (sync-feasibility, a
+# cross-scope rule that names the node by its FQN); the deviation names it by
+# this contract's key and matches each include's instance (#84).
+args:
+  suffix: {}
+
+nodes:
+  mon_$(var suffix):
+    sub:
+      left: {}
+      right: {}
+    pub:
+      out: {}
+    paths:
+      join:
+        trigger: { input: [left, right] }
+        sync: { policy: timeout_any, timeout: 10ms }
+        output: [out]
+        max_latency: 20ms
+
+topics:
+  /s/left:
+    type: std_msgs/msg/Empty
+    sub: [mon_$(var suffix)/left]
+  /s/right:
+    type: std_msgs/msg/Empty
+    sub: [mon_$(var suffix)/right]
+  /s/mon_$(var suffix)/out:
+    type: std_msgs/msg/Empty
+    pub: [mon_$(var suffix)/out]
+    external: sub
+
+deviations:
+  - rule: sync-feasibility
+    at: nodes.mon_$(var suffix).paths.join.sync
+    reason: "the local form matches each include's instance"

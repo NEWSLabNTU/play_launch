@@ -1038,7 +1038,7 @@ mod tests {
     fn index_of(dump: &LaunchDump, name: &str) -> ManifestIndex {
         let sources = crate::ros::manifest_loader::ContractSources {
             target: Default::default(),
-            overlay: None,
+            overlays: Vec::new(),
             provider: true,
             lock: Default::default(),
             process_per_composable: false,
