@@ -83,7 +83,8 @@ MANIFEST_LOCKFILES = [
     REPO / "tests/Cargo.lock",
 ]
 MANIFEST_SOURCE_RE = re.compile(
-    r'source = "git\+https://github\.com/NEWSLabNTU/ros-launch-manifest'
+    # Any owner: the repository moves to the nano-ros-project org (nano-ros #7334).
+    r'source = "git\+https://github\.com/[^/"]+/ros-launch-manifest'
     r'(?:\.git)?\?(?:tag|rev)=([^#"]+)#([0-9a-f]{40})"'
 )
 # The layer-2 workspace: it resolves with no ROS installed, so `cargo fetch`

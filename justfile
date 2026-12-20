@@ -857,7 +857,9 @@ test-ir:
 bump-manifest tag:
     #!/usr/bin/env bash
     set -euo pipefail
-    REPO="https://github.com/NEWSLabNTU/ros-launch-manifest.git"
+    # The URL the manifests already name, so a move of the repository
+    # (nano-ros #7334) needs one edit there, not one here too.
+    REPO="$(grep -m1 -oE 'https://github\.com/[^/"]+/ros-launch-manifest\.git' src/play_launch/Cargo.toml)"
     NEW="{{ tag }}"
 
     # Validate BEFORE editing anything. A bad tag caught here is a no-op; caught
@@ -1495,7 +1497,10 @@ check-field-census:
     set -euo pipefail
     if [ -z "${PLAY_LAUNCH_FIELD_CENSUS_NANO_ROS:-}" ]; then
         dir=external/nano-ros
-        url=https://github.com/NEWSLabNTU/nano-ros.git
+        # nano-ros lives beside this repository: same owner, before and after
+        # the move to the nano-ros-project org (nano-ros #7334).
+        owner="$(git remote get-url origin | sed -E 's#.*github\.com[:/]([^/]+)/.*#\1#')"
+        url="https://github.com/${owner}/nano-ros.git"
         if [ ! -d "$dir/.git" ]; then
             git clone -q --depth 1 --branch main "$url" "$dir" \
                 || { echo "check-field-census: cannot clone nano-ros" >&2; exit 2; }
