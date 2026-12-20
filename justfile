@@ -1497,10 +1497,10 @@ check-field-census:
     set -euo pipefail
     if [ -z "${PLAY_LAUNCH_FIELD_CENSUS_NANO_ROS:-}" ]; then
         dir=external/nano-ros
-        # nano-ros lives beside this repository: same owner, before and after
-        # the move to the nano-ros-project org (nano-ros #7334).
-        owner="$(git remote get-url origin | sed -E 's#.*github\.com[:/]([^/]+)/.*#\1#')"
-        url="https://github.com/${owner}/nano-ros.git"
+        # A fixed URL, not origin's owner (a fork's clone would look for a
+        # nano-ros of its own); PLAY_LAUNCH_NANO_ROS_URL moves it after the
+        # org move (nano-ros #7334).
+        url="${PLAY_LAUNCH_NANO_ROS_URL:-https://github.com/NEWSLabNTU/nano-ros.git}"
         if [ ! -d "$dir/.git" ]; then
             git clone -q --depth 1 --branch main "$url" "$dir" \
                 || { echo "check-field-census: cannot clone nano-ros" >&2; exit 2; }
