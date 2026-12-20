@@ -8,6 +8,17 @@ allowance heavily.
 
 ## Unreleased
 
+- **Fixed:** the CARLA mode of Autoware 2.1.0's e2e simulator resolves
+  (autoware-contract #135). `<log message="…"/>` (ROS 2's `LogInfo`, XML
+  and YAML) is a supported no-op: it starts nothing and has no children, so
+  it is no longer a dropped action that fails `check`; its message is
+  still performed, so an unresolvable substitution in it fails as under
+  `ros2 launch`. A `$(eval …)` that raises `NameError` under the safe
+  builtins is evaluated again as `PythonExpression.perform` does, with
+  every builtin (`__import__('os').path.basename(...)`), and the widening
+  is logged at `warn` (docs/audit/security.md S1). Tests
+  `log_is_a_no_op_not_a_dropped_action`, `a_yaml_log_is_a_no_op_too`,
+  `eval_reaches_a_builtin_outside_the_safe_set_as_ros2_launch_does`.
 - **Changed:** ros-launch-manifest v0.3.58 (from v0.3.57).
 - **Added:** `max(…)` and `min(…)` in a contract value (rlm v0.3.58): two
   values or more of one dimension, each a full value, so a subscriber

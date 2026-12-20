@@ -179,6 +179,11 @@ impl LaunchTraverser {
                             self.process_yaml_timer(map, path)?;
                         }
                     }
+                    "log" => {
+                        if let Some(map) = action_map {
+                            self.process_yaml_log(map)?;
+                        }
+                    }
                     other => {
                         // Recorded, not just warned: see
                         // `LaunchTraverser::note_dropped_action`.
@@ -369,6 +374,20 @@ impl LaunchTraverser {
     ///
     /// Unlike a group this pushes NO scope: a timer delays its children, it
     /// does not scope them.
+    /// `log: {message: …}` — ROS 2's `LogInfo`, a no-op for the model. The
+    /// message is performed as `LogInfo` performs it (#135).
+    fn process_yaml_log(&mut self, map: &Mapping) -> Result<()> {
+        let message = yaml_str(map, "message").ok_or_else(|| ParseError::MissingAttribute {
+            element: "log".to_string(),
+            attribute: "message".to_string(),
+        })?;
+        let subs = parse_substitutions(message)?;
+        let message = resolve_substitutions(&subs, &self.context)
+            .map_err(|e| ParseError::InvalidSubstitution(e.to_string()))?;
+        log::info!("[launch] {message}");
+        Ok(())
+    }
+
     fn process_yaml_timer(&mut self, map: &Mapping, path: &Path) -> Result<()> {
         let period_str = yaml_str(map, "period").ok_or_else(|| ParseError::MissingAttribute {
             element: "timer".to_string(),

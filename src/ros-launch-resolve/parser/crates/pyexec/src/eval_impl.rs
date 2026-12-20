@@ -88,14 +88,37 @@ pub(crate) fn eval_expr_pyo3(
             .and_then(|m| m.dict().copy())
             .unwrap_or_else(|_| PyDict::new(py));
 
-        let result = py
-            .eval(&expr_cstr, Some(&globals), Some(&locals))
-            .map_err(|e| {
-                play_launch_parser::error::SubstitutionError::InvalidSubstitution(format!(
-                    "Failed to evaluate expression '{}': {}",
-                    expr, e
-                ))
-            })?;
+        // The safe set first. An expression that needs a builtin outside
+        // it (`__import__('os').path.basename(...)` in Autoware's CARLA
+        // interface, autoware-contract #135) is then evaluated exactly as
+        // `PythonExpression.perform` evaluates it, `eval(expr, {},
+        // math.__dict__)`, with every builtin, and the widening is logged.
+        // Refusing it made a launch file `ros2 launch` runs unresolvable;
+        // a launch file is trusted code anyway (docs/audit/security.md S3).
+        let result = match py.eval(&expr_cstr, Some(&globals), Some(&locals)) {
+            Ok(v) => Ok(v),
+            Err(e) if e.is_instance_of::<pyo3::exceptions::PyNameError>(py) => {
+                let full_locals = py
+                    .import("math")
+                    .and_then(|m| m.dict().copy())
+                    .unwrap_or_else(|_| PyDict::new(py));
+                let full = py.eval(&expr_cstr, Some(&PyDict::new(py)), Some(&full_locals));
+                if full.is_ok() {
+                    log::warn!(
+                        "$(eval {expr}) needed a builtin outside the safe set ({e}); \
+                         evaluated with every builtin, as ros2 launch does"
+                    );
+                }
+                full
+            }
+            Err(e) => Err(e),
+        }
+        .map_err(|e| {
+            play_launch_parser::error::SubstitutionError::InvalidSubstitution(format!(
+                "Failed to evaluate expression '{}': {}",
+                expr, e
+            ))
+        })?;
 
         // Convert Python result to string
         let s = result.str().map_err(|e| {

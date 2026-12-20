@@ -318,6 +318,14 @@ static SPECS: &[AttrSpec] = &[
         children: &[],
     },
     AttrSpec {
+        element: "log",
+        // `LogInfo.parse` reads exactly `message` (required) plus the
+        // conditions every action carries (#135).
+        supported: &["if", "unless", "message"],
+        known_unsupported: &[],
+        children: &[],
+    },
+    AttrSpec {
         element: "timer",
         // `TimerAction.parse` reads exactly `period` (required) plus the
         // conditions every action carries.

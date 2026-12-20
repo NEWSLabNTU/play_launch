@@ -452,6 +452,12 @@ impl LaunchTraverser {
                 });
             }
 
+            "log" => {
+                // `<log>` (ROS 2's `LogInfo`) starts nothing and has no
+                // children: there is nothing for the IR to carry (#135).
+                log::debug!("<log> is a no-op in the IR");
+            }
+
             other => {
                 // Record the loss, do not just log it. The IR path drops an
                 // unimplemented action together with its whole subtree, the

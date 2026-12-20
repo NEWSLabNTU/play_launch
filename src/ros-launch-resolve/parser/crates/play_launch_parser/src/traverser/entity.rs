@@ -316,6 +316,23 @@ impl LaunchTraverser {
                 self.apply_start_delay(mark, period);
                 result?;
             }
+            "log" => {
+                // `<log message="…"/>` — ROS 2's `LogInfo`. It starts nothing
+                // and has no children, so the model loses nothing by not
+                // carrying it; the message is still performed, as `LogInfo`
+                // performs it, so a substitution that cannot resolve fails
+                // here as it fails under `ros2 launch` (#135).
+                let message = entity.optional_attr_str("message")?.ok_or_else(|| {
+                    ParseError::MissingAttribute {
+                        element: "log".to_string(),
+                        attribute: "message".to_string(),
+                    }
+                })?;
+                let subs = parse_substitutions(&message)?;
+                let message = resolve_substitutions(&subs, &self.context)
+                    .map_err(|e| ParseError::InvalidSubstitution(e.to_string()))?;
+                log::info!("[launch] {message}");
+            }
             other => {
                 // Not a warning any more: an action this parser drops takes
                 // its whole subtree with it, so the loss is recorded on the

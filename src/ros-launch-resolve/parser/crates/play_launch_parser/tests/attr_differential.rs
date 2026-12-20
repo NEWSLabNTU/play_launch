@@ -152,6 +152,8 @@ const CANDIDATES: &[&str] = &[
     "node-name",
     // `<timer period=…>` — ROS 2's `TimerAction.parse` reads it (required).
     "period",
+    // `<log message=…>` — `LogInfo.parse` reads it (required).
+    "message",
     // Jazzy `<lifecycle_node autostart=…>` (phase 86). Every other element
     // must reject it on every distro.
     "autostart",

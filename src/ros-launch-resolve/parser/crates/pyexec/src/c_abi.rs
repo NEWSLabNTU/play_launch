@@ -510,6 +510,21 @@ mod tests {
         assert_eq!(v["value"], "2", "{v}");
     }
 
+    /// #135 (autoware-contract): Autoware's CARLA interface derives the map
+    /// name with `__import__('os').path.basename(...)`, which `ros2 launch`
+    /// evaluates with every builtin. A name no builtin has still fails.
+    #[test]
+    fn eval_reaches_a_builtin_outside_the_safe_set_as_ros2_launch_does() {
+        let v = call(
+            r#"{"op":"eval_expr","arg":"__import__('os').path.basename('/maps/Town04/'.strip().rstrip('/')) or 'Town01'"}"#,
+        );
+        assert_eq!(v["ok"], true, "{v}");
+        assert_eq!(v["value"], "Town04", "{v}");
+        let v = call(r#"{"op":"eval_expr","arg":"no_such_name + 1"}"#);
+        assert_eq!(v["ok"], false, "{v}");
+        assert!(v["error"].as_str().unwrap().contains("NameError"), "{v}");
+    }
+
     #[test]
     fn a_python_error_comes_back_as_a_message_not_a_crash() {
         let v = call(r#"{"op":"eval_expr","arg":"1 +"}"#);

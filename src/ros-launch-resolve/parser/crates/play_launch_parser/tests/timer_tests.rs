@@ -278,26 +278,26 @@ fn an_unsupported_action_is_recorded_not_just_warned_about() {
         ".launch.xml",
         r#"<launch>
              <node pkg="demo_nodes_cpp" exec="talker" name="plain_node"/>
-             <log message="hello"/>
+             <shutdown reason="hello"/>
            </launch>"#,
     );
 
     assert_eq!(record.node.len(), 1);
     assert_eq!(record.dropped_actions.len(), 1);
-    assert_eq!(record.dropped_actions[0].action, "log");
+    assert_eq!(record.dropped_actions[0].action, "shutdown");
     assert!(record.dropped_actions[0].file.is_some());
 }
 
-/// One finding per (action, file) — a launch file with thirty `<log>` lines
+/// One finding per (action, file) — a launch file with thirty `<shutdown>` lines
 /// is one problem, not thirty.
 #[test]
 fn repeated_drops_of_the_same_action_are_reported_once() {
     let record = parse(
         ".launch.xml",
         r#"<launch>
-             <log message="a"/>
-             <log message="b"/>
-             <log message="c"/>
+             <shutdown reason="a"/>
+             <shutdown reason="b"/>
+             <shutdown reason="c"/>
            </launch>"#,
     );
     assert_eq!(record.dropped_actions.len(), 1);
@@ -310,9 +310,43 @@ fn an_unsupported_yaml_action_is_recorded_too() {
         r#"
 launch:
 - node: {pkg: demo_nodes_cpp, exec: talker, name: plain_node}
-- log: {message: hello}
+- shutdown: {reason: hello}
 "#,
     );
     assert_eq!(record.dropped_actions.len(), 1);
-    assert_eq!(record.dropped_actions[0].action, "log");
+    assert_eq!(record.dropped_actions[0].action, "shutdown");
+}
+
+// ── <log> ──────────────────────────────────────────────────────────────
+
+/// `<log>` (ROS 2's `LogInfo`) starts nothing and has no children, so it is
+/// a supported no-op, not a dropped action that fails `check` (#135). The
+/// nodes around it, and a `<let>` its message reads, are unaffected.
+#[test]
+fn log_is_a_no_op_not_a_dropped_action() {
+    let record = parse(
+        ".launch.xml",
+        r#"<launch>
+             <let name="m" value="Town01"/>
+             <log message="Loading CARLA Map: '$(var m)'"/>
+             <node pkg="demo_nodes_cpp" exec="talker" name="plain_node"/>
+             <log message="skipped" if="false"/>
+           </launch>"#,
+    );
+    assert_eq!(record.node.len(), 1);
+    assert!(record.dropped_actions.is_empty(), "{:?}", record.dropped_actions);
+}
+
+#[test]
+fn a_yaml_log_is_a_no_op_too() {
+    let record = parse(
+        ".launch.yaml",
+        r#"
+launch:
+- node: {pkg: demo_nodes_cpp, exec: talker, name: plain_node}
+- log: {message: hello}
+"#,
+    );
+    assert_eq!(record.node.len(), 1);
+    assert!(record.dropped_actions.is_empty(), "{:?}", record.dropped_actions);
 }

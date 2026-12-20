@@ -203,7 +203,7 @@ fn write(suffix: &str, text: &str) -> tempfile::NamedTempFile {
 /// Before #0095 any tag this parser did not dispatch was dropped with a
 /// WARN, its nodes with it, and `resolve` exited 0. A tag that is no stock
 /// action is now refused in both frontends, as `launch`'s frontend refuses
-/// it; a stock action this parser does not implement (`<log>`) is still
+/// it; a stock action this parser does not implement (`<shutdown>`) is still
 /// dropped and recorded for `check`.
 #[test]
 fn an_unknown_action_is_refused_and_a_stock_one_is_recorded() {
@@ -230,12 +230,12 @@ fn an_unknown_action_is_refused_and_a_stock_one_is_recorded() {
 
     let file = write(
         ".launch.xml",
-        r#"<launch><log message="hi"/><node pkg="demo_nodes_cpp" exec="talker"/></launch>"#,
+        r#"<launch><shutdown reason="hi"/><node pkg="demo_nodes_cpp" exec="talker"/></launch>"#,
     );
     let record = parse_launch_file(file.path(), HashMap::new()).unwrap();
     assert_eq!(record.node.len(), 1);
     assert_eq!(record.dropped_actions.len(), 1);
-    assert_eq!(record.dropped_actions[0].action, "log");
+    assert_eq!(record.dropped_actions[0].action, "shutdown");
 }
 
 /// The Python spelling: the upstream `AutowareNode` class, imported by the

@@ -504,13 +504,13 @@ fn test_evaluate_reports_an_action_the_ir_builder_dropped() {
     // Issue #0049. The IR builder drops an action it does not implement, and
     // the evaluator never sees it — so without carrying the entries across,
     // `evaluate_launch_file` produces a record that calls a truncated launch
-    // tree clean and `check` exits 0 on it. `<log>` is a stock action
+    // tree clean and `check` exits 0 on it. `<shutdown>` is a stock action
     // neither path implements; the evaluating path records it, and so must
     // this one.
     let file = write_xml(
         r#"<launch>
             <node pkg="demo_nodes_cpp" exec="talker" />
-            <log message="hi" />
+            <shutdown reason="hi" />
         </launch>"#,
     );
 
@@ -524,7 +524,7 @@ fn test_evaluate_reports_an_action_the_ir_builder_dropped() {
         "{:?}",
         record.dropped_actions
     );
-    assert_eq!(record.dropped_actions[0].action, "log");
+    assert_eq!(record.dropped_actions[0].action, "shutdown");
 
     // A tag that is no ROS 2 action at all is refused by both paths, as
     // `launch`'s frontend refuses it (#0095).

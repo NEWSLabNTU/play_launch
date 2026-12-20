@@ -13,6 +13,14 @@ Last updated: 2026-03-22
   whitelist of safe builtins (arithmetic, string ops, type constructors).
   `__import__`, `exec`, `eval`, `open`, `compile` are blocked.
 - **Test**: Autoware `$(eval)` expressions work unchanged.
+- **Amended (autoware-contract #135)**: an expression that raises
+  `NameError` under the safe set is evaluated again as
+  `PythonExpression.perform` evaluates it, `eval(expr, {}, math.__dict__)`
+  with every builtin, and the widening is logged at `warn`. Autoware 2.1.0's
+  CARLA interface derives its map with `__import__('os').path.basename(...)`,
+  which `ros2 launch` runs; refusing it left that tree unresolvable. The
+  safe set no longer guards against a malicious launch file, which S3
+  already requires to be trusted: a `.launch.py` runs arbitrary code.
 
 ### S2. `$(command ...)` arbitrary shell execution — RESOLVED
 
