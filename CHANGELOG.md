@@ -8,6 +8,11 @@ allowance heavily.
 
 ## Unreleased
 
+- **Changed:** ros-launch-manifest v0.3.62 (from v0.3.61): rlm's
+  guarantees ledger, no grammar change. `just check` now resolves every
+  play_launch pointer in it (`scripts/check_guarantees.py`, at the pinned
+  tag): a rule or monitor key named in non-test source, a symbol naming one
+  definition.
 - **Changed:** ros-launch-manifest v0.3.61 (from v0.3.60).
 - **Added:** a fault reaction may be an input-triggered path that reads the
   faulty input (rlm v0.3.61, register K42, autoware-contract #123): a

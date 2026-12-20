@@ -1311,6 +1311,7 @@ check:
     step "phase 78: a promise is not a period (issue #0056)" just check-sched-rates
 
     step "phase 98: no retired word in user-facing text" just check-terms
+    step "guarantees ledger: play_launch's pointers resolve" just check-guarantees
 
     echo ""
     echo "──────────────────────────────────────────────────────────────────────"
@@ -1385,6 +1386,13 @@ check-issue-index:
 # phase being undone one call site at a time.
 check-sched-rates:
     python3 scripts/check_sched_rates.py
+
+# rlm's guarantees ledger (docs/design/guarantees.toml at the PINNED tag)
+# names rules, monitor keys and symbols in this tree as evidence. Each
+# consumer resolves its own pointers; this fails when one of play_launch's
+# no longer names anything here. Its self-test makes each kind fail first.
+check-guarantees:
+    python3 scripts/check_guarantees.py
 
 # Phase 98 N5: fail when a word phase 98 retired (rung, ladder,
 # severity_levels, scope path, an old rule id, ...) reaches the guides, the
