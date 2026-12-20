@@ -8,6 +8,29 @@ allowance heavily.
 
 ## Unreleased
 
+- **Changed:** ros-launch-manifest v0.3.59 (from v0.3.58).
+- **Added:** `in_mode:` (rlm v0.3.59, autoware-contract #122). An event
+  chain judged at a node-internal mode routes over the graph without the
+  node paths that run only at another value of a mode it fixes
+  (`GlobalDataflowGraph::running_in`), for `chain-latency`,
+  `chain-sampling-feasibility`, `jitter-feasibility`, `read-wait-unknown`
+  and `path-exclusion`, in the nominal search and the walk alike. Hazard
+  reaction routes and the scheduling derivation keep every mode's paths.
+- **Added:** an event chain may start at a service request (rlm v0.3.59,
+  autoware-contract #121): the chain walk starts at the server's take of the
+  request (`from_service`), and `chain-unrouted` counts a served input as
+  read. A chain walk now honours a subscriber's `fault_reaction` only at the
+  chain's own input (a chain that starts at a guarded topic is its
+  reaction); further on, the data goes on through the paths the message
+  triggers or the cache it fills, so a request whose route crosses a
+  guarded, sampled input (the MRM handler's availability) reaches the paths
+  that read it.
+- rlm v0.3.59 also substitutes `$(var …)` in topic, service and action keys
+  (autoware-contract #83) and drops an endpoint whose `if:`/`unless:` is
+  false (#85); both happen in `substitute_manifest` and `filter_manifest`,
+  which the loader already calls. Fixture `contract_chain_modes`, tests
+  `a_chain_is_judged_in_its_modes_and_may_start_at_a_request`,
+  `chains_are_judged_in_their_modes_and_from_a_request`.
 - **Fixed:** the CARLA mode of Autoware 2.1.0's e2e simulator resolves
   (autoware-contract #135). `<log message="…"/>` (ROS 2's `LogInfo`, XML
   and YAML) is a supported no-op: it starts nothing and has no children, so

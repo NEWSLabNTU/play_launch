@@ -2696,6 +2696,8 @@ pub(crate) fn walk_reaction_at(
 /// What one reaction walk reads, fixed for the whole walk.
 struct WalkCtx<'a> {
     sinks: &'a HashSet<&'a str>,
+    /// The topics (or services) the walk starts at: an event chain's input.
+    starts: &'a [String],
     /// The other degradation levels' outputs (autoware-contract #78): a path
     /// whose `safe_state` commands one of them is that level's reaction, not
     /// this one's, so the walk does not pass through it.
@@ -3097,25 +3099,36 @@ fn walk_with(
                 .get(&node_fqn)
                 .and_then(|n| n.subscribers.get(&ep));
             // Which paths of this node carry the reaction onward?
-            let hop_paths: Vec<&ResolvedNodePath> =
-                match props.and_then(|p| p.on_violation.as_ref()) {
-                    Some(ov) => node_paths
-                        .iter()
-                        .filter(|p| p.node_fqn == node_fqn && p.path_name == ov.reaction)
-                        .collect(),
-                    None if !at_guard => node_paths
-                        .iter()
-                        .filter(|p| {
-                            p.node_fqn == node_fqn
-                                && matches!(
-                                    p.path.effective_trigger(),
-                                    ros_launch_manifest_types::EffectiveTrigger::Input(ref eps)
-                                        if eps.contains(&ep)
-                                )
-                        })
-                        .collect(),
-                    None => Vec::new(),
-                };
+            // An event chain's walk (`fewest_reads`) honours a subscriber's
+            // `fault_reaction` only at the chain's own input: a chain that
+            // starts at a guarded topic is that guard's reaction (the MRM
+            // levels' chains). Further on, a `fault_reaction` is the branch a
+            // fault takes, and the chain's data goes on by the ordinary rules,
+            // through the paths the message triggers or the cache it fills
+            // (autoware-contract #121: the MRM request reaches the handler's
+            // state publisher through its sampled availability, whose fault
+            // reaction is the decision path).
+            let ov = props.and_then(|p| p.on_violation.as_ref()).filter(|_| {
+                at_guard || !cx.fewest_reads || cx.starts.iter().any(|s| s == topic_fqn)
+            });
+            let hop_paths: Vec<&ResolvedNodePath> = match ov {
+                Some(ov) => node_paths
+                    .iter()
+                    .filter(|p| p.node_fqn == node_fqn && p.path_name == ov.reaction)
+                    .collect(),
+                None if !at_guard => node_paths
+                    .iter()
+                    .filter(|p| {
+                        p.node_fqn == node_fqn
+                            && matches!(
+                                p.path.effective_trigger(),
+                                ros_launch_manifest_types::EffectiveTrigger::Input(ref eps)
+                                    if eps.contains(&ep)
+                            )
+                    })
+                    .collect(),
+                None => Vec::new(),
+            };
             // A `state: true` subscriber past the guard triggers nothing: the
             // node caches the message and its timer reads it. That is a
             // sampling hop, the same one a latched request makes.
@@ -3135,7 +3148,8 @@ fn walk_with(
                 });
             let cached = !at_guard
                 && !commanded
-                && props.is_some_and(|p| p.on_violation.is_none() && p.state == Some(true));
+                && ov.is_none()
+                && props.is_some_and(|p| p.state == Some(true));
             // A sampled subscription that also triggers a path (an rclcpp
             // callback that stores the message, `sampled-triggering`): the
             // triggered path runs once per message, and the paths that read
@@ -3238,9 +3252,14 @@ fn walk_with(
         best
     }
 
+    let start_names: &[String] = match &start {
+        WalkStart::Guards(g) | WalkStart::Topics(g) => g,
+        WalkStart::Path(..) => &[],
+    };
     let cx = WalkCtx {
         sinks,
         foreign,
+        starts: start_names,
         fewest_reads,
         topics,
         services,
@@ -3262,7 +3281,16 @@ fn walk_with(
     };
     let mut best: Option<ReactionWalk> = None;
     for g in starts {
-        if let Some(w) = from_topic(g, at_guard, false, &cx, &mut lap) {
+        // An event chain whose input names a service (rlm v0.3.59,
+        // autoware-contract #121) starts at the server's take of the
+        // request: the walk goes on from the paths the request triggers, as
+        // a reaction that crosses the call does, and charges no request leg.
+        let w = if !at_guard && !topics.contains_key(g) && services.contains_key(g) {
+            from_service(g, false, &cx, &mut lap)
+        } else {
+            from_topic(g, at_guard, false, &cx, &mut lap)
+        };
+        if let Some(w) = w {
             keep_by(&mut best, w, cx.fewest_reads);
         }
     }
@@ -6514,7 +6542,7 @@ fn derive_and_check_endpoint_rates(
 /// `chain-latency` sum check (which was incorrect for parallel branches).
 fn check_scope_path_critical_path(
     index: &mut ManifestIndex,
-    graph: &super::manifest_graph::GlobalDataflowGraph,
+    all_modes: &super::manifest_graph::GlobalDataflowGraph,
 ) {
     use super::manifest_graph::{critical_path, subgraph_for_scope_path, subtree_scope_ids};
 
@@ -6525,6 +6553,29 @@ fn check_scope_path_critical_path(
     for scope_path in &scope_paths {
         let Some(declared) = scope_path.path.max_latency.ms() else {
             continue;
+        };
+        // `in_mode:` (rlm v0.3.59, autoware-contract #122): a chain judged at
+        // a node-internal mode routes over the paths that run in it; a node
+        // path that runs only at another value of a mode it fixes is off its
+        // routes, in the nominal search and the walk alike.
+        let moded;
+        let graph = if scope_path.path.in_mode.is_empty() {
+            all_modes
+        } else {
+            moded = all_modes.running_in(&scope_path.path.in_mode);
+            &moded
+        };
+        let moded_paths: Vec<ResolvedNodePath>;
+        let node_paths: &[ResolvedNodePath] = if scope_path.path.in_mode.is_empty() {
+            &index.node_paths
+        } else {
+            moded_paths = index
+                .node_paths
+                .iter()
+                .filter(|p| p.path.runs_in(&scope_path.path.in_mode))
+                .cloned()
+                .collect();
+            &moded_paths
         };
         // `route:` (rlm v0.3.54): which of the chain's routes its bounds are
         // judged on. Latest (the default) is the reading before the key.
@@ -6572,15 +6623,14 @@ fn check_scope_path_critical_path(
                 &sinks,
                 &index.topics,
                 &index.services,
-                &index.node_paths,
+                node_paths,
                 graph,
             ) else {
                 // autoware-contract #46: no route at all. Say so, naming the
                 // end the graph has nothing at, rather than move on in
                 // silence while the bounds table lists the budget as judged.
-                index
-                    .merge_diagnostics
-                    .push(chain_unrouted(scope_path, &subgraph, graph));
+                let unrouted = chain_unrouted(scope_path, &subgraph, graph, &index.services);
+                index.merge_diagnostics.push(unrouted);
                 index
                     .unrouted_chains
                     .insert((scope_path.scope_id, scope_path.path_name.clone()));
@@ -6837,7 +6887,17 @@ fn chain_unrouted(
     sp: &ResolvedScopePath,
     sub: &super::manifest_graph::ScopeSubgraph<'_>,
     graph: &super::manifest_graph::GlobalDataflowGraph,
+    services: &BTreeMap<String, ResolvedService>,
 ) -> Diagnostic {
+    // An input that names a service (rlm v0.3.59, autoware-contract #121)
+    // is read by its server.
+    let served = |s: &str| {
+        services.get(s).is_some_and(|svc| {
+            svc.servers.iter().any(|r| {
+                split_endpoint_ref_for_check(r).is_some_and(|(n, _)| sub.contains_node(&n))
+            })
+        })
+    };
     let unpublished: Vec<&str> = sp
         .output_topics
         .iter()
@@ -6853,10 +6913,11 @@ fn chain_unrouted(
         .input_topics
         .iter()
         .filter(|t| {
-            graph
-                .topic_subscribers
-                .get(*t)
-                .is_none_or(|s| !s.iter().any(|n| sub.contains_node(n)))
+            !served(t)
+                && graph
+                    .topic_subscribers
+                    .get(*t)
+                    .is_none_or(|s| !s.iter().any(|n| sub.contains_node(n)))
         })
         .map(String::as_str)
         .collect();
@@ -7143,8 +7204,17 @@ fn check_route_exclusion_blocking(
 
     let scope_paths = index.scope_paths.clone();
     let mut findings: Vec<(String, usize, Vec<String>)> = Vec::new();
+    let all_modes = graph;
 
     for scope_path in &scope_paths {
+        // `in_mode:` (rlm v0.3.59): the chain's routes are those of its modes.
+        let moded;
+        let graph = if scope_path.path.in_mode.is_empty() {
+            all_modes
+        } else {
+            moded = all_modes.running_in(&scope_path.path.in_mode);
+            &moded
+        };
         let subtree = subtree_scope_ids(index, scope_path.scope_id);
         let subgraph = subgraph_for_scope_path(
             graph,
@@ -12627,6 +12697,67 @@ mod chain_route_tests {
             },
         )
         .expect("load")
+    }
+
+    /// rlm v0.3.59: `in_mode` takes a path off the routes of a chain judged
+    /// at another value of its mode (autoware-contract #122); a chain starts
+    /// at a service request (#121); an endpoint under a false launch
+    /// condition is not declared (#85); a topic key reads a launch
+    /// configuration (#83).
+    #[test]
+    fn a_chain_is_judged_in_its_modes_and_may_start_at_a_request() {
+        let index = index_of("contract_chain_modes");
+        let on = |rule: &str, chain: &str| {
+            index
+                .merge_diagnostics
+                .iter()
+                .find(|d| d.rule_id == rule && d.path == format!("event_chains.{chain}"))
+                .map(|d| d.message.clone())
+        };
+        assert_eq!(
+            on("chain-latency", "s.kin_auto"),
+            None,
+            "{:?}",
+            index.merge_diagnostics
+        );
+        assert_eq!(on("chain-sampling-feasibility", "s.kin_auto"), None);
+        assert!(
+            on("chain-latency", "s.kin_any")
+                .expect("every mode's routes")
+                .contains("992.00ms"),
+            "{:?}",
+            index.merge_diagnostics
+        );
+        assert_eq!(
+            on("chain-unrouted", "s.request"),
+            None,
+            "{:?}",
+            index.merge_diagnostics
+        );
+        let request = on("chain-latency", "s.request").expect("the request's route is judged");
+        assert!(
+            request.contains("/s/api/on_request -> /s/agg/tick (+100.00ms sampling) = 107.00ms"),
+            "{request}"
+        );
+        assert!(
+            index.topics.contains_key("/s/cam/front/info"),
+            "{:?}",
+            index.topics.keys()
+        );
+        assert!(
+            !index.topics.contains_key("/s/det03"),
+            "{:?}",
+            index.topics.keys()
+        );
+        assert!(
+            !index
+                .merge_diagnostics
+                .iter()
+                .chain(index.manifests.values().flat_map(|m| m.diagnostics.iter()))
+                .any(|d| d.message.contains("det03")),
+            "{:?}",
+            index.merge_diagnostics
+        );
     }
 
     #[test]

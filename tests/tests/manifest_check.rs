@@ -3628,6 +3628,35 @@ fn publish_age_names_an_unset_external_source_latency_configuration() {
     );
 }
 
+/// rlm v0.3.59: an event chain judged at a node-internal mode (`in_mode`,
+/// autoware-contract #122) leaves the other mode's path off its routes; a
+/// chain may start at a service request (#121); a false endpoint condition
+/// drops the endpoint and its topic (#85); a topic key reads a launch
+/// configuration (#83).
+#[test]
+fn chains_are_judged_in_their_modes_and_from_a_request() {
+    let (_tmp, dir) = fixture_copy("contract_chain_modes");
+    let (code, out) = check_launch(&dir.join("bringup.launch.xml"), &[]);
+    assert_eq!(code, 0, "{out}");
+    let warn = |rule: &str, chain: &str| {
+        out.lines()
+            .find(|l| l.contains(&format!("warning[{rule}]: event chain '{chain}'")))
+            .map(str::to_string)
+    };
+    assert_eq!(warn("chain-latency", "s.kin_auto"), None, "{out}");
+    assert!(
+        warn("chain-latency", "s.kin_any").is_some_and(|l| l.contains("992.00ms")),
+        "{out}"
+    );
+    assert_eq!(warn("chain-unrouted", "s.request"), None, "{out}");
+    assert!(
+        warn("chain-latency", "s.request").is_some_and(|l| l.contains("= 107.00ms")),
+        "{out}"
+    );
+    assert!(!out.contains("det03"), "{out}");
+    assert!(!out.contains("$(var camera)"), "{out}");
+}
+
 /// rlm v0.3.58 (register K38): a subscriber reached by two routes states
 /// the larger of their bounds with `max(…)`, each route read from the
 /// launch tree. The topic's samples are 7ms old: `max(6ms, 8ms)` meets it,

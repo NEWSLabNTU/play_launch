@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<!-- rlm v0.3.59: a path tied to a node-internal mode (in_mode, autoware-contract #122),
+     a chain that starts at a service request (#121), an endpoint under a launch
+     condition (#85) and a topic key built from a launch configuration (#83). -->
+<launch>
+  <arg name="camera" default="front"/>
+  <arg name="det03" default="false"/>
+  <node pkg="demo_nodes_cpp" exec="talker"   name="ctrl"    namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="gate"    namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="api"     namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="agg"     namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="tracker" namespace="/s"/>
+</launch>

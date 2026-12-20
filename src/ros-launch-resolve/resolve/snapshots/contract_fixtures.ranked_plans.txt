@@ -1034,6 +1034,72 @@ RankedPlan {
     ],
     warnings: [],
 }
+== contract_chain_modes/launch/bringup.launch.xml
+RankedPlan {
+    items: [
+        RankItem {
+            node: "/s/gate",
+            path: "fwd_auto",
+            fine_group: 0,
+            coarse_group: Some(
+                "s.kin_any",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.kin_any segment drain 1/1)",
+        },
+        RankItem {
+            node: "/s/gate",
+            path: "fwd_auto",
+            fine_group: 1,
+            coarse_group: Some(
+                "s.kin_auto",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.kin_auto segment drain 1/1)",
+        },
+        RankItem {
+            node: "/s/api",
+            path: "on_request",
+            fine_group: 2,
+            coarse_group: None,
+            tie_group: Some(
+                2,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=2)",
+        },
+        RankItem {
+            node: "/s/gate",
+            path: "fwd_external",
+            fine_group: 2,
+            coarse_group: None,
+            tie_group: Some(
+                2,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=2)",
+        },
+        RankItem {
+            node: "/s/ctrl",
+            path: "tick",
+            fine_group: 3,
+            coarse_group: None,
+            tie_group: Some(
+                3,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=20)",
+        },
+        RankItem {
+            node: "/s/agg",
+            path: "tick",
+            fine_group: 4,
+            coarse_group: None,
+            tie_group: Some(
+                4,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=100)",
+        },
+    ],
+    warnings: [],
+}
 == contract_chain_reads/launch/bringup.launch.xml
 RankedPlan {
     items: [

@@ -1,0 +1,132 @@
+# rlm v0.3.59.
+#
+# `s.kin_auto` / `s.kin_any` (autoware-contract #122): the gate reads /s/kin
+# in both forward paths; `fwd_auto` runs in gate_mode AUTO on the 50 Hz
+# command (20 ms wait + 2 ms = 22 ms), `fwd_external` in EXTERNAL on the
+# operator's command, whose subscriber tolerates 990 ms of silence. The chain
+# judged in AUTO meets 40 ms; the chain judged over every mode is 992 ms.
+#
+# `s.request` (autoware-contract #121): a request on the service /s/request
+# is taken by the API's `on_request` (2 ms), which publishes /s/diag; the
+# aggregator caches it and publishes /s/state on its 10 Hz tick (5 ms):
+# 2 + 100 + 5 = 107 ms, over 50 ms. Before, the chain had no route.
+#
+# The tracker's `det03` exists only with det03 (false here), and its
+# camera topic is named by the launch configuration `camera`.
+args:
+  camera: {}
+  det03: { type: bool }
+
+nodes:
+  ctrl:
+    pub:
+      cmd: {}
+    paths:
+      tick:
+        trigger: { timer: { rate: 50Hz } }
+        output: [cmd]
+        max_latency: 3ms
+  gate:
+    sub:
+      auto_cmd: {}
+      external_cmd: { max_outage: 990ms }
+      kin: { sampled: true }
+    pub:
+      out: {}
+    paths:
+      fwd_auto:
+        trigger: { input: [auto_cmd] }
+        reads: [kin]
+        output: [out]
+        max_latency: 2ms
+        in_mode: { gate_mode: AUTO }
+      fwd_external:
+        trigger: { input: [external_cmd] }
+        reads: [kin]
+        output: [out]
+        max_latency: 2ms
+        in_mode: { gate_mode: EXTERNAL }
+  api:
+    srv:
+      request: {}
+    pub:
+      diag: {}
+    paths:
+      on_request:
+        trigger: { input: [request] }
+        output: [diag]
+        max_latency: 2ms
+  agg:
+    sub:
+      diag: { sampled: true }
+    pub:
+      state: {}
+    paths:
+      tick:
+        trigger: { timer: { rate: 10Hz } }
+        output: [state]
+        max_latency: 5ms
+  tracker:
+    sub:
+      det01: {}
+      det03: { if: $(var det03) }
+      info: {}
+
+event_chains:
+  s.kin_auto:
+    trigger: { input: [/s/kin] }
+    output: [/s/out]
+    max_latency: 40ms
+    in_mode: { gate_mode: AUTO }
+  s.kin_any:
+    trigger: { input: [/s/kin] }
+    output: [/s/out]
+    max_latency: 40ms
+  s.request:
+    trigger: { input: [/s/request] }
+    output: [/s/state]
+    max_latency: 50ms
+
+topics:
+  /s/cmd:
+    type: std_msgs/msg/String
+    pub: [ctrl/cmd]
+    sub: [gate/auto_cmd]
+  /s/external:
+    type: std_msgs/msg/String
+    external: pub
+    rate: 10Hz
+    sub: [gate/external_cmd]
+  /s/kin:
+    type: std_msgs/msg/String
+    external: pub
+    sub: [gate/kin]
+  /s/out:
+    type: std_msgs/msg/String
+    pub: [gate/out]
+    external: sub
+  /s/diag:
+    type: std_msgs/msg/String
+    pub: [api/diag]
+    sub: [agg/diag]
+  /s/state:
+    type: std_msgs/msg/String
+    pub: [agg/state]
+    external: sub
+  /s/det01:
+    type: std_msgs/msg/String
+    external: pub
+    sub: [tracker/det01]
+  /s/det03:
+    type: std_msgs/msg/String
+    sub: [tracker/det03]
+  /s/cam/$(var camera)/info:
+    type: std_msgs/msg/String
+    external: pub
+    sub: [tracker/info]
+
+services:
+  /s/request:
+    type: std_srvs/srv/Trigger
+    server: [api/request]
+    external: client

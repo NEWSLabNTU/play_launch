@@ -235,7 +235,7 @@ pub struct GlobalEdge {
 }
 
 /// The global dataflow graph spanning all scopes in the merged index.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 #[allow(dead_code)]
 pub struct GlobalDataflowGraph {
     /// All nodes by FQN.
@@ -262,6 +262,19 @@ pub struct GlobalDataflowGraph {
 }
 
 impl GlobalDataflowGraph {
+    /// The graph an event chain judged at `modes` routes over (rlm v0.3.59
+    /// `in_mode`, autoware-contract #122): a node path that runs only at
+    /// another value of a node-internal mode the chain fixes is left out, as
+    /// a path that never runs in those executions. A mode the chain does not
+    /// fix leaves every path in.
+    pub fn running_in(&self, modes: &std::collections::BTreeMap<String, String>) -> Self {
+        let mut g = self.clone();
+        for n in g.nodes.values_mut() {
+            n.paths.retain(|_, p| p.runs_in(modes));
+        }
+        g
+    }
+
     /// The paths of `node` that read its sampled subscription `ep` (rlm
     /// `paths_reading`, design issue 65): the ones whose `reads:` names it,
     /// else the node's timer paths.
