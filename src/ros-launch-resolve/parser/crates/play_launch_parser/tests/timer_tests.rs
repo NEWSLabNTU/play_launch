@@ -334,7 +334,11 @@ fn log_is_a_no_op_not_a_dropped_action() {
            </launch>"#,
     );
     assert_eq!(record.node.len(), 1);
-    assert!(record.dropped_actions.is_empty(), "{:?}", record.dropped_actions);
+    assert!(
+        record.dropped_actions.is_empty(),
+        "{:?}",
+        record.dropped_actions
+    );
 }
 
 #[test]
@@ -348,5 +352,9 @@ launch:
 "#,
     );
     assert_eq!(record.node.len(), 1);
-    assert!(record.dropped_actions.is_empty(), "{:?}", record.dropped_actions);
+    assert!(
+        record.dropped_actions.is_empty(),
+        "{:?}",
+        record.dropped_actions
+    );
 }
