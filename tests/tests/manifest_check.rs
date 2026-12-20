@@ -3628,6 +3628,55 @@ fn publish_age_names_an_unset_external_source_latency_configuration() {
     );
 }
 
+/// rlm v0.3.58 (register K38): a subscriber reached by two routes states
+/// the larger of their bounds with `max(…)`, each route read from the
+/// launch tree. The topic's samples are 7ms old: `max(6ms, 8ms)` meets it,
+/// `max(6ms, 5ms)` does not, whichever route is the larger.
+#[test]
+fn publish_age_judges_the_larger_of_two_routes() {
+    let (_tmp, dir) = fixture_copy("contract_publish_age");
+    std::fs::write(
+        dir.join("bringup.contract.yaml"),
+        "nodes:\n  ekf:\n    sub:\n      cloud: { max_publish_age: 'max($(var lane) ms, $(var parking) ms)', \
+         max_latency: 5ms }\n\n\
+         topics:\n  /points:\n    type: sensor_msgs/msg/PointCloud2\n    sub: [ekf/cloud]\n    \
+         external: { side: pub, source_latency: 7ms }\n",
+    )
+    .unwrap();
+    let launch = dir.join("bringup.launch.xml");
+    let text = std::fs::read_to_string(&launch).unwrap();
+    let with_args = |lane: &str, parking: &str| {
+        text.replacen(
+            "<launch>\n",
+            &format!(
+                "<launch>\n  <arg name=\"lane\" default=\"{lane}\"/>\n  \
+                 <arg name=\"parking\" default=\"{parking}\"/>\n"
+            ),
+            1,
+        )
+    };
+    for (lane, parking) in [("6", "8"), ("8", "6")] {
+        std::fs::write(&launch, with_args(lane, parking)).unwrap();
+        let (code, out) = check_launch(&launch, &[]);
+        assert_eq!(code, 0, "{out}");
+        assert!(!out.contains("publish-age-"), "{lane}/{parking}: {out}");
+        assert!(!out.contains("value-syntax"), "{out}");
+    }
+    std::fs::write(&launch, with_args("6", "5")).unwrap();
+    let (code, out) = check_launch(&launch, &[]);
+    assert_eq!(code, 0, "{out}");
+    let hits: Vec<&str> = out
+        .lines()
+        .filter(|l| l.contains("warning[publish-age-exceeds]"))
+        .collect();
+    assert_eq!(hits.len(), 1, "{out}");
+    assert!(
+        hits[0].contains("subscriber '/ekf/cloud' takes topic '/points'")
+            && hits[0].contains("as old as 7ms"),
+        "{out}"
+    );
+}
+
 /// The same tree with the driver's `source_latency` removed: an aperiodic
 /// origin's age is unbounded, and the walk names the missing fact by the
 /// model's entity.

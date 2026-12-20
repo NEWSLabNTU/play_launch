@@ -8,6 +8,16 @@ allowance heavily.
 
 ## Unreleased
 
+- **Changed:** ros-launch-manifest v0.3.58 (from v0.3.57).
+- **Added:** `max(…)` and `min(…)` in a contract value (rlm v0.3.58): two
+  values or more of one dimension, each a full value, so a subscriber
+  reached by two routes states the larger of their bounds,
+  `max_publish_age: 'max(190ms + 3 * $(var hop) ms, 225ms + 3 * $(var hop) ms)'`.
+  rlm evaluates the call per scope instance as it evaluates `+`: an unknown
+  argument makes it unknown, an argument's error is its error. Nothing in
+  play_launch matches the expression's shape except `derivation_text`,
+  which records a call as written. Test
+  `publish_age_judges_the_larger_of_two_routes`.
 - **Changed:** `pip install play_launch` installs a small front end
   (`py3-none-any`, about 70 KB) instead of six wheels carrying every
   distribution's binaries (~250 MB a release on PyPI). The binaries are one
