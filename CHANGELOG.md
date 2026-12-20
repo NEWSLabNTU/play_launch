@@ -8,6 +8,19 @@ allowance heavily.
 
 ## Unreleased
 
+- **Added:** E2E protection stated in the contract (rlm v0.3.63, nano-ros
+  #7325). `topics.<t>.e2e: { data_id }` protects a topic, a subscriber's
+  `e2e: required` requires it, and the target's platform file states the
+  carrier, `realization.topics.<t>.e2e.carrier: companion`. `launch` and
+  `up` add every such topic to the E2E library's table, with or without an
+  `e2e:` section (merged, Data IDs must agree), and write the table to
+  `play_log/<ts>/e2e_topics.yaml`. A `native` carrier, an unstated carrier
+  or a missing library refuses the launch before anything is spawned.
+  `check` judges `e2e-data-id-duplicate` and `e2e-required-undeclared` over
+  the whole launch tree, and `e2e-carrier-unstated`.
+- **Changed:** ros-launch-manifest v0.3.63 (from v0.3.62). Also: a timer
+  path that writes `reads: []` reads nothing (rlm #46); before, it was a
+  default reader of every sampled subscription no path names.
 - **Changed:** ros-launch-manifest v0.3.62 (from v0.3.61): rlm's
   guarantees ledger, no grammar change. `just check` now resolves every
   play_launch pointer in it (`scripts/check_guarantees.py`, at the pinned

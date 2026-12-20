@@ -1966,6 +1966,16 @@ RankedPlan {
     ],
     warnings: [],
 }
+== contract_e2e/launch/bringup.launch.xml
+RankedPlan {
+    items: [],
+    warnings: [],
+}
+== contract_e2e/launch/island.launch.xml
+RankedPlan {
+    items: [],
+    warnings: [],
+}
 == contract_enters_and_reaction/launch/bringup.launch.xml
 RankedPlan {
     items: [],

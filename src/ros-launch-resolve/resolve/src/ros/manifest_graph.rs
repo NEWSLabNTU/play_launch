@@ -2353,6 +2353,7 @@ mod tests {
                     rate_hz: None,
                     derived_rate_hz: None,
                     lossless: false,
+                    e2e: None,
                     depends_on: None,
                     scope_ids: vec![0],
                     on_silence_after_ms: None,

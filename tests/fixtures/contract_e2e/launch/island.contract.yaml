@@ -1,0 +1,21 @@
+# The island side. It requires protection on what it takes; /alarm reuses
+# /traj's Data ID in another contract (`e2e-data-id-duplicate`).
+nodes:
+  gateway:
+    sub:
+      traj: { e2e: required }
+      plain: { e2e: required }
+    pub:
+      alarm: {}
+topics:
+  /traj:
+    type: std_msgs/msg/String
+    sub: [gateway/traj]
+  /plain:
+    type: std_msgs/msg/String
+    sub: [gateway/plain]
+  /alarm:
+    type: std_msgs/msg/String
+    pub: [gateway/alarm]
+    e2e: { data_id: 0x0101 }
+    external: sub

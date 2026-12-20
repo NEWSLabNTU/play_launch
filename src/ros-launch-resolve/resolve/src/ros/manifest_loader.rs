@@ -271,6 +271,9 @@ pub struct ResolvedTopic {
     pub derived_rate_hz: Option<f64>,
     /// `lossless: true` (rlm v0.3.48): no sample of this topic may be lost.
     pub lossless: bool,
+    /// `e2e: { data_id }` (rlm v0.3.63), with the carrier the target's
+    /// platform file states; must agree across declaring scopes.
+    pub e2e: Option<ros_launch_manifest_types::E2eDecl>,
     /// `depends_on` (rlm v0.3.48), resolved to an FQN in the declaring
     /// scope: this topic's samples are usable only after the latest sample
     /// of that one.
@@ -1027,13 +1030,18 @@ pub fn load_manifests(
         let mut check_result = run_checks_with_spans(&manifest, parsed.spans);
         // `depends-on-unknown` / `depends-on-cycle` (rlm v0.3.48) likewise:
         // a `depends_on` may name a topic another contract of the tree
-        // declares, which one manifest cannot see (`check_depends_on`).
+        // declares, which one manifest cannot see (`check_depends_on`). So do
+        // the E2E rules (rlm v0.3.63): a subscriber's topic may be protected
+        // in the contract that publishes it, and a Data ID is unique over the
+        // whole launch (`check_cross_scope_e2e`).
         check_result.diagnostics.retain(|d| {
             d.rule_id != "dangling-entity"
                 && d.rule_id != "service-wiring"
                 && d.rule_id != "sync-feasibility"
                 && d.rule_id != "depends-on-unknown"
                 && d.rule_id != "depends-on-cycle"
+                && d.rule_id != "e2e-required-undeclared"
+                && d.rule_id != "e2e-data-id-duplicate"
         });
         check_result.diagnostics.extend(realization_diags);
         // Links are judged per target (register K11): the designed bound is
@@ -1268,6 +1276,20 @@ fn fold_realization(
                 severity: Severity::Error,
                 message: format!("the platform file's `{entry}` cannot apply to {file}: {reason}"),
                 path: entry,
+                span: None,
+            },
+            // rlm v0.3.63: a protected topic this target cannot carry yet.
+            RealizationNote::CarrierUnstated { at } => Diagnostic {
+                rule_id: "e2e-carrier-unstated".to_string(),
+                severity: Severity::Error,
+                message: format!(
+                    "{file}: `{at}` is E2E protected, and the target's platform file states no \
+                     carrier for it, so no realizer knows how to send or check the \
+                     protection. State it in the platform file: `realization: {{ topics: {{ \
+                     <topic>: {{ e2e: {{ carrier: companion | native }} }} }} }}` (play_launch \
+                     carries `companion`)"
+                ),
+                path: format!("{at}.carrier"),
                 span: None,
             },
         })
@@ -1554,6 +1576,7 @@ fn run_cross_scope_checks(index: &mut ManifestIndex) {
     // when pub and sub live in different manifests. After the derivation:
     // it judges a written rate only where nothing derives one (K10).
     check_cross_scope_rate_hierarchy(index, &graph);
+    check_cross_scope_e2e(index);
 
     // Phase 71: fault detection and reaction. Derives FDTI from the guards'
     // detectors and FRTI from the reaction's route, and checks their sum
@@ -7424,6 +7447,72 @@ fn check_route_exclusion_blocking(
     }
 }
 
+/// E2E protection over the merged tree (rlm v0.3.63). rlm's per-manifest
+/// rules see one contract, and a subscriber's topic may be protected in the
+/// contract that publishes it, so their findings are dropped in
+/// `load_manifests` and judged here instead:
+/// - `e2e-data-id-duplicate`: two topics of the launch take one Data ID;
+/// - `e2e-required-undeclared`: a subscriber's `e2e: required` on a topic
+///   that declares no protection in any contract.
+fn check_cross_scope_e2e(index: &mut ManifestIndex) {
+    use ros_launch_manifest_types::E2eRequirement;
+    let mut by_id: BTreeMap<u16, (&String, &ResolvedTopic)> = BTreeMap::new();
+    let mut out = Vec::new();
+    for (fqn, t) in &index.topics {
+        let Some(e) = t.e2e else { continue };
+        match by_id.get(&e.data_id) {
+            None => {
+                by_id.insert(e.data_id, (fqn, t));
+            }
+            Some((other, _)) => {
+                out.push(Diagnostic {
+                    rule_id: "e2e-data-id-duplicate".to_string(),
+                    severity: Severity::Error,
+                    message: format!(
+                        "topic '{fqn}' takes Data ID {:#06x}, which '{other}' already has: a \
+                         receiver checks a frame's Data ID to tell the topics apart, so each \
+                         protected topic of the launch needs its own",
+                        e.data_id
+                    ),
+                    path: format!("topics.{fqn}.e2e.data_id"),
+                    span: None,
+                });
+            }
+        }
+    }
+    let mut ids: Vec<usize> = index.manifests.keys().copied().collect();
+    ids.sort_unstable();
+    for scope_id in ids {
+        let rm = &index.manifests[&scope_id];
+        for (n, nd) in &rm.manifest.nodes {
+            for (ep, props) in &nd.subscribers {
+                if props.e2e != Some(E2eRequirement::Required) {
+                    continue;
+                }
+                let ep_fqn = resolve_endpoint_ref(index, scope_id, &rm.ns, &format!("{n}/{ep}"));
+                for (fqn, t) in &index.topics {
+                    if t.e2e.is_some() || !t.subscribers.contains(&ep_fqn) {
+                        continue;
+                    }
+                    out.push(Diagnostic {
+                        rule_id: "e2e-required-undeclared".to_string(),
+                        severity: Severity::Error,
+                        message: format!(
+                            "{}: subscriber '{ep_fqn}' takes only E2E protected samples, and its \
+                             topic '{fqn}' declares no protection in any contract: state \
+                             `topics.<t>.e2e: {{ data_id: <0..=0xFFFF> }}` where it is declared",
+                            rm.file
+                        ),
+                        path: format!("nodes.{n}.sub.{ep}.e2e"),
+                        span: None,
+                    });
+                }
+            }
+        }
+    }
+    index.merge_diagnostics.extend(out);
+}
+
 /// Verify the rate hierarchy across merged topics.
 ///
 /// For each topic with `rate_hz` declared:
@@ -8276,6 +8365,7 @@ fn resolve_topics(manifest: &Manifest, scope: &ScopeEntry, index: &mut ManifestI
                     // so it cannot be known while one scope is being read.
                     derived_rate_hz: None,
                     lossless: topic_decl.lossless == Some(true),
+                    e2e: topic_decl.e2e,
                     depends_on: topic_decl.depends_on.as_ref().map(|t| qualify_name(&ns, t)),
                     scope_ids: vec![scope.id],
                     on_silence_after_ms: topic_decl
@@ -8388,6 +8478,7 @@ fn derive_topics_from_remaps(dump: &LaunchDump, index: &mut ManifestIndex) {
                     rate_hz: None,
                     derived_rate_hz: None,
                     lossless: false,
+                    e2e: None,
                     depends_on: None,
                     scope_ids: record.scope_id.into_iter().collect(),
                     on_silence_after_ms: None,
@@ -8504,6 +8595,27 @@ fn merge_topic(
     // `lossless` (rlm v0.3.48) is a requirement: one declaring scope makes
     // the merged topic lossless.
     existing.lossless |= decl.lossless == Some(true);
+    // `e2e` (rlm v0.3.63): one Data ID per topic, whichever scope states it.
+    match (existing.e2e, decl.e2e) {
+        (Some(a), Some(b)) if a.data_id != b.data_id => diagnostics.push(Diagnostic {
+            rule_id: "consistency".to_string(),
+            severity: Severity::Error,
+            message: format!(
+                "topic '{}' e2e Data ID mismatch: {:#06x} (existing) vs {:#06x} in scope {} \
+                 ({}/{})",
+                existing.fqn,
+                a.data_id,
+                b.data_id,
+                scope.id,
+                scope.pkg().unwrap_or("?"),
+                scope.file().unwrap_or("?"),
+            ),
+            path: format!("topics.{topic_name}.e2e.data_id"),
+            span: None,
+        }),
+        (None, Some(b)) => existing.e2e = Some(b),
+        _ => {}
+    }
     if existing.depends_on.is_none() {
         existing.depends_on = decl.depends_on.as_ref().map(|t| qualify_name(&scope.ns, t));
     }
@@ -12849,6 +12961,80 @@ mod chain_route_tests {
             },
         )
         .expect("load")
+    }
+
+    /// rlm v0.3.63 (nano-ros #7325): E2E protection over the merged tree.
+    /// The island requires protection on /traj, which the HPC contract
+    /// protects (clean), and on /plain, which no contract protects; /alarm
+    /// reuses /traj's Data ID from another contract. With no platform file
+    /// every protected topic is `e2e-carrier-unstated`; with one stating
+    /// `companion` the carrier reaches the model.
+    #[test]
+    fn e2e_is_judged_over_the_merged_tree_and_its_carrier_comes_from_the_platform_file() {
+        let index = index_of("contract_e2e");
+        let on = |rule: &str| -> Vec<String> {
+            let mut v: Vec<String> = index
+                .merge_diagnostics
+                .iter()
+                .chain(index.manifests.values().flat_map(|m| m.diagnostics.iter()))
+                .filter(|d| d.rule_id == rule)
+                .map(|d| d.path.clone())
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(
+            on("e2e-required-undeclared"),
+            ["nodes.gateway.sub.plain.e2e"]
+        );
+        assert_eq!(
+            on("e2e-data-id-duplicate").len(),
+            1,
+            "{:?}",
+            index.merge_diagnostics
+        );
+        assert_eq!(
+            on("e2e-carrier-unstated"),
+            [
+                "topics./alarm.e2e.carrier",
+                "topics./state.e2e.carrier",
+                "topics./traj.e2e.carrier"
+            ]
+        );
+        assert_eq!(index.topics["/traj"].e2e.map(|e| e.data_id), Some(0x0101));
+
+        let launch = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(3)
+            .expect("the repository root")
+            .join("tests/fixtures/contract_e2e/launch/bringup.launch.xml");
+        let record = crate::verbs::parse_launch_file(&launch, Default::default()).expect("parse");
+        let dump: LaunchDump =
+            serde_json::from_str(&serde_json::to_string(&record).expect("json")).expect("a dump");
+        let realization = ros_launch_manifest_types::parse::parse_realization_str(
+            "topics:\n  /traj: { e2e: { carrier: companion } }\n  /state: { e2e: { carrier: companion } }\n  /alarm: { e2e: { carrier: native } }\n",
+        )
+        .expect("realization");
+        let index = load_manifests(
+            &dump,
+            &ContractSources {
+                provider: true,
+                realization: Some(realization),
+                ..Default::default()
+            },
+        )
+        .expect("load");
+        let unstated = index
+            .manifests
+            .values()
+            .flat_map(|m| m.diagnostics.iter())
+            .filter(|d| d.rule_id == "e2e-carrier-unstated")
+            .count();
+        assert_eq!(unstated, 0);
+        assert_eq!(
+            index.topics["/traj"].e2e.and_then(|e| e.carrier),
+            Some(ros_launch_manifest_types::E2eCarrier::Companion)
+        );
     }
 
     /// rlm v0.3.59: `in_mode` takes a path off the routes of a chain judged

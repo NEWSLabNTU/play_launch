@@ -23,6 +23,13 @@
 //! A configured section is a promise to a receiver, so failing to keep it
 //! refuses the launch: a topic table that does not parse, or a library that
 //! cannot be found, is an error before anything is spawned.
+//!
+//! The contract states the same thing (rlm v0.3.63): `topics.<t>.e2e:
+//! { data_id }`, carried as `companion` by the target's platform file.
+//! [`with_model`] adds every such topic of the model to the table, so a
+//! launch whose contracts protect a topic needs no `e2e:` section at all;
+//! with one, the two must agree on each Data ID they both state. The table
+//! the run used is written to `<log dir>/e2e_topics.yaml`.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -177,6 +184,136 @@ pub fn resolve(
     }))
 }
 
+/// The topics the model protects (rlm v0.3.63), as `(FQN, Data ID)`. A
+/// protected topic play_launch cannot carry refuses the launch: `native`
+/// names the transport's own header, which a stock ROS 2 publisher does not
+/// have, and no carrier means the platform file never said how (`check`
+/// reports it as `e2e-carrier-unstated`).
+pub fn model_topics(
+    model: &ros_launch_manifest_model::SystemModel,
+) -> Result<BTreeMap<String, u16>> {
+    use ros_launch_manifest_model::E2eCarrier;
+    let mut out = BTreeMap::new();
+    for (topic, tc) in &model.contracts.topics {
+        let Some(e) = tc.e2e else { continue };
+        match e.carrier {
+            Some(E2eCarrier::Companion) => {
+                out.insert(topic.clone(), e.data_id);
+            }
+            Some(E2eCarrier::Native) => bail!(
+                "topic '{topic}' is E2E protected with carrier `native`, which play_launch \
+                 cannot realize: a stock ROS 2 publisher has no E2E header of its own. State \
+                 `carrier: companion` in this target's platform file \
+                 (`realization.topics.{topic}.e2e`)"
+            ),
+            None => bail!(
+                "topic '{topic}' is E2E protected and the platform file states no carrier \
+                 for it; state `realization: {{ topics: {{ {topic}: {{ e2e: {{ carrier: \
+                 companion }} }} }} }}` in this target's platform file"
+            ),
+        }
+    }
+    Ok(out)
+}
+
+/// Refuse, before anything is written, a run whose contracts protect a
+/// topic it cannot keep: the checks of [`with_model`] that need no log
+/// directory.
+pub fn preflight(
+    configured: Option<&E2eInjection>,
+    model: &ros_launch_manifest_model::SystemModel,
+) -> Result<()> {
+    let topics = model_topics(model)?;
+    if !topics.is_empty() && configured.is_none() && find_library(None).is_none() {
+        bail!(
+            "the contracts protect {} topic(s) with E2E (`topics.<t>.e2e`) but {} was not \
+             found (searched $PLAY_LAUNCH_E2E_SO, ../lib beside the binary and \
+             src/play_launch_e2e/target/release); without it no topic would be protected, \
+             so the launch is refused",
+            topics.len(),
+            SO_NAME
+        );
+    }
+    Ok(())
+}
+
+/// The injection a run uses: the `e2e:` section's, with every topic the
+/// model protects added (see the module doc). The merged table is written to
+/// `log_dir/e2e_topics.yaml`. `None` when neither protects anything.
+pub fn with_model(
+    configured: Option<E2eInjection>,
+    model: &ros_launch_manifest_model::SystemModel,
+    log_dir: &Path,
+) -> Result<Option<E2eInjection>> {
+    let from_model = model_topics(model)?;
+    if from_model.is_empty() {
+        return Ok(configured);
+    }
+    let (mut table, library) = match &configured {
+        Some(c) => {
+            let text = std::fs::read_to_string(&c.config)
+                .wrap_err_with(|| format!("e2e.config: cannot read {}", c.config.display()))?;
+            let t: Table = serde_yaml_ng::from_str(&text)
+                .wrap_err_with(|| format!("e2e.config {}", c.config.display()))?;
+            (t, c.library.clone())
+        }
+        None => {
+            let Some(lib) = find_library(None) else {
+                bail!(
+                    "the contracts protect {} topic(s) with E2E (`topics.<t>.e2e`) but {} \
+                     was not found (searched $PLAY_LAUNCH_E2E_SO, ../lib beside the binary \
+                     and src/play_launch_e2e/target/release); without it no topic would be \
+                     protected, so the launch is refused",
+                    from_model.len(),
+                    SO_NAME
+                );
+            };
+            (
+                Table {
+                    companion_prefix: None,
+                    topics: BTreeMap::new(),
+                },
+                std::path::absolute(&lib).unwrap_or(lib),
+            )
+        }
+    };
+    for (topic, id) in &from_model {
+        match table.topics.get(topic).map(data_id) {
+            Some(Some(have)) if have != *id => bail!(
+                "topic '{topic}': the e2e config gives Data ID {have:#06x} and the contract \
+                 {id:#06x}; a receiver checks one, so they must agree"
+            ),
+            Some(Some(_)) => {}
+            _ => {
+                table
+                    .topics
+                    .insert(topic.clone(), serde_yaml_ng::Value::from(u64::from(*id)));
+            }
+        }
+    }
+    let mut text = String::from(
+        "# Written by play_launch: the e2e config's table and the\n# topics the contracts protect.\n",
+    );
+    if let Some(p) = &table.companion_prefix {
+        text.push_str(&format!("companion_prefix: {p}\n"));
+    }
+    text.push_str("topics:\n");
+    for (topic, v) in &table.topics {
+        let id = data_id(v).ok_or_else(|| eyre::eyre!("topic '{topic}': bad Data ID"))?;
+        text.push_str(&format!("  {topic}: {id:#06x}\n"));
+    }
+    let topics = check_table(&text).map_err(|e| eyre::eyre!("e2e table: {e}"))?;
+    let config = log_dir.join("e2e_topics.yaml");
+    std::fs::write(&config, &text)
+        .wrap_err_with(|| format!("cannot write {}", config.display()))?;
+    let config = std::path::absolute(&config).unwrap_or(config);
+    Ok(Some(E2eInjection {
+        library,
+        config,
+        topics,
+    }))
+}
+
 /// Add the library to one process's environment, after whatever
 /// `LD_PRELOAD` it already carries (the interceptor's).
 pub fn inject(env: &mut HashMap<String, String>, e2e: &E2eInjection) {
@@ -225,6 +362,63 @@ mod tests {
         let mut bare = HashMap::new();
         inject(&mut bare, &e2e);
         assert_eq!(bare["LD_PRELOAD"], "/l/e2e.so");
+    }
+
+    fn model_with(
+        topics: &[(&str, u16, Option<ros_launch_manifest_model::E2eCarrier>)],
+    ) -> ros_launch_manifest_model::SystemModel {
+        let mut m = ros_launch_manifest_model::SystemModel::default();
+        for (t, id, carrier) in topics {
+            m.contracts.topics.insert(
+                t.to_string(),
+                ros_launch_manifest_model::TopicContract {
+                    e2e: Some(ros_launch_manifest_model::E2eContract {
+                        data_id: *id,
+                        carrier: *carrier,
+                    }),
+                    ..Default::default()
+                },
+            );
+        }
+        m
+    }
+
+    #[test]
+    fn the_contracts_protected_topics_join_the_table() {
+        use ros_launch_manifest_model::E2eCarrier::{Companion, Native};
+        let dir = tempfile::tempdir().unwrap();
+        let table = dir.path().join("t.yaml");
+        std::fs::write(&table, "companion_prefix: /x\ntopics: {/a: 1}\n").unwrap();
+        let configured = E2eInjection {
+            library: PathBuf::from("/l/e2e.so"),
+            config: table.clone(),
+            topics: 1,
+        };
+        let m = model_with(&[("/a", 1, Some(Companion)), ("/b", 0x0102, Some(Companion))]);
+        let r = with_model(Some(configured.clone()), &m, dir.path())
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.topics, 2);
+        assert_eq!(r.library, PathBuf::from("/l/e2e.so"));
+        let text = std::fs::read_to_string(&r.config).unwrap();
+        assert!(text.contains("companion_prefix: /x"), "{text}");
+        assert!(text.contains("/b: 0x0102"), "{text}");
+        // A model protecting nothing leaves the section as it was.
+        let none = with_model(Some(configured.clone()), &model_with(&[]), dir.path())
+            .unwrap()
+            .unwrap();
+        assert_eq!(none.config, table);
+        // Disagreement, `native` and no carrier refuse.
+        for (m, want) in [
+            (model_with(&[("/a", 2, Some(Companion))]), "must agree"),
+            (model_with(&[("/c", 3, Some(Native))]), "cannot realize"),
+            (model_with(&[("/c", 3, None)]), "no carrier"),
+        ] {
+            let e = with_model(Some(configured.clone()), &m, dir.path())
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains(want), "{want}: {e}");
+        }
     }
 
     #[test]

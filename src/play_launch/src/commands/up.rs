@@ -511,6 +511,12 @@ pub(crate) async fn play(
             (None, None)
         };
 
+    // E2E protection the contracts state (rlm v0.3.63) that this run cannot
+    // keep refuses it here, before `create_log_dir`, like the interception
+    // ruling above: a carrier play_launch cannot realize, no carrier, or no
+    // library.
+    crate::execution::e2e::preflight(runtime_config.e2e.as_ref(), &system_model)?;
+
     // Prepare directories
     debug!("Creating log directories...");
     // #0098: opt-in retention of earlier runs, before this one is created.
@@ -1067,7 +1073,10 @@ pub(crate) async fn play(
     // E2E protection (`execution::e2e`). After the interceptor, so the
     // library is second in LD_PRELOAD and its companions stay out of the
     // interceptor's view.
-    if let Some(e2e) = &runtime_config.e2e {
+    // The contracts' protected topics (rlm v0.3.63) join the section's.
+    let e2e =
+        crate::execution::e2e::with_model(runtime_config.e2e.clone(), &system_model, &log_dir)?;
+    if let Some(e2e) = &e2e {
         for ctx in &mut pure_node_contexts {
             crate::execution::e2e::inject(&mut ctx.cmdline.env, e2e);
         }

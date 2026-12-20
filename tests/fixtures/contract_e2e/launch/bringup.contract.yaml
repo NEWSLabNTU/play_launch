@@ -1,0 +1,21 @@
+# The HPC side. /traj and /state are protected; /plain is not, yet the
+# island (island.contract.yaml) requires protection on it, which only the
+# merged tree can see (`e2e-required-undeclared`).
+nodes:
+  planner:
+    pub:
+      traj: {}
+      state: {}
+      plain: {}
+topics:
+  /traj:
+    type: std_msgs/msg/String
+    pub: [planner/traj]
+    e2e: { data_id: 0x0101 }
+  /state:
+    type: std_msgs/msg/String
+    pub: [planner/state]
+    e2e: { data_id: 0x0105 }
+  /plain:
+    type: std_msgs/msg/String
+    pub: [planner/plain]

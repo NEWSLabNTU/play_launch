@@ -465,6 +465,7 @@ fn sub_contract(
         && qos.is_none()
         && !state
         && !required
+        && p.e2e.is_none()
         && p.buffer.is_none()
         && p.max_transport.is_none()
         && p.link.is_none()
@@ -478,6 +479,8 @@ fn sub_contract(
         return None;
     }
     Some(model::SubContract {
+        // rlm v0.3.63: the subscriber takes only E2E protected samples.
+        e2e_required: p.e2e.is_some(),
         count: p.count,
         created: p.created.map(created_contract),
         min_rate_hz: p.min_rate_hz.hz(),
@@ -906,6 +909,8 @@ fn path_contract(
         // Design issue 65: set by the caller for a node path, which knows
         // the node's FQN the endpoint refs are spelled with.
         reads: Vec::new(),
+        // rlm #46: `reads: []` written is "reads nothing", not the default.
+        reads_stated: decl.reads_stated,
     }
 }
 
@@ -1577,6 +1582,17 @@ pub fn build_system_model(
         let tc = model::TopicContract {
             rate_hz: t.rate_hz,
             lossless: t.lossless,
+            // rlm v0.3.63: the Data ID from the contract, the carrier from
+            // the target's platform file (folded in by `fold_realization`).
+            e2e: t.e2e.map(|e| model::E2eContract {
+                data_id: e.data_id,
+                carrier: e.carrier.map(|c| match c {
+                    ros_launch_manifest_types::E2eCarrier::Companion => {
+                        model::E2eCarrier::Companion
+                    }
+                    ros_launch_manifest_types::E2eCarrier::Native => model::E2eCarrier::Native,
+                }),
+            }),
             depends_on: t.depends_on.clone(),
             qos: t.qos.as_ref().map(qos_contract),
             on_silence_after_ms: t.on_silence_after_ms,

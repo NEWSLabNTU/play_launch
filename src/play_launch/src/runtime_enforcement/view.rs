@@ -1235,6 +1235,7 @@ mod tests {
                 rate_hz: Some(10.0),
                 derived_rate_hz: None,
                 lossless: true,
+                e2e: None,
                 depends_on: None,
                 scope_ids: vec![0],
                 on_silence_after_ms: None,

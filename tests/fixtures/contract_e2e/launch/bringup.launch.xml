@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<!-- rlm v0.3.63 (nano-ros #7325): E2E protection in the contract, the
+     carrier in the platform file. -->
+<launch>
+  <node pkg="demo_nodes_cpp" exec="talker" name="planner" namespace="/hpc"/>
+  <include file="$(dirname)/island.launch.xml"/>
+</launch>

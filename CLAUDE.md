@@ -490,6 +490,12 @@ from the handle skipped the E2E hooks in every Python node); and a configured
 section with an unreadable table or no library refuses the launch, since a
 receiver that expects frames would otherwise see silence. Fault injection
 (`PLAY_LAUNCH_E2E_FAULT`) exists only in a `--features fault-injection` build.
+Since rlm v0.3.63 a contract states the same thing (`topics.<t>.e2e:
+{ data_id }`, the carrier in the platform file's `realization.topics`):
+`e2e::with_model` merges the model's protected topics into the section's
+table (or builds one with no section), writes it to the run's
+`e2e_topics.yaml`, and `e2e::preflight` refuses `native`, an unstated
+carrier or a missing library before `create_log_dir`.
 
 When enabled, play_launch creates a shared memory ring buffer per child, injects `LD_PRELOAD` + fd env vars, and spawns a consumer tokio task that writes `frontier_summary.json` and `stats_summary.json` to `play_log/<ts>/interception/` on shutdown.
 

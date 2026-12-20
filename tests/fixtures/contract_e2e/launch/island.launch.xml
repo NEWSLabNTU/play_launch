@@ -1,0 +1,4 @@
+<?xml version="1.0"?>
+<launch>
+  <node pkg="demo_nodes_cpp" exec="listener" name="gateway" namespace="/island"/>
+</launch>

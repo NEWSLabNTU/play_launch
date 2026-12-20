@@ -1437,9 +1437,14 @@ fn render_scope_diagnostics(
                 // `manifest_loader` is authoritative. Per-manifest emission
                 // creates O(n) duplicates for legitimate cross-scope
                 // endpoints.
-                check_result
-                    .diagnostics
-                    .retain(|d| d.rule_id != "dangling-entity" && d.rule_id != "service-wiring");
+                // The E2E rules (rlm v0.3.63) likewise: a subscriber's topic
+                // may be protected in the contract that publishes it.
+                check_result.diagnostics.retain(|d| {
+                    d.rule_id != "dangling-entity"
+                        && d.rule_id != "service-wiring"
+                        && d.rule_id != "e2e-required-undeclared"
+                        && d.rule_id != "e2e-data-id-duplicate"
+                });
                 // Show what the LOADER decided, not what a fresh re-run
                 // derives. The re-run exists only to recover spans the stored
                 // diagnostics lack, so anything the loader suppressed —

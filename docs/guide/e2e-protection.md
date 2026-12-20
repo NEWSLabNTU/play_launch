@@ -36,6 +36,42 @@ be found, the launch is refused before anything starts, because a receiver
 that expects frames would otherwise see silence. `e2e.library: <path>` names
 the library explicitly; by default it is the one shipped beside play_launch.
 
+## From the contract
+
+A launch with contracts can state the protection there instead, where the
+receiver's side reads it too. The contract says which topics are protected
+and under which Data ID:
+
+```yaml
+topics:
+  /planning/scenario_planning/trajectory:
+    type: autoware_planning_msgs/msg/Trajectory
+    e2e: { data_id: 0x0101 }
+```
+
+and a subscriber that must take only protected samples says so with
+`e2e: required`. How a target carries the protection belongs to that
+target's platform file, not to the contract:
+
+```yaml
+realization:
+  topics:
+    /planning/scenario_planning/trajectory: { e2e: { carrier: companion } }
+```
+
+`companion` is the companion topic this page describes, and the only carrier
+play_launch can realize. `native`, the transport's own E2E header, is for
+targets whose middleware has one; a launch whose platform file names it is
+refused, as is a protected topic whose carrier the platform file does not
+state. `play_launch check` reports both, plus a Data ID given to two topics
+(`e2e-data-id-duplicate`) and a required subscriber on an unprotected topic
+(`e2e-required-undeclared`).
+
+`play_launch launch` and `play_launch up` then need no `e2e:` section: the
+contracts' protected topics are the table. With a section too, the two are
+merged, and a topic both name must have the same Data ID in each. The table
+the run used is written to `play_log/<timestamp>/e2e_topics.yaml`.
+
 ## What goes on the wire
 
 For a publisher of `/x`, a publisher of `<companion_prefix>/x` is created on
