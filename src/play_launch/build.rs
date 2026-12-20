@@ -76,7 +76,10 @@ fn embed_long_version() {
     let describe = std::env::var("PLAY_LAUNCH_GIT_DESCRIBE")
         .ok()
         .filter(|s| !s.is_empty())
-        .or_else(|| git(&["describe", "--tags", "--always", "--dirty"]));
+        // `v*` only: a nightly's tag (`nightly-<stamp>`) is a release's
+        // name, not a version, and the newest one would otherwise name
+        // every local build after it.
+        .or_else(|| git(&["describe", "--tags", "--match", "v*", "--always", "--dirty"]));
 
     // Rebuild when the commit, the branch, a tag or the index moves.
     if let Some(git_dir) = git(&["rev-parse", "--absolute-git-dir"]) {
