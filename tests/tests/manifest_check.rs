@@ -3654,6 +3654,9 @@ fn chains_are_judged_in_their_modes_and_from_a_request() {
         "{out}"
     );
     assert!(!out.contains("det03"), "{out}");
+    // rlm v0.3.60: the dropped endpoint left the tracker's paths too.
+    assert!(!out.contains("reads-unknown"), "{out}");
+    assert!(!out.contains("only03"), "{out}");
     assert!(!out.contains("$(var camera)"), "{out}");
 }
 

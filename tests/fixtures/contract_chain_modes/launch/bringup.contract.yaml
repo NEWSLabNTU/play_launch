@@ -69,8 +69,21 @@ nodes:
   tracker:
     sub:
       det01: {}
-      det03: { if: $(var det03) }
+      det03: { if: $(var det03), sampled: true }
       info: {}
+      only03: { if: $(var det03) }
+    pub:
+      tracks: {}
+    paths:
+      # rlm v0.3.60: det03 leaves the path's reads where it is not created
+      publish:
+        trigger: { input: [det01] }
+        reads: [det03]
+        output: [tracks]
+      # and a path triggered only by a dropped endpoint goes with it
+      on_only03:
+        trigger: { input: [only03] }
+        output: [tracks]
 
 event_chains:
   s.kin_auto:
@@ -119,7 +132,11 @@ topics:
     sub: [tracker/det01]
   /s/det03:
     type: std_msgs/msg/String
-    sub: [tracker/det03]
+    sub: [tracker/det03, tracker/only03]
+  /s/tracks:
+    type: std_msgs/msg/String
+    pub: [tracker/tracks]
+    external: sub
   /s/cam/$(var camera)/info:
     type: std_msgs/msg/String
     external: pub

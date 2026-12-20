@@ -8,6 +8,13 @@ allowance heavily.
 
 ## Unreleased
 
+- **Changed:** ros-launch-manifest v0.3.60 (from v0.3.59): an endpoint
+  dropped by its `if:` leaves its node's paths' `reads`, `output` and
+  `trigger.input`, and a path left with no trigger input goes with it
+  (autoware-contract #85: the pose initializer's one initialize path reads
+  the GNSS pose and the stop-check twist, each created only with its
+  module). Fixture `contract_chain_modes` gains such a path;
+  `chains_are_judged_in_their_modes_and_from_a_request` checks it.
 - **Changed:** ros-launch-manifest v0.3.59 (from v0.3.58).
 - **Added:** `in_mode:` (rlm v0.3.59, autoware-contract #122). An event
   chain judged at a node-internal mode routes over the graph without the
