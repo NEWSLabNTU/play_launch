@@ -27,7 +27,10 @@ allowance heavily.
   heartbeat timer's 100 ms latency alone).
 - **Added:** a node key may hold `$(var …)` (rlm v0.3.61, design issue 62,
   autoware-contract #29); the value lookup substitutes it with the scope's
-  arguments before resolving the node.
+  arguments before resolving the node, and a value under an item the
+  scope's conditions drop is recognised by its substituted path, so it is
+  not read (Autoware's topic monitors: a 0 Hz error_rate under the
+  subscription variant a row does not create).
 - **Fixed:** a deviation of a cross-scope finding that names a node by its
   FQN (`sync-feasibility`, `sync-budget`) matches the contract's own key
   (`nodes.<key>.paths.<p>.sync`), in each scope the contract is bound to,

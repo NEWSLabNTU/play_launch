@@ -1,5 +1,6 @@
 <?xml version="1.0"?>
 <launch>
   <arg name="suffix" default="a"/>
+  <arg name="watch_rate" default="0"/>
   <node pkg="demo_nodes_cpp" exec="listener" name="mon_$(var suffix)" namespace="/s"/>
 </launch>

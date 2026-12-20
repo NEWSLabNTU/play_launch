@@ -683,13 +683,24 @@ pub(crate) fn parse_scope_instance(
     } else {
         ros_launch_manifest_types::resolve_args(&first.args, &scope.args).unwrap_or_default()
     };
+    // A value's path names its node by the key as written; with `$(var …)`
+    // in the key (rlm v0.3.61, #29) the dropped items below are named by the
+    // substituted key, so the path is substituted to be compared with them.
+    let substituted = |path: &str| -> String {
+        if path.contains("$(") {
+            ros_launch_manifest_types::substitute_str(path, &args)
+                .unwrap_or_else(|_| path.to_string())
+        } else {
+            path.to_string()
+        }
+    };
     let lookup = ScopeLookup {
         index,
         scope,
         variables: &dump.variables,
         manifest: &first,
         contract_file,
-        args,
+        args: args.clone(),
     };
     let resolution = first.resolve_values(&lookup);
     let mut manifest = parse_manifest_str_with_values(source, Some(&resolution.values))?;
@@ -702,7 +713,7 @@ pub(crate) fn parse_scope_instance(
     // it (rlm v0.3.53: lets are lazy).
     let dropped = dropped_entities(&first, scope);
     let diags = resolution
-        .errors_where(&|path| !dropped.undeclared_at(path))
+        .errors_where(&|path| !dropped.undeclared_at(&substituted(path)))
         .into_iter()
         .map(|e| Diagnostic {
             rule_id: e.code.to_string(),

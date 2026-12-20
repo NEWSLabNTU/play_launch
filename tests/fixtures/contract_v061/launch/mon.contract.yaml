@@ -2,7 +2,9 @@
 # launch file included twice; its node is named from the include's argument.
 # The join's 10 ms timeout cannot span the 10 Hz inputs (sync-feasibility, a
 # cross-scope rule that names the node by its FQN); the deviation names it by
-# this contract's key and matches each include's instance (#84).
+# this contract's key and matches each include's instance (#84). A value under an
+# endpoint the include's condition drops is not read, though its path names the node by
+# the key as written.
 args:
   suffix: {}
 
@@ -11,6 +13,8 @@ nodes:
     sub:
       left: {}
       right: {}
+      # created only for an include named `watched`: its 0 Hz floor is not read here
+      watched: { if: $(var suffix) == watched, min_rate: $(var watch_rate) Hz }
     pub:
       out: {}
     paths:
@@ -27,6 +31,10 @@ topics:
   /s/right:
     type: std_msgs/msg/Empty
     sub: [mon_$(var suffix)/right]
+  /s/watched:
+    type: std_msgs/msg/Empty
+    sub: [mon_$(var suffix)/watched]
+    external: pub
   /s/mon_$(var suffix)/out:
     type: std_msgs/msg/Empty
     pub: [mon_$(var suffix)/out]

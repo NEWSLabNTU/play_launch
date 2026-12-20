@@ -3701,6 +3701,8 @@ fn v061_exact_joins_reading_reactions_and_included_twice() {
     }
     assert!(!out.contains("deviation-stale"), "{out}");
     assert!(!out.contains("$(var suffix)"), "{out}");
+    // The dropped `watched` endpoint's 0 Hz floor is not read.
+    assert!(!out.contains("value-range"), "{out}");
 
     // #123: the hop is judged against `within`, naming the wait.
     let contract = dir.join("bringup.contract.yaml");
