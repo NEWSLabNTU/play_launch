@@ -39,6 +39,8 @@ jobs:
   # scheduled nightly is skipped when main has not moved since the last one.
   plan:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     outputs:
       nightly: ${{ steps.plan.outputs.nightly }}
       version: ${{ steps.plan.outputs.version }}
@@ -64,6 +66,17 @@ jobs:
             SKIP=true
           fi
           echo "nightly $VERSION at $GITHUB_SHA (last: ${LAST_TAG:-none} ${LAST}; skip: $SKIP)"
+          # The tag is made NOW, while the commit is still a branch's tip.
+          # The workflow token is refused (HTTP 403, "Resource not
+          # accessible by integration") a tag on a commit main has moved
+          # past, so a tag made at publish time failed whenever anything
+          # landed on main during the two-hour build; a release on a tag
+          # that exists is not refused (measured 2026-12-20). A run that
+          # does not publish deletes the tag again (nightly-cleanup).
+          if [ "$SKIP" = false ]; then
+            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" --jq .ref
+          fi
           {
             echo "nightly=true"; echo "version=$VERSION"; echo "tag=$TAG"; echo "skip=$SKIP"
           } >> "$GITHUB_OUTPUT"
@@ -405,8 +418,9 @@ jobs:
         TAG: ${{ needs.plan.outputs.tag }}
         VERSION: ${{ needs.plan.outputs.version }}
       run: |
+        # The tag exists (plan made it); creating the release makes no ref.
         gh release create "$TAG" payloads/*.tar.xz \
-          --prerelease --latest=false --target "$GITHUB_SHA" \
+          --prerelease --latest=false --verify-tag \
           --title "Nightly $VERSION" \
           --notes "play_launch $VERSION, built from $GITHUB_SHA. Install with \`pip install --pre --upgrade play_launch\`; the front end downloads its archive from here. Deleted after 14 days."
     - name: Delete nightlies older than 14 days
@@ -421,6 +435,40 @@ jobs:
             gh release delete "$tag" --yes --cleanup-tag
           fi
         done
+        # A tag a failed run left behind with no release (nightly-cleanup
+        # is best effort).
+        gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/nightly-" --jq '.[].ref' \
+          | sed 's|^refs/tags/||' | while read -r tag; do
+          if [ "${tag#nightly-}" \< "$cutoff" ] && ! gh release view "$tag" >/dev/null 2>&1; then
+            echo "deleting tag $tag"
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" || true
+          fi
+        done
+
+  # A nightly that did not publish takes its tag back, so no tag names a
+  # nightly that does not exist. Kept when the release exists: a failure
+  # after it (the pruning) leaves a nightly worth keeping.
+  nightly-cleanup:
+    needs: [plan, publish-nightly]
+    if: >-
+      always() && needs.plan.outputs.nightly == 'true' &&
+      needs.plan.outputs.skip != 'true' && needs.publish-nightly.result != 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+    - name: Delete the tag of a nightly that was not published
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        TAG: ${{ needs.plan.outputs.tag }}
+      run: |
+        if gh release view "$TAG" >/dev/null 2>&1; then
+          echo "$TAG has a release; kept"
+        else
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" && echo "deleted $TAG" \
+            || echo "::warning::could not delete tag $TAG; the 14-day pruning will"
+        fi
 
   # PyPI gets the front end only, after its archives are on GitHub.
   publish-pypi:

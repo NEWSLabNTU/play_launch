@@ -3505,7 +3505,10 @@ this run's release tag, refusing a missing or doubled archive; the wheel),
 archive, `scripts/smoke_wheel.sh`), then on a `v*` tag `release`, or for a
 nightly `publish-nightly` (its own pre-release `nightly-<stamp>`; older
 than 14 days deleted), and `publish-pypi` (trusted publishing, the front
-end only). Nightly: `schedule` 18:00 UTC, or a manual run with `nightly:
+end only). A nightly's tag is made in `plan`, while its commit is still
+main's tip: the workflow token is refused (403) a tag on a commit main has
+moved past, and `nightly-cleanup` deletes the tag of a nightly that did
+not publish. Nightly: `schedule` 18:00 UTC, or a manual run with `nightly:
 true`; `pip install --pre --upgrade play_launch` takes it. A new
 distribution = a row in `build-payload` and `smoke-test`, its name in
 `front-end`'s `--expect`, and its Python in `payload.DISTRO_PYTHON`. Local:
