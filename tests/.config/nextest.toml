@@ -120,3 +120,9 @@ fail-fast = true
 [[profile.default.overrides]]
 filter = "binary(graph_endpoints)"
 slow-timeout = { period = "60s", terminate-after = 2 }
+
+# E2E protection: three verifier runs per launch, each waiting for discovery
+# and five 1 Hz frames.
+[[profile.default.overrides]]
+filter = "binary(e2e_protection)"
+slow-timeout = { period = "60s", terminate-after = 2 }

@@ -1,0 +1,32 @@
+[package]
+name = "play_launch_e2e"
+version = "0.1.0"
+edition = "2024"
+description = "LD_PRELOAD E2E protector: a companion frame (Data ID, counter, length, timestamp, CRC, CDR) per publish of a listed topic"
+license = "Apache-2.0"
+
+[lib]
+# cdylib: the preload library. rlib: the frame and config modules, for the
+# tests and the vector tool; nothing outside this crate links it, because the
+# rlib carries the exported hook symbols too.
+crate-type = ["cdylib", "rlib"]
+
+# Not part of the main workspace — built standalone (no colcon deps).
+[workspace]
+
+[features]
+# The frame's CRC is CRC-32/ISO-HDLC (the Ethernet CRC, L4 profile A). This
+# feature swaps it for CRC-32C (Castagnoli), should the design move to it.
+crc32c = ["dep:crc32c"]
+# Test builds only: `PLAY_LAUNCH_E2E_FAULT` corrupts chosen frames (see
+# src/fault.rs). The shipped library is built without it and refuses the
+# variable.
+fault-injection = []
+
+[dependencies]
+libc = "0.2"
+parking_lot = "0.12"
+crc32fast = "1.4"
+crc32c = { version = "0.6", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_yaml_ng = "0.10"

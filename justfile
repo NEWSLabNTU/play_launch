@@ -139,6 +139,7 @@ build: check-submodules
     colcon build {{colcon_flags}} --base-paths src
     just build-pyexec
     just build-interception
+    just build-e2e
     # The layer-2 developer binary. `play_launch` carries every verb a user
     # needs, so this is NOT bundled into the wheel — but the integration
     # tests, `just compare-dumps` and the layer-2 isolation gate all run it,
@@ -281,6 +282,30 @@ build-interception:
     fi
     if [ "$built" != "$canonical" ] && [ ! "$built" -ef "$canonical" ]; then
         echo "note: cargo built into $target_dir, not the canonical tree; copying"
+        mkdir -p "$(dirname "$canonical")"
+        cp -f "$built" "$canonical"
+    fi
+    echo "Built: $canonical ($(stat -c %s "$canonical") bytes)"
+
+# Build the E2E preload library (standalone, not in colcon workspace).
+# It needs no ROS to build: every rcl and rosidl type it touches is declared
+# in the crate, and the symbols are found at run time. Same artifact dance as
+# build-interception: ask cargo where it built, copy to the canonical path
+# bundle_wheel.sh and the tests look in.
+build-e2e:
+    #!/usr/bin/env bash
+    set -e
+    (cd src/play_launch_e2e && cargo build --release)
+    canonical="src/play_launch_e2e/target/release/libplay_launch_e2e.so"
+    target_dir=$(cd src/play_launch_e2e \
+        && cargo metadata --format-version 1 --no-deps 2>/dev/null \
+        | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+    built="${target_dir}/release/libplay_launch_e2e.so"
+    if [ ! -f "$built" ]; then
+        echo "ERROR: cargo reported success but produced no cdylib in ${target_dir:-<unknown>}/release" >&2
+        exit 1
+    fi
+    if [ "$built" != "$canonical" ] && [ ! "$built" -ef "$canonical" ]; then
         mkdir -p "$(dirname "$canonical")"
         cp -f "$built" "$canonical"
     fi
@@ -530,7 +555,7 @@ clean:
     # standalone build, while a fresh container had only colcon's redirected
     # target dir and nothing in the canonical path.
     rm -rf src/ros-launch-resolve/target
-    rm -rf src/play_launch_interception/target src/spsc_shm/target
+    rm -rf src/play_launch_interception/target src/spsc_shm/target src/play_launch_e2e/target
     rm -rf .cargo/config.toml
     rm -rf play_log tmp *.egg-info
     scripts/bundle_wheel.sh --clean
@@ -1258,6 +1283,12 @@ check:
     # gate would then reject.
     step "play-launch-tests (clippy + rustfmt)" \
         bash -c 'cd tests && cargo +nightly fmt --check && cargo clippy --all-targets -- -D warnings'
+
+    # The E2E preload library: its own workspace, so nothing above reaches it.
+    # Its unit tests run here too, in both CRC builds, because the frame
+    # format is a contract with a receiver on another machine.
+    step "play_launch_e2e (clippy + rustfmt + tests)" \
+        bash -c 'cd src/play_launch_e2e && cargo +nightly fmt --check && cargo clippy --all-targets -- -D warnings && cargo test -q && cargo test -q --features crc32c'
 
     step "Python (ruff)" python3 -m ruff check python/
 

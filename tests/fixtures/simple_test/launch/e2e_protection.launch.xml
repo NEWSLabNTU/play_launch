@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<launch>
+  <!-- E2E protection (tests/tests/e2e_protection.rs): one publisher per
+       protected topic, from a C++ node, a Python node and a composable. -->
+  <node pkg="demo_nodes_cpp" exec="talker" name="e2e_talker"/>
+  <node pkg="demo_nodes_py" exec="talker" name="e2e_talker_py">
+    <remap from="chatter" to="chatter_py"/>
+  </node>
+  <node_container pkg="rclcpp_components" exec="component_container" name="e2e_container" namespace="/">
+    <composable_node pkg="composition" plugin="composition::Talker" name="e2e_composable_talker" namespace="/">
+      <remap from="chatter" to="chatter_c"/>
+    </composable_node>
+  </node_container>
+</launch>

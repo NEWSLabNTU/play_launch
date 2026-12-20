@@ -1,6 +1,7 @@
 pub mod cgroup;
 pub mod context;
 pub mod cpuset;
+pub mod e2e;
 pub mod lifecycle_autostart;
 pub mod node_cmdline;
 pub mod rt_helper_client;

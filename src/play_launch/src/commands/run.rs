@@ -525,6 +525,19 @@ async fn run_direct(
         }
     }
 
+    // E2E protection, after the interceptor (see `up::play`).
+    if let Some(e2e) = &runtime_config.e2e {
+        for ctx in &mut pure_node_contexts {
+            crate::execution::e2e::inject(&mut ctx.cmdline.env, e2e);
+        }
+        info!(
+            "E2E: {} topic(s) protected by {} ({})",
+            e2e.topics,
+            e2e.library.display(),
+            e2e.config.display()
+        );
+    }
+
     let (sched_plan, sched_helper, sched_helper_join) = if let Some(resolved) = &resolved_sched {
         let path = &resolved.path;
         // `play_launch run` has no contract-loading infrastructure (single

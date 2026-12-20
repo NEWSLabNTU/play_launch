@@ -143,6 +143,26 @@ struct Runtime {
 /// Lazily initialized on first hook invocation.
 static RUNTIME: OnceLock<Option<Runtime>> = OnceLock::new();
 
+/// `dlsym` of `name` in `source`, taking it from `RTLD_NEXT` first when
+/// `source` is a library handle.
+///
+/// In a Python process rcl is loaded with `RTLD_LOCAL`, so the originals come
+/// from its handle (`try_resolve_originals`, strategy 2). A preload listed
+/// after this one (the E2E library, `src/play_launch_e2e`) is still in the
+/// global scope and defines some of the same hooks; taking those from rcl's
+/// handle would skip it, so each symbol is looked up in the chain first and
+/// in the handle only where the chain has none. Found by the E2E test: a
+/// Python node under both preloads published no companion frame.
+unsafe fn next_first(source: *mut c_void, name: *const c_char) -> *mut c_void {
+    if source != libc::RTLD_NEXT {
+        let p = unsafe { libc::dlsym(libc::RTLD_NEXT, name) };
+        if !p.is_null() {
+            return p;
+        }
+    }
+    unsafe { libc::dlsym(source, name) }
+}
+
 /// Resolve all 4 rcl symbols from `source`, returning `None` if any are
 /// missing.
 ///
@@ -151,10 +171,10 @@ static RUNTIME: OnceLock<Option<Runtime>> = OnceLock::new();
 /// `source` must be a valid handle for `dlsym` (`RTLD_NEXT` or a dlopen'd
 /// handle).
 unsafe fn resolve_from(source: *mut c_void) -> Option<Originals> {
-    let publisher_init = unsafe { libc::dlsym(source, c"rcl_publisher_init".as_ptr()) };
-    let publish = unsafe { libc::dlsym(source, c"rcl_publish".as_ptr()) };
-    let subscription_init = unsafe { libc::dlsym(source, c"rcl_subscription_init".as_ptr()) };
-    let take = unsafe { libc::dlsym(source, c"rcl_take".as_ptr()) };
+    let publisher_init = unsafe { next_first(source, c"rcl_publisher_init".as_ptr()) };
+    let publish = unsafe { next_first(source, c"rcl_publish".as_ptr()) };
+    let subscription_init = unsafe { next_first(source, c"rcl_subscription_init".as_ptr()) };
+    let take = unsafe { next_first(source, c"rcl_take".as_ptr()) };
 
     if publisher_init.is_null()
         || publish.is_null()
@@ -166,8 +186,8 @@ unsafe fn resolve_from(source: *mut c_void) -> Option<Originals> {
 
     // Optional node accessors — may be missing in non-ROS processes
     // (in that case topic-name expansion silently skips).
-    let node_get_name = unsafe { libc::dlsym(source, c"rcl_node_get_name".as_ptr()) };
-    let node_get_namespace = unsafe { libc::dlsym(source, c"rcl_node_get_namespace".as_ptr()) };
+    let node_get_name = unsafe { next_first(source, c"rcl_node_get_name".as_ptr()) };
+    let node_get_namespace = unsafe { next_first(source, c"rcl_node_get_namespace".as_ptr()) };
     let node_get_name = if node_get_name.is_null() {
         None
     } else {
@@ -184,12 +204,12 @@ unsafe fn resolve_from(source: *mut c_void) -> Option<Originals> {
     // Optional rcl/rcutils helpers for full `{node}` / `{ns}` /
     // `{namespace}` topic substitution. All five must be resolved
     // together; otherwise we fall back to the hand-rolled expansion.
-    let expand = unsafe { libc::dlsym(source, c"rcl_expand_topic_name".as_ptr()) };
+    let expand = unsafe { next_first(source, c"rcl_expand_topic_name".as_ptr()) };
     let default_subs =
-        unsafe { libc::dlsym(source, c"rcl_get_default_topic_name_substitutions".as_ptr()) };
-    let alloc = unsafe { libc::dlsym(source, c"rcutils_get_default_allocator".as_ptr()) };
-    let map_init = unsafe { libc::dlsym(source, c"rcutils_string_map_init".as_ptr()) };
-    let map_fini = unsafe { libc::dlsym(source, c"rcutils_string_map_fini".as_ptr()) };
+        unsafe { next_first(source, c"rcl_get_default_topic_name_substitutions".as_ptr()) };
+    let alloc = unsafe { next_first(source, c"rcutils_get_default_allocator".as_ptr()) };
+    let map_init = unsafe { next_first(source, c"rcutils_string_map_init".as_ptr()) };
+    let map_fini = unsafe { next_first(source, c"rcutils_string_map_fini".as_ptr()) };
     let (
         expand_topic_name,
         get_default_topic_name_substitutions,
@@ -230,7 +250,7 @@ unsafe fn resolve_from(source: *mut c_void) -> Option<Originals> {
     // Optional remap support. One symbol, resolved on its own: it is the
     // whole of what rcl does to a topic name, so nothing else needs to be
     // present for it to be correct.
-    let resolve = unsafe { libc::dlsym(source, c"rcl_node_resolve_name".as_ptr()) };
+    let resolve = unsafe { next_first(source, c"rcl_node_resolve_name".as_ptr()) };
     let node_resolve_name = if resolve.is_null() || alloc.is_null() {
         None
     } else {
@@ -240,7 +260,7 @@ unsafe fn resolve_from(source: *mut c_void) -> Option<Originals> {
     // `dlsym` on a library handle searches its dependencies too, so the rmw
     // and rcutils symbols resolve from rcl's handle as well as RTLD_NEXT.
     let sym = |name: &CStr| {
-        let p = unsafe { libc::dlsym(source, name.as_ptr()) };
+        let p = unsafe { next_first(source, name.as_ptr()) };
         (!p.is_null()).then_some(p)
     };
     let publish_serialized = sym(c"rcl_publish_serialized_message")
@@ -834,10 +854,10 @@ fn try_resolve_rmw_originals() -> Option<RmwOriginals> {
 /// `source` must be a valid handle for `dlsym` (`RTLD_NEXT` or a
 /// dlopen'd handle).
 unsafe fn resolve_rmw_from(source: *mut c_void) -> Option<RmwOriginals> {
-    let create_publisher = unsafe { libc::dlsym(source, c"rmw_create_publisher".as_ptr()) };
-    let create_subscription = unsafe { libc::dlsym(source, c"rmw_create_subscription".as_ptr()) };
-    let publish = unsafe { libc::dlsym(source, c"rmw_publish".as_ptr()) };
-    let take_with_info = unsafe { libc::dlsym(source, c"rmw_take_with_info".as_ptr()) };
+    let create_publisher = unsafe { next_first(source, c"rmw_create_publisher".as_ptr()) };
+    let create_subscription = unsafe { next_first(source, c"rmw_create_subscription".as_ptr()) };
+    let publish = unsafe { next_first(source, c"rmw_publish".as_ptr()) };
+    let take_with_info = unsafe { next_first(source, c"rmw_take_with_info".as_ptr()) };
 
     if create_publisher.is_null()
         || create_subscription.is_null()
@@ -849,10 +869,10 @@ unsafe fn resolve_rmw_from(source: *mut c_void) -> Option<RmwOriginals> {
 
     // Optional DDS event symbols — may not be present in older RMW
     // implementations. Hooks degrade to pass-through when missing.
-    let publisher_event_init = unsafe { libc::dlsym(source, c"rmw_publisher_event_init".as_ptr()) };
+    let publisher_event_init = unsafe { next_first(source, c"rmw_publisher_event_init".as_ptr()) };
     let subscription_event_init =
-        unsafe { libc::dlsym(source, c"rmw_subscription_event_init".as_ptr()) };
-    let take_event = unsafe { libc::dlsym(source, c"rmw_take_event".as_ptr()) };
+        unsafe { next_first(source, c"rmw_subscription_event_init".as_ptr()) };
+    let take_event = unsafe { next_first(source, c"rmw_take_event".as_ptr()) };
 
     let publisher_event_init = if publisher_event_init.is_null() {
         None

@@ -73,6 +73,25 @@ allowance heavily.
   which the loader already calls. Fixture `contract_chain_modes`, tests
   `a_chain_is_judged_in_its_modes_and_may_start_at_a_request`,
   `chains_are_judged_in_their_modes_and_from_a_request`.
+- **Added:** E2E protection for stock publishers (`e2e:` in `--config`,
+  docs/guide/e2e-protection.md). play_launch puts a new preload library,
+  `libplay_launch_e2e.so` (`src/play_launch_e2e`), into every node and
+  container; each publisher of a listed topic gets a companion,
+  `/si/e2e<topic>` (`std_msgs/msg/UInt8MultiArray`, the original's QoS),
+  carrying every message as a frame: Data ID, counter, length, wall-clock
+  timestamp and CRC-32/ISO-HDLC in a 19-byte big-endian header, then the
+  message's CDR. The format is L4's profile A, as decided 2026-12-20. A
+  table that does not parse, or a missing library, refuses the launch.
+  Typed, serialized and loaned publishes, C++ and Python nodes and
+  composables in every container mode are covered; intra-process delivery
+  is not. A test-only build (`--features fault-injection`) corrupts chosen
+  frames for a receiver's tests; the shipped library refuses it. Tests:
+  `e2e_protection.rs`, which checks every frame with a verifier that shares
+  no code with the library.
+- **Fixed:** the interceptor skipped a preload listed after it in a Python
+  process. rclpy loads rcl with `RTLD_LOCAL`, so the interceptor took every
+  original from rcl's own handle; it now takes each symbol from the preload
+  chain first (`next_first`). Found by the E2E test.
 - **Fixed:** the CARLA mode of Autoware 2.1.0's e2e simulator resolves
   (autoware-contract #135). `<log message="…"/>` (ROS 2's `LogInfo`, XML
   and YAML) is a supported no-op: it starts nothing and has no children, so

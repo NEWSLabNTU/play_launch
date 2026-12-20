@@ -129,6 +129,20 @@ chmod +x "$DEST_ROOT/lib/libplay_launch_interception.so"
 echo "  libplay_launch_interception.so -> lib/libplay_launch_interception.so"
 copied=$((copied + 1))
 
+# The E2E preload library (`e2e:` in --config; src/play_launch_e2e). Release
+# only, as above.
+E2E_SO="$REPO_ROOT/src/play_launch_e2e/target/release/libplay_launch_e2e.so"
+if [[ ! -f "$E2E_SO" ]]; then
+  echo "Error: release build of libplay_launch_e2e.so not found:" >&2
+  echo "         $E2E_SO" >&2
+  echo "       Run 'just build-e2e' first, or 'just build', which does it for you." >&2
+  exit 1
+fi
+cp "$E2E_SO" "$DEST_ROOT/lib/"
+chmod +x "$DEST_ROOT/lib/libplay_launch_e2e.so"
+echo "  libplay_launch_e2e.so -> lib/libplay_launch_e2e.so"
+copied=$((copied + 1))
+
 # ---------------------------------------------------------------------------
 # Copy the parser's Python half (0897 W3). Also outside colcon — its own cargo
 # workspace under src/ros-launch-resolve/parser — so it is NOT under

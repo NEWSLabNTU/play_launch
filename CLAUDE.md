@@ -471,6 +471,26 @@ grouping costs **zero** changes to `play_launch_container`.
   (see `enabled` above) and `stats`; on a run with neither the API answers
   409.
 
+**E2E protection** (`e2e` config section, default: off;
+`docs/guide/e2e-protection.md`, `execution/e2e.rs`, crate
+`src/play_launch_e2e`): `e2e: { config: <topic table>, library: <path> }`
+puts `libplay_launch_e2e.so` into every node's and container's `LD_PRELOAD`
+AFTER the interceptor's, with the table in `PLAY_LAUNCH_E2E_CONFIG`. Each
+publisher of a listed topic gets a companion `/si/e2e<topic>`
+(`UInt8MultiArray`, the original's QoS) carrying every message as a frame:
+19-byte big-endian header (Data ID u16, counter u8, length u32, CLOCK_REALTIME
+u64, CRC-32/ISO-HDLC u32), then the CDR. The format is a contract with the L4
+safety island (profile A, decided 2026-12-20), so `just check` runs the
+crate's tests in both CRC builds. Three things a later change must keep: the
+order in `LD_PRELOAD` (interceptor first, so it never sees companions and
+they cannot trip `graph-deviation-runtime` or an allowlist); the
+interceptor's `next_first`, which takes each original from the preload chain
+before rcl's own handle (rclpy loads rcl `RTLD_LOCAL`; resolving all-or-nothing
+from the handle skipped the E2E hooks in every Python node); and a configured
+section with an unreadable table or no library refuses the launch, since a
+receiver that expects frames would otherwise see silence. Fault injection
+(`PLAY_LAUNCH_E2E_FAULT`) exists only in a `--features fault-injection` build.
+
 When enabled, play_launch creates a shared memory ring buffer per child, injects `LD_PRELOAD` + fd env vars, and spawns a consumer tokio task that writes `frontier_summary.json` and `stats_summary.json` to `play_log/<ts>/interception/` on shutdown.
 
 ### RCL Interception Architecture

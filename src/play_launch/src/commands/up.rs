@@ -1064,6 +1064,24 @@ pub(crate) async fn play(
         None
     };
 
+    // E2E protection (`execution::e2e`). After the interceptor, so the
+    // library is second in LD_PRELOAD and its companions stay out of the
+    // interceptor's view.
+    if let Some(e2e) = &runtime_config.e2e {
+        for ctx in &mut pure_node_contexts {
+            crate::execution::e2e::inject(&mut ctx.cmdline.env, e2e);
+        }
+        for ctx in &mut container_contexts {
+            crate::execution::e2e::inject(&mut ctx.node_context.cmdline.env, e2e);
+        }
+        info!(
+            "E2E: {} topic(s) protected by {} ({})",
+            e2e.topics,
+            e2e.library.display(),
+            e2e.config.display()
+        );
+    }
+
     let (sched_plan, sched_helper, sched_helper_join) = if let Some(mut plan) = model_plan {
         // Phase 44.4 §4: chain-member composable nodes co-located in a
         // non-isolated container can't receive distinct priorities —
