@@ -757,7 +757,18 @@ fn a_schedule_changed_during_the_run_is_reported() {
     );
 }
 
-/// Bytes `pid` has locked, from the kernel.
+/// The hard `RLIMIT_MEMLOCK` in bytes; `u64::MAX` when unlimited.
+fn memlock_hard_limit() -> u64 {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: fills the struct it is given.
+    unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut limit) };
+    limit.rlim_max
+}
+
+/// KiB `pid` has locked, from the kernel.
 fn locked_kib(pid: &str) -> Option<u64> {
     let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     let line = status.lines().find_map(|l| l.strip_prefix("VmLck:"))?;
@@ -770,6 +781,18 @@ fn locked_kib(pid: &str) -> Option<u64> {
 /// lock itself needs no privilege.
 #[test]
 fn only_real_time_nodes_have_their_memory_locked() {
+    // A container commonly has a limit of 64 KiB to 8 MiB, under which the
+    // kernel refuses the lock.
+    const NEEDED: u64 = 1 << 30;
+    let limit = memlock_hard_limit();
+    if limit < NEEDED {
+        eprintln!(
+            "SKIP: only_real_time_nodes_have_their_memory_locked: the locked-memory limit is \
+             {} KiB",
+            limit / 1024
+        );
+        return;
+    }
     let env = fixtures::install_env();
     let nodes = fixtures::test_workspace_path("simple_test").join("launch/pure_nodes.launch.xml");
     let container = fixtures::test_workspace_path("container_events")
