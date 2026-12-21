@@ -228,6 +228,7 @@ impl ComposableSupervisor {
             } else {
                 match crate::execution::rt_helper_client::apply_sched(
                     config.sched_helper.as_ref(),
+                    &composable_name,
                     pid as u32,
                     task,
                 )

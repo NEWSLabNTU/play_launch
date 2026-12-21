@@ -379,7 +379,7 @@ note = "With `--block-unauthorized-endpoints` a node cannot create a publisher o
 evidence = [{ kind = "test", ref = "block_unauthorized_endpoints_writes_allowlist_file" }]
 [property.monitor]
 status = "partial"
-note = "Undeclared topics, message types, QoS and parameters are compared with the plan while it runs. The scheduling the kernel holds is not (P19)."
+note = "Undeclared topics, message types, QoS and parameters are compared with the plan while it runs. The scheduling the kernel holds is P19's."
 evidence = [
   { kind = "monitor-key", ref = "consistency-runtime" },
   { kind = "monitor-key", ref = "qos-match-runtime" },
@@ -417,15 +417,21 @@ evidence = [
 ]
 [property.runtime]
 status = "partial"
-note = "The plan is applied to every thread at spawn, and later threads inherit it. Under `strict` a failed apply fails the member; under the default `warn` the node keeps running with the scheduling it had."
+note = "The plan is applied to every thread at spawn, and later threads inherit it. Success is what the kernel reports afterwards. Under `strict` a failed apply fails the member; under the default `warn` the node keeps running with the scheduling it had. A CPU set of two or more, a nice value and a utilization clamp are accepted and not applied, with a warning."
+issues = [137, 138]
 evidence = [
   { kind = "symbol", ref = "sched::apply_task" },
   { kind = "test", ref = "per_tid_apply_reaches_every_thread_unprivileged" },
   { kind = "test", ref = "sched_apply_strict_aborts_before_spawn_when_unprivileged" },
 ]
 [property.monitor]
-status = "planned"
-note = "Scheduling is not read back after it is applied, so a later change goes unnoticed."
+status = "partial"
+note = "Every planned process is compared with the kernel each 5 s, on `launch` and `up`: policy, priority, reservation and CPU set of each thread. A shorter change is missed, and `run` compares only once."
+evidence = [
+  { kind = "health", ref = "sched_changed" },
+  { kind = "health", ref = "sched_not_applied" },
+  { kind = "test", ref = "a_schedule_changed_during_the_run_is_reported" },
+]
 
 [[property]]
 id = "P20"

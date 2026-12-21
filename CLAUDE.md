@@ -767,6 +767,21 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
 
 ## Key Recent Changes
 
+- **2026-12-21**: **The kernel is asked, not the helper** (W0 of
+  `docs/design/linux-guarantee-chain.md`). `apply_sched` reads every thread
+  back (`sched::deviations`) and a difference is `NotHeld`, a failed apply;
+  it enters each planned process in `execution::sched_audit`, which the
+  Health task compares every 5 s (`sched_changed`, `sched_not_applied`).
+  Both helpers act only for the caller's own processes (`ipc::caller`,
+  #0135). The first read-back found #0137: a run is built from the model,
+  whose `TaskPlatformSpec` has no field for `nice`, a multi-CPU `cpus` or
+  `uclamp`, so those overrides never reached a launch; they are now
+  `sched:not-carried`, an error under `strict`. Two things a later change
+  must keep: `deviations` mirrors `apply_to_tid` and `apply_reservation`
+  (what is not set is not compared), so a new knob goes in both; and a
+  scheduling test ends at the kernel, since the tests of these overrides
+  stopped at `ResolvedTask.posix`, the type that was dropped.
+
 - **2026-12-21**: **A guarantees ledger for Linux**
   (`docs/design/linux-guarantees.toml`, page `docs/guide/guarantees.md`).
   rlm's `docs/design/guarantees.toml` is the shared ledger, and one cell of

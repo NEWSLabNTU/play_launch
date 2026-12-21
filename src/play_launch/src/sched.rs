@@ -288,6 +288,32 @@ impl SchedPolicy {
         }
     }
 
+    /// The kernel's spelling, which `check --explain`, `system_model.yaml` and
+    /// `chrt -p` print too.
+    pub fn name(self) -> &'static str {
+        match self {
+            SchedPolicy::Fifo => "SCHED_FIFO",
+            SchedPolicy::Rr => "SCHED_RR",
+            SchedPolicy::Other => "SCHED_OTHER",
+            SchedPolicy::Batch => "SCHED_BATCH",
+            SchedPolicy::Idle => "SCHED_IDLE",
+            SchedPolicy::Deadline => "SCHED_DEADLINE",
+        }
+    }
+
+    fn from_libc(policy: u32) -> Option<Self> {
+        [
+            SchedPolicy::Fifo,
+            SchedPolicy::Rr,
+            SchedPolicy::Other,
+            SchedPolicy::Batch,
+            SchedPolicy::Idle,
+            SchedPolicy::Deadline,
+        ]
+        .into_iter()
+        .find(|p| p.as_libc() as u32 == policy)
+    }
+
     fn as_libc(self) -> libc::c_int {
         match self {
             SchedPolicy::Fifo => libc::SCHED_FIFO,
@@ -402,6 +428,157 @@ pub enum SchedApplyError {
     /// (`ipc::caller`, issue #0135).
     #[error("the RT helper refused pid {pid}: {reason}")]
     Refused { pid: u32, reason: String },
+    /// The syscalls succeeded and the kernel holds something else.
+    #[error("pid {pid} does not run as applied: {detail}")]
+    NotHeld { pid: u32, detail: String },
+}
+
+/// One thread whose scheduling differs from its task's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deviation {
+    pub tid: u32,
+    /// The thread's name, empty when unreadable.
+    pub comm: String,
+    pub held: String,
+    pub planned: String,
+}
+
+impl std::fmt::Display for Deviation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "thread {} ({}) has {}, planned {}",
+            self.tid, self.comm, self.held, self.planned
+        )
+    }
+}
+
+/// `sched_getattr(2)` for one thread.
+fn read_attr(tid: u32) -> std::io::Result<SchedAttr> {
+    let mut attr = SchedAttr::default();
+    // SAFETY: `attr` is a valid writable SchedAttr of exactly VER1 bytes.
+    let ret = unsafe { sched_getattr(tid as libc::pid_t, &mut attr, SCHED_ATTR_SIZE_VER1, 0) };
+    if ret == 0 {
+        Ok(attr)
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// `sched_getaffinity(2)` for one thread.
+fn read_affinity(tid: u32) -> std::io::Result<CpuSet> {
+    // SAFETY: cpu_set_t is a plain bitmask the call fills, and CPU_ISSET stays
+    // within CPU_SETSIZE.
+    unsafe {
+        let mut set: libc::cpu_set_t = std::mem::zeroed();
+        if libc::sched_getaffinity(
+            tid as libc::pid_t,
+            std::mem::size_of::<libc::cpu_set_t>(),
+            &mut set,
+        ) != 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(CpuSet::new(
+            (0..libc::CPU_SETSIZE as u32).filter(|&c| libc::CPU_ISSET(c as usize, &set)),
+        ))
+    }
+}
+
+/// Every thread of `pid` whose scheduling is not what [`apply_task`] gives it.
+/// Empty when all agree, or when the process is gone. Needs no privilege.
+pub fn deviations(pid: u32, task: &AppliedTask) -> Vec<Deviation> {
+    let mut out = Vec::new();
+    for tid in thread_ids(pid) {
+        let checks = [
+            read_attr(tid).map(|a| attr_deviation(&a, task, tid == pid)),
+            read_affinity(tid).map(|c| affinity_deviation(&c, task)),
+        ];
+        for check in checks {
+            let (held, planned) = match check {
+                Ok(None) => continue,
+                Ok(Some(pair)) => pair,
+                // The thread ended meanwhile.
+                Err(e) if e.raw_os_error() == Some(libc::ESRCH) => continue,
+                Err(e) => (
+                    format!("unreadable scheduling ({e})"),
+                    task.policy.name().into(),
+                ),
+            };
+            out.push(Deviation {
+                tid,
+                comm: std::fs::read_to_string(format!("/proc/{pid}/task/{tid}/comm"))
+                    .map(|c| c.trim_end().to_string())
+                    .unwrap_or_default(),
+                held,
+                planned,
+            });
+        }
+    }
+    out
+}
+
+/// (held, planned) where the policy or its parameters differ. The cases mirror
+/// [`apply_to_tid`] and [`apply_reservation`]: what those do not set is not
+/// compared.
+fn attr_deviation(held: &SchedAttr, task: &AppliedTask, leader: bool) -> Option<(String, String)> {
+    let rt = |policy: SchedPolicy, priority: u32| format!("{} {priority}", policy.name());
+    let planned = match task.policy {
+        SchedPolicy::Fifo | SchedPolicy::Rr => rt(task.policy, task.priority as u32),
+        SchedPolicy::Deadline if leader => {
+            let r = task.reservation.as_ref()?;
+            reservation_text(r.runtime_ns, r.deadline_ns, r.period_ns)
+        }
+        // A reserved node's other threads.
+        SchedPolicy::Deadline if (1..=99).contains(&task.priority) => {
+            rt(SchedPolicy::Fifo, task.priority as u32)
+        }
+        SchedPolicy::Deadline => return None,
+        SchedPolicy::Other if task.nice == 0 && task.uclamp.is_none() => return None,
+        SchedPolicy::Other | SchedPolicy::Batch => {
+            format!("{} nice {}", task.policy.name(), task.nice)
+        }
+        SchedPolicy::Idle => task.policy.name().to_string(),
+    };
+    let now = match SchedPolicy::from_libc(held.sched_policy) {
+        Some(p @ (SchedPolicy::Fifo | SchedPolicy::Rr)) => rt(p, held.sched_priority),
+        Some(SchedPolicy::Deadline) => {
+            reservation_text(held.sched_runtime, held.sched_deadline, held.sched_period)
+        }
+        Some(p @ (SchedPolicy::Other | SchedPolicy::Batch)) => {
+            format!("{} nice {}", p.name(), held.sched_nice)
+        }
+        Some(SchedPolicy::Idle) => SchedPolicy::Idle.name().to_string(),
+        None => format!("policy {}", held.sched_policy),
+    };
+    if now != planned {
+        return Some((now, planned));
+    }
+    let clamp = task.uclamp.as_ref()?;
+    ((held.sched_util_min, held.sched_util_max) != (clamp.min, clamp.max)).then(|| {
+        (
+            format!("uclamp {}..{}", held.sched_util_min, held.sched_util_max),
+            format!("uclamp {}..{}", clamp.min, clamp.max),
+        )
+    })
+}
+
+fn reservation_text(runtime_ns: u64, deadline_ns: u64, period_ns: u64) -> String {
+    format!(
+        "SCHED_DEADLINE {}/{}/{} us",
+        runtime_ns / 1_000,
+        deadline_ns / 1_000,
+        period_ns / 1_000
+    )
+}
+
+fn affinity_deviation(held: &CpuSet, task: &AppliedTask) -> Option<(String, String)> {
+    // A reservation's CPUs come from its partition, never from a mask.
+    if task.policy == SchedPolicy::Deadline {
+        return None;
+    }
+    let planned = task.cpus.as_ref()?;
+    (held != planned).then(|| (format!("cpus {held}"), format!("cpus {planned}")))
 }
 
 /// All thread IDs of a process, from `/proc/<pid>/task/`. Empty if the
@@ -987,13 +1164,50 @@ mod tests {
         }
     }
 
-    /// Read back what the kernel actually applied, rather than what we asked
-    /// for. `None` if `sched_getattr` is unavailable or the target is gone.
     fn read_attr(pid: u32) -> Option<SchedAttr> {
-        let mut attr = SchedAttr::default();
-        // SAFETY: `attr` is a valid writable SchedAttr of exactly VER1 bytes.
-        let ret = unsafe { sched_getattr(pid as libc::pid_t, &mut attr, SCHED_ATTR_SIZE_VER1, 0) };
-        (ret == 0).then_some(attr)
+        super::read_attr(pid).ok()
+    }
+
+    /// Each kind of difference is seen, and what was not set is not compared.
+    #[test]
+    fn deviations_mirror_what_is_applied() {
+        let held = |policy: SchedPolicy, prio: u32, nice: i32| SchedAttr {
+            sched_policy: policy.as_libc() as u32,
+            sched_priority: prio,
+            sched_nice: nice,
+            ..Default::default()
+        };
+        let dev = |h: &SchedAttr, t: &AppliedTask, leader| attr_deviation(h, t, leader).is_some();
+        let fifo = fifo_task(20);
+        assert!(!dev(&held(SchedPolicy::Fifo, 20, 0), &fifo, true));
+        assert!(dev(&held(SchedPolicy::Fifo, 21, 0), &fifo, true));
+        assert!(dev(&held(SchedPolicy::Rr, 20, 0), &fifo, false));
+        assert!(dev(&held(SchedPolicy::Other, 0, 0), &fifo, false));
+        // Nothing is set for an ordinary task, so nothing is compared.
+        assert!(!dev(
+            &held(SchedPolicy::Batch, 0, 3),
+            &other_task(None),
+            true
+        ));
+
+        // A reservation: the leader is reserved, the others are SCHED_FIFO.
+        let dl = deadline_task(30);
+        let r = dl.reservation.unwrap();
+        let mut leader = held(SchedPolicy::Deadline, 0, 0);
+        (
+            leader.sched_runtime,
+            leader.sched_deadline,
+            leader.sched_period,
+        ) = (r.runtime_ns, r.deadline_ns, r.period_ns);
+        assert!(!dev(&leader, &dl, true));
+        assert!(dev(&held(SchedPolicy::Fifo, 30, 0), &dl, true));
+        assert!(!dev(&held(SchedPolicy::Fifo, 30, 0), &dl, false));
+        assert!(dev(&held(SchedPolicy::Other, 0, 0), &dl, false));
+
+        let pinned = other_task(Some(CpuSet::new([1, 2])));
+        assert!(affinity_deviation(&CpuSet::single(1), &pinned).is_some());
+        assert!(affinity_deviation(&CpuSet::new([2, 1]), &pinned).is_none());
+        assert!(affinity_deviation(&CpuSet::single(1), &other_task(None)).is_none());
     }
 
     /// Spawn a throwaway `sleep` child, run `f` with its PID, then kill+wait

@@ -686,3 +686,73 @@ fn composable_task_check_explain_names_the_modes_that_cannot_apply_it() {
     // The container is a process of its own; its task is applied in every mode.
     assert!(!text.contains("  /event_container: "), "{text}");
 }
+
+/// The kernel is compared with the plan while the run goes: a node that loses
+/// its schedule after it was applied is reported (`execution::sched_audit`).
+/// `SCHED_IDLE` and a CPU need no privilege, whatever nice value the tests
+/// themselves run at, so this runs anywhere.
+#[test]
+fn a_schedule_changed_during_the_run_is_reported() {
+    let env = fixtures::install_env();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let sched = tmp.path().join("bringup.system.posix.yaml");
+    std::fs::write(
+        &sched,
+        "target: posix\npriority_assignment: manual\noverrides:\n  \
+         talker: { sched_class: SCHED_IDLE, core: 0 }\n  \
+         listener: { sched_class: SCHED_IDLE, core: 0 }\n",
+    )
+    .unwrap();
+    let work = tempfile::TempDir::new().unwrap();
+    let (_proc, stdout, stderr) = spawn_sched_launch(&env, work.path(), &sched, "warn");
+    let text = || {
+        std::fs::read_to_string(&stdout).unwrap_or_default()
+            + &std::fs::read_to_string(&stderr).unwrap_or_default()
+    };
+    let log = work.path().join("play_log/latest");
+    let journal = || std::fs::read_to_string(log.join("health.jsonl")).unwrap_or_default();
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        let start = std::time::Instant::now();
+        while !done() {
+            assert!(
+                start.elapsed() < Duration::from_secs(25),
+                "{what}: never happened\n--- health.jsonl ---\n{}\n--- output ---\n{}",
+                journal(),
+                text()
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+
+    let pid_file = log.join("node/talker/pid");
+    let pid = || std::fs::read_to_string(&pid_file).unwrap_or_default();
+    until("talker's schedule applied", &|| {
+        std::fs::read_to_string(format!("/proc/{}/task/{}/stat", pid().trim(), pid().trim()))
+            .is_ok_and(|s| {
+                // Field 41, `policy`; the fields after `)` start at 3.
+                let rest = s.rsplit(')').next().unwrap_or_default().to_string();
+                rest.split_whitespace().nth(38) == Some("5")
+            })
+    });
+    // Two sweeps with the plan in force: they must report nothing.
+    std::thread::sleep(Duration::from_secs(11));
+    assert!(!journal().contains("sched_"), "{}", journal());
+
+    let changed = std::process::Command::new("taskset")
+        .args(["--cpu-list", "--pid", "0,1", pid().trim()])
+        .stdout(Stdio::null())
+        .status()
+        .expect("taskset");
+    assert!(changed.success());
+    until("the change reported", &|| {
+        journal().contains("sched_changed")
+    });
+    let line = journal();
+    let line = line.lines().find(|l| l.contains("sched_changed")).unwrap();
+    assert!(
+        line.contains("talker")
+            && line.contains("has cpus 0,1, planned cpus 0")
+            && !line.contains("listener"),
+        "{line}"
+    );
+}

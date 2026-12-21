@@ -23,7 +23,7 @@ use std::{
 use serde::Serialize;
 use tokio::sync::watch;
 
-use crate::{interception::EntitySnapshot, util::self_cost};
+use crate::{execution::sched_audit, interception::EntitySnapshot, util::self_cost};
 
 pub mod calls;
 pub mod chains;
@@ -33,6 +33,7 @@ pub mod graph;
 pub mod host;
 pub mod logs;
 pub mod params;
+pub mod sched;
 pub mod startup;
 pub mod tf;
 
@@ -904,6 +905,8 @@ pub async fn run_health_task(inputs: HealthInputs) {
     let mut host_state = Some(host::HostState::default());
     let mut host_job: Option<tokio::task::JoinHandle<(host::HostFacts, host::HostState)>> = None;
     let mut host_facts: Option<host::HostFacts> = None;
+    // Scheduling against the plan: what the last sweep found.
+    let mut sched_conds: Vec<Condition> = Vec::new();
     loop {
         tokio::select! {
             _ = tick.tick() => {}
@@ -930,6 +933,10 @@ pub async fn run_health_task(inputs: HealthInputs) {
 
         let mut conditions = Vec::new();
         ticks += 1;
+        if ticks.is_multiple_of(sched_audit::AUDIT_PERIOD.as_secs()) {
+            sched_conds = sched::conditions(&sched_audit::sweep());
+        }
+        conditions.extend(sched_conds.iter().cloned());
         // Members exist once the coordinator is built, after this task starts.
         if let Some(handle) = members.get() {
             let list = handle.list_members().await;

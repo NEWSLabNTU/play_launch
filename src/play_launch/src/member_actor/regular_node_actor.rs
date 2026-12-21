@@ -269,6 +269,7 @@ impl RegularNodeActor {
         {
             match crate::execution::rt_helper_client::apply_sched(
                 self.config.sched_helper.as_ref(),
+                &self.name,
                 pid,
                 task,
             )

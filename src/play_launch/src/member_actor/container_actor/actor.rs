@@ -386,6 +386,7 @@ impl ContainerActor {
             && let Some(task) = &self.config.sched
             && let Err(e) = crate::execution::rt_helper_client::apply_sched(
                 self.config.sched_helper.as_ref(),
+                &self.name,
                 pid,
                 task,
             )

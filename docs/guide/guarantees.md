@@ -56,7 +56,7 @@ These are shared with nano-ros, whose own status on a microcontroller can differ
 | [P16](#p16) | Plan conformance: the image realises the plan | not yet | partly | partly | partly |
 | [P17](#p17) | Determinism of the analysis | not yet | partly | n/a | n/a |
 | [P18](#p18) | Fact monotonicity: a weaker fact never yields a stronger verdict | not yet | not yet | n/a | n/a |
-| [P19](#p19) | Applied scheduling: every thread or task runs with its planned policy, priority and CPU set | n/a | partly | partly | not yet |
+| [P19](#p19) | Applied scheduling: every thread or task runs with its planned policy, priority and CPU set | n/a | partly | partly | partly |
 | [P20](#p20) | Host premises: the platform meets what the timing results assume (preemption model, real-time throttling, interrupts, CPU frequency, memory residency) | n/a | not yet | not yet | not yet |
 | [P21](#p21) | E2E receive: a receiver detects a corrupted, lost, repeated or misrouted message on a protected topic | n/a | partly | not yet | partly |
 | [P22](#p22) | Monitor coverage: a monitor sees every event it judges, or reports that it did not | n/a | n/a | partly | partly |
@@ -306,7 +306,7 @@ Plan conformance: the image realises the plan.
   Evidence: `realization-unmatched` (check), `realization-unstated` (check), `realization-unusable` (check).
 - **Enforced while it runs: partly.** With `--block-unauthorized-endpoints` a node cannot create a publisher or subscription on a topic the plan does not name. It is off by default, and services are not covered. For scheduling see P19.
   Evidence: `block_unauthorized_endpoints_writes_allowlist_file` (test).
-- **Monitored while it runs: partly.** Undeclared topics, message types, QoS and parameters are compared with the plan while it runs. The scheduling the kernel holds is not (P19).
+- **Monitored while it runs: partly.** Undeclared topics, message types, QoS and parameters are compared with the plan while it runs. The scheduling the kernel holds is P19's.
   Evidence: `graph-deviation-runtime` (monitor), `consistency-runtime` (monitor), `qos-match-runtime` (monitor), `param_drift` (Health page).
 
 ### P17
@@ -329,9 +329,11 @@ Applied scheduling: every thread or task runs with its planned policy, priority 
 
 - **Checked before it runs: partly.** A composable whose schedule cannot be applied in the chosen container mode is named, and refused under `--sched-apply strict`. Only `isolated` gives a composable its own process to schedule.
   Evidence: `sched_plan::composable_tasks_not_applied` (code), `composable_task_strict_refuses_before_spawn_under_stock` (test).
-- **Enforced while it runs: partly.** The plan is applied to every thread at spawn, and later threads inherit it. Under `strict` a failed apply fails the member; under the default `warn` the node keeps running with the scheduling it had.
+- **Enforced while it runs: partly.** The plan is applied to every thread at spawn, and later threads inherit it. Success is what the kernel reports afterwards. Under `strict` a failed apply fails the member; under the default `warn` the node keeps running with the scheduling it had. A CPU set of two or more, a nice value and a utilization clamp are accepted and not applied, with a warning.
   Evidence: `sched::apply_task` (code), `per_tid_apply_reaches_every_thread_unprivileged` (test), `sched_apply_strict_aborts_before_spawn_when_unprivileged` (test).
-- **Monitored while it runs: not yet.** Scheduling is not read back after it is applied, so a later change goes unnoticed.
+  Open: [#0137](../issues/0137-nice-cpus-and-uclamp-overrides-never-reach-a-launch.md), [#0138](../issues/0138-a-reserved-nodes-later-threads-are-ordinary.md).
+- **Monitored while it runs: partly.** Every planned process is compared with the kernel each 5 s, on `launch` and `up`: policy, priority, reservation and CPU set of each thread. A shorter change is missed, and `run` compares only once.
+  Evidence: `sched_changed` (Health page), `sched_not_applied` (Health page), `a_schedule_changed_during_the_run_is_reported` (test).
 
 ### P20
 

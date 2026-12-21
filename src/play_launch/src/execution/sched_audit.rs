@@ -1,0 +1,205 @@
+//! Does the kernel still hold the schedule the plan gave each process?
+//!
+//! `apply_sched` is the one place a schedule is applied. It enters every
+//! process here, and the Health task compares each one with the kernel every
+//! [`AUDIT_PERIOD`]. The comparison reads `sched_getattr(2)`, so it does not
+//! rest on what the helper reported, and it needs no privilege.
+//!
+//! What it finds: an apply that failed, a thread that changed its own policy,
+//! another program that changed it, a CPU set the kernel narrowed (a cpuset, an
+//! offline CPU), and a thread that did not inherit its creator's policy.
+
+use crate::sched::{AppliedTask, Deviation, deviations, proc_start_time};
+use std::{collections::BTreeMap, sync::Mutex, time::Duration};
+
+/// How often every planned process is compared, and so the longest a change
+/// goes unreported, plus the time the Health task itself is delayed.
+pub const AUDIT_PERIOD: Duration = Duration::from_secs(5);
+
+/// A process the plan gave a schedule.
+#[derive(Debug, Clone)]
+struct Planned {
+    member: String,
+    task: AppliedTask,
+    /// Tells this process from a later one with the same pid.
+    start_time: u64,
+    /// The kernel has held the plan at least once.
+    held: bool,
+}
+
+/// Every process given a schedule, by pid.
+#[derive(Debug, Default)]
+pub struct Audit {
+    planned: BTreeMap<u32, Planned>,
+}
+
+/// One process whose threads differ from the plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    pub member: String,
+    pub pid: u32,
+    pub task_name: String,
+    /// False when the plan was never in effect: the apply failed.
+    pub was_held: bool,
+    pub deviations: Vec<Deviation>,
+}
+
+static AUDIT: Mutex<Audit> = Mutex::new(Audit {
+    planned: BTreeMap::new(),
+});
+
+/// Enter `pid`, whether or not applying its schedule succeeded.
+pub fn register(member: &str, pid: u32, task: &AppliedTask, held: bool) {
+    // Already gone: nothing to compare.
+    if let Some(start_time) = proc_start_time(pid) {
+        AUDIT.lock().unwrap().planned.insert(
+            pid,
+            Planned {
+                member: member.to_string(),
+                task: task.clone(),
+                start_time,
+                held,
+            },
+        );
+    }
+}
+
+/// Compare every process entered so far.
+pub fn sweep() -> Vec<Finding> {
+    AUDIT.lock().unwrap().sweep()
+}
+
+impl Audit {
+    fn sweep(&mut self) -> Vec<Finding> {
+        self.planned
+            .retain(|&pid, p| proc_start_time(pid) == Some(p.start_time));
+        let mut found = Vec::new();
+        for (&pid, p) in &mut self.planned {
+            let deviations = deviations(pid, &p.task);
+            if deviations.is_empty() {
+                p.held = true;
+                continue;
+            }
+            found.push(Finding {
+                member: p.member.clone(),
+                pid,
+                task_name: p.task.task_name.clone(),
+                was_held: p.held,
+                deviations,
+            });
+        }
+        found
+    }
+}
+
+/// The threads, the first few by name.
+pub fn describe(deviations: &[Deviation]) -> String {
+    const SHOWN: usize = 3;
+    let mut text = deviations
+        .iter()
+        .take(SHOWN)
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ");
+    if deviations.len() > SHOWN {
+        text.push_str(&format!("; and {} more", deviations.len() - SHOWN));
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        health::sched::conditions,
+        sched::{CpuSet, SchedPolicy, apply_task},
+    };
+
+    fn task(policy: SchedPolicy, nice: i32, cpus: Option<CpuSet>) -> AppliedTask {
+        AppliedTask {
+            policy,
+            priority: 0,
+            nice,
+            cpus,
+            uclamp: None,
+            reservation: None,
+            task_name: "bg".into(),
+        }
+    }
+
+    struct Child(std::process::Child);
+    impl Drop for Child {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    fn child() -> Child {
+        Child(
+            std::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .unwrap(),
+        )
+    }
+    fn audit_of(pid: u32, task: &AppliedTask, held: bool) -> Audit {
+        let planned = Planned {
+            member: "/n".into(),
+            task: task.clone(),
+            start_time: proc_start_time(pid).unwrap(),
+            held,
+        };
+        Audit {
+            planned: [(pid, planned)].into(),
+        }
+    }
+
+    /// SCHED_BATCH at nice 19 needs no privilege, so the whole path runs for an
+    /// ordinary user: applied, held, changed behind our back, found.
+    #[test]
+    fn a_change_after_applying_is_found() {
+        let c = child();
+        let pid = c.0.id();
+        let plan = task(SchedPolicy::Batch, 19, None);
+        apply_task(pid, &plan).unwrap();
+        let mut audit = audit_of(pid, &plan, false);
+        assert_eq!(audit.sweep(), vec![], "held as applied");
+
+        apply_task(pid, &task(SchedPolicy::Idle, 0, None)).unwrap();
+        let found = audit.sweep();
+        assert_eq!(found.len(), 1);
+        assert!(found[0].was_held, "the first sweep saw it held");
+        let conds = conditions(&found);
+        assert_eq!(conds[0].kind, "sched_changed");
+        assert!(
+            conds[0].detail.contains("SCHED_IDLE") && conds[0].detail.contains("SCHED_BATCH"),
+            "{}",
+            conds[0].detail
+        );
+    }
+
+    #[test]
+    fn a_plan_never_in_effect_is_one_issue_for_the_run() {
+        let (a, b) = (child(), child());
+        let plan = task(SchedPolicy::Batch, 19, None);
+        let mut audit = audit_of(a.0.id(), &plan, false);
+        audit
+            .planned
+            .extend(audit_of(b.0.id(), &plan, false).planned);
+        let conds = conditions(&audit.sweep());
+        assert_eq!(conds.len(), 1, "{conds:?}");
+        assert_eq!(conds[0].kind, "sched_not_applied");
+        assert!(conds[0].title.starts_with("2 processes"));
+    }
+
+    #[test]
+    fn a_process_that_ended_is_dropped() {
+        let mut c = child();
+        let plan = task(SchedPolicy::Batch, 19, None);
+        let mut audit = audit_of(c.0.id(), &plan, false);
+        c.0.kill().unwrap();
+        c.0.wait().unwrap();
+        assert_eq!(audit.sweep(), vec![]);
+        assert!(audit.planned.is_empty());
+    }
+}

@@ -268,7 +268,7 @@ reaction, and it withdraws the certified verdict for the paths that rest on it.
 
 | | Work | Result | Needs |
 |---|---|---|---|
-| W0 | Read back scheduling after applying (the helper fix, 0135, is done) | P19 enforced and checked | nothing |
+| W0 | **Done 2026-12-21.** Helper fix (0135); scheduling read back, and compared each 5 s. It found issue 0137 on its first run | P19 enforced and checked | nothing |
 | W1 | Host model probe; `mlockall` for real-time nodes; premise list in `check` | N4, P20; every premise has a class | nothing |
 | W2 | BPF helper with one program: per-thread CPU time, suspension, foreign threads. **Measure its cost first** | N1, N2, N3 monitored | W0 |
 | W3 | Test a remote partition inside a delegated subtree | N3 enforced without starting everything as root | a 6.7+ host |

@@ -1025,6 +1025,16 @@ Expected `verify-sched-rt` output:
 
 `fifo=11/11` is the number that matters: all threads, not just the main one.
 
+play_launch checks this itself. After applying a schedule it reads every
+thread back from the kernel, and a difference counts as a failed apply. While
+a launch runs it compares every planned process again each 5 s, and the Health
+page reports `sched_changed` (a node had its schedule and lost it) or
+`sched_not_applied` (it never had it).
+
+`nice`, a `cpus` list of two or more and `uclamp_*` in a platform file's
+`overrides:` are **not applied** today: `check` and `launch` warn, and
+`--sched-apply strict` refuses. A single CPU, as `core: 2` or `cpus: [2]`, is.
+
 Manual, for a live system:
 
 ```bash

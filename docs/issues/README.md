@@ -17,6 +17,12 @@ tracker of its own. Name the repo in the issue body. `ros-launch-resolve` and
 
 ## Open
 
+**#0138** -- a reserved node's later threads run as ordinary threads. See
+`0138-a-reserved-nodes-later-threads-are-ordinary.md`.
+
+**#0137** -- `nice`, a multi-CPU `cpus` and `uclamp_*` overrides never reach a
+launch. See `0137-nice-cpus-and-uclamp-overrides-never-reach-a-launch.md`.
+
 **#0136** -- the run-time monitors run as an ordinary process, so their
 detection time has no bound under load. See
 `0136-monitor-detection-time-is-unbounded.md`.

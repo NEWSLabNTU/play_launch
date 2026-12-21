@@ -598,6 +598,10 @@ fn apply_overrides(
                 sched_class,
                 posix.core,
             );
+            // `nice`, `cpus` and `uclamp` live only in the typed placement.
+            if let Some(task) = table.tasks.last_mut() {
+                rebuild_posix_placement(task, posix, selector, warnings);
+            }
             continue;
         }
 
@@ -1110,6 +1114,25 @@ pub fn derive_sched_plan(
             platform_path.display(),
         );
         // Collect only (45.1a) — see `apply_overrides`.
+        warnings.push(msg);
+    }
+
+    // What the model cannot carry never reaches the apply layer, since a run
+    // is built from the model alone (issue #0137).
+    for task in &mut plan.tasks {
+        let lost = placement_the_model_drops(task);
+        if lost.is_empty() {
+            continue;
+        }
+        let msg = format!(
+            "scheduling: `{}` states {}, which the system model cannot carry yet, so it will \
+             NOT be applied at launch (issue #0137)",
+            task.name,
+            lost.join(" and ")
+        );
+        if mode == SchedApplyMode::Strict {
+            eyre::bail!("{msg}");
+        }
         warnings.push(msg);
     }
 
@@ -1752,6 +1775,34 @@ fn describe_map_warning(w: &MapWarning) -> String {
     }
 }
 
+/// The parts of `task`'s typed placement that `TaskPlatformSpec`, the model's
+/// form of it, has no field for. A one-CPU set has one, `core`, and is moved
+/// there.
+fn placement_the_model_drops(task: &mut ResolvedTask) -> Vec<String> {
+    use ros_launch_manifest_sched::{PosixAffinity, PosixSched};
+    let Some(placement) = &task.posix else {
+        return Vec::new();
+    };
+    let mut lost = Vec::new();
+    match placement.sched {
+        PosixSched::Other { nice } | PosixSched::Batch { nice } if nice != 0 => {
+            lost.push(format!("`nice: {nice}`"));
+        }
+        _ => {}
+    }
+    if let PosixAffinity::Cpus { cpus } = &placement.affinity {
+        match cpus.as_slice() {
+            [one] => task.core = Some(*one),
+            [] => {}
+            _ => lost.push(format!("`cpus: {cpus:?}`")),
+        }
+    }
+    if let Some((min, max)) = placement.uclamp {
+        lost.push(format!("a utilization clamp of {min}..{max}"));
+    }
+    lost
+}
+
 /// The chain-aware contradiction-suppression predicate (45.1b, design study
 /// §5.3). `scan_contradictions` (`ros_launch_manifest_sched::validate`) is a
 /// generic, mapper- and chain-agnostic pairwise scan: for any two nodes with
@@ -1845,6 +1896,8 @@ fn categorize_sched_warning(msg: &str) -> &'static str {
         "sched:fqn-mismatch"
     } else if msg.starts_with("override pins chain member") {
         "sched:override-inversion"
+    } else if msg.contains("the system model cannot carry") {
+        "sched:not-carried"
     } else if msg.contains("is infeasible (sampling_cost") {
         "sched:chain-infeasible"
     } else if msg.starts_with("scheduling: rt_priority_band") {
@@ -3748,6 +3801,26 @@ overrides:
         // must be gone too.
         assert_eq!(task.class, None);
         assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    /// Issue #0137: accepted by the platform file, absent from the model.
+    #[test]
+    fn what_the_model_cannot_carry_is_named() {
+        let lost = |class: &str, over: &str| {
+            let (mut task, _) = apply_one_override(Some(class), 40, over);
+            let lost = placement_the_model_drops(&mut task);
+            (lost, task.core)
+        };
+        assert_eq!(lost("SCHED_FIFO", "    cpus: [2]\n"), (vec![], Some(2)));
+        assert_eq!(
+            lost("SCHED_FIFO", "    cpus: [2, 3]\n    uclamp_max: 512\n").0,
+            ["`cpus: [2, 3]`", "a utilization clamp of 0..512"]
+        );
+        assert_eq!(
+            lost("SCHED_FIFO", "    sched_class: SCHED_BATCH\n    nice: 10\n").0,
+            ["`nice: 10`"]
+        );
+        assert!(lost("SCHED_FIFO", "    priority: 30\n").0.is_empty());
     }
 
     #[test]

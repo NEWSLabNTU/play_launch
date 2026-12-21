@@ -357,40 +357,31 @@ impl SchedHelper {
     }
 }
 
-/// Apply `task` to `pid`, preferring the RT helper (non-root path) and
-/// falling back to a direct in-process `apply_task` call when no helper is
-/// configured (keeps `sudo -E play_launch ...` working exactly as before).
 ///
-/// Used by all three phase-38 apply sites (regular node, container,
-/// composable-on-LOADED) so the helper-vs-direct choice isn't triplicated.
-/// Each site's existing Off/Warn/Strict semantics are unchanged by this —
-/// this function only decides HOW to apply, not WHETHER to.
-/// Spell a policy the way every other surface does.
-///
-/// `check --explain`, `system_model.yaml` and `chrt -p` all print
-/// `SCHED_FIFO`; a log line reading `Fifo` (the `Debug` spelling) is one more
-/// thing to translate when cross-checking them against each other, which is
-/// exactly what someone reads these lines to do.
-fn policy_name(policy: SchedPolicy) -> &'static str {
-    match policy {
-        SchedPolicy::Fifo => "SCHED_FIFO",
-        SchedPolicy::Rr => "SCHED_RR",
-        SchedPolicy::Other => "SCHED_OTHER",
-        SchedPolicy::Batch => "SCHED_BATCH",
-        SchedPolicy::Idle => "SCHED_IDLE",
-        SchedPolicy::Deadline => "SCHED_DEADLINE",
-    }
-}
-
+/// The result is what the KERNEL holds afterwards, read back here rather than
+/// taken from the helper's answer. `member` names the process for the audit
+/// that keeps comparing it (`execution::sched_audit`).
 pub async fn apply_sched(
     helper: Option<&SchedHelper>,
+    member: &str,
     pid: u32,
     task: &AppliedTask,
 ) -> Result<(), SchedApplyError> {
-    let result = match helper {
+    let applied = match helper {
         Some(h) => h.apply(pid, task).await,
         None => crate::execution::sched_apply::apply_task(pid, task),
     };
+    let result = applied.and_then(|()| {
+        let differs = play_launch::sched::deviations(pid, task);
+        if differs.is_empty() {
+            return Ok(());
+        }
+        Err(SchedApplyError::NotHeld {
+            pid,
+            detail: crate::execution::sched_audit::describe(&differs),
+        })
+    });
+    crate::execution::sched_audit::register(member, pid, task, result.is_ok());
 
     // Report what was actually applied, not merely that a plan existed.
     //
@@ -416,7 +407,7 @@ pub async fn apply_sched(
             SchedPolicy::Fifo | SchedPolicy::Rr => info!(
                 "sched: pid {} -> {} priority {} cpu {} (task '{}')",
                 pid,
-                policy_name(task.policy),
+                task.policy.name(),
                 task.priority,
                 core,
                 task.task_name
@@ -447,7 +438,7 @@ pub async fn apply_sched(
             SchedPolicy::Batch | SchedPolicy::Idle => info!(
                 "sched: pid {} -> {} nice {} cpu {} (task '{}')",
                 pid,
-                policy_name(task.policy),
+                task.policy.name(),
                 task.nice,
                 core,
                 task.task_name
@@ -558,9 +549,9 @@ mod tests {
     /// `SCHED_*`. The `Debug` spelling (`Fifo`) would not match any of them.
     #[test]
     fn policy_names_match_the_kernel_spelling() {
-        assert_eq!(policy_name(SchedPolicy::Fifo), "SCHED_FIFO");
-        assert_eq!(policy_name(SchedPolicy::Rr), "SCHED_RR");
-        assert_eq!(policy_name(SchedPolicy::Other), "SCHED_OTHER");
+        assert_eq!(SchedPolicy::Fifo.name(), "SCHED_FIFO");
+        assert_eq!(SchedPolicy::Rr.name(), "SCHED_RR");
+        assert_eq!(SchedPolicy::Other.name(), "SCHED_OTHER");
     }
 
     #[test]

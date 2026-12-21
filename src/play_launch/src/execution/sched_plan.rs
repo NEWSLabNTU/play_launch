@@ -473,19 +473,6 @@ pub fn container_mode_flag(mode: ContainerMode) -> &'static str {
     }
 }
 
-/// The task's policy as its `sched_class` spelling, so a report names what a
-/// platform file would have written.
-fn policy_name(policy: SchedPolicy) -> &'static str {
-    match policy {
-        SchedPolicy::Fifo => "SCHED_FIFO",
-        SchedPolicy::Rr => "SCHED_RR",
-        SchedPolicy::Other => "SCHED_OTHER",
-        SchedPolicy::Batch => "SCHED_BATCH",
-        SchedPolicy::Idle => "SCHED_IDLE",
-        SchedPolicy::Deadline => "SCHED_DEADLINE",
-    }
-}
-
 /// One composable node whose derived task the container mode in force cannot
 /// apply (issue #0035, phase 80).
 ///
@@ -575,7 +562,7 @@ pub fn composable_tasks_not_applied(
             node: fqn.clone(),
             container,
             task: task.task_name.clone(),
-            policy: policy_name(task.policy).to_string(),
+            policy: task.policy.name().to_string(),
             priority: task.priority,
             container_mode: container_mode_flag(container_mode).to_string(),
         });
