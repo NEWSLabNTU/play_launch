@@ -366,7 +366,7 @@ pub struct RuleEngine {
 impl RuleEngine {
     pub fn new(view: Arc<ContractView>, mode: EnforceMode, log_dir: &std::path::Path) -> Self {
         // Precompute topic_hash → FQN map for fast event lookup.
-        // Include both declared topics and external_topics so the
+        // Include declared topics, external ones (`external:`) too, so the
         // graph-deviation-runtime check (36.5) doesn't flag externally
         // wired channels.
         let service_hash_to_fqn: HashMap<u64, String> = view
@@ -849,7 +849,7 @@ impl RuleEngine {
 
                 // Phase 36.5: graph-deviation-runtime — fires when the
                 // endpoint's topic hash isn't recognized by the manifest
-                // tree (neither in `topics:` nor in `external_topics:`).
+                // tree (not under any `topics:`).
                 // The endpoint is still created — this is the warn-only
                 // half. Blocking (36.7) lives in the .so via
                 // `rcl_publisher_init` hook returning RCL_RET_ERROR.
@@ -892,7 +892,8 @@ impl RuleEngine {
                         .unwrap_or_else(|| format!("(unknown hash {:#x})", event.topic_hash));
                     let message = format!(
                         "unknown topic at {kind} creation — no manifest declares '{fqn}' \
-                         (hash {:#x}); add to `topics:` or `external_topics:`",
+                         (hash {:#x}); declare it under `topics:` (`external: <side>` for an \
+                         end outside the tree)",
                         event.topic_hash
                     );
                     self.emit(
