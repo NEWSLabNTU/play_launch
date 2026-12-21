@@ -1572,21 +1572,72 @@ impl RuleEngine {
         if !self.view.topics.get(&fqn).is_some_and(|t| t.lossless) {
             return;
         }
-        // The tightest `max_latency` a declared subscriber of the topic
-        // states over a synced link: what a late take is judged against.
-        let late_ns = self.view.topics[&fqn]
-            .subscribers
-            .iter()
-            .filter_map(|r| self.view.sub_transmission.get(r))
-            .filter(|t| t.synced)
-            .filter_map(|t| t.max_latency_ms)
-            .reduce(f64::min)
-            .map(|ms| (ms * 1e6) as u64);
+        // Each subscription is judged by its own subscriber's `max_latency`
+        // (4.3, rlm fd90ff0). Its owner names the declaration; where the
+        // owner is not known yet, the weakest bound among the topic's
+        // subscribers, never another endpoint's tighter one. A declared
+        // subscriber with no `max_latency` is not judged
+        // (`lossless-unverified`); an undeclared one is judged by nothing.
+        let handles: Vec<u64> = match self.state.get(&topic_hash) {
+            Some(st) => st.loss.subscriptions().collect(),
+            None => return,
+        };
+        let mut bounds: HashMap<u64, Option<drop::LateBound>> = HashMap::new();
+        for handle in handles {
+            let refs = refs_of(
+                &self.handle_owner,
+                &self.view.topics[&fqn].subscribers,
+                topic_hash,
+                handle,
+            );
+            if refs.is_empty() {
+                bounds.insert(handle, None);
+                continue;
+            }
+            let each: Vec<Option<drop::LateBound>> = refs
+                .iter()
+                .map(|r| {
+                    let t = self.view.sub_transmission.get(*r)?;
+                    Some(drop::LateBound {
+                        max_latency_ns: (t.max_latency_ms? * 1e6) as u64,
+                        timed: t.synced,
+                    })
+                })
+                .collect();
+            let bound = if each.iter().any(Option::is_none) {
+                None
+            } else {
+                each.iter()
+                    .flatten()
+                    .copied()
+                    .reduce(|a, b| drop::LateBound {
+                        max_latency_ns: a.max_latency_ns.max(b.max_latency_ns),
+                        timed: a.timed && b.timed,
+                    })
+            };
+            if bound.is_none() {
+                let name = match refs.as_slice() {
+                    [one] => (*one).clone(),
+                    _ => format!("{fqn} (subscription {handle:#x})"),
+                };
+                let key = ("lossless-unverified".to_string(), name.clone());
+                if self.seen.insert(key, ts).is_none() {
+                    self.sink.note(Note::Warn(format!(
+                        "[runtime] topic '{fqn}' is `lossless`, but subscriber '{name}' states \
+                         no `max_latency`, so the time by which a sample counts as lost is \
+                         unknown: its samples are not judged (lossless-unverified)"
+                    )));
+                }
+            }
+            bounds.insert(handle, bound);
+        }
         let Some(st) = self.state.get_mut(&topic_hash) else {
             return;
         };
         let unstamped = st.loss.unstamped;
-        let found = st.loss.settle(ts, late_ns);
+        let found = st
+            .loss
+            .settle(ts, |sub| bounds.get(&sub).copied().flatten());
         // Not a violation: the bound is unverified, which strict mode must
         // not treat as broken. Said once per topic.
         if unstamped
@@ -5183,6 +5234,29 @@ mod tests {
         assert!(run_sub(v(), &late, 5_000, "l3").contains("lossless-runtime"));
     }
 
+    /// A lossless subscriber with no `max_latency` is not judged: a sample
+    /// it never took is `lossless-unverified`, said once, not a loss
+    /// against a constant (4.3, rlm fd90ff0). The old monitor settled it as
+    /// never taken after 1 s.
+    #[test]
+    fn a_lossless_subscriber_with_no_max_latency_is_unverified() {
+        use crate::interception::EventKind::{Publish, SubscriptionInit, Take};
+        let (mut re, tmp) = trace_engine(sub_view(transmission(None, None), true), "lu");
+        re.observe(&ev(SubscriptionInit, "/t", 9, 0, 0));
+        re.observe(&ev(Publish, "/t", 1, 0, 1));
+        re.observe(&ev(Publish, "/t", 1, 10, 2));
+        re.observe(&ev(Take, "/t", 9, 20, 2));
+        re.tick(3 * drop::SETTLE_NS);
+        let out = violations(&mut re, &tmp);
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(!out.contains("lossless-runtime"), "{out}");
+        assert!(
+            re.seen
+                .keys()
+                .any(|(rule, at)| rule == "lossless-unverified" && at == "/s/in")
+        );
+    }
+
     fn rate_view(tolerance_ms: Option<f64>) -> ContractView {
         let mut view = ContractView::default();
         view.topics.insert(
@@ -5317,7 +5391,9 @@ mod tests {
             }
         }
         let end = if lossless {
-            t.end_ms * 1_000_000 + 2 * drop::SETTLE_NS
+            t.end_ms * 1_000_000
+                + 2 * drop::SETTLE_NS
+                + t.max_latency_ms.map_or(0, |ms| (ms * 1e6) as u64)
         } else {
             t.end_ms * 1_000_000
         };
