@@ -350,8 +350,11 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
             let budgets = ros_launch_manifest_sched::parse_platform_file(&resolved.path)
                 .map(|f| crate::ros::sched_loader::posix_budgets(&f))
                 .unwrap_or_default();
-            let premises =
-                crate::ros::premises::render(&crate::ros::premises::premises(&derived, &budgets));
+            let premises = crate::ros::premises::render(&crate::ros::premises::premises(
+                &derived,
+                &budgets,
+                &crate::ros::premises::reacting_nodes(&index),
+            ));
             if !premises.is_empty() {
                 crate::say_raw!("{premises}");
             }

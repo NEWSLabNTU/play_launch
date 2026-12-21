@@ -7,7 +7,7 @@ use crate::{
         host_model::Weakness,
         sched_audit::{Finding, MemoryFinding, MemoryProblem, describe},
     },
-    interception::jobs::CallbackUse,
+    interception::{jobs::CallbackUse, monitor},
 };
 
 /// The memory of real-time processes, and the host they run on.
@@ -132,6 +132,62 @@ pub fn callback_conditions(rows: &[CallbackUse]) -> Vec<Condition> {
         }
     }
     out
+}
+
+/// The thread that judges the contract was late, or lost its priority.
+pub fn monitor_conditions(findings: &[monitor::Finding]) -> Vec<Condition> {
+    let condition = |kind: &'static str, severity, title: &str, detail| Condition {
+        key: kind.to_string(),
+        kind,
+        severity,
+        subject: Subject {
+            kind: "run",
+            name: "run".to_string(),
+        },
+        title: title.to_string(),
+        detail,
+        link: None,
+    };
+    findings
+        .iter()
+        .map(|f| match f {
+            monitor::Finding::Late {
+                delay,
+                bound,
+                real_time,
+            } => condition(
+                "monitor_late",
+                if *real_time {
+                    Severity::Warning
+                } else {
+                    Severity::Info
+                },
+                "a contract violation could have waited too long to be reported",
+                format!(
+                    "Up to {} ms passed before an event was judged, over the {} ms of \
+                     `realtime.monitor_delay_ms`. {}",
+                    delay.as_millis(),
+                    bound.as_millis(),
+                    if *real_time {
+                        "The monitor runs above the real-time nodes, so it had more to read \
+                         than its share of the CPU allows, or the kernel kept it waiting"
+                    } else {
+                        "The monitor is an ordinary thread in this run and shares the CPU \
+                         with everything else"
+                    }
+                ),
+            ),
+            monitor::Finding::NotScheduled(how) => condition(
+                "monitor_not_scheduled",
+                Severity::Warning,
+                "the contract is judged without the planned real-time priority",
+                format!(
+                    "{how}. Real-time nodes can delay the report of a violation. \
+                     `play_launch verify` says whether the scheduling helper has its capability"
+                ),
+            ),
+        })
+        .collect()
 }
 
 /// Real-time CPUs doing work the plan does not have: one issue per process and

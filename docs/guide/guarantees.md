@@ -252,9 +252,9 @@ Clock drift, timer jitter and tick granularity.
 
 Monitor soundness: a monitor reports every violation it is meant to.
 
-- **Checked before it runs: partly.** The outage, availability, lossless, rate and miss monitors give rlm's verdict on every one of its reference traces. The other monitors have no reference trace, and the time to detect has no bound: the monitors run as an ordinary process. P22 says what they cannot see.
-  Evidence: `trace_cases` (code), `rlm_trace_conformance` (test).
-  Open: [#0125](../issues/0125-runtime-check-definitions.md), [#0136](../issues/0136-monitor-detection-time-is-unbounded.md).
+- **Checked before it runs: partly.** The outage, availability, lossless, rate and miss monitors give rlm's verdict on every one of its reference traces. The other monitors have no reference trace. With a real-time plan the rules are judged on a thread above every real-time node; the longest wait to be judged is recorded and one over a bound is reported, so the time to detect is measured, not proved. The Health page and the callback and CPU counters run at ordinary priority. P22 says what they cannot see.
+  Evidence: `trace_cases` (code), `rlm_trace_conformance` (test), `the_contract_is_judged_on_time_while_real_time_nodes_hold_the_cpus` (test), `monitor_late` (Health page), `monitor_not_scheduled` (Health page).
+  Open: [#0125](../issues/0125-runtime-check-definitions.md).
 
 ### P10
 

@@ -25,7 +25,7 @@ use tokio::sync::watch;
 
 use crate::{
     execution::{cpu_watch, sched_audit},
-    interception::{EntitySnapshot, jobs},
+    interception::{EntitySnapshot, jobs, monitor},
     util::self_cost,
 };
 
@@ -945,6 +945,7 @@ pub async fn run_health_task(inputs: HealthInputs) {
             ));
             sched_conds.extend(sched::cpu_conditions(&cpu_watch::findings()));
             sched_conds.extend(sched::callback_conditions(&jobs::latest()));
+            sched_conds.extend(sched::monitor_conditions(&monitor::findings()));
         }
         conditions.extend(sched_conds.iter().cloned());
         // Members exist once the coordinator is built, after this task starts.

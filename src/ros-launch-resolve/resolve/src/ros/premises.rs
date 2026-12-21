@@ -3,8 +3,11 @@
 //! section 2). `check --explain` prints it. The rule: every assumption is
 //! enforced, monitored or named as assumed.
 
-use super::sched_loader::{DerivedSchedPlan, budget_for};
-use std::collections::BTreeMap;
+use super::{
+    manifest_loader::ManifestIndex,
+    sched_loader::{DerivedSchedPlan, budget_for},
+};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How an assumption is backed, strongest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,9 +37,22 @@ pub struct Premise {
     pub by: String,
 }
 
+/// The nodes that carry out a hazard's reaction, on any degradation level.
+pub fn reacting_nodes(index: &ManifestIndex) -> BTreeSet<String> {
+    index
+        .budgets
+        .iter()
+        .flat_map(|row| row.route_nodes.iter().cloned())
+        .collect()
+}
+
 /// The premises of `derived`, empty when it has no real-time node or is not
-/// for Linux.
-pub fn premises(derived: &DerivedSchedPlan, budgets: &BTreeMap<String, u64>) -> Vec<Premise> {
+/// for Linux. `reacting` are the nodes a hazard's reaction runs through.
+pub fn premises(
+    derived: &DerivedSchedPlan,
+    budgets: &BTreeMap<String, u64>,
+    reacting: &BTreeSet<String>,
+) -> Vec<Premise> {
     if !matches!(derived.target.as_str(), "posix" | "native") {
         return Vec::new();
     }
@@ -69,7 +85,7 @@ pub fn premises(derived: &DerivedSchedPlan, budgets: &BTreeMap<String, u64>) -> 
         .map(|t| t.members.len())
         .sum::<usize>();
     let p = |claim, backing, by: String| Premise { claim, backing, by };
-    vec![
+    let mut out = vec![
         p(
             "each thread runs with the planned policy, priority and CPUs",
             Backing::Monitored,
@@ -132,9 +148,11 @@ pub fn premises(derived: &DerivedSchedPlan, budgets: &BTreeMap<String, u64>) -> 
             "the stock ROS 2 executor uses another order".into(),
         ),
         p(
-            "monitors and reactions run on time under overload",
-            Backing::Assumed,
-            "play_launch's monitors run at normal priority (issue #0136)".into(),
+            "a violation is judged on time while the CPUs are overloaded",
+            Backing::Monitored,
+            "the monitor runs above every real-time node, for at most 2 ms of each 10 ms, and \
+             the run reports when it was late; needs interception and the scheduling helper"
+                .into(),
         ),
         p(
             "the host's kernel, frequency and interrupts are what the plan was made for",
@@ -142,7 +160,37 @@ pub fn premises(derived: &DerivedSchedPlan, budgets: &BTreeMap<String, u64>) -> 
             "recorded and reviewed at launch, not compared; see `play_launch verify` on the target"
                 .into(),
         ),
-    ]
+    ];
+    if !reacting.is_empty() {
+        let ordinary: Vec<&str> = reacting
+            .iter()
+            .filter(|n| !nodes.iter().any(|rt| rt == n))
+            .map(String::as_str)
+            .collect();
+        out.push(p(
+            "the nodes that react to a hazard run on time while the CPUs are overloaded",
+            if ordinary.is_empty() {
+                Backing::Monitored
+            } else {
+                Backing::Assumed
+            },
+            if ordinary.is_empty() {
+                format!(
+                    "all {} are real-time nodes, and each reaction is judged against its bound",
+                    reacting.len()
+                )
+            } else {
+                format!(
+                    "{} of {} are not real-time nodes, so real-time work can delay them without \
+                     limit: {}",
+                    ordinary.len(),
+                    reacting.len(),
+                    ordinary.join(", ")
+                )
+            },
+        ));
+    }
+    out
 }
 
 /// The table `check --explain` prints; empty without premises.
@@ -194,7 +242,7 @@ mod tests {
     fn only_a_reservation_enforces_the_cpus_and_a_missing_budget_is_counted() {
         let isolation = |plan: &DerivedSchedPlan| {
             let budgets = [("/a".to_string(), 5000)].into();
-            let p = premises(plan, &budgets);
+            let p = premises(plan, &budgets, &BTreeSet::new());
             assert!(p[1].by.starts_with("1 of 2"), "{}", p[1].by);
             p[3].backing
         };
@@ -207,14 +255,45 @@ mod tests {
         assert_eq!(isolation(&pinned), Backing::Monitored);
         let edf = derived("posix", &[("/a", "SCHED_DEADLINE"), ("/b", "SCHED_FIFO")]);
         assert_eq!(isolation(&edf), Backing::Enforced);
-        assert!(render(&premises(&fifo, &BTreeMap::new())).contains("ASSUMED"));
+        assert!(render(&premises(&fifo, &BTreeMap::new(), &BTreeSet::new())).contains("ASSUMED"));
+    }
+
+    #[test]
+    fn an_ordinary_node_on_a_reaction_route_is_named() {
+        let plan = derived("posix", &[("/a", "SCHED_FIFO"), ("/b", "SCHED_OTHER")]);
+        let last = |nodes: &[&str]| {
+            let reacting = nodes.iter().map(|n| n.to_string()).collect();
+            premises(&plan, &BTreeMap::new(), &reacting).pop().unwrap()
+        };
+        assert_eq!(last(&["/a"]).backing, Backing::Monitored);
+        let both = last(&["/a", "/b"]);
+        assert_eq!(both.backing, Backing::Assumed);
+        assert!(
+            both.by.starts_with("1 of 2") && both.by.ends_with(": /b"),
+            "{}",
+            both.by
+        );
     }
 
     #[test]
     fn a_plan_with_no_real_time_node_or_for_another_kernel_has_none() {
         let none = BTreeMap::new();
-        assert!(premises(&derived("posix", &[("/a", "SCHED_OTHER")]), &none).is_empty());
-        assert!(premises(&derived("zephyr", &[("/a", "SCHED_FIFO")]), &none).is_empty());
+        assert!(
+            premises(
+                &derived("posix", &[("/a", "SCHED_OTHER")]),
+                &none,
+                &BTreeSet::new()
+            )
+            .is_empty()
+        );
+        assert!(
+            premises(
+                &derived("zephyr", &[("/a", "SCHED_FIFO")]),
+                &none,
+                &BTreeSet::new()
+            )
+            .is_empty()
+        );
         assert_eq!(render(&[]), "");
     }
 }

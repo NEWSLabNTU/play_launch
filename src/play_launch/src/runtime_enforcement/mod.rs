@@ -19,25 +19,24 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    fs::File,
-    io::{BufWriter, Write},
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
 
 use serde::Serialize;
-use tracing::{debug, warn};
 
 use crate::{
     cli::options::EnforceMode,
     interception::{EventKind, InterceptionEvent, TopicNameAssembly, decode_topic_name_chunk},
 };
+use sink::{Note, Sink};
 mod drop;
 mod levels;
 mod outage;
+pub mod sink;
 mod timing;
 pub mod view;
 
@@ -231,6 +230,10 @@ pub enum LifecycleState {
     Finalized,
 }
 
+/// The first finding of a kind, for whoever polls it. No lock: the engine may
+/// run at real-time priority and its readers do not.
+pub type FirstFinding = Arc<OnceLock<String>>;
+
 /// The runtime rule engine. One per `play_launch` invocation.
 /// Topics whose publishers the launch's selection switched off (phase 106),
 /// shared between the web UI's Apply and the rule engine.
@@ -265,9 +268,8 @@ pub struct RuleEngine {
     /// suppressed for known-lifecycle nodes in Unknown state until the
     /// first transition is observed.
     lifecycle_state: HashMap<String, LifecycleState>,
-    /// Output sink for violations. Lazily created on first write.
-    violations_out: Option<BufWriter<File>>,
-    violations_path: PathBuf,
+    sink: Sink,
+    log_dir: PathBuf,
     /// Count of violations seen, of every severity.
     pub violation_count: u64,
     /// Hashes of the node FQNs a contract describes
@@ -306,14 +308,17 @@ pub struct RuleEngine {
     strict_threshold: Severity,
     /// `"<rule_id> on <fqn>"` of the first violation that tripped strict
     /// mode, for the exit message.
-    first_strict_violation: Arc<Mutex<Option<String>>>,
+    first_strict_violation: FirstFinding,
     /// Phase 106 W3: the first error-severity finding in any mode, for
     /// `--fail-on contract`.
-    first_error: Arc<Mutex<Option<String>>>,
+    first_error: FirstFinding,
     /// Phase 106: topics every publisher of which is Excluded. Their silence
     /// is the selection's doing, so it detects no hazard and holds no level
     /// to account ("not in this run").
     absent_topics: AbsentTopics,
+    /// The engine's copy, renewed at each tick when nobody writes the shared
+    /// one, so that a web request never makes the monitor wait.
+    absent_now: std::collections::HashSet<String>,
     /// Tracked once per `rule_id+fqn` to suppress repeated identical
     /// violations from spamming the log.
     seen: HashMap<(String, String), u64>,
@@ -424,8 +429,8 @@ impl RuleEngine {
             state: HashMap::new(),
             lifecycle_nodes,
             lifecycle_state: HashMap::new(),
-            violations_out: None,
-            violations_path: log_dir.join("runtime_violations.jsonl"),
+            sink: Sink::Here(sink::Writer::new(log_dir)),
+            log_dir: log_dir.to_path_buf(),
             violation_count: 0,
             contracted_node_hashes,
             endpoint_owner: HashMap::new(),
@@ -438,9 +443,10 @@ impl RuleEngine {
             publisher_reported: HashSet::new(),
             strict_violated: Arc::new(AtomicBool::new(false)),
             strict_threshold: Severity::Error,
-            first_strict_violation: Arc::new(Mutex::new(None)),
-            first_error: Arc::new(Mutex::new(None)),
+            first_strict_violation: FirstFinding::default(),
+            first_error: FirstFinding::default(),
             absent_topics: AbsentTopics::default(),
+            absent_now: Default::default(),
             seen: HashMap::new(),
             realtime_offset_ns: realtime_minus_monotonic_ns(),
             chain_jitter: HashMap::new(),
@@ -459,7 +465,10 @@ impl RuleEngine {
     /// transition-event subscriber task (36.6.1) when a node publishes
     /// to `<node>/transition_event`.
     pub fn set_lifecycle_state(&mut self, node_fqn: &str, state: LifecycleState) {
-        debug!("[runtime] lifecycle: {} → {:?}", node_fqn, state);
+        self.sink.note(Note::Debug(format!(
+            "[runtime] lifecycle: {} → {:?}",
+            node_fqn, state
+        )));
         self.lifecycle_state.insert(node_fqn.to_string(), state);
     }
 
@@ -495,25 +504,36 @@ impl RuleEngine {
 
     /// Shared handle to the name of the first violation that tripped
     /// strict mode (`"<rule_id> on <fqn>"`), `None` until one has.
-    pub fn first_strict_violation_handle(&self) -> Arc<Mutex<Option<String>>> {
+    pub fn first_strict_violation_handle(&self) -> FirstFinding {
         Arc::clone(&self.first_strict_violation)
     }
 
     /// Share the set of topics the selection silenced (phase 106).
     pub fn with_absent_topics(mut self, topics: AbsentTopics) -> Self {
         self.absent_topics = topics;
+        self.renew_absent();
         self
     }
 
     fn not_in_run(&self, topic: &str) -> bool {
-        self.absent_topics
-            .read()
-            .map(|t| t.contains(topic))
-            .unwrap_or(false)
+        self.absent_now.contains(topic)
+    }
+
+    fn renew_absent(&mut self) {
+        if let Ok(shared) = self.absent_topics.try_read()
+            && *shared != self.absent_now
+        {
+            self.absent_now.clone_from(&shared);
+        }
+    }
+
+    /// Hand every verdict and log line to another thread from here on.
+    pub fn divert(&mut self) -> Option<(std::sync::mpsc::Receiver<Note>, sink::Writer)> {
+        self.sink.divert()
     }
 
     /// The first error-severity finding, whatever the mode (phase 106 W3).
-    pub fn first_error_handle(&self) -> Arc<Mutex<Option<String>>> {
+    pub fn first_error_handle(&self) -> FirstFinding {
         Arc::clone(&self.first_error)
     }
 
@@ -525,7 +545,7 @@ impl RuleEngine {
     }
 
     /// Observe one interception event. Cheap and non-blocking — runs
-    /// inline in the listener task.
+    /// on the monitor thread.
     pub fn observe(&mut self, event: &InterceptionEvent) {
         if matches!(self.mode, EnforceMode::Off) {
             return;
@@ -1060,11 +1080,11 @@ impl RuleEngine {
             .insert(("rate-unverified".to_string(), fqn.to_string()), ts)
             .is_none()
         {
-            warn!(
+            self.sink.note(Note::Warn(format!(
                 "[runtime] topic '{fqn}' declares min_rate {rate} Hz but no release jitter \
                  for the timer that produces it, so the gap a publish may leave is unknown: \
                  the bound is unverified at run time (rate-unverified)"
-            );
+            )));
         }
     }
 
@@ -1156,12 +1176,12 @@ impl RuleEngine {
                     .insert(("sub-rate-unverified".to_string(), fqn.clone()), ts)
                     .is_none()
                 {
-                    warn!(
+                    self.sink.note(Note::Warn(format!(
                         "[runtime] topic '{fqn}': a subscriber declares min_rate {rate} Hz, but \
                          the target states no release jitter for a timer producing it or no \
                          measured transport for its link, so the gap a take may leave is \
                          unknown: the bound is unverified at run time (sub-rate-unverified)"
-                    );
+                    )));
                 }
             }
             Some(Ok(bound)) if gap_ns > bound => self.emit(
@@ -1250,12 +1270,12 @@ impl RuleEngine {
             (Some(_), None) => {
                 let key = ("outages-unverified".to_string(), sub_ref.clone());
                 if self.seen.insert(key, ts).is_none() {
-                    warn!(
+                    self.sink.note(Note::Warn(format!(
                         "[runtime] subscriber '{sub_ref}' on '{fqn}' states `outages`, but the \
                          topic's nominal gap is not known (a producing timer's jitter or the \
                          subscriber's `max_latency` is unstated), so an outage episode cannot \
                          be told from a healthy gap: not judged (outages-unverified)"
-                    );
+                    )));
                 }
                 None
             }
@@ -1298,13 +1318,13 @@ impl RuleEngine {
             (Some(_), None) => {
                 let key = ("max-latency-unverified".to_string(), o.sub_ref.clone());
                 if self.seen.insert(key, ts).is_none() {
-                    warn!(
+                    self.sink.note(Note::Warn(format!(
                         "[runtime] subscriber '{}' on '{}' states `max_latency`, but the \
                          topic's messages carry no header.stamp, so a take cannot be timed \
                          against its publish: every take counts as on time for its \
                          max_outage (max-latency-unverified)",
                         o.sub_ref, o.topic
-                    );
+                    )));
                 }
                 Some(true)
             }
@@ -1500,11 +1520,11 @@ impl RuleEngine {
         if event.stamp_sec == 0 && event.stamp_nanosec == 0 {
             let key = ("source-latency-unverified".to_string(), pub_ref.clone());
             if self.seen.insert(key, event.monotonic_ns).is_none() {
-                warn!(
+                self.sink.note(Note::Warn(format!(
                     "[runtime] publisher '{pub_ref}' on '{fqn}' states `source_latency`, but its \
                      messages carry no header.stamp, so their age cannot be observed: not \
                      judged (source-latency-unverified)"
-                );
+                )));
             }
             return;
         }
@@ -1515,13 +1535,13 @@ impl RuleEngine {
         if age_ns.abs() > HOUR_NS {
             let key = ("source-latency-unverified".to_string(), pub_ref.clone());
             if self.seen.insert(key, event.monotonic_ns).is_none() {
-                warn!(
+                self.sink.note(Note::Warn(format!(
                     "[runtime] publisher '{pub_ref}' on '{fqn}' states `source_latency`, but its \
                      header.stamp is {:.0} s from the wall clock, so it is not wall-clock time \
                      (use_sim_time, or a stamp counted from boot): not judged \
                      (source-latency-unverified)",
                     age_ns as f64 / 1e9
-                );
+                )));
             }
             return;
         }
@@ -1575,11 +1595,11 @@ impl RuleEngine {
                 .insert(("lossless-unmonitored".to_string(), fqn.clone()), ts)
                 .is_none()
         {
-            warn!(
+            self.sink.note(Note::Warn(format!(
                 "[runtime] topic '{fqn}' is `lossless` but its messages carry no \
                  header.stamp, so a lost message cannot be told from a delivered one: the \
                  bound is unverified at run time (lossless-unmonitored)"
-            );
+            )));
         }
         for (_sub, _stamp, how) in found {
             let message = match how {
@@ -1646,12 +1666,12 @@ impl RuleEngine {
                 .insert(("latency-unverified".to_string(), name.clone()), ts)
                 .is_none()
             {
-                warn!(
+                self.sink.note(Note::Warn(format!(
                     "[runtime] event chain '{name}': {STAMP_EVIDENCE_OUTPUTS} outputs carried \
                      no input's header.stamp (a node restamps, or the chain crosses a timer), \
                      so its max_latency and max_jitter are unverified at run time \
                      (latency-unverified)"
-                );
+                )));
             }
         }
     }
@@ -1800,14 +1820,14 @@ impl RuleEngine {
                     .insert(("latency-unverified".to_string(), name.clone()), ts)
                     .is_none()
                 {
-                    warn!(
+                    self.sink.note(Note::Warn(format!(
                         "[runtime] feedback loop '{name}' on {topic}: {} traversal(s), max \
                          {observed:.2} ms against max_latency {max} ms, attributed through \
                          sampled hops ({:.0}% of traversals), so unverified at run time \
                          (latency-unverified)",
                         l.samples,
                         l.estimated_share * 100.0
-                    );
+                    )));
                 }
                 continue;
             }
@@ -2027,18 +2047,13 @@ impl RuleEngine {
     /// `runtime_violations.jsonl` like any other violation. The first one
     /// that trips is remembered by name for the exit message.
     fn trip_strict(&self, rule_id: &str, fqn: &str, severity: Severity) {
-        if severity.at_least(Severity::Error)
-            && let Ok(mut first) = self.first_error.lock()
-            && first.is_none()
-        {
-            *first = Some(format!("{rule_id} on {fqn}"));
+        if severity.at_least(Severity::Error) && self.first_error.get().is_none() {
+            let _ = self.first_error.set(format!("{rule_id} on {fqn}"));
         }
         if matches!(self.mode, EnforceMode::Strict) && severity.at_least(self.strict_threshold) {
-            if let Ok(mut first) = self.first_strict_violation.lock()
-                && first.is_none()
-            {
-                *first = Some(format!("{rule_id} on {fqn}"));
-            }
+            let _ = self
+                .first_strict_violation
+                .set(format!("{rule_id} on {fqn}"));
             self.strict_violated.store(true, Ordering::Release);
         }
     }
@@ -2069,24 +2084,7 @@ impl RuleEngine {
             timestamp_ns,
             observed_at: None,
         };
-        warn!("[runtime] {} ({})", v.message, v.rule_id);
-
-        if matches!(self.mode, EnforceMode::Warn | EnforceMode::Strict) {
-            if self.violations_out.is_none() {
-                if let Some(dir) = self.violations_path.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                if let Ok(f) = File::create(&self.violations_path) {
-                    self.violations_out = Some(BufWriter::new(f));
-                }
-            }
-            if let Some(w) = self.violations_out.as_mut()
-                && let Ok(line) = serde_json::to_string(&v)
-            {
-                let _ = writeln!(w, "{line}");
-                let _ = w.flush();
-            }
-        }
+        self.sink.note(Note::Violation(v));
     }
 
     /// Emit a DDS-event violation. Unlike [`emit`], these are NOT
@@ -2125,23 +2123,7 @@ impl RuleEngine {
             timestamp_ns,
             observed_at,
         };
-        warn!("[runtime] {} ({})", v.message, v.rule_id);
-        if matches!(self.mode, EnforceMode::Warn | EnforceMode::Strict) {
-            if self.violations_out.is_none() {
-                if let Some(dir) = self.violations_path.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                if let Ok(f) = File::create(&self.violations_path) {
-                    self.violations_out = Some(BufWriter::new(f));
-                }
-            }
-            if let Some(w) = self.violations_out.as_mut()
-                && let Ok(line) = serde_json::to_string(&v)
-            {
-                let _ = writeln!(w, "{line}");
-                let _ = w.flush();
-            }
-        }
+        self.sink.note(Note::Violation(v));
     }
 
     // -----------------------------------------------------------------------
@@ -2744,6 +2726,7 @@ impl RuleEngine {
         if matches!(self.mode, EnforceMode::Off) {
             return;
         }
+        self.renew_absent();
         self.tick_levels(now_ns);
         self.tick_rate_gaps(now_ns);
         self.tick_sub_rate_gaps(now_ns);
@@ -2769,12 +2752,7 @@ impl RuleEngine {
                 continue;
             }
             for guard in &watch.guards {
-                if self
-                    .absent_topics
-                    .read()
-                    .map(|t| t.contains(guard))
-                    .unwrap_or(false)
-                {
+                if self.absent_now.contains(guard) {
                     // Switched off on purpose: forget its cadence, so it is
                     // judged afresh when it comes back.
                     rt.last_pub.remove(guard);
@@ -2837,11 +2815,11 @@ impl RuleEngine {
                 )
                 .is_none()
             {
-                warn!(
+                self.sink.note(Note::Warn(format!(
                     "[runtime] hazard '{key}': no reacting subscriber of '{guard}' states a \
                      max_age or a lease_duration, so its silence has no detection bound: \
                      detection by silence is unverified at run time (detection-unverified)"
-                );
+                )));
             }
         }
         for (rule, sev, key, msg, at) in pending {
@@ -3001,14 +2979,12 @@ impl RuleEngine {
 
     /// Final flush — call before dropping.
     pub fn flush(&mut self) {
-        if let Some(w) = self.violations_out.as_mut() {
-            let _ = w.flush();
-        }
         // Dump runtime-discovered (topic, type) pairs alongside the
         // violations jsonl. Useful for auditing manifest coverage and
         // backfilling missing `type:` fields on `external_topics:`
         // declarations.
-        if let Some(dir) = self.violations_path.parent() {
+        {
+            let dir = &self.log_dir;
             let tsv_path = dir.join("discovered_topic_types.tsv");
             let mut lines: Vec<String> = Vec::with_capacity(self.discovered_types.len());
             for (hash, ty) in &self.discovered_types {
@@ -3026,11 +3002,11 @@ impl RuleEngine {
                 let _ = std::fs::write(&tsv_path, lines.join("\n") + "\n");
             }
         }
-        debug!(
+        self.sink.note(Note::Debug(format!(
             "RuleEngine flushed: {} violation(s), {} discovered topic-type pair(s)",
             self.violation_count,
             self.discovered_types.len(),
-        );
+        )));
     }
 }
 
@@ -4044,10 +4020,7 @@ mod tests {
             "an error-severity violation must trip the strict flag"
         );
         assert_eq!(
-            re.first_strict_violation_handle()
-                .lock()
-                .unwrap()
-                .as_deref(),
+            re.first_strict_violation_handle().get().map(String::as_str),
             Some("rate-hierarchy-runtime on /chatter"),
             "the exit names the violation that tripped strict mode"
         );
@@ -4091,10 +4064,7 @@ mod tests {
         });
         assert!(handle.load(Ordering::Acquire));
         assert_eq!(
-            re.first_strict_violation_handle()
-                .lock()
-                .unwrap()
-                .as_deref(),
+            re.first_strict_violation_handle().get().map(String::as_str),
             Some("graph-deviation-runtime on (unknown hash 0xcafe)")
         );
 

@@ -556,6 +556,7 @@ play_log/<timestamp>/
 │   │                               #   sampled edges, chains, data age per topic
 │   │                               #   (phase 88), loop latency per topic on a
 │   │                               #   feedback loop (`loops`, rlm v0.3.52)
+│   ├── monitor.json                # how long an event waited to be judged (W4)
 │   ├── callbacks.json              # each real-time callback: runs, CPU time, blocking
 │   ├── calls.json                  # service clients/servers that called or served:
 │   │                               #   requests, answers, open, request legs (phase 95)
@@ -768,6 +769,23 @@ scroll past), so an Autoware-less machine gets a visible skip rather than a red
 gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising RT scheduling + contract shipping; tests in `tests/tests/rt_workspace.rs` (excluded from `just test`, run by `just test-all`). **`just test-all` now builds `rt_workspace` and `io_stress` itself**, because a guarded test that skips still reports as PASSED — 27 of 108 integration tests were silently skipping on unbuilt fixtures, concealing 4 real failures. `test-all` also prints a "Silently-skipped tests" summary so a guard that starts always-skipping is visible rather than green.
 
 ## Key Recent Changes
+
+- **2026-12-21**: **The contract is judged on a thread of its own** (W4 of
+  `docs/design/linux-guarantee-chain.md`, #0136). `interception/monitor.rs`
+  is the only reader of the children's rings: every 10 ms it feeds the
+  `RuleEngine` and passes each event on to `run_interception_task`, which
+  counts and writes as before. With a real-time plan it is `SCHED_FIFO` above
+  every real-time node (`commands/up.rs::schedule_monitor`, the helper's
+  `ApplyOwnThread`), on CPUs they leave free, and limited to 2 ms of CPU time
+  a period. `interception/monitor.json` has the longest wait; Health
+  `monitor_late`, `monitor_not_scheduled`. Four things a later change must
+  keep: this thread waits for no ordinary one, so the engine writes no file,
+  logs nothing itself (`runtime_enforcement/sink.rs`; never a `warn!` in the
+  engine) and takes no lock it could block on; a full queue drops the event
+  from the statistics and counts it, after it was judged; silence is judged
+  only after every ring was read, and only up to the time that sweep began
+  (`tick(began)`), or an unread event reads as silence; and the thread's
+  process counts as planned in `cpu_watch`.
 
 - **2026-12-21**: **Real-time CPUs and callbacks are watched** (W2 of
   `docs/design/linux-guarantee-chain.md`).

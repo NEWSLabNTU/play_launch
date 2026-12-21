@@ -291,9 +291,14 @@ note = "A chain's latency spread is judged against `max_jitter` where its output
 id = "P9"
 [property.static]
 status = "partial"
-note = "The outage, availability, lossless, rate and miss monitors give rlm's verdict on every one of its reference traces. The other monitors have no reference trace, and the time to detect has no bound: the monitors run as an ordinary process. P22 says what they cannot see."
-evidence = [{ kind = "test", ref = "rlm_trace_conformance" }]
-issues = [125, 136]
+note = "The outage, availability, lossless, rate and miss monitors give rlm's verdict on every one of its reference traces. The other monitors have no reference trace. With a real-time plan the rules are judged on a thread above every real-time node; the longest wait to be judged is recorded and one over a bound is reported, so the time to detect is measured, not proved. The Health page and the callback and CPU counters run at ordinary priority. P22 says what they cannot see."
+evidence = [
+  { kind = "test", ref = "rlm_trace_conformance" },
+  { kind = "test", ref = "the_contract_is_judged_on_time_while_real_time_nodes_hold_the_cpus" },
+  { kind = "health", ref = "monitor_late" },
+  { kind = "health", ref = "monitor_not_scheduled" },
+]
+issues = [125]
 [property.runtime]
 status = "n/a"
 [property.monitor]

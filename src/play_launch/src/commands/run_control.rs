@@ -217,7 +217,7 @@ pub struct Watch {
     pub member_handle: Arc<crate::member_actor::MemberHandle>,
     pub health: tokio::sync::watch::Receiver<Arc<crate::health::HealthSnapshot>>,
     /// The rule engine's first error-severity finding, when one runs.
-    pub contract_error: Option<Arc<Mutex<Option<String>>>>,
+    pub contract_error: Option<crate::runtime_enforcement::FirstFinding>,
     pub pgid: i32,
     pub shutdown_tx: tokio::sync::watch::Sender<bool>,
     pub shutdown: tokio::sync::watch::Receiver<bool>,
@@ -319,7 +319,7 @@ async fn check(
     control: &RunControl,
     member_handle: &crate::member_actor::MemberHandle,
     health: &tokio::sync::watch::Receiver<Arc<crate::health::HealthSnapshot>>,
-    contract_error: Option<&Arc<Mutex<Option<String>>>>,
+    contract_error: Option<&crate::runtime_enforcement::FirstFinding>,
     exits_seen: &mut HashMap<String, usize>,
 ) -> Option<String> {
     let history = member_handle.all_exit_history();
@@ -343,8 +343,7 @@ async fn check(
                 }
             }
             Condition::Contract => {
-                if let Some(e) = contract_error.and_then(|h| h.lock().ok().and_then(|s| s.clone()))
-                {
+                if let Some(e) = contract_error.and_then(|h| h.get().cloned()) {
                     return Some(format!("{text}: {e}"));
                 }
             }

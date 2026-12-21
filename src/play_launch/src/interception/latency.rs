@@ -72,7 +72,7 @@ impl Default for Histogram {
 }
 
 impl Histogram {
-    fn add(&mut self, ns: u64) {
+    pub(super) fn add(&mut self, ns: u64) {
         let b = &mut self.counts[bucket_of(ns)];
         *b = b.saturating_add(1);
         self.total += 1;

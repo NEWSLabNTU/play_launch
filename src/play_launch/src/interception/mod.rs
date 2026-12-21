@@ -15,6 +15,7 @@ pub mod fields;
 pub mod jobs;
 mod latency;
 pub(crate) mod live;
+pub mod monitor;
 mod tf;
 pub use calls::{CallSnapshot, ClientRow, ServerRow};
 pub use chains::{
@@ -653,33 +654,72 @@ pub struct LiveHandles {
     pub entities: Option<tokio::sync::watch::Sender<std::sync::Arc<EntitySnapshot>>>,
 }
 
-/// Run the interception consumer task.
-///
-/// Polls all child consumers at 10ms intervals, aggregates frontier and stats
-/// data, and writes summary files on shutdown.
-///
-/// Phase 36.3: when `rule_engine` is `Some`, every event is also fed
-/// to the runtime enforcement engine. The engine writes violations to
-/// `<log_dir>/runtime_violations.jsonl` and flags `strict_violated`
-/// in `EnforceMode::Strict` so the caller can trigger shutdown.
+/// A started monitor thread and what it sends.
+pub struct Monitored {
+    thread: std::thread::JoinHandle<monitor::Finished>,
+    pub shared: std::sync::Arc<monitor::Shared>,
+    events: std::sync::mpsc::Receiver<monitor::Forwarded>,
+    /// The rule engine's verdicts and log lines, and what writes them.
+    notes: Option<(
+        std::sync::mpsc::Receiver<crate::runtime_enforcement::sink::Note>,
+        crate::runtime_enforcement::sink::Writer,
+    )>,
+    /// The children's names, in the order of their rings.
+    members: Vec<String>,
+}
+
+/// Start the thread that reads the children's rings (`monitor.rs`). With a
+/// `rule_engine`, it judges every event (phase 36.3), and flags
+/// `strict_violated` so the caller can end a strict run.
+pub fn start_monitor(
+    consumers: Vec<ChildConsumer>,
+    mut rule_engine: Option<crate::runtime_enforcement::RuleEngine>,
+    lifecycle_rx: Option<
+        tokio::sync::mpsc::UnboundedReceiver<(String, crate::runtime_enforcement::LifecycleState)>,
+    >,
+    delay_bound: std::time::Duration,
+) -> std::io::Result<Monitored> {
+    let members = consumers.iter().map(|c| c.node_name.clone()).collect();
+    let notes = rule_engine.as_mut().and_then(|re| re.divert());
+    let shared = monitor::Shared::new(rule_engine.is_some(), delay_bound);
+    let (monitor, events) =
+        monitor::Monitor::new(consumers, rule_engine, lifecycle_rx, shared.clone());
+    Ok(Monitored {
+        thread: monitor.spawn()?,
+        shared,
+        events,
+        notes,
+        members,
+    })
+}
+
+/// How often `monitor.json` is renewed, so a run that is killed has one.
+const MONITOR_REPORT_NS: u64 = 5_000_000_000;
+
+/// Run the interception task: count, record and write what the monitor thread
+/// read, every 10 ms, and the summary files on shutdown.
 pub async fn run_interception_task(
-    mut consumers: Vec<ChildConsumer>,
+    monitored: Monitored,
     log_dir: PathBuf,
     config: InterceptionSettings,
     mut shutdown_signal: tokio::sync::watch::Receiver<bool>,
-    mut rule_engine: Option<crate::runtime_enforcement::RuleEngine>,
-    mut lifecycle_rx: Option<
-        tokio::sync::mpsc::UnboundedReceiver<(String, crate::runtime_enforcement::LifecycleState)>,
-    >,
     live: LiveHandles,
 ) -> eyre::Result<()> {
     let LiveHandles {
         events_switch,
         entities,
     } = live;
+    let Monitored {
+        thread,
+        shared,
+        events,
+        mut notes,
+        members,
+    } = monitored;
+    let interception_dir = log_dir.join("interception");
     debug!(
         "Interception task started ({} consumers, frontier={}, stats={})",
-        consumers.len(),
+        members.len(),
         config.frontier,
         config.stats,
     );
@@ -689,9 +729,9 @@ pub async fn run_interception_task(
     let mut names = NameCatalog::default();
     let mut endpoints = endpoint_stats::EndpointTracker::default();
     let mut next_jobs_ns: u64 = 0;
-    let members: Vec<String> = consumers.iter().map(|c| c.node_name.clone()).collect();
+    let mut next_report_ns: u64 = 0;
     // Phase 42.0: per-child (per-process) latest reported cumulative
-    // drop count, keyed by index into `consumers`. `RingOverflowReport`
+    // drop count, keyed by index into `members`. `RingOverflowReport`
     // carries a cumulative-since-process-start count, so later reports
     // simply overwrite earlier ones for the same child; the final
     // events-dropped estimate is the sum across all children. This is
@@ -710,17 +750,38 @@ pub async fn run_interception_task(
 
     let poll_interval = tokio::time::Duration::from_millis(10);
 
-    loop {
-        // Drain any pending lifecycle updates first so subsequent rule
-        // observations see the latest state.
-        if let Some(rx) = lifecycle_rx.as_mut() {
-            while let Ok((fqn, state)) = rx.try_recv() {
-                if let Some(re) = rule_engine.as_mut() {
-                    re.set_lifecycle_state(&fqn, state);
-                }
+    macro_rules! count {
+        ($child_idx:expr, $event:expr) => {{
+            let (child_idx, event) = ($child_idx, &$event);
+            let node = &members[child_idx];
+            total_events += 1;
+            // trace, not debug: one line per message, and the run log
+            // records debug -- at debug this wrote ~8 GB a minute.
+            trace!(
+                "Interception event: kind={:?} topic_hash={:#x} stamp={}.{} handle={:#x} mono={}",
+                event.kind,
+                event.topic_hash,
+                event.stamp_sec,
+                event.stamp_nanosec,
+                event.handle,
+                event.monotonic_ns
+            );
+            process_event(event, &config, &mut frontiers, &mut stats);
+            names.observe(event);
+            endpoints.observe(child_idx, node, event);
+            if let Some(t) = tracer.as_mut() {
+                t.observe(node, event, names.name_of(event.topic_hash));
             }
-        }
+            if let Some(log) = event_log.as_mut() {
+                log.observe(node, event, &names);
+            }
+            if event.kind == EventKind::RingOverflowReport {
+                drop_counts.insert(child_idx, event.monotonic_ns);
+            }
+        }};
+    }
 
+    loop {
         tokio::select! {
             _ = tokio::time::sleep(poll_interval) => {
                 sync_event_log(
@@ -731,35 +792,12 @@ pub async fn run_interception_task(
                     &names,
                     &log_dir,
                 );
-                // Drain all consumers
                 let drain_cost = crate::util::self_cost::section(
                     crate::util::self_cost::Subsystem::Interception,
                 );
-                for (child_idx, child) in consumers.iter_mut().enumerate() {
-                    while let Some(event) = child.consumer.pop() {
-                        total_events += 1;
-                        // trace, not debug: one line per message, and the run log
-                        // records debug -- at debug this wrote ~8 GB a minute.
-                        trace!(
-                            "Interception event: kind={:?} topic_hash={:#x} stamp={}.{} handle={:#x} mono={}",
-                            event.kind, event.topic_hash, event.stamp_sec, event.stamp_nanosec, event.handle, event.monotonic_ns
-                        );
-                        process_event(&event, &config, &mut frontiers, &mut stats);
-                        names.observe(&event);
-                        endpoints.observe(child_idx, &child.node_name, &event);
-                        if let Some(t) = tracer.as_mut() {
-                            t.observe(&child.node_name, &event, names.name_of(event.topic_hash));
-                        }
-                        if let Some(log) = event_log.as_mut() {
-                            log.observe(&child.node_name, &event, &names);
-                        }
-                        if event.kind == EventKind::RingOverflowReport {
-                            drop_counts.insert(child_idx, event.monotonic_ns);
-                        }
-                        if let Some(re) = rule_engine.as_mut() {
-                            re.observe(&event);
-                        }
-                    }
+                write_notes(&mut notes);
+                for (child_idx, event) in events.try_iter().take(monitor::QUEUE) {
+                    count!(child_idx as usize, event);
                 }
                 endpoints.settle(crate::runtime_enforcement::monotonic_now_ns());
                 endpoints.calls.expire(crate::runtime_enforcement::monotonic_now_ns());
@@ -795,10 +833,10 @@ pub async fn run_interception_task(
                         let _ = tx.send(std::sync::Arc::new(snap));
                     }
                 }
-                // Phase 73 — a dead topic produces no event, so silence is
-                // judged on the poll tick rather than on arrival.
-                if let Some(re) = rule_engine.as_mut() {
-                    re.tick(crate::runtime_enforcement::monotonic_now_ns());
+                let now = crate::runtime_enforcement::monotonic_now_ns();
+                if now >= next_report_ns {
+                    next_report_ns = now + MONITOR_REPORT_NS;
+                    let _ = shared.write(&interception_dir);
                 }
             }
             _ = shutdown_signal.changed() => {
@@ -809,26 +847,36 @@ pub async fn run_interception_task(
         }
     }
 
-    // Final drain
-    for (child_idx, child) in consumers.iter_mut().enumerate() {
-        while let Some(event) = child.consumer.pop() {
-            total_events += 1;
-            process_event(&event, &config, &mut frontiers, &mut stats);
-            names.observe(&event);
-            endpoints.observe(child_idx, &child.node_name, &event);
-            if let Some(t) = tracer.as_mut() {
-                t.observe(&child.node_name, &event, names.name_of(event.topic_hash));
+    // The monitor reads what the rings still hold, then closes the queue.
+    shared.stop();
+    loop {
+        match events.try_recv() {
+            Ok((child_idx, event)) => count!(child_idx as usize, event),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                tokio::time::sleep(tokio::time::Duration::from_millis(1)).await;
             }
-            if let Some(log) = event_log.as_mut() {
-                log.observe(&child.node_name, &event, &names);
-            }
-            if event.kind == EventKind::RingOverflowReport {
-                drop_counts.insert(child_idx, event.monotonic_ns);
-            }
-            if let Some(re) = rule_engine.as_mut() {
-                re.observe(&event);
-            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
         }
+    }
+    let (consumers, mut rule_engine) = match thread.join() {
+        Ok(done) => (done.consumers, done.engine),
+        Err(_) => {
+            warn!(
+                "Interception: the monitor thread failed; the contract was not judged to the end"
+            );
+            (Vec::new(), None)
+        }
+    };
+    if let Err(e) = shared.write(&interception_dir) {
+        warn!("Interception: {} not written: {e}", monitor::FILE_NAME);
+    }
+    let uncounted = shared.uncounted();
+    if uncounted > 0 {
+        warn!(
+            "Interception: {uncounted} of {} events were judged but are missing from the \
+             statistics: play_launch got too little CPU time to count them",
+            total_events + uncounted
+        );
     }
     endpoints.settle(crate::runtime_enforcement::monotonic_now_ns());
 
@@ -841,6 +889,7 @@ pub async fn run_interception_task(
         }
         re.flush();
     }
+    write_notes(&mut notes);
 
     // Close fds
     for child in &consumers {
@@ -860,7 +909,6 @@ pub async fn run_interception_task(
 
     // Declared fields (phase 102 M0): one row per field the model asked for.
     if !config.declared_fields.is_empty() {
-        let interception_dir = log_dir.join("interception");
         let rows = endpoints.fields.rows(&config.declared_fields);
         if let Err(e) = std::fs::create_dir_all(&interception_dir)
             .map_err(eyre::Report::from)
@@ -873,7 +921,6 @@ pub async fn run_interception_task(
     // Per-endpoint stats. Needs `stats`: the counts come from StatsPlugin's
     // Publish/Take events. The run's end is read on the children's clock.
     if config.stats && !endpoints.is_empty() {
-        let interception_dir = log_dir.join("interception");
         let rows = endpoints.rows(
             crate::runtime_enforcement::monotonic_now_ns(),
             &names.names,
@@ -911,7 +958,7 @@ pub async fn run_interception_task(
 
     // Write summaries
     if total_events > 0 {
-        let total_dropped: u64 = drop_counts.values().sum();
+        let total_dropped: u64 = drop_counts.values().sum::<u64>() + uncounted;
         write_summaries(
             &log_dir,
             &frontiers,
@@ -930,6 +977,19 @@ pub async fn run_interception_task(
         total_events
     );
     Ok(())
+}
+
+fn write_notes(
+    notes: &mut Option<(
+        std::sync::mpsc::Receiver<crate::runtime_enforcement::sink::Note>,
+        crate::runtime_enforcement::sink::Writer,
+    )>,
+) {
+    if let Some((from, writer)) = notes {
+        for note in from.try_iter() {
+            writer.write(note);
+        }
+    }
 }
 
 fn process_event(

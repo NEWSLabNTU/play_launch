@@ -158,7 +158,9 @@ pub async fn start(cpus: &BTreeSet<u32>, log_dir: PathBuf) -> Result<(), String>
         let mut tick = tokio::time::interval(AUDIT_PERIOD);
         loop {
             tick.tick().await;
-            let planned = sched_audit::real_time_processes();
+            let mut planned = sched_audit::real_time_processes();
+            // The monitor thread is part of the plan too.
+            planned.push(std::process::id());
             let read = Request::Read {
                 planned: planned.clone(),
             };

@@ -1060,3 +1060,111 @@ fn a_real_time_callback_that_blocks_or_overruns_is_reported() {
     assert_eq!(row("/good")["over_budget"], 0);
     let _ = proc.try_wait();
 }
+
+/// Two real-time nodes take both CPUs play_launch may use for 80 ms of every
+/// 100 ms. The monitor above them still judges on time; as an ordinary thread
+/// it waits for them, and the run says so either way.
+#[test]
+fn the_contract_is_judged_on_time_while_real_time_nodes_hold_the_cpus() {
+    if !fixtures::host_can_apply_rt_sched() {
+        eprintln!(
+            "SKIP: the_contract_is_judged_on_time_while_real_time_nodes_hold_the_cpus: needs \
+             `just setcap`"
+        );
+        return;
+    }
+    // The last two, whose numbers are above the count `taskset` leaves.
+    let cpus = std::thread::available_parallelism().unwrap().get();
+    let (first, second) = (cpus - 2, cpus - 1);
+    let env = fixtures::install_env();
+    let judged = |monitor: &str| {
+        let work = tempfile::TempDir::new().unwrap();
+        let path = |name: &str| work.path().join(name);
+        // Both busy at the same time, by the clock they share.
+        std::fs::write(
+            path("busy.py"),
+            "import time, rclpy\nrclpy.init()\nn = rclpy.create_node('n')\n\
+             def tick():\n    while time.monotonic() % 0.1 < 0.08: pass\n\
+             n.create_timer(0.005, tick)\nrclpy.spin(n)\n",
+        )
+        .unwrap();
+        let node = |name: &str| {
+            format!(
+                "<node pkg=\"demo_nodes_cpp\" exec=\"talker\" name=\"{name}\" \
+                 launch-prefix=\"python3 {}\"/>",
+                path("busy.py").display()
+            )
+        };
+        let launch = path("two.launch.xml");
+        std::fs::write(
+            &launch,
+            format!("<launch>{}{}</launch>", node("a"), node("b")),
+        )
+        .unwrap();
+        let sched = path("two.system.posix.yaml");
+        std::fs::write(
+            &sched,
+            format!(
+                "target: posix\npriority_assignment: manual\noverrides:\n  \
+                 a: {{ sched_class: SCHED_FIFO, priority: 20, core: {first} }}\n  \
+                 b: {{ sched_class: SCHED_FIFO, priority: 20, core: {second} }}\n"
+            ),
+        )
+        .unwrap();
+        let config = path("config.yaml");
+        std::fs::write(&config, format!("realtime: {{ monitor: {monitor} }}\n")).unwrap();
+        let play_launch = fixtures::play_launch_cmd(&env);
+        let mut cmd = std::process::Command::new("taskset");
+        cmd.args(["-c", &format!("{first},{second}")])
+            .arg(play_launch.get_program());
+        for (key, value) in play_launch.get_envs() {
+            match value {
+                Some(v) => cmd.env(key, v),
+                None => cmd.env_remove(key),
+            };
+        }
+        cmd.current_dir(work.path())
+            .args(["launch", "--disable-web-ui", "--sched-apply", "strict"])
+            .args(["--enforce-rules", "warn", "--interception", "on"])
+            .arg("--config")
+            .arg(&config)
+            .arg("--sched")
+            .arg(&sched)
+            .arg(&launch)
+            .env(
+                "PLAY_LAUNCH_INTERCEPTION_SO",
+                fixtures::repo_root().join(
+                    "src/play_launch_interception/target/release/libplay_launch_interception.so",
+                ),
+            )
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let _proc = ManagedProcess::spawn(&mut cmd).expect("spawn play_launch");
+        let log = path("play_log/latest");
+        let report = || -> serde_json::Value {
+            std::fs::read(log.join("interception/monitor.json"))
+                .ok()
+                .and_then(|text| serde_json::from_slice(&text).ok())
+                .unwrap_or_default()
+        };
+        // Long enough that the start of the nodes, before the schedule holds,
+        // does not decide the 99th percentile.
+        let start = std::time::Instant::now();
+        while report()["sweeps"].as_u64().unwrap_or(0) < 400 {
+            assert!(start.elapsed().as_secs() < 60, "{:#}", report());
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let journal = std::fs::read_to_string(log.join("health.jsonl")).unwrap_or_default();
+        (report(), journal)
+    };
+    let (above, _) = judged("auto");
+    assert_eq!(above["scheduling"], "SCHED_FIFO 21 on any CPU", "{above:#}");
+    assert!(above["delay_p99_ms"].as_f64().unwrap() < 30.0, "{above:#}");
+    let (ordinary, journal) = judged("off");
+    assert!(ordinary["scheduling"].is_null(), "{ordinary:#}");
+    assert!(
+        ordinary["delay_max_ms"].as_f64().unwrap() > 70.0,
+        "{ordinary:#}"
+    );
+    assert!(journal.contains("\"monitor_late\""), "{journal}");
+}

@@ -19,6 +19,12 @@ pub enum SchedRequest {
         pid: u32,
         task: AppliedTask,
     },
+    /// Apply the task to one thread of the program that started the helper:
+    /// play_launch's own monitor (`sched::apply_thread`).
+    ApplyOwnThread {
+        tid: u32,
+        task: AppliedTask,
+    },
     Ping,
     Shutdown,
 }

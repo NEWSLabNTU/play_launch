@@ -765,13 +765,17 @@ async fn run_direct(
     // gives it time to write `frontier_summary.json`, `stats_summary.json` and
     // `events.jsonl`.
     if !interception_consumers.is_empty() {
-        background_tasks.push(tokio::spawn(crate::interception::run_interception_task(
+        let monitored = crate::interception::start_monitor(
             interception_consumers,
+            None,
+            None,
+            runtime_config.realtime.monitor_delay(),
+        )?;
+        background_tasks.push(tokio::spawn(crate::interception::run_interception_task(
+            monitored,
             log_dir.clone(),
             runtime_config.interception.clone(),
             shutdown_rx.clone(),
-            None,
-            None,
             crate::interception::LiveHandles {
                 events_switch: events_switch.clone(),
                 entities: entities_tx,

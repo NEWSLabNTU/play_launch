@@ -496,35 +496,46 @@ fn read_affinity(tid: u32) -> std::io::Result<CpuSet> {
     }
 }
 
+/// The CPUs the calling thread may use; empty when that cannot be read.
+pub fn own_cpus() -> Vec<u32> {
+    read_affinity(0).map_or_else(|_| Vec::new(), |c| c.iter().collect())
+}
+
 /// Every thread of `pid` whose scheduling is not what [`apply_task`] gives it.
 /// Empty when all agree, or when the process is gone. Needs no privilege.
 pub fn deviations(pid: u32, task: &AppliedTask) -> Vec<Deviation> {
+    thread_ids(pid)
+        .into_iter()
+        .flat_map(|tid| thread_deviations(pid, tid, task))
+        .collect()
+}
+
+/// [`deviations`] for one thread of `pid`.
+pub fn thread_deviations(pid: u32, tid: u32, task: &AppliedTask) -> Vec<Deviation> {
     let mut out = Vec::new();
-    for tid in thread_ids(pid) {
-        let checks = [
-            read_attr(tid).map(|a| attr_deviation(&a, task, tid == pid)),
-            read_affinity(tid).map(|c| affinity_deviation(&c, task)),
-        ];
-        for check in checks {
-            let (held, planned) = match check {
-                Ok(None) => continue,
-                Ok(Some(pair)) => pair,
-                // The thread ended meanwhile.
-                Err(e) if e.raw_os_error() == Some(libc::ESRCH) => continue,
-                Err(e) => (
-                    format!("unreadable scheduling ({e})"),
-                    task.policy.name().into(),
-                ),
-            };
-            out.push(Deviation {
-                tid,
-                comm: std::fs::read_to_string(format!("/proc/{pid}/task/{tid}/comm"))
-                    .map(|c| c.trim_end().to_string())
-                    .unwrap_or_default(),
-                held,
-                planned,
-            });
-        }
+    let checks = [
+        read_attr(tid).map(|a| attr_deviation(&a, task, tid == pid)),
+        read_affinity(tid).map(|c| affinity_deviation(&c, task)),
+    ];
+    for check in checks {
+        let (held, planned) = match check {
+            Ok(None) => continue,
+            Ok(Some(pair)) => pair,
+            // The thread ended meanwhile.
+            Err(e) if e.raw_os_error() == Some(libc::ESRCH) => continue,
+            Err(e) => (
+                format!("unreadable scheduling ({e})"),
+                task.policy.name().into(),
+            ),
+        };
+        out.push(Deviation {
+            tid,
+            comm: std::fs::read_to_string(format!("/proc/{pid}/task/{tid}/comm"))
+                .map(|c| c.trim_end().to_string())
+                .unwrap_or_default(),
+            held,
+            planned,
+        });
     }
     out
 }
@@ -974,21 +985,8 @@ fn affinity_only(tid: u32, task: &AppliedTask) -> Result<(), SchedApplyError> {
     Ok(())
 }
 
-/// Apply policy + priority + CPU affinity to every thread of an
-/// already-spawned process (`pid` is the thread-group leader / main TID).
-///
-/// Linux scheduling attributes are per-thread, so this enumerates
-/// `/proc/<pid>/task/` and applies [`apply_to_tid`] to each TID found there.
-/// A thread that exits mid-sweep (`ESRCH`) is skipped rather than failing
-/// the whole apply, since threads legitimately come and go while a process
-/// is initializing. Any other error (e.g. `EPERM`) aborts the sweep and is
-/// returned immediately — the caller (actor hook) decides whether to
-/// warn-and-continue or abort based on `SchedApplyMode`.
-///
-/// Priority is validated before any syscall (including before the
-/// `/proc` walk), so an invalid priority never touches the filesystem or
-/// the kernel.
-pub fn apply_task(pid: u32, task: &AppliedTask) -> Result<(), SchedApplyError> {
+/// What no syscall is needed to refuse.
+fn validate(pid: u32, task: &AppliedTask) -> Result<(), SchedApplyError> {
     if matches!(task.policy, SchedPolicy::Fifo | SchedPolicy::Rr)
         && !(1..=99).contains(&task.priority)
     {
@@ -1020,6 +1018,38 @@ pub fn apply_task(pid: u32, task: &AppliedTask) -> Result<(), SchedApplyError> {
             max: uclamp.max,
         });
     }
+    Ok(())
+}
+
+/// Apply `task` to one thread, for play_launch's own monitor thread. A
+/// reservation is refused: its CPUs come from the partition a process starts in.
+pub fn apply_thread(tid: u32, task: &AppliedTask) -> Result<(), SchedApplyError> {
+    validate(tid, task)?;
+    if task.policy == SchedPolicy::Deadline {
+        return Err(SchedApplyError::Refused {
+            pid: tid,
+            reason: "one thread cannot be given a reservation".into(),
+        });
+    }
+    apply_to_tid(tid, task)
+}
+
+/// Apply policy + priority + CPU affinity to every thread of an
+/// already-spawned process (`pid` is the thread-group leader / main TID).
+///
+/// Linux scheduling attributes are per-thread, so this enumerates
+/// `/proc/<pid>/task/` and applies [`apply_to_tid`] to each TID found there.
+/// A thread that exits mid-sweep (`ESRCH`) is skipped rather than failing
+/// the whole apply, since threads legitimately come and go while a process
+/// is initializing. Any other error (e.g. `EPERM`) aborts the sweep and is
+/// returned immediately — the caller (actor hook) decides whether to
+/// warn-and-continue or abort based on `SchedApplyMode`.
+///
+/// Priority is validated before any syscall (including before the
+/// `/proc` walk), so an invalid priority never touches the filesystem or
+/// the kernel.
+pub fn apply_task(pid: u32, task: &AppliedTask) -> Result<(), SchedApplyError> {
+    validate(pid, task)?;
 
     let tids = thread_ids(pid);
     if tids.is_empty() {

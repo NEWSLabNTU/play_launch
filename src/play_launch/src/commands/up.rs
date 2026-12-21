@@ -2261,9 +2261,8 @@ pub(crate) async fn play(
                     }
                     if handle.load(std::sync::atomic::Ordering::Acquire) {
                         let reason = first_violation
-                            .lock()
-                            .ok()
-                            .and_then(|first| first.clone())
+                            .get()
+                            .cloned()
                             .unwrap_or_else(|| "a runtime rule".to_string());
                         error!(
                             "[runtime] Strict enforcement violated by {reason} -- shutting \
@@ -2291,13 +2290,28 @@ pub(crate) async fn play(
             });
         }
 
-        let interception_task = tokio::spawn(crate::interception::run_interception_task(
+        let judges = rule_engine.is_some();
+        let monitored = crate::interception::start_monitor(
             interception_consumers,
+            rule_engine,
+            Some(lifecycle_rx),
+            runtime_config.realtime.monitor_delay(),
+        )?;
+        if judges && let Some(plan) = sched_plan.as_deref() {
+            schedule_monitor(
+                &monitored.shared,
+                plan,
+                sched_helper.as_ref(),
+                common.sched_opts.sched_apply,
+                &runtime_config.realtime,
+            )
+            .await;
+        }
+        let interception_task = tokio::spawn(crate::interception::run_interception_task(
+            monitored,
             log_dir.clone(),
             runtime_config.interception.clone(),
             shutdown_signal.clone(),
-            rule_engine,
-            Some(lifecycle_rx),
             crate::interception::LiveHandles {
                 events_switch: events_switch.clone(),
                 entities: entities_tx,
@@ -2407,6 +2421,51 @@ pub(crate) async fn play(
     }
     debug!("play() function completed, returning");
     Ok(())
+}
+
+/// Give the monitor thread its place above the real-time nodes (premise N6 of
+/// `docs/design/linux-guarantee-chain.md`). Without it the run goes on, with a
+/// violation reported only when the nodes leave a CPU free.
+async fn schedule_monitor(
+    monitor: &crate::interception::monitor::Shared,
+    plan: &crate::execution::sched_plan::SchedPlan,
+    helper: Option<&crate::execution::rt_helper_client::SchedHelper>,
+    mode: crate::execution::sched_apply::SchedApplyMode,
+    settings: &crate::execution::memory_lock::RealtimeSettings,
+) {
+    use crate::{
+        execution::{memory_lock, sched_apply::SchedApplyMode},
+        interception::monitor::{CPU_LIMIT, PERIOD, describe, placement},
+    };
+    if mode == SchedApplyMode::Off
+        || settings.monitor == memory_lock::MonitorPriority::Off
+        || plan.real_time_nodes().next().is_none()
+    {
+        return;
+    }
+    let task = placement(
+        plan.real_time_nodes().map(|(_, t)| t.priority),
+        plan.real_time_cpus().as_ref(),
+        play_launch::sched::own_cpus(),
+    );
+    let place = describe(&task);
+    match monitor.schedule(helper, task).await {
+        Ok(()) => info!(
+            "The contract is judged on a thread of its own ({place}, at most {} ms of CPU time \
+             each {} ms)",
+            CPU_LIMIT.as_millis(),
+            PERIOD.as_millis()
+        ),
+        Err(why) => warn!(
+            "The contract is judged on an ordinary thread, so real-time nodes can delay the \
+             report of a violation: {why}"
+        ),
+    }
+    if memory_lock::enabled()
+        && let Err(e) = memory_lock::lock_own_used_pages()
+    {
+        warn!("play_launch's own memory is not locked, so its monitor can wait for the disk: {e}");
+    }
 }
 
 /// Load a `SystemModel` for `replay --model` (Phase 46.4). No record

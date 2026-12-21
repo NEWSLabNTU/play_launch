@@ -1096,6 +1096,48 @@ multi-threaded executor, and a timer inside a container shared by several nodes
 is left out. The cost is about 0.5 us before and after each callback, in
 real-time processes only.
 
+### 2.9 The contract is judged above your nodes
+
+Real-time nodes can take all the CPU time ordinary programs would get,
+play_launch included. So when the plan has real-time nodes and a contract is
+enforced, play_launch judges the contract on a thread of its own:
+
+- `SCHED_FIFO`, one priority above your highest real-time node (at most 98), set
+  through the same helper as your nodes' scheduling;
+- on the CPUs your real-time nodes do not use. If they use all of them, or one
+  has no CPU list, the thread can run on any CPU, and then **it can delay your
+  nodes**;
+- for at most 2 ms of CPU time in each 10 ms, plus one batch of 64 events and
+  the check for silent topics. Charge this to your nodes when they share a CPU
+  with it. More events than fit wait for the next 10 ms.
+
+The Health page reports `monitor_late` when an event or a silence could have
+waited longer than a bound to be judged, and `monitor_not_scheduled` when the
+thread lost its priority. Both settings are in the `--config` file:
+
+```yaml
+realtime:
+  monitor: auto           # auto (default) | off
+  monitor_delay_ms: 50    # the bound for monitor_late
+```
+
+If your real-time nodes use all the time the kernel allows real-time work
+(`kernel.sched_rt_runtime_us`, 95%) on every CPU, the kernel stops this thread
+with them, 50 ms in each second. Leave play_launch a CPU without real-time nodes
+to avoid that.
+
+`play_log/<run>/interception/monitor.json` has the median, 99th percentile and
+longest delay, and the thread's CPU time (about 0.5 us an event on a
+Neoverse-N1, for topics without a contract; more for judged ones). It is written for every run with
+interception, also when the thread is an ordinary one.
+
+What stays at ordinary priority: writing the log and `runtime_violations.jsonl`,
+the statistics, the web UI and the Health page. A violation is *judged* on time;
+you can read about it later than that. `--enforce-rules strict` also ends the
+run from an ordinary thread. A timely reaction belongs in a node with a
+real-time priority: `check --explain` names the nodes on a hazard's reaction
+route that have none.
+
 ## 3. Verifying
 
 ```bash

@@ -27,6 +27,8 @@ pub enum Refusal {
     OtherUser { caller: u32 },
     /// The caller's own process, but not one it started.
     NotDescendant { caller_pid: u32 },
+    /// Not a thread of the caller's own process.
+    NotOwnThread { caller_pid: u32 },
     /// The process that started the helper has exited.
     CallerGone,
 }
@@ -42,6 +44,10 @@ impl fmt::Display for Refusal {
             Self::NotDescendant { caller_pid } => write!(
                 f,
                 "it was not started by pid {caller_pid}, the process that started the helper"
+            ),
+            Self::NotOwnThread { caller_pid } => write!(
+                f,
+                "it is not a thread of pid {caller_pid}, the process that started the helper"
             ),
             Self::CallerGone => write!(f, "the process that started the helper has exited"),
         }
@@ -109,6 +115,25 @@ impl Caller {
         }
         self.owns(pid)?;
         self.is_ancestor_of(pid)
+    }
+
+    /// `tid` is a thread of the caller itself.
+    pub fn has_thread(&self, tid: u32) -> Result<(), Refusal> {
+        // SAFETY: getppid(2) takes nothing and cannot fail.
+        if unsafe { libc::getppid() } as u32 != self.pid {
+            return Err(Refusal::CallerGone);
+        }
+        self.owns(self.pid)?;
+        self.runs(tid)
+    }
+
+    fn runs(&self, tid: u32) -> Result<(), Refusal> {
+        std::fs::exists(format!("/proc/{}/task/{tid}", self.pid))
+            .is_ok_and(|there| there)
+            .then_some(())
+            .ok_or(Refusal::NotOwnThread {
+                caller_pid: self.pid,
+            })
     }
 
     fn is_ancestor_of(&self, pid: u32) -> Result<(), Refusal> {
@@ -191,6 +216,18 @@ mod tests {
                 caller_pid: a.0.id()
             })
         );
+    }
+
+    #[test]
+    fn only_the_callers_own_threads_pass_as_such() {
+        // SAFETY: gettid(2) takes nothing and cannot fail.
+        let tid = unsafe { libc::syscall(libc::SYS_gettid) } as u32;
+        assert_eq!(me().runs(tid), Ok(()));
+        let child = sleeper();
+        let refused = Err(Refusal::NotOwnThread {
+            caller_pid: me().pid,
+        });
+        assert_eq!(me().runs(child.0.id()), refused);
     }
 
     #[test]

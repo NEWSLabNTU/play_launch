@@ -25,6 +25,32 @@ pub struct RealtimeSettings {
     /// Watch the real-time nodes' CPUs for threads the plan does not have.
     #[serde(default)]
     pub watch_cpus: super::cpu_watch::WatchCpus,
+    /// Judge the contract on a thread above the real-time nodes.
+    #[serde(default)]
+    pub monitor: MonitorPriority,
+    /// The longest a violation may wait to be judged before the run says so.
+    #[serde(default)]
+    pub monitor_delay_ms: Option<u64>,
+}
+
+impl RealtimeSettings {
+    pub fn monitor_delay(&self) -> std::time::Duration {
+        let ms = self
+            .monitor_delay_ms
+            .unwrap_or(crate::interception::monitor::DELAY_BOUND_MS);
+        std::time::Duration::from_millis(ms)
+    }
+}
+
+/// `realtime.monitor`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MonitorPriority {
+    /// Real-time priority when the plan has real-time nodes, a contract is
+    /// enforced and the scheduling helper has its capability.
+    #[default]
+    Auto,
+    Off,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -149,6 +175,18 @@ fn find_library() -> Option<PathBuf> {
     .flatten()
     .find(|p| p.exists())
     .map(|p| std::path::absolute(&p).unwrap_or(p))
+}
+
+/// Keep play_launch's own pages in RAM once they are used, for its monitor
+/// thread. The whole process, since the thread reads what others allocate;
+/// `MCL_ONFAULT` locks no page that nobody touched. A child starts unlocked.
+pub fn lock_own_used_pages() -> std::io::Result<()> {
+    let flags = libc::MCL_CURRENT | libc::MCL_FUTURE | libc::MCL_ONFAULT;
+    // SAFETY: mlockall takes flags only.
+    match unsafe { libc::mlockall(flags) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
 }
 
 /// Bytes `pid` has locked (`VmLck`).

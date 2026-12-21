@@ -134,7 +134,7 @@ impl RtHelperClient {
         }
     }
 
-    /// Apply `task` to every thread of `pid` via the helper.
+    /// Send one of the two apply requests.
     ///
     /// IPC-level failures (encode/decode errors, broken pipe, timeout) are
     /// mapped to `SchedApplyError::Syscall` with a synthetic `rt_helper_ipc`
@@ -142,10 +142,11 @@ impl RtHelperClient {
     /// didn't answer", but callers only branch on the variant shape (Warn
     /// logs and continues, Strict aborts), so this is sufficient without
     /// growing the shared error enum for a helper-transport-only condition.
-    pub async fn apply(&mut self, pid: u32, task: &AppliedTask) -> Result<(), SchedApplyError> {
-        let request = SchedRequest::ApplySched {
-            pid,
-            task: task.clone(),
+    async fn apply(&mut self, request: SchedRequest) -> Result<(), SchedApplyError> {
+        let (SchedRequest::ApplySched { pid, .. } | SchedRequest::ApplyOwnThread { tid: pid, .. }) =
+            request
+        else {
+            unreachable!("only the two apply requests are sent here");
         };
 
         match self.send_request(request).await {
@@ -265,8 +266,7 @@ fn ipc_error(pid: u32) -> SchedApplyError {
 /// One outstanding `ApplySched` job routed through the [`SchedHelper`] owner
 /// task.
 struct SchedJob {
-    pid: u32,
-    task: AppliedTask,
+    request: SchedRequest,
     reply: oneshot::Sender<Result<(), SchedApplyError>>,
 }
 
@@ -307,7 +307,7 @@ impl SchedHelper {
 
         let owner = tokio::spawn(async move {
             while let Some(job) = rx.recv().await {
-                let result = client.apply(job.pid, &job.task).await;
+                let result = client.apply(job.request).await;
                 // Ignore send errors: the caller may have given up waiting
                 // (e.g. its own timeout elapsed first), which is fine.
                 let _ = job.reply.send(result);
@@ -333,10 +333,26 @@ impl SchedHelper {
     /// handled defensively), this returns a [`SchedApplyError`] rather than
     /// panicking.
     pub async fn apply(&self, pid: u32, task: &AppliedTask) -> Result<(), SchedApplyError> {
+        let task = task.clone();
+        self.request(pid, SchedRequest::ApplySched { pid, task })
+            .await
+    }
+
+    /// Apply `task` to one thread of play_launch itself.
+    pub async fn apply_own_thread(
+        &self,
+        tid: u32,
+        task: &AppliedTask,
+    ) -> Result<(), SchedApplyError> {
+        let task = task.clone();
+        self.request(tid, SchedRequest::ApplyOwnThread { tid, task })
+            .await
+    }
+
+    async fn request(&self, pid: u32, request: SchedRequest) -> Result<(), SchedApplyError> {
         let (reply_tx, reply_rx) = oneshot::channel();
         let job = SchedJob {
-            pid,
-            task: task.clone(),
+            request,
             reply: reply_tx,
         };
 

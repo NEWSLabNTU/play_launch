@@ -129,6 +129,13 @@ fn applied_from_task(
     }
 }
 
+/// The CPUs the host has. Not the number play_launch itself may use, which a
+/// `taskset` makes smaller than the CPU numbers it leaves.
+fn host_cpus() -> usize {
+    // SAFETY: sysconf takes a name and cannot fail in a way that matters here.
+    unsafe { libc::sysconf(libc::_SC_NPROCESSORS_CONF) }.max(1) as usize
+}
+
 impl SchedPlan {
     /// Parse the scheduling platform file at `sched_path` (v2 `.yaml`; a
     /// legacy `.toml` is refused since rlm v0.3.0), run the full
@@ -167,9 +174,7 @@ impl SchedPlan {
         // below. Falls back to 1 if unavailable, which conservatively
         // rejects any non-zero core on a system that can't report its CPU
         // count.
-        let ncpu = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1);
+        let ncpu = host_cpus();
 
         let mut by_fqn = HashMap::new();
 
@@ -215,7 +220,11 @@ impl SchedPlan {
             if let Some(c) = task.core
                 && c as usize >= ncpu
             {
-                eyre::bail!("task '{}': core {c} >= available CPUs ({ncpu})", task.name);
+                eyre::bail!(
+                    "task '{}': core {c}, but this host's CPUs are 0 to {}",
+                    task.name,
+                    ncpu - 1
+                );
             }
 
             let applied = applied_from_task(task, policy, priority);
@@ -293,9 +302,7 @@ impl SchedPlan {
         mode: SchedApplyMode,
     ) -> Result<SchedPlan> {
         let mut warnings = Vec::new();
-        let ncpu = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1);
+        let ncpu = host_cpus();
         let mut by_fqn = HashMap::new();
 
         for (fqn, task_name) in &model.execution.bindings {
@@ -330,7 +337,10 @@ impl SchedPlan {
             if let Some(c) = spec.core
                 && c as usize >= ncpu
             {
-                eyre::bail!("task '{task_name}': core {c} >= available CPUs ({ncpu})");
+                eyre::bail!(
+                    "task '{task_name}': core {c}, but this host's CPUs are 0 to {}",
+                    ncpu - 1
+                );
             }
             // Rebuild a reservation from the portable task head. `up` reads
             // the model, never the platform file, so this is the only path by

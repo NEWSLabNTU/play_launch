@@ -18,7 +18,7 @@
 use eyre::{Context, Result};
 use play_launch::{
     ipc::{SchedRequest, SchedResponse, caller::Caller, decode_message, encode_message},
-    sched::{AppliedTask, SchedApplyError, apply_task, proc_start_time},
+    sched::{AppliedTask, SchedApplyError, apply_task, apply_thread, proc_start_time},
 };
 use std::os::unix::io::{FromRawFd, RawFd};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -158,7 +158,10 @@ async fn handle_client(
         // Process request
         let response = match request {
             SchedRequest::ApplySched { pid, task } => {
-                SchedResponse::Applied(apply_for(&caller, pid, &task))
+                SchedResponse::Applied(apply_for(&caller, Target::Process(pid), &task))
+            }
+            SchedRequest::ApplyOwnThread { tid, task } => {
+                SchedResponse::Applied(apply_for(&caller, Target::OwnThread(tid), &task))
             }
             SchedRequest::Ping => SchedResponse::Pong,
             SchedRequest::Shutdown => {
@@ -186,19 +189,34 @@ async fn handle_client(
     Ok(())
 }
 
-/// Apply `task` to `pid` if the caller owns and started it.
+enum Target {
+    /// A process the caller started.
+    Process(u32),
+    /// A thread of the caller itself.
+    OwnThread(u32),
+}
+
+/// Apply `task` if the target is the caller's.
 ///
 /// The check and the syscalls are not atomic: scheduling is set by thread id
 /// and Linux has no pidfd form. If the pid changed hands in between, that is
 /// reported, but the change has been made.
-fn apply_for(caller: &Caller, pid: u32, task: &AppliedTask) -> Result<(), SchedApplyError> {
+fn apply_for(caller: &Caller, target: Target, task: &AppliedTask) -> Result<(), SchedApplyError> {
+    let (Target::Process(pid) | Target::OwnThread(pid)) = target;
     let refused = |reason: String| {
         warn!("refusing to schedule pid {pid}: {reason}");
         SchedApplyError::Refused { pid, reason }
     };
     let started = proc_start_time(pid);
-    caller.started(pid).map_err(|r| refused(r.to_string()))?;
-    apply_task(pid, task)?;
+    match target {
+        Target::Process(_) => caller.started(pid),
+        Target::OwnThread(_) => caller.has_thread(pid),
+    }
+    .map_err(|r| refused(r.to_string()))?;
+    match target {
+        Target::Process(_) => apply_task(pid, task)?,
+        Target::OwnThread(_) => apply_thread(pid, task)?,
+    }
     match proc_start_time(pid) {
         // Gone is an ordinary exit; another start time is another process.
         Some(now) if Some(now) != started => Err(refused(

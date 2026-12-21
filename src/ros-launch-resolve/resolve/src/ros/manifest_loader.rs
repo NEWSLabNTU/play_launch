@@ -468,6 +468,8 @@ pub struct LevelBudget {
     /// topics it ends on (the rung's reaction scope path's outputs), so the
     /// model can say what a runtime route monitor stamps (phase 85 D4).
     pub route_from: Option<String>,
+    /// Every node on ROUTE, in order.
+    pub route_nodes: Vec<String>,
     pub route_output: Vec<String>,
     /// The hazard's scope, so the model files the row under the right
     /// hazard when two contracts name one alike.
@@ -2500,6 +2502,11 @@ pub(crate) struct ReactionWalk {
     /// The cycles the walk met and did not follow round (#23), each as the
     /// paths of one lap, `node/path -> ... -> node/path`, smallest first.
     pub(crate) cycles: BTreeSet<String>,
+}
+
+fn route_nodes(walk: Option<&ReactionWalk>) -> Vec<String> {
+    walk.map(|w| w.hops.iter().map(|hop| hop.node.clone()).collect())
+        .unwrap_or_default()
 }
 
 /// A service call a reaction route crosses (phase 95): the client path whose
@@ -5110,6 +5117,7 @@ fn check_fault_reaction(
                         .as_ref()
                         .and_then(|w| w.hops.first())
                         .map(|hop| hop.node.clone()),
+                    route_nodes: route_nodes(walk.as_ref()),
                     route_output: rp.output_topics.clone(),
                     scope_id: h.scope_id,
                     hazard: h.name.clone(),
@@ -5226,6 +5234,7 @@ fn check_fault_reaction(
                         .as_ref()
                         .and_then(|w| w.hops.first())
                         .map(|hop| hop.node.clone()),
+                    route_nodes: route_nodes(walk.as_ref()),
                     route_output: rp.output_topics.clone(),
                     scope_id: h.scope_id,
                     hazard: h.name.clone(),
@@ -5250,6 +5259,7 @@ fn check_fault_reaction(
                     .as_ref()
                     .and_then(|w| w.hops.first())
                     .map(|hop| hop.node.clone()),
+                route_nodes: route_nodes(walk.as_ref()),
                 route_output: rp.output_topics.clone(),
                 scope_id: h.scope_id,
                 hazard: h.name.clone(),
@@ -5647,6 +5657,7 @@ fn check_fault_reaction(
                 .as_ref()
                 .and_then(|w| w.hops.first())
                 .map(|hop| hop.node.clone()),
+            route_nodes: route_nodes(walk.as_ref()),
             route_output: reaction.output_topics.clone(),
             scope_id: h.scope_id,
             hazard: h.name.clone(),

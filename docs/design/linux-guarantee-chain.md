@@ -54,7 +54,7 @@ response-time theorem on Linux assumes six things no property states:
 | N3 | Only planned threads run at or above a real-time node's priority on its CPUs, and interrupts stay within a stated amount | An unknown interferer is an unbounded term | Partition enforced; the remainder monitored |
 | N4 | A real-time thread takes no page fault after startup | A fault can wait on I/O | Enforced by `mlockall`; monitored |
 | N5 | The executor picks callbacks in the order the analysis assumes | P1a is proved for one dispatch rule, and stock rclcpp has another | Enforced only if we own the executor (section 5) |
-| N6 | A monitor and its reaction run on time while the system is overloaded | P6 charges a detection time. Today it has no bound (issue 0136) | Enforced by priority and placement |
+| N6 | A monitor and its reaction run on time while the system is overloaded | P6 charges a detection time, which had no bound (issue 0136, done in W4) | Enforced by priority and placement |
 
 Changes to existing rows:
 
@@ -303,7 +303,7 @@ reaction, and it withdraws the certified verdict for the paths that rest on it.
 | W1 | **Done 2026-12-21**, except comparing the host with the plan's facts, which needs a place for them in rlm's platform file. Host model probe; `mlockall` for real-time nodes; premise list in `check` | N4, P20; every premise has a class | nothing |
 | W2 | **Done 2026-12-21.** The BPF helper watches unplanned threads and displaced ones; execution time and blocking per callback come from the interceptor, without privilege. Interrupt time is not counted | N1, N2, N3 monitored | W0 |
 | W3 | Test a remote partition inside a delegated subtree | N3 enforced without starting everything as root | a 6.7+ host |
-| W4 | Monitor and reaction on reserved CPU time (0136) | N6; a bounded P6 | W0 |
+| W4 | **Done 2026-12-21**, for the monitor. The rules are judged on a thread above every real-time node, at most 2 ms of CPU time each 10 ms, and the longest wait is recorded (0136). A reaction is carried out by the nodes, so `check --explain` names those the plan leaves ordinary | N6 enforced by priority, monitored by its own delay | W0 |
 | W5 | Analysis library with the Linux supply terms (0124, 0130) | P1, P4b *analysed* | W1, W2 |
 | W6 | Container executor with nano-ros's dispatch rule | N5 | decision in section 5 |
 | W7 | Certificate accepted by rlm's checker | P1, P4b *certified* | W5, W6, rlm M3-M5 |
