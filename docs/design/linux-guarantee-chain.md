@@ -1,0 +1,317 @@
+# From a contract to a guarantee on Linux
+
+**Status:** proposed, 2026-12-21. Nothing here is implemented.
+**Goal:** a ROS-to-RT process on Linux whose guarantees rest on three things:
+a Lean proof of the algorithm, static analysis of the build, and run-time
+enforcement or monitoring of what the first two assume.
+**Builds on:** [linux-realization-survey.md](../research/linux-realization-survey.md)
+(kernel mechanisms and theory, 2026-11-20),
+[host-model-and-rta.md](host-model-and-rta.md) (D1, D2), rlm's
+`docs/design/proof-plan.md`, and the ledger
+[linux-guarantees.toml](linux-guarantees.toml).
+**Kernel facts:** read from the v7.2 source and documentation unless a
+version is named. Current stable is 7.3.10; mainline is 7.4-rc7.
+
+## 1. The rule
+
+rlm's main theorem reads: if the checker certifies a build, then every trace
+**on which the facts hold** satisfies the contract. On Linux the hard part is
+the facts. So the process has one rule:
+
+> **Every fact the theorem assumes is enforced, monitored or named as an
+> assumption. A build that leaves one unclassified is not certified.**
+
+| Class | Meaning | Example |
+|---|---|---|
+| **Enforced** | the kernel makes it true, and play_launch reads the setting back | CPU set, priority, cgroup limit |
+| **Monitored** | it can fail; failure is detected within a stated time, and a reaction fits the hazard's interval | a job's CPU time, a page fault |
+| **Assumed** | neither; the report names it | firmware interrupts, cache interference |
+
+The verdict a user sees is the weakest link. *Certified* alone would hide
+that a proof rests on a measured number, so a report gives both: the
+verdict, and the facts it assumes.
+
+## 2. Review of the properties
+
+The 30 shared properties and H1-H7 mix three kinds of statement. Sorting
+them shows what is missing.
+
+| Kind | Properties | Backed by |
+|---|---|---|
+| **Goals**: what the contract asks for | P1, P1b, P1c, P4a-P4e, P5a-P5d, P6, P12, P13 | theorem, then a monitor on the outcome |
+| **Lemmas**: what a goal's proof uses | P1a, P2, P2a, P2b, P3, P7, P8, P14, P15 | theorem plus certificate |
+| **Premises**: what must be true of this host | P16, H1-H7 | enforcement or monitor |
+| **About the method** | P9, P10, P11, P17, P18 | theorem and tests |
+
+Goals and lemmas are well covered as a list. **The premises are not.** A
+response-time theorem on Linux assumes six things no property states:
+
+| New | Property | Why the proof fails without it | Best class on Linux |
+|---|---|---|---|
+| N1 | Each job uses no more than its stated execution time | C is the first term of every response time | Monitored; enforced for *others* by a reservation |
+| N2 | A callback does not suspend, except where the contract says so | A sleep, a blocking service call or I/O inside a callback breaks ordinary response-time analysis, which then gives a bound that is too low | Monitored |
+| N3 | Only planned threads run at or above a real-time node's priority on its CPUs, and interrupts stay within a stated amount | An unknown interferer is an unbounded term | Partition enforced; the remainder monitored |
+| N4 | A real-time thread takes no page fault after startup | A fault can wait on I/O | Enforced by `mlockall`; monitored |
+| N5 | The executor picks callbacks in the order the analysis assumes | P1a is proved for one dispatch rule, and stock rclcpp has another | Enforced only if we own the executor (section 5) |
+| N6 | A monitor and its reaction run on time while the system is overloaded | P6 charges a detection time. Today it has no bound (issue 0136) | Enforced by priority and placement |
+
+Changes to existing rows:
+
+- **P7 splits.** "Others are protected from an overrun" is a theorem the
+  kernel implements (CBS). "The overrunning node still meets its deadline"
+  is not. One row hides which is claimed.
+- **P13 becomes a configured fact.** The fair server guarantees best-effort
+  work about 50 ms per second per CPU from 6.12. The same 50 ms must be charged to P1.
+- **H3 splits** into settings that can be read (kernel, throttling,
+  frequency governor) and the kernel's longest non-preemptible section,
+  which can only be measured. N4 leaves it.
+- **H2 is absorbed by N3**, which is what the proof needs.
+- **Memory and cache interference** gets a name. Today C silently assumes the
+  co-runners it was measured with. Class: assumed, unless resctrl applies.
+
+N1, N2, N3, N5 and N6 mean the same on an RTOS and belong in rlm. N4 is
+Linux's.
+
+## 3. What each kernel feature is worth
+
+### Scheduler
+
+| Feature | Gives | Use |
+|---|---|---|
+| `SCHED_FIFO` on a one-CPU set | the model fixed-priority analysis is proved for | **the base mechanism** |
+| `SCHED_DEADLINE` | an overrun stays inside its reservation, per thread | P7 isolation only. It lost to FIFO on latency when measured (phase 60 W8) |
+| Fair server (6.12+) | supply for best-effort work, above every FIFO priority | a term in P1, never ignored |
+| PREEMPT_RT (mainline since 6.12) | makes most of the kernel preemptible | required for any certified latency |
+| Priority-inheriting futex | bounded lock blocking | P2, for locks that use it; middleware locks mostly do not (*unverified per RMW*) |
+| Hierarchical CBS | one reservation for a whole node | would replace per-thread reservations. **Not merged**: 7.4-rc7 still has the old `RT_GROUP_SCHED` |
+| Proxy execution | inheritance through ordinary mutexes | **excluded by PREEMPT_RT** in 7.4-rc7; do not plan on it |
+| `sched_ext` | a scheduler written in BPF | runs below the real-time classes, so it cannot give a guarantee |
+| rseq slice extension | a few µs to finish a critical section | not a bound; ignore |
+
+### cgroup v2
+
+| Feature | Gives | Use |
+|---|---|---|
+| cpuset partition | exclusive CPUs, its own deadline root domain | N3 |
+| **Remote partition (6.7+)** | a partition whose parent is not one | may remove our "top-level cgroup only" restriction, below |
+| `cpu.max` | caps ordinary threads. The documentation says it does not control real-time bandwidth | best-effort nodes only |
+| `memory.min`, `memory.max`, `pids.max` | protection and hard limits | H4. `memory.high` stalls the node it limits, so never on a real-time node |
+| `cgroup.freeze`, `cgroup.kill` | stop or end a whole group | a containment action after a detected fault; not a timed one |
+
+`provision_rt_cpuset.sh` records two findings: only a top-level partition
+validates, and a process cannot move itself in. Remote partitions address
+the first. If a root-owned systemd unit creates one *inside* the user's
+delegated subtree, play_launch could start nodes in it without privilege.
+This is **a hypothesis to test**, not a result (work item W3).
+
+### Kernel runtime verification (RV)
+
+The kernel ships automata that run on scheduler events and react in the
+kernel. They check, at no design cost to us, premises we need:
+
+| Monitor | Checks | Serves | Since |
+|---|---|---|---|
+| `rtapp/pagefault` | a real-time thread faults | N4 | 6.17 |
+| `rtapp/sleep` | a real-time thread waits on something that is not real-time safe, or is woken by a lower-priority thread | N2, P2 | 6.17 |
+| `deadline/nomiss` | a deadline entity completes, or is throttled, before its deadline | P7 | 7.1 |
+| `stall` | a ready thread runs within a threshold | P13, N6 | in 7.2 (first version not checked) |
+
+`rtapp/sleep` will report every rclcpp node that waits on a non-futex
+primitive. That is information, not noise: it is the list of waits the
+analysis does not model. RV is a build option, so a distribution kernel may
+lack it.
+
+### eBPF
+
+| Task | Suited? |
+|---|---|
+| Observe: CPU time per job, suspensions, foreign threads and interrupts on a CPU, scheduling changes | **Yes.** This is the one channel that sees threads the interceptor cannot: middleware, kernel, other processes |
+| Decide in the kernel, so no verdict is lost when a buffer fills | **Yes**, with state in per-CPU maps |
+| Refuse a scheduling change (BPF LSM, `task_setscheduler` hook) | Yes, where `bpf` is in the boot-time `lsm=` list. The hook does not see the requested CPU mask; a patch adding it was under review in May 2026 |
+| Signal the offending process (`bpf_send_signal`) | Yes, but it signals the thread that is running and delivery is deferred, so it is a report, not a timed reaction |
+| Enforce a deadline or a priority | **No.** Use the scheduler |
+
+Cost: a program on `sched_switch` runs at every context switch, on the
+CPUs we are protecting. The kernel runs it without allowing migration, and
+its time is an interference term like any other. We found no published
+figure for PREEMPT_RT, so it must be measured before it is relied on (W2).
+
+A trace-based timing model for ROS 2 built this way exists (arXiv
+2311.13333): eBPF probes on ROS 2 functions plus `sched_switch` give each
+callback's execution time. Its result is measured, not a bound.
+
+### Memory and hardware
+
+| Feature | Use |
+|---|---|
+| `mlockall`, no transparent huge pages | N4. Neither is done today |
+| `resctrl`: Intel cache and bandwidth allocation; Arm MPAM since 7.1 | bounds cache *capacity*. Its timing effect is measured |
+| `rtla timerlat`, `osnoise`, `hwlat` | measure the kernel term and interrupt load; the source of H3's numbers |
+
+### What each kernel can support
+
+| Kernel | Example | Strongest honest claim |
+|---|---|---|
+| Before 6.12, not PREEMPT_RT | Orin 5.15-tegra, the 5.15 and 6.8 hosts | **Monitored only.** The kernel's longest non-preemptible section has no bound, so no latency is certified |
+| 6.12+ with PREEMPT_RT | a target we do not have yet | **Certified given measured facts**: execution times and the kernel term |
+| 7.1+ with PREEMPT_RT, RV and BTF | | the same, with N2, N4 and P7 also watched by the kernel |
+
+No version of Linux gives a certified bound with no measured fact. A
+requirement that needs one belongs on nano-ros.
+
+## 4. Property to mechanism
+
+| Property | Lean | Static analysis | Run time |
+|---|---|---|---|
+| P1 response time | fixed-priority analysis on reduced supply (section 6) | task set from plan and host model; certificate | response per job against R |
+| N1 execution time | premise | `budget` stated for every real-time path | BPF: CPU time per job. Reservation where others need protection |
+| N2 no suspension | premise | blocking calls the contract states | BPF: thread leaves the CPU, not runnable, inside a callback. RV `sleep` |
+| N3 only planned work | supply term | partition and interrupt placement in the host model | partition readback; BPF: any other thread on the CPU, interrupt time per window |
+| N4 no page fault | premise | host model | `mlockall`; RV `pagefault` or fault counters |
+| N5 dispatch order | executor model | which executor the node uses | our executor by construction |
+| N6 monitor on time | the monitor is a task in P1 | its cost and priority in the task set | a heartbeat the reaction side checks |
+| P2 blocking | inheritance bound | longest section per lock, stated or measured | RV `sleep` |
+| P4b chains | rlm theorems 1-3 | sum over analysed R, not over declared bounds | interceptor, as today |
+| P5 outages | rlm milestone M9 | as today | interceptor, as today |
+| P6 fault reaction | rlm milestone M6, needs N6 | detection + reaction + settling | hazard monitors |
+| P7 isolation | CBS theorem | admission test | `SCHED_DEADLINE`; RV `nomiss` |
+| H1 scheduling holds | premise | plan can be applied | apply, **read back every thread**, BPF on later changes |
+
+## 5. Decision: which executor
+
+This decides whether P1 can be proved for a ROS node at all. Stock rclcpp
+takes a snapshot of ready callbacks and works through it by type and
+registration order. nano-ros picks the most urgent ready callback after each
+one. rlm's plan proves the second.
+
+| Option | Proof | Cost |
+|---|---|---|
+| A. Model stock rclcpp too | a second dispatch theory in Lean; the bounds are looser | large, and tied to rclcpp versions |
+| B. **Our own executor in `play_launch_container`, with nano-ros's rule** | the one theory serves both runtimes | we write and maintain an executor |
+| C. One callback group per thread | reduces to plain thread-level analysis | only for nodes whose callbacks may run concurrently |
+
+**Recommended: B for composables, C where the contract states
+`concurrency:`, and no certified claim for a plain node with its own
+`main()`.** We already build and ship the container, so B adds no new
+dependency for users. A plain node stays monitored, and the report says so.
+
+## 6. What Lean has to prove for Linux
+
+Little that is new, if the platform is expressed as **supply**. Milestone M5
+already needs response-time analysis on a processor that is not always
+available. Linux's extra terms fit that shape:
+
+    time available to a level in any window of length Δ
+      ≥ Δ − fair server(Δ) − interrupts(Δ) − higher levels(Δ) − monitors(Δ)
+
+Each subtracted term is a curve from the host model. The kernel's longest
+non-preemptible section is a blocking term.
+
+Requests to rlm:
+
+1. State M4 and M5 over a general supply curve, not over nano-ros's levels.
+2. Carry each premise's class (section 1) in the certificate, so the Lean
+   checker refuses a build with an unclassified premise.
+3. In M6, make the monitor's own response time a term of the detection time
+   (N6).
+4. Specify the premise monitors N1-N3 as automata in Lean. One generated
+   transition table then drives both the Lean model and the BPF program, so
+   the monitor that runs is the one that was proved sound. The BPF
+   interpreter of that table stays trusted and small.
+
+What stays outside the proof: that the kernel's scheduler matches the model
+(RV checks parts of it), the measured numbers, and the BPF verifier and
+compiler.
+
+## 7. Privilege
+
+One helper per privilege, as now. No capability on the main binary.
+
+| Helper | Capability | Does |
+|---|---|---|
+| `play_launch_rt_helper` (exists) | `CAP_SYS_NICE` | apply scheduling, and read it back |
+| `play_launch_bpf_helper` (new) | `CAP_BPF`, `CAP_PERFMON` | load programs compiled into it, attach them, pass the map descriptors to play_launch, **drop both capabilities** |
+| systemd unit (root, installed once) | none on our side | create the partition, place interrupts, tune the fair server |
+
+- v7.2 checks exactly those two capabilities to load tracing and LSM
+  programs. `CAP_SYS_ADMIN` is not needed.
+- The BPF helper takes no program from its caller. Otherwise it would hand
+  every local user the right to read kernel memory.
+- Partitions stay out of a helper: writing them needs file ownership in the
+  cgroup tree, and a capability that bypasses that is as strong as root.
+
+**The current helper must be fixed first** (issue 0135). It applies any
+request to any process and never checks who asks. A helper that also
+carried BPF rights with that design would be worse.
+
+## 8. The process, end to end
+
+1. **Resolve.** Launch file, contract and platform file into the model (today).
+2. **Probe.** Read the host model; refuse a target the build was not made for.
+3. **Classify.** List every premise with its class. An unclassified one stops here.
+4. **Analyse.** Response times, chains, fault reactions, into a certificate.
+5. **Check.** The Lean checker accepts it, or the build is reported *analysed*.
+6. **Realize.** Partition, cgroups, memory locking, scheduling. **Read
+   everything back** before any node is released.
+7. **Watch.** Premise monitors and contract monitors, on the housekeeping
+   CPUs, at a priority the analysis includes.
+8. **Record.** The run bundle carries the certificate, the host model, the
+   premises and every violation, so a later reader can see what was
+   guaranteed in *this* run.
+
+A premise that fails at run time does two things: it starts the hazard's
+reaction, and it withdraws the certified verdict for the paths that rest on it.
+
+## 9. Order of work
+
+| | Work | Result | Needs |
+|---|---|---|---|
+| W0 | Fix the helper (0135). Read back scheduling after applying | H1 enforced and checked | nothing |
+| W1 | Host model probe; `mlockall` for real-time nodes; premise list in `check` | N4, H3; every premise has a class | nothing |
+| W2 | BPF helper with one program: per-thread CPU time, suspension, foreign threads. **Measure its cost first** | N1, N2, N3 monitored | W0 |
+| W3 | Test a remote partition inside a delegated subtree | N3 enforced without starting everything as root | a 6.7+ host |
+| W4 | Monitor and reaction on reserved CPU time (0136) | N6; a bounded P6 | W0 |
+| W5 | Analysis library with the Linux supply terms (0124, 0130) | P1, P4b *analysed* | W1, W2 |
+| W6 | Container executor with nano-ros's dispatch rule | N5 | decision in section 5 |
+| W7 | Certificate accepted by rlm's checker | P1, P4b *certified* | W5, W6, rlm M3-M5 |
+
+W0 to W2 are useful on today's kernels: they turn silent assumptions into
+reported ones. W5 onwards needs a 6.12+ PREEMPT_RT machine, which we do not have.
+
+**How to tell it works.** On `rt_av_demo`, whose costs are known by
+construction, the analysed R must bound every observed response. Then break
+one premise at a time (add a sleep, a foreign FIFO thread, a page fault, a
+longer burn). Each must be reported by its own monitor. A premise whose
+violation nothing reports is misclassified.
+
+## 10. Corrections to the 2026-11-20 survey
+
+- Arm MPAM reaches user space through resctrl from 7.1. The survey had the
+  glue still in review.
+- Proxy execution excludes PREEMPT_RT, not only `sched_ext`. In 7.4-rc7 the
+  `sched_ext` exclusion is gone and the PREEMPT_RT one remains.
+- `/sys/kernel/debug/sched/fair_server/cpuN/` is confirmed.
+- The survey does not cover eBPF, the RV application monitors or remote
+  partitions.
+
+## Sources
+
+Kernel v7.2:
+[RV rtapp](https://www.kernel.org/doc/html/v7.2/trace/rv/monitor_rtapp.html),
+[RV deadline](https://www.kernel.org/doc/html/v7.2/trace/rv/monitor_deadline.html),
+[RV stall](https://www.kernel.org/doc/html/v7.2/trace/rv/monitor_stall.html),
+[sched-deadline](https://www.kernel.org/doc/html/v7.2/scheduler/sched-deadline.html),
+[cgroup v2](https://www.kernel.org/doc/html/v7.2/admin-guide/cgroup-v2.html),
+[rseq](https://www.kernel.org/doc/html/v7.2/userspace-api/rseq.html);
+source files `kernel/bpf/syscall.c`, `kernel/trace/bpf_trace.c`,
+`kernel/sched/debug.c`, `init/Kconfig` (also at v7.4-rc7), `arch/arm64/Kconfig`.
+
+[HCBS RFC v6](https://ratatoskr.run/cgroups/2026/06/17102630/t) ·
+[LSM affinity-mask patch](https://lkml.iu.edu/2605.3/03462.html) ·
+[capabilities(7)](https://man7.org/linux/man-pages/man7/capabilities.7.html) ·
+[Trace-enabled timing model synthesis for ROS 2](https://arxiv.org/abs/2311.13333)
+
+Seen only as search summaries, to be read before anything depends on them:
+[monitors compiled to eBPF with a soundness proof](https://arxiv.org/abs/2609.13930) and
+[proof-carrying eBPF with a Lean semantics, LPC 2026](https://lpc.events/event/20/contributions/2440/).
+Both bear on request 4 of section 6.

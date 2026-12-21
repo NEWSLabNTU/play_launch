@@ -249,9 +249,9 @@ Clock drift, timer jitter and tick granularity.
 
 Monitor soundness: a monitor reports every violation it is meant to.
 
-- **Checked before it runs: partly.** The outage, availability, lossless, rate and miss monitors give rlm's verdict on every one of its reference traces. The other monitors have no reference trace, and the time to detect is not pinned. H7 says what the monitors cannot see.
+- **Checked before it runs: partly.** The outage, availability, lossless, rate and miss monitors give rlm's verdict on every one of its reference traces. The other monitors have no reference trace, and the time to detect has no bound: the monitors run as an ordinary process. H7 says what they cannot see.
   Evidence: `trace_cases` (code), `rlm_trace_conformance` (test).
-  Open: [#0125](../issues/0125-runtime-check-definitions.md).
+  Open: [#0125](../issues/0125-runtime-check-definitions.md), [#0136](../issues/0136-monitor-detection-time-is-unbounded.md).
 
 ### P10
 
@@ -331,7 +331,8 @@ Every thread of a planned process runs with the planned policy, priority and CPU
   Evidence: `sched_plan::composable_tasks_not_applied` (code), `composable_task_strict_refuses_before_spawn_under_stock` (test).
 - **Enforced while it runs: partly.** The plan is applied to every thread at spawn, and later threads inherit it. Under `strict` a failed apply fails the member; under the default `warn` the node keeps running with the scheduling it had.
   Evidence: `sched::apply_task` (code), `per_tid_apply_reaches_every_thread_unprivileged` (test), `sched_apply_strict_aborts_before_spawn_when_unprivileged` (test).
-- **Monitored while it runs: not yet.** Scheduling is not read back after it is applied, so a thread that changes its own policy goes unnoticed.
+- **Monitored while it runs: not yet.** Scheduling is not read back after it is applied, so a later change goes unnoticed. Any local user who can run the scheduling helper can make one.
+  Open: [#0135](../issues/0135-rt-helper-trusts-any-caller-and-any-pid.md).
 
 ### H2
 

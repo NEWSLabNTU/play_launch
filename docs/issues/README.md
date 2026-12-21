@@ -17,6 +17,13 @@ tracker of its own. Name the repo in the issue body. `ros-launch-resolve` and
 
 ## Open
 
+**#0136** -- the run-time monitors run as an ordinary process, so their
+detection time has no bound under load. See
+`0136-monitor-detection-time-is-unbounded.md`.
+
+**#0135** -- `play_launch_rt_helper` applies scheduling to any process for any
+local user. See `0135-rt-helper-trusts-any-caller-and-any-pid.md`.
+
 **#0134** -- an unknown read wait at an input-triggered reader is charged 0 ms
 on the route (L4). See `0134-unknown-read-wait-charged-zero.md`.
 
