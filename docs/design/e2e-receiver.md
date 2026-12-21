@@ -94,7 +94,10 @@ its order. `kind`:
   what "the same CDR" means) passed every check. `flags` and `lost` say what the sequence and the clock saw:
   `lost` is the counter gap before it, `REPEATED` a counter from the past
   (its payload still matched), `LATE` an age over the subscription's
-  `max_latency` or an unknown age.
+  `max_latency` or an unknown age under one, `AGE_UNKNOWN` an age that could
+  not be judged (kept apart from `LATE` so a diagnosis can tell lost clock
+  sync from a frame measured late; the status JSON carries `age_unknown` and
+  `age_ns: null`).
 - `REFUSED`: no valid frame matched this sample, and a frame that arrived
   since the last take failed a check. The oldest such refusal is attached;
   `fault` says which check, in nano-ros's order (short header, length,
@@ -158,8 +161,15 @@ info), as nano-ros keys it: the first frame from a publisher, or a frame
 from a different one when both GIDs are known, is accepted with no gap and
 `PUBLISHER_CHANGED`. `d = counter - expected (mod 256)`: 0 in order;
 1..=127 `lost = d`, expected = counter + 1; 128..=255 `REPEATED`, expected
-unchanged. Age is the receiver's `CLOCK_REALTIME` minus the stamp; late
-when unknown (a zero stamp) or over `max_latency`. The committed vectors
+unchanged. Age is the receiver's `CLOCK_REALTIME` minus the stamp, both UTC.
+It is unknown when the receiver's clock is unknown, when the stamp is below
+2020-01-01T00:00:00Z (`STAMP_FLOOR_NS`: the sender's clock is not set, as
+nano-ros's `FRESHNESS_STAMP_FLOOR_NS`), or when the stamp is further ahead
+than `max_latency` (one second with no bound): a sender whose clock jumped
+ahead must not read as fresh. A stamp ahead by less is skew, age 0. Late is
+an age over `max_latency`, or an unknown age when `max_latency` is set; with
+no bound nothing is late. An unknown age is never a refusal. Agreed with L4
+and nano-ros on 2026-12-21. The committed vectors
 (`tests/vectors/e2e_companion.json`, shared with nano-ros) are the oracle
 for all of it.
 

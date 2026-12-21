@@ -97,7 +97,9 @@ and final XOR 0xFFFFFFFF; check value 0xCBF43926). The counter belongs to the
 companion publisher, so two publishers of one topic have two counters, and a
 receiver keys its sequence state by the companion publisher. The timestamp is
 the wall clock even under `use_sim_time`, because a receiver compares it with
-its own wall clock. Nothing about the original topic changes: other
+its own wall clock. It is UTC: a device that keeps gPTP (TAI) time must
+convert, or every frame reads 37 s off. A stamp before 2020 says the
+sender's clock is not set, and a receiver reads its age as unknown. Nothing about the original topic changes: other
 subscribers see it as before.
 
 Fast DDS and zenoh leave the pads in `rmw_serialize`'s output uninitialized
@@ -143,7 +145,10 @@ In the same run, every subscription to a protected topic gets a companion
 subscription on its node, and each sample the node takes gets a verdict:
 
 - `valid`: a frame carrying this sample's CDR passed every check. It can
-  still be `late` (older than the topic's `max_latency`, or of unknown age),
+  still be `late` (older than the topic's `max_latency`, or of unknown age
+  under one; an unknown age is also flagged `age_unknown`: the receiver's
+  clock unknown, a stamp before 2020, or a stamp further ahead than
+  `max_latency`, one second with none),
   `repeated` (a counter from the past), follow `lost` frames (a gap in the
   counter), or start a new publisher's sequence.
 - `refused`: no valid frame matched, and a frame was refused since the last

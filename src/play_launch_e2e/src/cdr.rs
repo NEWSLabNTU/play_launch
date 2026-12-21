@@ -427,9 +427,10 @@ mod tests {
     /// AUO's S2, `sgss_msgs/msg/RadarDetectionList` with 7 detections
     /// (dumps from AUO 139, 2026-12-21): the same message from nano-ros and
     /// from Humble Fast DDS, 201 bytes each. Fast DDS's pads hold heap
-    /// fragments ("cyc", " in", "by ", "ode"). The shape is read from the
-    /// bytes: a stamp (i32, u32), u32, i32, u32, u8, u16, u32, then a
-    /// sequence of detections (five f32 and a u8 flags byte).
+    /// fragments ("cyc", " in", "by ", "ode"). The shape, from AUO's
+    /// `sgss_msgs`: an `E2eHeader` (stamp `{ i32, u32 }`, data_id u32,
+    /// counter u32, crc u32), sensor_id u8, status u16, frame u32, then
+    /// `RadarDetection[<=128]` (five f32 and a u8 flags byte).
     #[test]
     fn auo_s2_from_fast_dds_and_nano_ros_share_a_normal_form() {
         use Prim::*;

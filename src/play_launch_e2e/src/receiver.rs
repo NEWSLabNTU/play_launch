@@ -504,7 +504,7 @@ impl Receiver {
     fn verdict_json(&self, v: &Verdict) -> String {
         let gid: String = v.publisher_gid.iter().map(|b| format!("{b:02x}")).collect();
         format!(
-            "{{\"v\":1,\"node\":{},\"topic\":{},\"verdict\":\"{}\",\"fault\":{},\"data_id\":{},\"counter\":{},\"lost\":{},\"late\":{},\"repeated\":{},\"publisher_changed\":{},\"refused_so_far\":{},\"stamp_ns\":{},\"age_ns\":{},\"publisher_gid\":\"{gid}\"}}",
+            "{{\"v\":1,\"node\":{},\"topic\":{},\"verdict\":\"{}\",\"fault\":{},\"data_id\":{},\"counter\":{},\"lost\":{},\"late\":{},\"repeated\":{},\"publisher_changed\":{},\"refused_so_far\":{},\"stamp_ns\":{},\"age_ns\":{},\"age_unknown\":{},\"publisher_gid\":\"{gid}\"}}",
             json_str(&self.node_name),
             json_str(&self.topic),
             v.kind_name(),
@@ -519,7 +519,12 @@ impl Receiver {
             v.flags & matcher::FLAG_PUBLISHER_CHANGED != 0,
             v.refused_so_far,
             v.stamp_ns,
-            v.age_ns,
+            if v.flags & matcher::FLAG_AGE_UNKNOWN != 0 {
+                "null".to_string()
+            } else {
+                v.age_ns.to_string()
+            },
+            v.flags & matcher::FLAG_AGE_UNKNOWN != 0,
         )
     }
 

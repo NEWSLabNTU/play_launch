@@ -13,10 +13,39 @@
 //! - `d = counter - expected (mod 256)`: 0 in order; 1..=127 is `lost = d`
 //!   and expected becomes counter + 1; 128..=255 is `repeated` and expected
 //!   is unchanged.
-//! - Age is the receiver's `CLOCK_REALTIME` minus the frame's stamp; late
-//!   when over `max_latency`, or when the receiver's clock is unknown (0).
+//! - Age is the receiver's `CLOCK_REALTIME` minus the frame's stamp, both
+//!   UTC (a gPTP/TAI clock must be converted). It is UNKNOWN when the
+//!   receiver's clock is unknown (0), when the stamp is below
+//!   [`STAMP_FLOOR_NS`] (the sender's clock is not set), or when the stamp is
+//!   further ahead of the receiver than [`future_tolerance_ns`] (a sender
+//!   whose clock jumped must not read as fresh). A stamp ahead by no more
+//!   than that is clock skew and reads as age 0. Late is age over
+//!   `max_latency`, or an unknown age when `max_latency` is set; with no
+//!   bound nothing is late. An unknown age is never a refusal.
 
 use crate::frame::{self, FrameError};
+
+/// A stamp below 2020-01-01T00:00:00Z says the sender's clock is not set
+/// (nano-ros's `FRESHNESS_STAMP_FLOOR_NS`; agreed with L4 2026-12-21).
+pub const STAMP_FLOOR_NS: u64 = 1_577_836_800_000_000_000;
+
+/// How far ahead of the receiver a stamp may be and still read as skew:
+/// the topic's `max_latency`, else one second.
+pub fn future_tolerance_ns(max_latency_ns: Option<u64>) -> u64 {
+    max_latency_ns.unwrap_or(1_000_000_000)
+}
+
+/// The age of a frame stamped `stamp_ns` and received at `now_ns`, or
+/// `None` when it cannot be judged (see the module's rules).
+pub fn age_of(stamp_ns: u64, now_ns: u64, max_latency_ns: Option<u64>) -> Option<i64> {
+    if now_ns == 0 || stamp_ns < STAMP_FLOOR_NS {
+        return None;
+    }
+    if stamp_ns > now_ns {
+        return (stamp_ns - now_ns <= future_tolerance_ns(max_latency_ns)).then_some(0);
+    }
+    Some((now_ns - stamp_ns).min(i64::MAX as u64) as i64)
+}
 
 /// Why a frame was refused. The variants and their order are nano-ros's
 /// `FrameFault`.
@@ -171,12 +200,11 @@ impl Checker {
             self.publisher = publisher;
         }
 
-        let age_ns = (now_ns != 0).then(|| now_ns as i128 - header.timestamp_ns as i128);
-        let age_ns = age_ns.map(|a| a.clamp(i64::MIN as i128, i64::MAX as i128) as i64);
+        let age_ns = age_of(header.timestamp_ns, now_ns, self.max_latency_ns);
         let late = match (age_ns, self.max_latency_ns) {
-            (None, _) => true,
+            (None, Some(_)) => true,
             (Some(a), Some(max)) => a > max as i64,
-            (Some(_), None) => false,
+            (_, None) => false,
         };
         Judgement::Accepted(
             Accepted {
@@ -234,5 +262,48 @@ mod tests {
             r => panic!("{r:?}"),
         }
         assert_eq!(c.refused_so_far(), 1);
+    }
+
+    #[test]
+    fn an_age_that_cannot_be_judged_is_unknown_and_late_only_under_a_bound() {
+        const NOW: u64 = 1_797_724_800_000_000_000;
+        const MS: u64 = 1_000_000;
+        let max = Some(60 * MS);
+        // The floor: 0 and one ns below it are unknown, one ns above is a
+        // (very old) age.
+        assert_eq!(age_of(0, NOW, max), None);
+        assert_eq!(age_of(STAMP_FLOOR_NS - 1, NOW, max), None);
+        assert_eq!(
+            age_of(STAMP_FLOOR_NS + 1, NOW, max),
+            Some((NOW - STAMP_FLOOR_NS - 1) as i64)
+        );
+        // The receiver's clock unknown.
+        assert_eq!(age_of(NOW, 0, max), None);
+        // Ahead: skew within the tolerance is age 0, past it unknown.
+        assert_eq!(age_of(NOW + 5 * MS, NOW, max), Some(0));
+        assert_eq!(age_of(NOW + 60 * MS, NOW, max), Some(0));
+        assert_eq!(age_of(NOW + 60 * MS + 1, NOW, max), None);
+        assert_eq!(age_of(NOW + 900 * MS, NOW, None), Some(0));
+        assert_eq!(age_of(NOW + 1_000 * MS + 1, NOW, None), None);
+
+        let frame = |stamp: u64| crate::frame::encode(0x0101, 0, stamp, &[0, 1, 0, 0]).unwrap();
+        for (stamp, bound, late) in [
+            (0, max, true),
+            (0, None, false),
+            (STAMP_FLOOR_NS - 1, max, true),
+            (STAMP_FLOOR_NS - 1, None, false),
+            (NOW + 2_000 * MS, max, true),
+            (NOW + 2_000 * MS, None, false),
+            (NOW - MS, max, false),
+        ] {
+            let bytes = frame(stamp);
+            match Checker::new(0x0101, bound).judge(&bytes, None, NOW) {
+                Judgement::Accepted(a, _) => {
+                    assert_eq!(a.late, late, "stamp {stamp} bound {bound:?}");
+                    assert_eq!(a.age_ns.is_none(), stamp != NOW - MS);
+                }
+                Judgement::Refused(f) => panic!("refused {f:?}: an unknown age is no refusal"),
+            }
+        }
     }
 }
