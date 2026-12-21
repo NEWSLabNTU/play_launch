@@ -175,14 +175,60 @@ struct TopicRuntimeState {
     /// observed. Used by `max-latency-runtime` to time the stamp from
     /// pipeline input to output.
     last_pub_for_stamp: HashMap<u64, u64>,
-    /// Publisher handle -> its latest publish (monotonic ns), for the
-    /// `min_rate` gap check.
-    pub_last_ns: HashMap<u64, u64>,
-    /// Subscription handle -> its latest take (monotonic ns), for the
-    /// subscriber `min_rate` gap check (register K13).
-    take_last_ns: HashMap<u64, u64>,
+    /// Publisher handle -> the expected time since its latest publish, for
+    /// the `min_rate` gap check.
+    pub_last_ns: HashMap<u64, GapClock>,
+    /// Subscription handle -> the expected time since its latest take, for
+    /// the subscriber `min_rate` gap check (register K13).
+    take_last_ns: HashMap<u64, GapClock>,
+    /// No mode publishes the topic now ([`RuleEngine::set_expected`]), so
+    /// no `min_rate` gap accrues (4.3, rlm 7a41e50).
+    unexpected: bool,
     /// Subscription handle -> its arrival-curve monitor (register K13).
     arrivals: HashMap<u64, timing::ArrivalMonitor>,
+}
+
+/// The time a `min_rate` gap has accrued since an endpoint's last event.
+/// A gap accrues only while a mode publishes the topic (4.3, rlm 7a41e50),
+/// as `max_outage`'s does; it starts at the endpoint's first event.
+#[derive(Debug, Clone, Copy)]
+struct GapClock {
+    /// When accrual was last brought up to date.
+    mark_ns: u64,
+    /// Expected time accrued before `mark_ns`.
+    accrued_ns: u64,
+}
+
+impl GapClock {
+    fn new(at_ns: u64) -> Self {
+        Self {
+            mark_ns: at_ns,
+            accrued_ns: 0,
+        }
+    }
+
+    /// The gap at `now_ns`: the expected time since the last event.
+    fn gap(&self, now_ns: u64, expected: bool) -> u64 {
+        self.accrued_ns
+            + if expected {
+                now_ns.saturating_sub(self.mark_ns)
+            } else {
+                0
+            }
+    }
+
+    /// An event at `now_ns`: the gap it ends, and a new one from it.
+    fn event(&mut self, now_ns: u64, expected: bool) -> u64 {
+        let gap = self.gap(now_ns, expected);
+        *self = Self::new(now_ns);
+        gap
+    }
+
+    /// The topic's expectation changes at `now_ns`.
+    fn set_expected(&mut self, now_ns: u64, was_expected: bool) {
+        self.accrued_ns = self.gap(now_ns, was_expected);
+        self.mark_ns = now_ns;
+    }
 }
 
 /// One subscription's outage monitor and the takes it waits on.
@@ -647,10 +693,16 @@ impl RuleEngine {
                 // rate-hierarchy-runtime: the gap since this publisher's
                 // previous publish, on every publish; a publisher that
                 // stops altogether is caught by `tick`.
-                let gap = entry
-                    .pub_last_ns
-                    .insert(event.handle, event.monotonic_ns)
-                    .map(|last| event.monotonic_ns.saturating_sub(last));
+                let expected = !entry.unexpected;
+                let gap = match entry.pub_last_ns.get_mut(&event.handle) {
+                    Some(clock) => Some(clock.event(event.monotonic_ns, expected)),
+                    None => {
+                        entry
+                            .pub_last_ns
+                            .insert(event.handle, GapClock::new(event.monotonic_ns));
+                        None
+                    }
+                };
                 if let Some(gap) = gap {
                     drop_borrow(&mut self.state);
                     self.check_rate_gap(event.topic_hash, event.handle, gap, event.monotonic_ns);
@@ -729,10 +781,16 @@ impl RuleEngine {
                 // sub.min_rate (register K13): the gap since this
                 // subscription's previous take; one that stops taking
                 // altogether is caught by `tick`.
-                let take_gap = entry
-                    .take_last_ns
-                    .insert(event.handle, event.monotonic_ns)
-                    .map(|last| event.monotonic_ns.saturating_sub(last));
+                let expected = !entry.unexpected;
+                let take_gap = match entry.take_last_ns.get_mut(&event.handle) {
+                    Some(clock) => Some(clock.event(event.monotonic_ns, expected)),
+                    None => {
+                        entry
+                            .take_last_ns
+                            .insert(event.handle, GapClock::new(event.monotonic_ns));
+                        None
+                    }
+                };
                 entry.loss.take(
                     event.handle,
                     (event.stamp_sec != 0 || event.stamp_nanosec != 0)
@@ -1093,8 +1151,8 @@ impl RuleEngine {
     fn tick_rate_gaps(&mut self, now_ns: u64) {
         let mut overdue: Vec<(u64, u64, u64)> = Vec::new();
         for (&topic_hash, st) in &self.state {
-            for (&handle, &last) in &st.pub_last_ns {
-                overdue.push((topic_hash, handle, now_ns.saturating_sub(last)));
+            for (&handle, clock) in &st.pub_last_ns {
+                overdue.push((topic_hash, handle, clock.gap(now_ns, !st.unexpected)));
             }
         }
         for (topic_hash, handle, gap) in overdue {
@@ -1206,8 +1264,8 @@ impl RuleEngine {
     fn tick_sub_rate_gaps(&mut self, now_ns: u64) {
         let mut overdue: Vec<(u64, u64, u64)> = Vec::new();
         for (&topic_hash, st) in &self.state {
-            for (&handle, &last) in &st.take_last_ns {
-                overdue.push((topic_hash, handle, now_ns.saturating_sub(last)));
+            for (&handle, clock) in &st.take_last_ns {
+                overdue.push((topic_hash, handle, clock.gap(now_ns, !st.unexpected)));
             }
         }
         for (topic_hash, handle, gap) in overdue {
@@ -1374,12 +1432,34 @@ impl RuleEngine {
 
     /// The publisher of `topic` is (or is no longer) expected to send: the
     /// current mode's contract has a path publishing it active (contract-
-    /// semantics.md 4.3). Outside such a time no outage accrues. Nothing
+    /// semantics.md 4.3). Outside such a time no outage accrues, and no
+    /// publisher's or subscriber's `min_rate` gap (rlm 7a41e50). Nothing
     /// derives this from the model yet, which names no mode's paths, so every
     /// subscriber is expected from its creation; the conformance traces
     /// drive it directly.
     #[allow(dead_code)]
     pub(crate) fn set_expected(&mut self, topic: &str, expected: bool, now_ns: u64) {
+        // min_rate gaps accrue only while the topic is expected (4.3).
+        let hashes: Vec<u64> = self
+            .topic_hash_to_fqn
+            .iter()
+            .filter(|(_, f)| f.as_str() == topic)
+            .map(|(h, _)| *h)
+            .collect();
+        for h in hashes {
+            let st = self.state.entry(h).or_default();
+            let was_expected = !st.unexpected;
+            if was_expected != expected {
+                for clock in st
+                    .pub_last_ns
+                    .values_mut()
+                    .chain(st.take_last_ns.values_mut())
+                {
+                    clock.set_expected(now_ns, was_expected);
+                }
+                st.unexpected = !expected;
+            }
+        }
         let keys: Vec<(u64, u64)> = self
             .outages
             .iter()
@@ -5297,6 +5377,28 @@ mod tests {
             run_rate(rate_view(Some(5.0)), &[0, 100, 206, 300], "r2")
                 .contains("rate-hierarchy-runtime")
         );
+    }
+
+    /// A `min_rate` gap accrues only while a mode publishes the topic (4.3,
+    /// rlm 7a41e50): 50 ms expected, 250 ms not, 50 ms expected is a 100 ms
+    /// gap, within 10 Hz plus 5 ms. Time spent not expected hides no expected
+    /// time: 100 + 110 ms is past the bound.
+    #[test]
+    fn a_min_rate_gap_accrues_only_while_the_topic_is_expected() {
+        use crate::interception::EventKind::Publish;
+        let run = |pause: (u64, u64), next: u64, tag: &str| {
+            let (mut re, tmp) = trace_engine(rate_view(Some(5.0)), tag);
+            re.observe(&ev(Publish, "/r", 1, 0, 0));
+            re.set_expected("/r", false, pause.0 * 1_000_000);
+            re.set_expected("/r", true, pause.1 * 1_000_000);
+            re.observe(&ev(Publish, "/r", 1, next, 0));
+            re.tick(next * 1_000_000);
+            let out = violations(&mut re, &tmp);
+            let _ = std::fs::remove_dir_all(&tmp);
+            out
+        };
+        assert!(!run((50, 300), 350, "re1").contains("rate-hierarchy-runtime"));
+        assert!(run((100, 200), 310, "re2").contains("rate-hierarchy-runtime"));
     }
 
     /// The old mean-rate rule missed a late stall that earlier traffic
