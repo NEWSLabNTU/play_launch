@@ -790,26 +790,21 @@ pub fn host_can_watch_cpus() -> bool {
 
 /// Can RT scheduling actually be applied on this host?
 ///
-/// Three ways it can be true, and the test process's own capability set is
-/// only one of them:
+/// Two ways it can be true, and the test process's own capability set is only
+/// one of them:
 ///
-/// 1. running as root;
-/// 2. the test process itself holds `CAP_SYS_NICE`;
-/// 3. **the installed `play_launch_rt_helper` carries the file capability** —
+/// 1. the test process itself holds `CAP_SYS_NICE`, as root usually does, but
+///    not in a container, where CI runs;
+/// 2. **the installed `play_launch_rt_helper` carries the file capability** —
 ///    which is the normal, documented state after `just setcap`.
 ///
-/// Case 3 is the one that matters and the one a `/proc/self/status` check
+/// Case 2 is the one that matters and the one a `/proc/self/status` check
 /// misses entirely: play_launch delegates every scheduling syscall to the
 /// helper, so it is the helper's capability that decides whether
 /// `--sched-apply strict` aborts. A guard that inspects only the test
 /// process concludes "unprivileged" on a correctly set-up machine, and then
 /// asserts an abort that will never come — which is a hang, not a skip.
 pub fn host_can_apply_rt_sched() -> bool {
-    // SAFETY: geteuid() takes no arguments and cannot fail.
-    if unsafe { libc::geteuid() } == 0 {
-        return true;
-    }
-
     if file_has_cap(&rt_helper_bin(), 23) {
         return true;
     }
