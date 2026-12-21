@@ -148,6 +148,13 @@ jobs:
         repository: ${{ vars.NANO_ROS_REPOSITORY || 'NEWSLabNTU/nano-ros' }}
         path: external/nano-ros
 
+    # The container runs as root over a checkout the runner's user owns, so
+    # git refuses it as "dubious ownership" and answers `not a git
+    # repository`: `check-bindings` (git diff over the regenerated bindings)
+    # failed this way the first time tests passed and the job reached it.
+    - name: Trust the checkout for git
+      run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
     - name: Run checks
       env:
         PLAY_LAUNCH_FIELD_CENSUS_NANO_ROS: external/nano-ros
