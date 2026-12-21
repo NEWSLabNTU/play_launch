@@ -22,6 +22,9 @@ const ENV: &str = "PLAY_LAUNCH_MEMLOCK";
 pub struct RealtimeSettings {
     #[serde(default)]
     pub lock_memory: LockMemory,
+    /// Watch the real-time nodes' CPUs for threads the plan does not have.
+    #[serde(default)]
+    pub watch_cpus: super::cpu_watch::WatchCpus,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]

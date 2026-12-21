@@ -34,9 +34,10 @@ DIR=${1:-$REPO/install/play_launch/lib/play_launch}
 MAIN=$DIR/play_launch
 IO_HELPER=$DIR/play_launch_io_helper
 RT_HELPER=$DIR/play_launch_rt_helper
+BPF_HELPER=$DIR/play_launch_bpf_helper
 IMAGE=play-launch-setcap:local
 
-for f in "$IO_HELPER" "$RT_HELPER"; do
+for f in "$IO_HELPER" "$RT_HELPER" "$BPF_HELPER"; do
   if [ ! -f "$f" ]; then
     echo "error: $(basename "$f") not found under $DIR — run 'just build' first." >&2
     exit 1
@@ -53,6 +54,7 @@ set -e
 [ -n "$(getcap /w/play_launch 2>/dev/null)" ] && setcap -r /w/play_launch || true
 setcap cap_sys_ptrace+ep /w/play_launch_io_helper
 setcap cap_sys_nice+ep   /w/play_launch_rt_helper
+setcap cap_bpf,cap_perfmon+ep /w/play_launch_bpf_helper
 SH
 
 # Why each candidate runtime was rejected, so the failure names a cause rather
@@ -109,6 +111,7 @@ try_sudo() {
   [ -f "$MAIN" ] && [ -n "$(getcap "$MAIN" 2>/dev/null)" ] && sudo -n setcap -r "$MAIN"
   sudo -n setcap cap_sys_ptrace+ep "$IO_HELPER" || return 1
   sudo -n setcap cap_sys_nice+ep "$RT_HELPER" || return 1
+  sudo -n setcap cap_bpf,cap_perfmon+ep "$BPF_HELPER" || return 1
   VIA="sudo (non-interactive)"
   return 0
 }
@@ -134,6 +137,7 @@ One-time admin action, whichever suits the machine:
   sudo usermod -aG docker $(id -un)     # then log out and back in
   sudo setcap cap_sys_ptrace+ep $IO_HELPER
   sudo setcap cap_sys_nice+ep   $RT_HELPER
+  sudo setcap cap_bpf,cap_perfmon+ep $BPF_HELPER
 
 Note that docker group membership is root-equivalent, which is why this is an
 explicit decision rather than something the build does for you.
@@ -143,4 +147,5 @@ fi
 
 getcap "$IO_HELPER"
 getcap "$RT_HELPER"
+getcap "$BPF_HELPER"
 echo "✓ helpers ready (reapply after every build) [$VIA]"

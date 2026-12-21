@@ -768,6 +768,21 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
 
 ## Key Recent Changes
 
+- **2026-12-21**: **Real-time CPUs are watched for unplanned threads** (first
+  half of W2, `docs/design/linux-guarantee-chain.md`).
+  `src/play_launch_bpf_helper` (standalone crate, needs clang, built into
+  `install/` by `just build-bpf-helper`) attaches one program to
+  `sched_switch`; `execution/cpu_watch.rs` tells it the planned processes and
+  reads totals every 5 s: Health `rt_foreign_thread`, `rt_displaced`,
+  `rt_cpus.json`. Four things a later change must keep: the helper drops
+  `CAP_BPF` and `CAP_PERFMON` before it answers, so its maps must stay
+  memory-mapped arrays (5.15 refuses every `bpf(2)` call without the
+  capability); it takes no program and gives out no names;
+  `play_launch setcap` grants it only with `--watch-cpus`; and a process is
+  judged one reading late, since a node runs before its schedule, and so its
+  place in the plan, is set. The cost per switch is in the design document:
+  measure again after a change to `watch.bpf.c`.
+
 - **2026-12-21**: **The host is read, and real-time memory is locked** (W1 of
   `docs/design/linux-guarantee-chain.md`). `execution/host_model.rs` probes
   `/proc` and `/sys` at launch when the plan has a real-time node

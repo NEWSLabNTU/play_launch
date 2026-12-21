@@ -150,6 +150,19 @@ pub fn register(member: &str, pid: u32, task: &AppliedTask, held: bool) {
     }
 }
 
+/// The real-time processes entered so far that still run.
+pub fn real_time_processes() -> Vec<u32> {
+    let audit = AUDIT.lock().unwrap();
+    audit
+        .planned
+        .iter()
+        .filter(|(pid, p)| {
+            p.task.policy.is_real_time() && proc_start_time(**pid) == Some(p.start_time)
+        })
+        .map(|(&pid, _)| pid)
+        .collect()
+}
+
 /// Compare every process entered so far.
 pub fn sweep() -> Vec<Finding> {
     AUDIT.lock().unwrap().sweep()

@@ -81,6 +81,8 @@ install-deps:
     # it, so install it here. Not fatal: a machine without apt, or an image
     # that deliberately omits it, still gets a usable `just check`.
     if command -v apt-get >/dev/null 2>&1; then
+        # The helper that watches real-time CPUs compiles its program with it.
+        sudo apt-get install -y clang
         sudo apt-get install -y ros-{{ros_distro}}-ament-clang-format ||
             echo 'WARNING: ament-clang-format not installed; just check will report that gate as not run.'
     fi
@@ -141,6 +143,7 @@ build: check-submodules
     just build-interception
     just build-e2e
     just build-memlock
+    just build-bpf-helper
     # The layer-2 developer binary. `play_launch` carries every verb a user
     # needs, so this is NOT bundled into the wheel — but the integration
     # tests, `just compare-dumps` and the layer-2 isolation gate all run it,
@@ -333,6 +336,22 @@ build-memlock:
     [ "$dir/release/$so" -ef "target/release/$so" ] || cp -f "$dir/release/$so" target/release/
     echo "Built: src/play_launch_memlock/target/release/$so"
 
+# Build the helper that watches real-time CPUs, beside the colcon-built ones.
+# Needs clang: its kernel program is compiled from C.
+build-bpf-helper:
+    #!/usr/bin/env bash
+    set -e
+    cd src/play_launch_bpf_helper
+    cargo build --release
+    dir=$(cargo metadata --format-version 1 --no-deps 2>/dev/null \
+        | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+    dest=../../install/play_launch/lib/play_launch
+    # Replaced only when it differs, so an unchanged helper keeps its
+    # capabilities.
+    cmp -s "$dir/release/play_launch_bpf_helper" "$dest/play_launch_bpf_helper" \
+        || install -D "$dir/release/play_launch_bpf_helper" "$dest/play_launch_bpf_helper"
+    echo "Built: install/play_launch/lib/play_launch/play_launch_bpf_helper"
+
 # Bundle colcon artifacts + build wheel (no colcon rebuild)
 build-wheel:
     #!/usr/bin/env bash
@@ -396,6 +415,7 @@ setcap:
             echo "You appear to have sudo. Run this yourself to finish:"
             echo "  sudo setcap cap_sys_ptrace+ep install/play_launch/lib/play_launch/play_launch_io_helper"
             echo "  sudo setcap cap_sys_nice+ep   install/play_launch/lib/play_launch/play_launch_rt_helper"
+            echo "  sudo setcap cap_bpf,cap_perfmon+ep install/play_launch/lib/play_launch/play_launch_bpf_helper"
         fi
         exit $rc
     fi
@@ -577,7 +597,7 @@ clean:
     # standalone build, while a fresh container had only colcon's redirected
     # target dir and nothing in the canonical path.
     rm -rf src/ros-launch-resolve/target
-    rm -rf src/play_launch_interception/target src/spsc_shm/target src/play_launch_e2e/target src/play_launch_memlock/target
+    rm -rf src/play_launch_interception/target src/spsc_shm/target src/play_launch_e2e/target src/play_launch_memlock/target src/play_launch_bpf_helper/target
     rm -rf .cargo/config.toml
     rm -rf play_log tmp *.egg-info
     scripts/bundle_wheel.sh --clean
@@ -725,6 +745,7 @@ test-all:
     # example it checks only those two, and says so.
     just build-e2e
     just build-memlock
+    just build-bpf-helper
     (cd src/play_launch && cargo build --release --example e2e_rclrs_listener 2>&1 | tail -1)
     echo ""
     # Collect the parity result rather than aborting on it (`set -e` is on),
@@ -1324,6 +1345,9 @@ check:
     # The crate an rclrs node reads its verdict through: standalone too.
     step "play_launch_e2e_sys (clippy + rustfmt + tests)" \
         bash -c 'cd src/play_launch_e2e_sys && cargo +nightly fmt --check && cargo clippy --all-targets -- -D warnings && cargo test -q'
+
+    step "play_launch_bpf_helper (clippy + rustfmt + tests)" \
+        bash -c 'cd src/play_launch_bpf_helper && cargo +nightly fmt --check && cargo clippy --all-targets -- -D warnings && cargo test -q'
 
     step "play_launch_memlock (clippy + rustfmt + tests)" \
         bash -c 'cd src/play_launch_memlock && cargo +nightly fmt --check && cargo clippy --all-targets -- -D warnings && cargo test -q'

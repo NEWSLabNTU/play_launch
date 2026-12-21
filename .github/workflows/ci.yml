@@ -55,6 +55,11 @@ jobs:
         pip3 install 'colcon-cargo-ros2==0.5.1' 'cargo-ament-build>=0.1.11'
         python3 -c "import importlib.metadata as m; print('colcon-cargo-ros2', m.version('colcon-cargo-ros2'), 'cargo-ament-build', m.version('cargo-ament-build'))"
 
+    # Compiles play_launch_bpf_helper's kernel program. The builder image has
+    # it from its next rebuild on.
+    - name: Ensure clang
+      run: command -v clang || (apt-get update && apt-get install -y --no-install-recommends clang)
+
     - name: Build workspace
       run: |
         source /opt/ros/humble/setup.bash

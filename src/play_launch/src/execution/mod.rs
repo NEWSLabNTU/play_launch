@@ -1,5 +1,6 @@
 pub mod cgroup;
 pub mod context;
+pub mod cpu_watch;
 pub mod cpuset;
 pub mod e2e;
 pub mod host_model;

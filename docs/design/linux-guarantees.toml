@@ -510,7 +510,13 @@ evidence = [
   { kind = "test", ref = "a_reservation_outside_a_partition_names_the_partition" },
 ]
 [property.monitor]
-status = "planned"
+status = "partial"
+note = "Real-time threads the plan does not have, and planned ones the kernel kept off their CPU, are counted at every context switch and reported by name. It needs `play_launch setcap --watch-cpus`, a kernel with BTF, and a CPU list for every real-time node. Interrupts are not counted."
+evidence = [
+  { kind = "health", ref = "rt_foreign_thread" },
+  { kind = "health", ref = "rt_displaced" },
+  { kind = "test", ref = "an_unplanned_real_time_thread_on_a_planned_cpu_is_reported" },
+]
 
 [[property]]
 id = "H4"

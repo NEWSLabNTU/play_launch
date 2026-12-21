@@ -24,7 +24,7 @@ fn get_verbose_flag(opts: &Options) -> bool {
         crate::cli::options::Command::Run(args) => args.common.verbose,
         crate::cli::options::Command::Up(args) => args.common.verbose,
         crate::cli::options::Command::Replay(args) => args.common.verbose, // hidden; DELETE AT 1.0.0
-        crate::cli::options::Command::Setcap => false,
+        crate::cli::options::Command::Setcap { .. } => false,
         crate::cli::options::Command::Verify => false,
         crate::cli::options::Command::Context(_) => false,
         // The five launch-tree verbs delegate to `ros_launch_resolve::verbs`,

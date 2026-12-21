@@ -1,0 +1,20 @@
+[package]
+name = "play_launch_bpf_helper"
+version = "0.1.0"
+edition = "2024"
+description = "Watches real-time CPUs for threads the plan does not have (CAP_BPF, CAP_PERFMON)"
+license = "BSD-3-Clause"
+
+# Not part of the main workspace: no ROS and no colcon dependency, since what
+# holds these capabilities should link as little as possible.
+[workspace]
+
+[dependencies]
+# 0.13 is the newest line that builds with the Rust version the project uses.
+aya = "0.13"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+strip = true

@@ -748,18 +748,15 @@ pub fn rt_helper_bin() -> PathBuf {
     repo_root().join("install/play_launch/lib/play_launch/play_launch_rt_helper")
 }
 
-/// Does `cap_sys_nice` sit in a file's permitted capability set?
+/// Does `cap` sit in a file's permitted capability set?
 ///
 /// Reads the `security.capability` xattr directly rather than shelling out to
 /// `getcap(8)`, which is not installed everywhere. Layout (`struct
 /// vfs_cap_data`, revision 2): `magic_etc` u32, then `permitted`/`inheritable`
-/// u32 pairs for the low and high capability words, all little-endian.
-/// `CAP_SYS_NICE` is 23, so it lives in bit 23 of the low permitted word at
-/// offset 4.
-fn file_has_cap_sys_nice(path: &Path) -> bool {
+/// u32 pairs for capabilities 0-31 and 32-63, all little-endian.
+fn file_has_cap(path: &Path, cap: usize) -> bool {
     use std::os::unix::ffi::OsStrExt;
 
-    const CAP_SYS_NICE: u32 = 23;
     let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
         return false;
     };
@@ -776,12 +773,19 @@ fn file_has_cap_sys_nice(path: &Path) -> bool {
             buf.len(),
         )
     };
-    if len < 8 {
+    let at = 4 + cap / 32 * 8;
+    if (len as usize) < at + 4 || len < 0 {
         return false;
     }
+    let permitted = u32::from_le_bytes(buf[at..at + 4].try_into().unwrap());
+    permitted & (1 << (cap % 32)) != 0
+}
 
-    let permitted_low = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
-    permitted_low & (1 << CAP_SYS_NICE) != 0
+/// The installed CPU-watch helper can load its program: `CAP_PERFMON` (38) and
+/// `CAP_BPF` (39), granted by `just setcap`.
+pub fn host_can_watch_cpus() -> bool {
+    let helper = repo_root().join("install/play_launch/lib/play_launch/play_launch_bpf_helper");
+    file_has_cap(&helper, 38) && file_has_cap(&helper, 39)
 }
 
 /// Can RT scheduling actually be applied on this host?
@@ -806,7 +810,7 @@ pub fn host_can_apply_rt_sched() -> bool {
         return true;
     }
 
-    if file_has_cap_sys_nice(&rt_helper_bin()) {
+    if file_has_cap(&rt_helper_bin(), 23) {
         return true;
     }
 

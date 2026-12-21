@@ -96,14 +96,21 @@ pub fn premises(derived: &DerivedSchedPlan, budgets: &BTreeMap<String, u64>) -> 
             "nothing unplanned runs above a real-time node on its CPUs",
             if reserved {
                 Backing::Enforced
+            } else if pinned == total {
+                Backing::Monitored
             } else {
                 Backing::Assumed
             },
             if reserved {
                 "the CPU partition a reservation needs; interrupts are not covered".into()
+            } else if pinned == total {
+                "every other real-time thread on their CPUs is reported, once `play_launch setcap \
+                 --watch-cpus` allows it; interrupts are not covered"
+                    .into()
             } else {
                 format!(
-                    "{pinned} of {total} real-time nodes are pinned, but no CPU is theirs alone"
+                    "{pinned} of {total} real-time nodes are pinned; nodes that may run on any \
+                     CPU have none to watch"
                 )
             },
         ),
@@ -186,6 +193,11 @@ mod tests {
         };
         let fifo = derived("posix", &[("/a", "SCHED_FIFO"), ("/b", "SCHED_RR")]);
         assert_eq!(isolation(&fifo), Backing::Assumed);
+        let mut pinned = derived("posix", &[("/a", "SCHED_FIFO"), ("/b", "SCHED_RR")]);
+        pinned.plan.tasks[0].core = Some(1);
+        assert_eq!(isolation(&pinned), Backing::Assumed, "one may run anywhere");
+        pinned.plan.tasks[1].core = Some(2);
+        assert_eq!(isolation(&pinned), Backing::Monitored);
         let edf = derived("posix", &[("/a", "SCHED_DEADLINE"), ("/b", "SCHED_FIFO")]);
         assert_eq!(isolation(&edf), Backing::Enforced);
         assert!(render(&premises(&fifo, &BTreeMap::new())).contains("ASSUMED"));

@@ -876,3 +876,71 @@ fn only_real_time_nodes_have_their_memory_locked() {
     }
     drop(proc);
 }
+
+/// A real-time thread the plan does not have, on a CPU the plan uses, is
+/// reported by name, and the plan's own nodes are not. The unplanned thread is
+/// a node of a second launch, so nothing here needs a privilege of its own.
+#[test]
+fn an_unplanned_real_time_thread_on_a_planned_cpu_is_reported() {
+    if !fixtures::host_can_apply_rt_sched() || !fixtures::host_can_watch_cpus() {
+        eprintln!(
+            "SKIP: an_unplanned_real_time_thread_on_a_planned_cpu_is_reported: needs \
+             `just setcap`"
+        );
+        return;
+    }
+    let env = fixtures::install_env();
+    let launch = fixtures::test_workspace_path("simple_test").join("launch/pure_nodes.launch.xml");
+    let run = |config: &str| {
+        let work = tempfile::TempDir::new().unwrap();
+        let sched = work.path().join("bringup.system.posix.yaml");
+        std::fs::write(
+            &sched,
+            "target: posix\npriority_assignment: manual\noverrides:\n  \
+             talker: { sched_class: SCHED_FIFO, priority: 20, core: 1 }\n",
+        )
+        .unwrap();
+        let config_file = work.path().join("config.yaml");
+        std::fs::write(&config_file, config).unwrap();
+        let mut cmd = fixtures::play_launch_cmd(&env);
+        cmd.current_dir(work.path())
+            .args(["launch", "--disable-web-ui", "--sched-apply", "strict"])
+            .arg("--sched")
+            .arg(&sched)
+            .arg("--config")
+            .arg(&config_file)
+            .arg(&launch)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let proc = ManagedProcess::spawn(&mut cmd).expect("spawn play_launch");
+        (work, proc)
+    };
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        let start = std::time::Instant::now();
+        while !done() {
+            assert!(start.elapsed().as_secs() < 30, "{what}: never happened");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    let read = |p: &std::path::Path| std::fs::read_to_string(p).unwrap_or_default();
+
+    let (watched, _first) = run("realtime: { watch_cpus: auto }\n");
+    let log = watched.path().join("play_log/latest");
+    let own = || read(&log.join("node/talker/pid")).trim().to_string();
+    let totals = || read(&log.join("rt_cpus.json"));
+    until("the CPU watched", &|| totals().contains("\"cpu\": 1"));
+    // Two readings with the plan's own node running.
+    std::thread::sleep(Duration::from_secs(11));
+    let journal = || read(&log.join("health.jsonl"));
+    let mine = format!("\"process\": {},", own());
+    assert!(!totals().contains(&mine), "{}", totals());
+
+    let (other, _second) = run("realtime: { watch_cpus: off }\n");
+    let foreign = other.path().join("play_log/latest/node/talker/pid");
+    until("the unplanned thread reported", &|| {
+        journal().contains(&format!("rt_foreign_thread:1:{}", read(&foreign).trim()))
+    });
+    assert!(!journal().contains(&format!("rt_foreign_thread:1:{}", own())));
+    assert!(!totals().contains(&mine), "{}", totals());
+    assert!(!other.path().join("play_log/latest/rt_cpus.json").exists());
+}

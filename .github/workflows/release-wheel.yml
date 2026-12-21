@@ -206,6 +206,7 @@ jobs:
               ros-${ROS}-rclcpp-components \
               ros-${ROS}-class-loader \
               ros-${ROS}-ament-index-cpp \
+              clang \
               libclang-dev \
               libz3-dev
 

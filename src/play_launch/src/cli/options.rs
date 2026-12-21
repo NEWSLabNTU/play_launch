@@ -122,7 +122,14 @@ pub enum Command {
     /// runs unprivileged; running as root is only the fallback when no helper
     /// is capped.
     #[command(name = "setcap")]
-    Setcap,
+    Setcap {
+        /// Also grant CAP_BPF and CAP_PERFMON to play_launch_bpf_helper, which
+        /// watches the real-time nodes' CPUs for unplanned threads. Stronger
+        /// than the other two, so it is asked for separately. The helper gives
+        /// them up once its one program is attached.
+        #[arg(long)]
+        watch_cpus: bool,
+    },
 
     /// Check capabilities: the I/O helper has CAP_SYS_PTRACE, and the main
     /// binary has none (a capability on it breaks ROS library loading)

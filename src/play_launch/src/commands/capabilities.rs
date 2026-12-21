@@ -158,7 +158,7 @@ pub fn rt_privilege_report() -> Option<String> {
 /// Each helper is granted independently: if one can't be resolved (e.g. not
 /// built/installed), this warns and skips it rather than failing the whole
 /// command, so `just setcap` still does what it can.
-pub fn handle_setcap() -> eyre::Result<()> {
+pub fn handle_setcap(watch_cpus: bool) -> eyre::Result<()> {
     println!("This requires sudo privileges.\n");
 
     // Self-heal: a file capability on the main binary is ALWAYS wrong (it sets
@@ -210,6 +210,22 @@ pub fn handle_setcap() -> eyre::Result<()> {
         }
     }
 
+    if watch_cpus {
+        use crate::execution::cpu_watch;
+        match cpu_watch::find_helper() {
+            Some(helper) => {
+                if let Err(e) = grant_cap(&helper, cpu_watch::CAPS, "CPU watch helper") {
+                    println!("! {e:#}");
+                    any_failed = true;
+                }
+            }
+            None => {
+                println!("! {} was not found, skipping", cpu_watch::HELPER);
+                any_failed = true;
+            }
+        }
+    }
+
     println!("\nNote: Rerun this command after upgrading/rebuilding play_launch.");
     println!(
         "RT scheduling (`--sched`) now works unprivileged: play_launch delegates the \
@@ -244,7 +260,8 @@ fn grant_cap(path: &std::path::Path, cap: &str, label: &str) -> eyre::Result<()>
         .wrap_err("Failed to run getcap")?;
     let stdout = String::from_utf8_lossy(&output.stdout);
 
-    if stdout.contains(cap) {
+    // `getcap` prints several in its own order.
+    if cap.split(',').all(|c| stdout.contains(c)) {
         // Record WHAT was capped (issue #0015). A later run compares the
         // binary's hash against this, so "you never ran setcap" and "you ran
         // it and then rebuilt" stop producing the same message.
@@ -293,6 +310,7 @@ pub fn handle_verify() -> eyre::Result<()> {
     all_ok &= verify_cap(find_rt_helper_path(), "cap_sys_nice", "RT scheduling");
     report_reservation_readiness();
     report_real_time_host();
+    report_cpu_watch();
 
     if !all_ok {
         std::process::exit(1);
@@ -324,6 +342,33 @@ fn report_reservation_readiness() {
             println!("· SCHED_DEADLINE reservations unavailable (SCHED_FIFO is unaffected)");
             println!("  {reason}");
         }
+    }
+}
+
+/// Say whether unplanned threads on the real-time CPUs would be seen. Off is
+/// an ordinary state, so the exit status stays as it is.
+fn report_cpu_watch() {
+    use crate::execution::cpu_watch;
+
+    let caps = cpu_watch::find_helper().and_then(|p| {
+        let out = crate::commands::cap_status::getcap_command()
+            .arg(p)
+            .output()
+            .ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    });
+    match caps {
+        Some(c) if cpu_watch::CAPS.split(',').all(|cap| c.contains(cap)) => {
+            println!("✓ Real-time CPUs can be watched for unplanned threads");
+        }
+        Some(_) => {
+            println!("· Real-time CPUs are not watched for unplanned threads");
+            println!("  Run: play_launch setcap --watch-cpus");
+        }
+        None => println!(
+            "· Real-time CPUs are not watched: {} was not found",
+            cpu_watch::HELPER
+        ),
     }
 }
 

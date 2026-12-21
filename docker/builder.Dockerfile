@@ -55,6 +55,7 @@ RUN apt-get update && \
       ros-humble-composition \
       ros-humble-ament-cpplint \
       ros-humble-ament-clang-format \
+      clang \
       libclang-dev \
       libz3-dev && \
     rm -rf /var/lib/apt/lists/*

@@ -2,6 +2,7 @@
 
 use super::{Condition, Severity, Subject};
 use crate::execution::{
+    cpu_watch::Finding as CpuFinding,
     host_model::Weakness,
     sched_audit::{Finding, MemoryFinding, MemoryProblem, describe},
 };
@@ -67,6 +68,60 @@ pub fn memory_and_host_conditions(memory: &[MemoryFinding], host: &[Weakness]) -
         });
     }
     out
+}
+
+/// Real-time CPUs doing work the plan does not have: one issue per process and
+/// CPU, and one per CPU whose planned threads were kept off it.
+pub fn cpu_conditions(findings: &[CpuFinding]) -> Vec<Condition> {
+    findings
+        .iter()
+        .map(|f| {
+            let (key, kind, name, title, detail) = match f {
+                CpuFinding::Foreign {
+                    cpu,
+                    process,
+                    name,
+                    priority,
+                    share,
+                    longest,
+                } => (
+                    format!("rt_foreign_thread:{cpu}:{process}"),
+                    "rt_foreign_thread",
+                    name.clone(),
+                    format!("a real-time process the plan does not have ran on CPU {cpu}"),
+                    format!(
+                        "{name} (pid {process}, {priority}) took {:.1}% of the CPU over 5 s, \
+                         longest run {} us. Move it to another CPU, or give the plan CPUs of \
+                         its own",
+                        share * 100.0,
+                        longest.as_micros()
+                    ),
+                ),
+                CpuFinding::Displaced { cpu, times, total } => (
+                    format!("rt_displaced:{cpu}"),
+                    "rt_displaced",
+                    format!("CPU {cpu}"),
+                    "a real-time node was ready and the kernel kept it off its CPU".to_string(),
+                    format!(
+                        "CPU {cpu}: {times} time{} in this run, {:.1} ms in all. Real-time \
+                         threads used up the share of a CPU that kernel.sched_rt_runtime_us \
+                         allows them",
+                        if *times == 1 { "" } else { "s" },
+                        total.as_secs_f64() * 1e3
+                    ),
+                ),
+            };
+            Condition {
+                key,
+                kind,
+                severity: Severity::Warning,
+                subject: Subject { kind: "host", name },
+                title,
+                detail,
+                link: None,
+            }
+        })
+        .collect()
 }
 
 /// One issue per process that lost its schedule; one for the run when

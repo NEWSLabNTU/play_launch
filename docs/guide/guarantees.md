@@ -67,7 +67,7 @@ These are Linux mechanisms with no counterpart on a microcontroller.
 
 | | Property | Proved | Checked before it runs | Enforced while it runs | Monitored while it runs |
 |---|---|---|---|---|---|
-| [H2](#h2) | No other work runs on the CPUs the real-time nodes use | n/a | not yet | partly | not yet |
+| [H2](#h2) | No other work runs on the CPUs the real-time nodes use | n/a | not yet | partly | partly |
 | [H4](#h4) | A node group stays within its stated memory and task limits | n/a | not yet | partly | partly |
 | [H5](#h5) | A crash takes down no node outside its own process | n/a | partly | partly | partly |
 
@@ -371,6 +371,8 @@ No other work runs on the CPUs the real-time nodes use.
 
 - **Enforced while it runs: partly.** Only a reservation needs an isolated cpuset partition, which the kernel enforces and `play_launch verify` reports. Pinning a node to a CPU does not keep other processes off that CPU. play_launch does not create partitions.
   Evidence: `cpuset::reservation_readiness` (code), `a_reservation_outside_a_partition_names_the_partition` (test).
+- **Monitored while it runs: partly.** Real-time threads the plan does not have, and planned ones the kernel kept off their CPU, are counted at every context switch and reported by name. It needs `play_launch setcap --watch-cpus`, a kernel with BTF, and a CPU list for every real-time node. Interrupts are not counted.
+  Evidence: `rt_foreign_thread` (Health page), `rt_displaced` (Health page), `an_unplanned_real_time_thread_on_a_planned_cpu_is_reported` (test).
 
 ### H4
 

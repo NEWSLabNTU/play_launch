@@ -1233,7 +1233,7 @@ pub(crate) async fn play(
         if common.sched_opts.sched_apply != crate::execution::sched_apply::SchedApplyMode::Off
             && plan.real_time_nodes().next().is_some()
         {
-            use crate::execution::{host_model, memory_lock::MemoryLock, sched_audit};
+            use crate::execution::{cpu_watch, host_model, memory_lock::MemoryLock, sched_audit};
             let lock = MemoryLock::new(runtime_config.realtime.lock_memory, &plan);
             match &lock {
                 Ok(lock) => {
@@ -1280,6 +1280,19 @@ pub(crate) async fn play(
                 );
             }
             sched_audit::set_host_weaknesses(weak);
+            // Without a CPU list the nodes may run anywhere, so no thread is
+            // foreign to a CPU of theirs.
+            if runtime_config.realtime.watch_cpus != cpu_watch::WatchCpus::Off
+                && let Some(cpus) = plan.real_time_cpus()
+            {
+                match cpu_watch::start(&cpus, log_dir.clone()).await {
+                    Ok(()) => debug!("watching CPUs {cpus:?} for unplanned threads"),
+                    Err(why) => info!(
+                        "The real-time CPUs are not watched for unplanned threads: {why}. \
+                         `play_launch setcap --watch-cpus` allows it"
+                    ),
+                }
+            }
         }
 
         (

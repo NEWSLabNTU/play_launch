@@ -1045,10 +1045,42 @@ The Health page reports `rt_memory_not_locked` when a lock was asked for and the
 kernel holds none, and `rt_disk_fault` when a real-time node waited for the disk
 more than a minute after it started.
 
+### 2.7 Unplanned threads on the real-time CPUs
+
+A pinned node still shares its CPU with anything else that runs there. A
+real-time thread the plan does not have can delay it, and nothing in the node's
+own output shows that. play_launch can watch those CPUs:
+
+```bash
+play_launch setcap --watch-cpus
+```
+
+This grants `CAP_BPF` and `CAP_PERFMON` to a third helper,
+`play_launch_bpf_helper`. **These are stronger than the other two
+capabilities**, so plain `setcap` does not grant them. The helper loads one
+program that is compiled into it, attaches it, and gives both capabilities up
+before it answers anything else. Limit who may run it as in §2.4.
+
+Once granted, `launch` and `up` watch by themselves when every real-time node
+has a CPU list. The Health page then reports:
+
+- `rt_foreign_thread`: a real-time process the plan does not have ran on such a
+  CPU, for 100 us at a stretch or for 1% of 5 seconds;
+- `rt_displaced`: a planned node was ready and the kernel ran ordinary work
+  instead, because real-time threads had used up the share of a CPU that
+  `kernel.sched_rt_runtime_us` allows (95% by default).
+
+`play_log/<run>/rt_cpus.json` has everything counted, below those limits too,
+with the time of ordinary threads. Interrupts are not counted. The program adds
+60 to 160 ns to every context switch on the machine while the launch runs;
+`realtime: { watch_cpus: off }` in the `--config` file turns it off. It needs a
+kernel with type information (`/sys/kernel/btf/vmlinux`), which some vendor
+kernels lack, and does not work inside a container.
+
 ## 3. Verifying
 
 ```bash
-just verify               # capability state of all three binaries
+just verify               # capability state of the binaries
 just verify-sched-rt      # launches a fixture UNPRIVILEGED and checks EVERY thread
 ```
 

@@ -23,7 +23,11 @@ use std::{
 use serde::Serialize;
 use tokio::sync::watch;
 
-use crate::{execution::sched_audit, interception::EntitySnapshot, util::self_cost};
+use crate::{
+    execution::{cpu_watch, sched_audit},
+    interception::EntitySnapshot,
+    util::self_cost,
+};
 
 pub mod calls;
 pub mod chains;
@@ -939,6 +943,7 @@ pub async fn run_health_task(inputs: HealthInputs) {
                 &sched_audit::sweep_memory(),
                 &sched_audit::host_weaknesses(),
             ));
+            sched_conds.extend(sched::cpu_conditions(&cpu_watch::findings()));
         }
         conditions.extend(sched_conds.iter().cloned());
         // Members exist once the coordinator is built, after this task starts.

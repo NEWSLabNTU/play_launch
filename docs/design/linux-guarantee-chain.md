@@ -135,7 +135,21 @@ lack it.
 Cost: a program on `sched_switch` runs at every context switch, on the
 CPUs we are protecting. The kernel runs it without allowing migration, and
 its time is an interference term like any other. We found no published
-figure for PREEMPT_RT, so it must be measured before it is relied on (W2).
+figure for PREEMPT_RT, so it must be measured on each target.
+
+Measured 2026-12-21 on a Neoverse-N1 at 5.15, not PREEMPT_RT: two threads that
+wake each other over a pipe on one CPU, about 2000 ns a switch without a
+program. Added per switch, median of six alternating runs:
+
+| | warm cache | cold cache (4 MiB touched between switches) |
+|---|---|---|
+| CPU watched | 60 ns | 140 ns |
+| another CPU watched | 35 ns | 160 ns |
+
+At 10,000 switches a second that is at most 0.2% of a CPU. The limit set before
+measuring was 1 us a switch. These are medians, not a bound: a first version
+with hash maps cost 130 to 430 ns and raised the 99th percentile of two cold
+switches by about 3 us; the final one's was not measured.
 
 A trace-based timing model for ROS 2 built this way exists (arXiv
 2311.13333): eBPF probes on ROS 2 functions plus `sched_switch` give each
@@ -231,11 +245,14 @@ One helper per privilege, as now. No capability on the main binary.
 | Helper | Capability | Does |
 |---|---|---|
 | `play_launch_rt_helper` (exists) | `CAP_SYS_NICE` | apply scheduling, and read it back |
-| `play_launch_bpf_helper` (new) | `CAP_BPF`, `CAP_PERFMON` | load programs compiled into it, attach them, pass the map descriptors to play_launch, **drop both capabilities** |
+| `play_launch_bpf_helper` (new) | `CAP_BPF`, `CAP_PERFMON` | load programs compiled into it, attach them, **drop both capabilities**, then answer with totals read from shared memory |
 | systemd unit (root, installed once) | none on our side | create the partition, place interrupts, tune the fair server |
 
 - v7.2 checks exactly those two capabilities to load tracing and LSM
   programs. `CAP_SYS_ADMIN` is not needed.
+- Before 6.4 a host that disables unprivileged BPF refuses every `bpf(2)` call
+  without the capability, reading a map included. Memory-mapped array maps need
+  none, which is what lets the helper drop both.
 - The BPF helper takes no program from its caller. Otherwise it would hand
   every local user the right to read kernel memory.
 - Partitions stay out of a helper: writing them needs file ownership in the
@@ -243,8 +260,10 @@ One helper per privilege, as now. No capability on the main binary.
 
 Each helper answers only for processes its caller owns (`ipc::caller`; until
 issue 0135 the RT helper acted on any process for anyone). The BPF helper's
-programs see every process on the machine, so it must filter to the caller's
-own before anything leaves the kernel.
+program sees every process on the machine, and other users' threads are what it
+looks for, so it cannot be limited to the caller's own. It gives out what
+`/proc` shows every user (thread ids, priorities, CPU time), and no names:
+play_launch looks those up without privilege.
 
 ## 8. The process, end to end
 
