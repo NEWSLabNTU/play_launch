@@ -789,31 +789,35 @@ fn try_rcl_expand(
 
 /// Try to resolve original rcl function pointers.
 ///
-/// 1. `RTLD_NEXT` — works for C++ nodes where `librcl.so` is in the global
-///    symbol scope (loaded as a DT_NEEDED dependency of the main binary).
-/// 2. `dlopen("librcl.so", RTLD_NOLOAD)` — works for Python nodes where
-///    `librcl.so` was loaded with `RTLD_LOCAL` by `_rclpy_pybind11.so`.
-///    `RTLD_NOLOAD` finds the already-loaded library without loading a new
-///    copy, and handle-based `dlsym` searches its symbol table directly
-///    (bypassing scope restrictions, no recursion risk).
+/// 1. `dlopen("librcl.so", RTLD_NOLOAD)`, with each symbol taken from the
+///    preload chain first ([`next_first`]) and from librcl's own table
+///    otherwise. That handle exists in C++ nodes (librcl in the global
+///    scope) and in Python nodes, where `_rclpy_pybind11.so` loads librcl
+///    `RTLD_LOCAL` and `RTLD_NEXT` alone cannot see it. `RTLD_NOLOAD` finds
+///    the already-loaded library without loading a copy.
+/// 2. `RTLD_NEXT` alone, when librcl is not loaded yet.
+///
+/// The handle comes FIRST because a library later in the preload chain may
+/// define some rcl symbols and not others: the E2E library defines the four
+/// that [`resolve_from`] requires (it hooks publish and take), so in a
+/// Python node `RTLD_NEXT` used to "succeed" with them and leave every
+/// symbol only librcl has (`rcl_service_init`, the client calls) unresolved,
+/// and rclpy failed at `create_service` with "error not set".
 ///
 /// rmw symbols are resolved separately. They may be missing in
 /// non-ROS processes or when LD_PRELOAD'd into Python rclpy before the
 /// rmw layer loads — in those cases `Originals.rmw` is `None` and the
 /// rmw hooks pass through with zero dispatch.
 fn try_resolve_originals() -> Option<Originals> {
-    // Strategy 1: RTLD_NEXT (global scope — C++ nodes).
-    let mut originals = unsafe { resolve_from(libc::RTLD_NEXT) };
-
-    // Strategy 2: dlopen RTLD_NOLOAD (local scope — Python/rclpy nodes).
+    let handle = unsafe { libc::dlopen(c"librcl.so".as_ptr(), libc::RTLD_NOW | libc::RTLD_NOLOAD) };
+    // Don't dlclose — the symbols must stay valid for the process lifetime.
+    let mut originals = if handle.is_null() {
+        None
+    } else {
+        unsafe { resolve_from(handle) }
+    };
     if originals.is_none() {
-        let handle =
-            unsafe { libc::dlopen(c"librcl.so".as_ptr(), libc::RTLD_NOW | libc::RTLD_NOLOAD) };
-        if handle.is_null() {
-            return None;
-        }
-        // Don't dlclose — we need the symbols to stay valid for the process lifetime.
-        originals = unsafe { resolve_from(handle) };
+        originals = unsafe { resolve_from(libc::RTLD_NEXT) };
     }
 
     let mut originals = originals?;
