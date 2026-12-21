@@ -324,15 +324,29 @@ pub struct HazardWatch {
     pub silence_ms: Option<f64>,
     /// A reacting subscriber reports through `/diagnostics`.
     pub via_diagnostics: bool,
-    /// The tightest `fault_reaction.within` among the guards' reacting
-    /// subscribers, ms: a reaction must follow each violation by this
-    /// much (contract-semantics.md 4.3, register K31).
-    pub within_ms: Option<f64>,
+    /// The guards' reacting subscribers, each with its own detector bound
+    /// and `fault_reaction.within` (contract-semantics.md 4.3, register
+    /// K31; per subscriber since rlm 21fc9c2).
+    pub detectors: Vec<Detector>,
     /// Sinks whose publisher the contract declares external (phase 83 F2):
     /// no host process publishes them, so the reaction is observed at the
     /// first host take. A sink the observer never sees published is treated
     /// the same way at runtime, declared or not.
     pub off_host_sinks: Vec<String>,
+}
+
+/// A reacting subscriber on a hazard's guard: when its bound runs out it
+/// detects the fault, and the reaction must follow by its own `within`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Detector {
+    /// The guard topic FQN.
+    pub guard: String,
+    /// The subscriber, `<node FQN>/<endpoint>`.
+    pub subscriber: String,
+    /// Its `max_outage` or effective lease, whichever is shorter, ms.
+    pub silence_ms: Option<f64>,
+    /// Its `fault_reaction.within`, ms.
+    pub within_ms: Option<f64>,
 }
 
 /// The event chains a hazard's reaction runs, in order (phase 75; the
@@ -643,7 +657,7 @@ impl ContractView {
                 })
                 .fold(None, |a: Option<f64>, v| Some(a.map_or(v, |x| x.max(v))));
             let (mut silence_ms, mut via_diagnostics) = (None::<f64>, false);
-            let mut within_ms: Option<f64> = None;
+            let mut detectors: Vec<Detector> = Vec::new();
             for g in &guards {
                 let Some(t) = index.topics.get(g) else {
                     continue;
@@ -668,17 +682,21 @@ impl ContractView {
                     )
                     .lease_duration
                     .map(|d| d.as_millis_f64());
-                    for a in [props.and_then(|p| p.max_outage.ms()), lease]
+                    let own = [props.and_then(|p| p.max_outage.ms()), lease]
                         .into_iter()
                         .flatten()
-                    {
+                        .reduce(f64::min);
+                    if let Some(a) = own {
                         silence_ms = Some(silence_ms.map_or(a, |s: f64| s.min(a)));
                     }
                     via_diagnostics |=
                         ov.mechanism == ros_launch_manifest_types::DetectMechanism::Diagnostics;
-                    if let Some(w) = ov.within.ms() {
-                        within_ms = Some(within_ms.map_or(w, |x: f64| x.min(w)));
-                    }
+                    detectors.push(Detector {
+                        guard: g.clone(),
+                        subscriber: sub.clone(),
+                        silence_ms: own,
+                        within_ms: ov.within.ms(),
+                    });
                 }
             }
             // Phase 83: a derived settle is the checker's own number, per
@@ -713,7 +731,7 @@ impl ContractView {
                 settle_ms,
                 silence_ms,
                 via_diagnostics,
-                within_ms,
+                detectors,
                 off_host_sinks,
             });
         }
@@ -965,7 +983,7 @@ impl ContractView {
                 })
                 .fold(None, |a: Option<f64>, v| Some(a.map_or(v, |x| x.max(v))));
             let (mut silence_ms, mut via_diagnostics) = (None::<f64>, false);
-            let mut within_ms: Option<f64> = None;
+            let mut detectors: Vec<Detector> = Vec::new();
             for g in &guards {
                 let Some(w) = m.structure.topics.get(g) else {
                     continue;
@@ -977,19 +995,23 @@ impl ContractView {
                     let Some(ov) = &c.on_violation else {
                         continue;
                     };
-                    for a in [
+                    let own = [
                         c.max_outage_ms,
                         c.qos.as_ref().and_then(|q| q.lease_duration_ms),
                     ]
                     .into_iter()
                     .flatten()
-                    {
+                    .reduce(f64::min);
+                    if let Some(a) = own {
                         silence_ms = Some(silence_ms.map_or(a, |s: f64| s.min(a)));
                     }
                     via_diagnostics |= ov.mechanism == model::DetectMechanism::Diagnostics;
-                    if let Some(w) = ov.within_ms {
-                        within_ms = Some(within_ms.map_or(w, |x: f64| x.min(w)));
-                    }
+                    detectors.push(Detector {
+                        guard: g.clone(),
+                        subscriber: sub.clone(),
+                        silence_ms: own,
+                        within_ms: ov.within_ms,
+                    });
                 }
             }
             let off_host_sinks = sinks
@@ -1010,7 +1032,7 @@ impl ContractView {
                 settle_ms,
                 silence_ms,
                 via_diagnostics,
-                within_ms,
+                detectors,
                 off_host_sinks,
             });
         }

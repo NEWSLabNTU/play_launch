@@ -3235,12 +3235,25 @@ fn within_of(
     watch: &crate::runtime_enforcement::view::HazardWatch,
     now_ns: u64,
 ) -> Option<Pending> {
-    let within = watch.within_ms?;
     let (guard, fault_ns) = rt.fault.clone()?;
     if rt.within_judged {
         return None;
     }
-    let violation_ns = match watch.silence_ms {
+    // The subscriber whose bound ran out first on the silent guard detected
+    // the fault, and its own `within` applies (4.3, rlm 21fc9c2). Ties: the
+    // tightest `within`, since each of them detected at that instant.
+    let inf = |v: Option<f64>| v.unwrap_or(f64::INFINITY);
+    let detector = watch
+        .detectors
+        .iter()
+        .filter(|d| d.guard == guard)
+        .min_by(|a, b| {
+            inf(a.silence_ms)
+                .total_cmp(&inf(b.silence_ms))
+                .then(inf(a.within_ms).total_cmp(&inf(b.within_ms)))
+        })?;
+    let within = detector.within_ms?;
+    let violation_ns = match detector.silence_ms {
         Some(ms) => fault_ns + (ms * 1e6) as u64,
         None => rt.detected_ns?,
     };
@@ -3254,16 +3267,16 @@ fn within_of(
             }
             format!(
                 "hazard '{}': the reaction to '{guard}' came {after:.2}ms after the violation, \
-                 past its fault_reaction.within ({within:.2}ms)",
-                watch.key
+                 past the fault_reaction.within ({within:.2}ms) of '{}', which detected it",
+                watch.key, detector.subscriber
             )
         }
         None if now_ns > deadline => {
             rt.within_judged = true;
             format!(
-                "hazard '{}': no reaction to '{guard}' within its fault_reaction.within \
-                 ({within:.2}ms) of the violation",
-                watch.key
+                "hazard '{}': no reaction to '{guard}' within the fault_reaction.within \
+                 ({within:.2}ms) of '{}', which detected it",
+                watch.key, detector.subscriber
             )
         }
         None => return None,
@@ -4272,7 +4285,7 @@ mod tests {
             settle_ms: Some(200.0),
             silence_ms: Some(100.0),
             via_diagnostics: false,
-            within_ms: None,
+            detectors: vec![],
             off_host_sinks: vec![],
         });
         let tmp =
@@ -4362,7 +4375,7 @@ mod tests {
             settle_ms: Some(4165.33),
             silence_ms: Some(500.0),
             via_diagnostics: false,
-            within_ms: None,
+            detectors: vec![],
             off_host_sinks: vec![],
         });
         let tmp =
@@ -4438,7 +4451,7 @@ mod tests {
             settle_ms: None,
             silence_ms: Some(100.0),
             via_diagnostics: false,
-            within_ms: None,
+            detectors: vec![],
             off_host_sinks: vec![],
         });
         let tmp =
@@ -4503,7 +4516,7 @@ mod tests {
             settle_ms: None,
             silence_ms: Some(100.0),
             via_diagnostics: false,
-            within_ms: None,
+            detectors: vec![],
             off_host_sinks: vec![],
         });
         let tmp =
@@ -4578,7 +4591,7 @@ mod tests {
             settle_ms: None,
             silence_ms: Some(100.0),
             via_diagnostics: false,
-            within_ms: None,
+            detectors: vec![],
             off_host_sinks: vec![],
         });
         view.modes.push(ModeWatch {
@@ -4850,7 +4863,7 @@ mod tests {
             settle_ms: None,
             silence_ms: None,
             via_diagnostics: false,
-            within_ms: None,
+            detectors: vec![],
             off_host_sinks: vec![],
         });
         view.hazard_classes.insert(
@@ -5954,7 +5967,7 @@ mod tests {
                 settle_ms: None,
                 silence_ms,
                 via_diagnostics: false,
-                within_ms: None,
+                detectors: vec![],
                 off_host_sinks: vec![],
             });
             let (mut re, tmp) = trace_engine(view, tag);
@@ -6100,7 +6113,12 @@ mod tests {
                 settle_ms: None,
                 silence_ms: Some(100.0),
                 via_diagnostics: false,
-                within_ms: Some(50.0),
+                detectors: vec![view::Detector {
+                    guard: "/scan".into(),
+                    subscriber: "/ctl/scan".into(),
+                    silence_ms: Some(100.0),
+                    within_ms: Some(50.0),
+                }],
                 off_host_sinks: vec![],
             });
             let (mut re, tmp) = trace_engine(view, tag);
@@ -6118,6 +6136,61 @@ mod tests {
                 out.contains("reaction-within-runtime"),
                 fires,
                 "reaction at {react_at:?}: {out}"
+            );
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
+    }
+
+    /// `fault_reaction.within` is the detecting subscriber's own (4.3, rlm
+    /// 21fc9c2). On one guard, `/a` detects at 100 ms with 200 ms to react
+    /// and `/b` at 150 ms with 50 ms: `/a`'s bound runs out first, so a
+    /// reaction 250 ms after the fault is in time. The old monitor took the
+    /// fastest detector with the tightest `within` of any subscriber and
+    /// reported it late. A reaction past `/a`'s own deadline still is.
+    #[test]
+    fn the_subscriber_whose_bound_ran_out_first_decides_within() {
+        use crate::interception::EventKind::Publish;
+        for (react_at, fires, tag) in [(310u64, false, "k31d1"), (370, true, "k31d2")] {
+            let mut view = ContractView::default();
+            for t in ["/scan", "/brake"] {
+                view.topics.insert(
+                    t.into(),
+                    view::TopicView {
+                        msg_type: "std_msgs/msg/Header".into(),
+                        ..Default::default()
+                    },
+                );
+            }
+            let detector = |subscriber: &str, silence, within| view::Detector {
+                guard: "/scan".into(),
+                subscriber: subscriber.into(),
+                silence_ms: Some(silence),
+                within_ms: Some(within),
+            };
+            view.hazards.push(view::HazardWatch {
+                key: "s/blind".into(),
+                guards: vec!["/scan".into()],
+                sinks: vec!["/brake".into()],
+                ftti_ms: None,
+                settle_ms: None,
+                silence_ms: Some(100.0),
+                via_diagnostics: false,
+                detectors: vec![detector("/b", 150.0, 50.0), detector("/a", 100.0, 200.0)],
+                off_host_sinks: vec![],
+            });
+            let (mut re, tmp) = trace_engine(view, tag);
+            for k in 1..=6u32 {
+                re.observe(&ev(Publish, "/scan", 1, u64::from(k) * 10, k));
+            }
+            // The fault is the last publish at 60 ms; /a's deadline 360 ms.
+            re.observe(&ev(Publish, "/brake", 2, react_at, 1000));
+            re.tick(400 * 1_000_000);
+            re.tick(500 * 1_000_000);
+            let out = violations(&mut re, &tmp);
+            assert_eq!(
+                out.contains("reaction-within-runtime"),
+                fires,
+                "reaction at {react_at}: {out}"
             );
             let _ = std::fs::remove_dir_all(&tmp);
         }
@@ -6148,7 +6221,12 @@ mod tests {
                 settle_ms: None,
                 silence_ms: Some(100.0),
                 via_diagnostics: false,
-                within_ms: Some(110.0),
+                detectors: vec![view::Detector {
+                    guard: "/hb".into(),
+                    subscriber: "/wd/hb".into(),
+                    silence_ms: Some(100.0),
+                    within_ms: Some(110.0),
+                }],
                 off_host_sinks: vec![],
             });
             let (mut re, tmp) = trace_engine(view, tag);
