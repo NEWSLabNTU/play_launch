@@ -1168,3 +1168,211 @@ fn the_contract_is_judged_on_time_while_real_time_nodes_hold_the_cpus() {
     );
     assert!(journal.contains("\"monitor_late\""), "{journal}");
 }
+
+/// Three kinds of 8 ms callbacks and an urgent one share a real-time
+/// container's thread. By rank the urgent one waits for at most the callback
+/// already running, and stays within what `check` computes for it. rclcpp's own
+/// executor lets it wait for all of them, which passes that figure.
+#[test]
+fn real_time_composables_run_their_most_urgent_callback_first() {
+    if !fixtures::host_can_apply_rt_sched() {
+        eprintln!(
+            "SKIP: real_time_composables_run_their_most_urgent_callback_first: needs `just setcap`"
+        );
+        return;
+    }
+    let env = fixtures::install_env();
+    let cpus = std::thread::available_parallelism().unwrap().get();
+    let probe = |cpu: usize, setting: &'static str| {
+        let env = env.clone();
+        std::thread::spawn(move || {
+            let work = tempfile::TempDir::new().unwrap();
+            let write = |name: &str, text: String| {
+                let path = work.path().join(name);
+                std::fs::write(&path, text).unwrap();
+                path
+            };
+            let component = |name: &str, source: bool| {
+                format!(
+                    r#"<composable_node pkg="play_launch_container"
+                         plugin="play_launch_container::RankProbe" name="{name}">
+                         <param name="source" value="{source}"/></composable_node>"#
+                )
+            };
+            let launch = write(
+                "probe.launch.xml",
+                format!(
+                    r#"<launch>
+  <node_container pkg="rclcpp_components" exec="component_container" name="box" namespace="/">
+    {}
+  </node_container>
+  <node_container pkg="rclcpp_components" exec="component_container" name="outside" namespace="/">
+    {}
+  </node_container>
+</launch>"#,
+                    component("worker", false),
+                    component("source", true)
+                ),
+            );
+            let topics = [
+                ("bulk_a", 23, 90),
+                ("bulk_b", 17, 91),
+                ("bulk_c", 13, 92),
+                ("urgent", 47, 40),
+            ];
+            let mut contract = String::from("nodes:\n  worker:\n    sub:\n");
+            for (t, rate, _) in topics {
+                contract +=
+                    &format!("      {t}: {{ arrival_curve: {{ rate: {rate}Hz, burst: 1 }} }}\n");
+            }
+            contract += "    pub: { done: {} }\n    paths:\n";
+            for (t, _, max) in topics {
+                let out = if t == "urgent" {
+                    "output: [done], "
+                } else {
+                    "output: [], "
+                };
+                contract += &format!(
+                    "      {t}: {{ trigger: {{ input: [{t}] }}, {out}max_latency: {max}ms }}\n"
+                );
+            }
+            contract += "topics:\n";
+            for (t, _, _) in topics {
+                contract += &format!(
+                    "  /probe/{t}: {{ type: rcl_interfaces/msg/Log, sub: [worker/{t}], external: {{ side: pub }} }}\n"
+                );
+            }
+            contract += "  /probe/done: { type: rcl_interfaces/msg/Log, pub: [worker/done], external: { side: sub } }\n";
+            write("probe.contract.yaml", contract);
+            write(
+                "probe.system.posix.yaml",
+                format!(
+                    "target: posix\npriority_assignment: manual\noverrides:\n  \
+                     box: {{ sched_class: SCHED_FIFO, priority: 20, core: {cpu}, budget: 9ms }}\n  \
+                     worker: {{ budget: 9ms }}\n"
+                ),
+            );
+            let config = write(
+                "config.yaml",
+                format!(
+                    "realtime: {{ executor: {setting} }}\ninterception: {{ enabled: true, events: true }}\n"
+                ),
+            );
+            let analysed = {
+                let host = write(
+                    "host.yaml",
+                    "terms:\n  interrupts: { cost: 100us, period: 10ms, source: assumed }\n  \
+                     middleware_threads: { cost: 300us, period: 10ms, source: assumed }\n  \
+                     middleware_locks: { longest: 50us, source: assumed }\n"
+                        .into(),
+                );
+                let mode = if setting == "stock" {
+                    "stock"
+                } else {
+                    "observable"
+                };
+                let out = fixtures::play_launch_cmd(&env)
+                    .args(["check", "--explain", "--ascii", "--container-mode", mode])
+                    .arg("--host")
+                    .arg(&host)
+                    .arg(&launch)
+                    .output()
+                    .unwrap();
+                let text = String::from_utf8_lossy(&out.stderr).into_owned()
+                    + &String::from_utf8_lossy(&out.stdout);
+                let row = text
+                    .split("/worker/urgent  [")
+                    .nth(1)
+                    .and_then(|t| t.split("over ").nth(1))
+                    .unwrap_or_else(|| panic!("no figure for /worker/urgent in:\n{text}"));
+                row.split_whitespace()
+                    .next()
+                    .unwrap()
+                    .parse::<f64>()
+                    .unwrap()
+            };
+            let mut cmd = fixtures::play_launch_cmd(&env);
+            cmd.current_dir(work.path())
+                .args(["launch", "--disable-web-ui", "--sched-apply", "strict"])
+                .arg("--config")
+                .arg(&config)
+                .arg(&launch)
+                .env(
+                    "PLAY_LAUNCH_INTERCEPTION_SO",
+                    fixtures::repo_root().join(
+                        "src/play_launch_interception/target/release/libplay_launch_interception.so",
+                    ),
+                )
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let proc = ManagedProcess::spawn(&mut cmd).expect("spawn play_launch");
+            std::thread::sleep(Duration::from_secs(25));
+            let log = work.path().join("play_log/latest");
+            let started = std::fs::read_to_string(log.join("play_launch.log")).unwrap();
+            drop(proc);
+            let run = std::fs::read_to_string(log.join("interception/events.jsonl")).unwrap();
+            (setting, analysed, longest_answer_ms(&run), started)
+        })
+    };
+    let runs = [probe(cpus - 1, "auto"), probe(cpus - 2, "stock")];
+    let [ranked, stock] = runs.map(|r| r.join().unwrap());
+    let (_, bound, (answers, longest), log) = &ranked;
+    assert!(*answers > 500, "only {answers} answers\n{log}");
+    assert!(log.contains("most urgent ready callback first"), "{log}");
+    assert!(longest < bound, "ranked: {longest} ms, analysed {bound} ms");
+    assert!(
+        *longest < 16.0,
+        "{longest} ms: two less urgent callbacks of 8 ms ran before the urgent one"
+    );
+    let (_, stock_bound, (answers, longest), log) = &stock;
+    assert!(*answers > 500, "only {answers} answers\n{log}");
+    assert!(!log.contains("most urgent ready callback first"), "{log}");
+    assert!(
+        longest < stock_bound,
+        "stock: {longest} ms, analysed {stock_bound} ms"
+    );
+    assert!(
+        longest > bound,
+        "rclcpp's own executor took {longest} ms, within the ranked {bound} ms: the comparison \
+         shows nothing"
+    );
+    eprintln!(
+        "ranked {ranked_ms:.2} of {bound:.2} ms, stock {longest:.2} of {stock_bound:.2} ms",
+        ranked_ms = ranked.2.1
+    );
+}
+
+/// Answers on `/probe/done`, and the longest from the urgent message's publish
+/// to its answer's, after the first 5 s.
+fn longest_answer_ms(events: &str) -> (usize, f64) {
+    let mut names = std::collections::HashMap::new();
+    let mut sent = std::collections::HashMap::new();
+    let (mut start, mut count, mut longest) = (None, 0, 0.0f64);
+    let mut done = Vec::new();
+    for line in events.lines() {
+        let Ok(e) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if e["r"] == "t" {
+            names.insert(e["h"].as_u64(), e["n"].as_str().unwrap().to_string());
+        } else if e["d"] == "pub" {
+            let at = e["t"].as_u64().unwrap();
+            let first = *start.get_or_insert(at);
+            let stamp = (e["s"].as_i64(), e["ns"].as_u64());
+            match names.get(&e["h"].as_u64()).map(String::as_str) {
+                Some("/probe/urgent") if at > first + 5_000_000_000 => {
+                    sent.insert(stamp, at);
+                }
+                Some("/probe/done") => done.push((stamp, at)),
+                _ => {}
+            }
+        }
+    }
+    for (stamp, at) in done {
+        if let Some(from) = sent.get(&stamp) {
+            count += 1;
+            longest = longest.max((at.saturating_sub(*from)) as f64 / 1e6);
+        }
+    }
+    (count, longest)
+}

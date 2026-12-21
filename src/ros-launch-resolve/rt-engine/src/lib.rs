@@ -25,6 +25,12 @@
 //! asked of the executor is that it never waits while a callback is ready. The
 //! price is that all callbacks of a thread share one bound.
 //!
+//! **For [`Dispatch::Ranked`]** the executor runs the ready callback of the
+//! highest rank and looks again after each one. The window is then that of a
+//! callback's rank: it lasts while the CPU has work of a more urgent thread, or
+//! of this one at this rank or above. Less urgent callbacks of the thread are not
+//! in it, except the one that may already be running, which blocks once.
+//!
 //! **A callback released by another's message** ([`Release::After`]) is released
 //! as often as that one, and later: by its response time and the message's
 //! transit. Seen that way two callbacks that delay each other on one CPU raise
@@ -91,6 +97,9 @@ pub enum Dispatch {
     /// Any order, as long as it never waits while a callback is ready: rclcpp's
     /// single-threaded executor.
     AnyOrder,
+    /// The ready callback of the highest rank, chosen again after each one:
+    /// play_launch's own executor.
+    Ranked,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -100,6 +109,9 @@ pub struct Callback {
     pub cost: Fact<Ns>,
     /// Every one releases it.
     pub releases: Vec<Release>,
+    /// Its place under [`Dispatch::Ranked`]; larger is more urgent, and equal
+    /// ones delay each other.
+    pub rank: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -163,7 +175,7 @@ pub struct Share {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
-    /// No callback of the thread takes longer than this from its release.
+    /// The callback never takes longer than this from its release.
     Bounded(Ns),
     /// Facts are missing. `known` is the window without them: not a bound.
     Unbounded {
@@ -176,7 +188,7 @@ pub enum Outcome {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Verdict {
-    pub thread: String,
+    pub callback: String,
     pub outcome: Outcome,
     /// What makes the window, largest first.
     pub shares: Vec<Share>,
@@ -211,7 +223,49 @@ fn window(sources: &[Source]) -> Option<Ns> {
     None
 }
 
-/// What one round found for a thread.
+/// Whose window it is: a callback of a ranked thread, or a whole thread.
+#[derive(Clone, Copy)]
+struct Level {
+    core: usize,
+    thread: usize,
+    rank: Option<i64>,
+}
+
+impl Level {
+    /// Whether the work of callback `at` is part of the window.
+    fn holds(&self, cores: &[Core], at: (usize, usize, usize)) -> bool {
+        let (core, thread, callback) = at;
+        if core != self.core {
+            return false;
+        }
+        let threads = &cores[core].threads;
+        if thread == self.thread {
+            return self
+                .rank
+                .is_none_or(|r| threads[thread].callbacks[callback].rank >= r);
+        }
+        threads[thread].priority >= threads[self.thread].priority
+    }
+
+    /// The less urgent callbacks of the same thread. One may be running.
+    fn below<'a>(&self, cores: &'a [Core]) -> impl Iterator<Item = &'a Callback> {
+        let rank = self.rank;
+        let own = &cores[self.core].threads[self.thread].callbacks;
+        own.iter().filter(move |c| rank.is_some_and(|r| c.rank < r))
+    }
+
+    /// What may hold the CPU once without being part of the window, as far as
+    /// it is known.
+    fn blocking(&self, cores: &[Core]) -> Ns {
+        let below = self.below(cores).filter_map(|c| match c.cost {
+            Fact::Known(x) => Some(x),
+            Fact::Missing(_) => None,
+        });
+        known_blocking(&cores[self.core]) + below.max().unwrap_or(0)
+    }
+}
+
+/// What one round found for a callback.
 #[derive(Clone, PartialEq, Default)]
 struct Known {
     window: Ns,
@@ -261,7 +315,7 @@ impl<'a> System<'a> {
     fn outside(
         &self,
         before: &HashMap<&'a str, Seen>,
-        known: &[Vec<Known>],
+        known: &HashMap<&'a str, Known>,
         settled: bool,
     ) -> HashMap<&'a str, Seen> {
         let mut out = HashMap::new();
@@ -280,14 +334,14 @@ impl<'a> System<'a> {
                     }
                     Release::After { callback, transit } => (callback, transit),
                 };
-                let Some(&(core, thread, _)) = self.at.get(producer.as_str()) else {
+                if !self.at.contains_key(producer.as_str()) {
                     seen.arrivals.push(Fact::Missing(format!(
                         "what {producer} is, which releases {}",
                         c.name
                     )));
                     continue;
                 };
-                let k = &known[core][thread];
+                let k = known.get(producer.as_str()).cloned().unwrap_or_default();
                 if k.overloaded {
                     seen.arrivals.push(Fact::Missing(format!(
                         "when {producer} ends: its CPU is overloaded"
@@ -326,12 +380,11 @@ impl<'a> System<'a> {
         out
     }
 
-    /// `callback`'s releases inside a busy window of `core` at `priority`.
+    /// `callback`'s releases inside the busy window of `level`.
     fn inside(
         &self,
         callback: &'a Callback,
-        core: usize,
-        priority: i32,
+        level: Level,
         outside: &HashMap<&'a str, Seen>,
         done: &mut HashMap<&'a str, Option<Inside>>,
     ) -> Inside {
@@ -342,7 +395,7 @@ impl<'a> System<'a> {
             None => {}
         }
         done.insert(&callback.name, None);
-        let blocking = known_blocking(&self.cores[core]);
+        let blocking = level.blocking(self.cores);
         let mut out = Inside::new();
         for r in &callback.releases {
             match r {
@@ -351,9 +404,10 @@ impl<'a> System<'a> {
                     callback: p,
                     transit,
                 } => {
-                    let here = self.at.get(p.as_str()).is_some_and(|&(c, t, _)| {
-                        c == core && self.cores[c].threads[t].priority >= priority
-                    });
+                    let here = self
+                        .at
+                        .get(p.as_str())
+                        .is_some_and(|&at| level.holds(self.cores, at));
                     let (Some(producer), true) = (self.callback(p), here) else {
                         // One producer outside the window: as seen from outside.
                         out = late(outside, &callback.name);
@@ -363,7 +417,7 @@ impl<'a> System<'a> {
                         Fact::Known(t) => t.saturating_add(blocking),
                         Fact::Missing(_) => blocking,
                     };
-                    let before = self.inside(producer, core, priority, outside, done);
+                    let before = self.inside(producer, level, outside, done);
                     out.extend(before.into_iter().map(|(a, _)| (a, way)));
                 }
             }
@@ -375,15 +429,16 @@ impl<'a> System<'a> {
         out
     }
 
-    /// Everything that can delay `me`, and the facts it lacks.
+    /// Everything that can delay the work of `level`, and the facts it lacks.
     fn sources(
         &self,
-        core: usize,
-        me: &Thread,
+        level: Level,
         outside: &HashMap<&'a str, Seen>,
         by_source: bool,
     ) -> (Vec<Source>, BTreeSet<String>) {
+        let core = level.core;
         let here = &self.cores[core];
+        let me = &here.threads[level.thread];
         let mut known = Vec::new();
         let mut missing = BTreeSet::new();
         for b in &here.blocking {
@@ -398,6 +453,26 @@ impl<'a> System<'a> {
                     missing.insert(what.clone());
                 }
             }
+        }
+        let mut longest: Option<(&str, Ns)> = None;
+        for c in level.below(self.cores) {
+            match &c.cost {
+                Fact::Known(x) if longest.is_none_or(|(_, l)| *x > l) => {
+                    longest = Some((&c.name, *x));
+                }
+                Fact::Known(_) => {}
+                Fact::Missing(what) => {
+                    missing.insert(what.clone());
+                }
+            }
+        }
+        if let Some((name, once)) = longest {
+            known.push(Source {
+                name: format!("{name}, already running"),
+                once,
+                cost: 0,
+                arrival: None,
+            });
         }
         let mut repeated = |name: String, cost, arrival: Arrival| {
             known.push(Source {
@@ -419,9 +494,15 @@ impl<'a> System<'a> {
             }
         }
         let mut done = HashMap::new();
-        for t in here.threads.iter().filter(|t| t.priority >= me.priority) {
+        for (ti, t) in here.threads.iter().enumerate() {
+            if t.priority < me.priority {
+                continue;
+            }
             missing.extend(t.missing.iter().cloned());
-            for c in &t.callbacks {
+            for (ci, c) in t.callbacks.iter().enumerate() {
+                if !level.holds(self.cores, (core, ti, ci)) {
+                    continue;
+                }
                 if let Some(seen) = outside.get(c.name.as_str()) {
                     missing.extend(seen.missing.iter().cloned());
                 }
@@ -433,7 +514,7 @@ impl<'a> System<'a> {
                     }
                 };
                 let releases = if by_source {
-                    self.inside(c, core, me.priority, outside, &mut done)
+                    self.inside(c, level, outside, &mut done)
                 } else {
                     late(outside, &c.name)
                 };
@@ -457,9 +538,9 @@ impl<'a> System<'a> {
         (known, missing)
     }
 
-    fn verdict(&self, core: usize, me: &Thread, outside: &HashMap<&'a str, Seen>) -> Verdict {
+    fn verdict(&self, level: Level, outside: &HashMap<&'a str, Seen>) -> (Outcome, Vec<Share>) {
         let (found, (sources, missing)) = [true, false]
-            .map(|by_source| self.sources(core, me, outside, by_source))
+            .map(|by_source| self.sources(level, outside, by_source))
             .map(|s| (window(&s.0), s))
             .into_iter()
             .min_by_key(|(found, (_, missing))| (!missing.is_empty(), found.is_none(), *found))
@@ -480,9 +561,8 @@ impl<'a> System<'a> {
         }
         let mut shares: Vec<Share> = shares.into_values().filter(|s| s.total > 0).collect();
         shares.sort_by_key(|s| std::cmp::Reverse(s.total));
-        Verdict {
-            thread: me.name.clone(),
-            outcome: match (found, missing.is_empty()) {
+        (
+            match (found, missing.is_empty()) {
                 (None, _) => Outcome::Overloaded,
                 (Some(x), true) => Outcome::Bounded(x),
                 (known, false) => Outcome::Unbounded {
@@ -491,14 +571,14 @@ impl<'a> System<'a> {
                 },
             },
             shares,
-        }
+        )
     }
 }
 
 /// What [`analyse`] found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Analysis {
-    /// The verdict of every thread, by core and thread in the order given.
+    /// The verdict of every callback, by core, in the order given.
     pub verdicts: Vec<Vec<Verdict>>,
     /// Each core's known work, as [`Analysis::most_work`] counts it.
     work: Vec<(Vec<(Ns, Arrival)>, Ns)>,
@@ -551,10 +631,7 @@ pub fn analyse(cores: &[Core]) -> Analysis {
         }
     }
     let system = System { cores, at };
-    let mut known: Vec<Vec<Known>> = cores
-        .iter()
-        .map(|c| vec![Known::default(); c.threads.len()])
-        .collect();
+    let mut known: HashMap<&str, Known> = HashMap::new();
     let mut outside: HashMap<&str, Seen> = HashMap::new();
     let mut settled = false;
     let mut round = 0;
@@ -563,14 +640,37 @@ pub fn analyse(cores: &[Core]) -> Analysis {
         let mut verdicts: Vec<Vec<Verdict>> = cores
             .iter()
             .enumerate()
-            .map(|(c, core)| {
-                let of = |t| system.verdict(c, t, &next_outside);
-                core.threads.iter().map(of).collect()
+            .map(|(core, c)| {
+                let mut out = Vec::new();
+                for (thread, t) in c.threads.iter().enumerate() {
+                    // One window for each rank, or one for the thread.
+                    let mut done: BTreeMap<Option<i64>, (Outcome, Vec<Share>)> = BTreeMap::new();
+                    for cb in &t.callbacks {
+                        let rank = match t.dispatch {
+                            Dispatch::AnyOrder => None,
+                            Dispatch::Ranked => Some(cb.rank),
+                        };
+                        let level = Level { core, thread, rank };
+                        let (outcome, shares) = done
+                            .entry(rank)
+                            .or_insert_with(|| system.verdict(level, &next_outside));
+                        out.push(Verdict {
+                            callback: cb.name.clone(),
+                            outcome: outcome.clone(),
+                            shares: shares.clone(),
+                        });
+                    }
+                }
+                out
             })
             .collect();
-        let next: Vec<Vec<Known>> = verdicts
+        let names = cores
             .iter()
-            .map(|v| v.iter().map(|v| Known::of(&v.outcome)).collect())
+            .map(|c| c.threads.iter().flat_map(|t| &t.callbacks));
+        let next: HashMap<&str, Known> = names
+            .flatten()
+            .zip(verdicts.iter().flatten())
+            .map(|(c, v)| (c.name.as_str(), Known::of(&v.outcome)))
             .collect();
         if next == known && next_outside == outside {
             if settled || outside.values().all(|s| !s.arrivals.is_empty()) {
@@ -582,12 +682,8 @@ pub fn analyse(cores: &[Core]) -> Analysis {
         round += 1;
         if round > ROUNDS + at_most(cores) {
             // Response times that keep raising each other have no bound.
-            for (v, (new, old)) in verdicts
-                .iter_mut()
-                .flatten()
-                .zip(next.iter().flatten().zip(known.iter().flatten()))
-            {
-                if new != old {
+            for v in verdicts.iter_mut().flatten() {
+                if next.get(v.callback.as_str()) != known.get(v.callback.as_str()) {
                     v.outcome = Outcome::Overloaded;
                 }
             }
@@ -679,6 +775,7 @@ mod tests {
         Callback {
             name: name.into(),
             cost: Fact::Known(cost * MS),
+            rank: 0,
             releases: vec![Release::Every(Fact::Known(Arrival {
                 period: period * MS,
                 jitter: jitter * MS,
@@ -818,6 +915,7 @@ mod tests {
         Callback {
             name: name.into(),
             cost: Fact::Known(cost * MS),
+            rank: 0,
             releases: vec![Release::After {
                 callback: producer.into(),
                 transit: Fact::Known(transit * MS),
@@ -901,5 +999,72 @@ mod tests {
         for v in one(&fed) {
             assert!(!matches!(v.outcome, Outcome::Bounded(_)), "{v:?}");
         }
+    }
+
+    /// Three callbacks of one ranked thread under a more urgent one. The middle:
+    /// itself, the urgent one, and whichever less urgent one is running.
+    #[test]
+    fn a_rank_waits_for_one_less_urgent_callback() {
+        let ranked = |rank, c: Callback| Callback { rank, ..c };
+        let mut core = Core {
+            threads: vec![
+                thread(
+                    "t",
+                    1,
+                    vec![
+                        ranked(3, cb("urgent", 1, 50, 0)),
+                        ranked(2, cb("middle", 2, 50, 0)),
+                        ranked(1, cb("slow", 9, 50, 0)),
+                        ranked(1, cb("other", 4, 50, 0)),
+                    ],
+                ),
+                thread("above", 2, vec![cb("above", 1, 20, 0)]),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(bounds(&core)[0], Some(17), "any order: everything once");
+        core.threads[0].dispatch = Dispatch::Ranked;
+        assert_eq!(
+            bounds(&core),
+            [Some(11), Some(13), Some(17), Some(17), Some(1)]
+        );
+    }
+
+    #[test]
+    fn the_callback_already_running_is_met() {
+        let core = Core {
+            threads: vec![Thread {
+                dispatch: Dispatch::Ranked,
+                ..thread(
+                    "t",
+                    1,
+                    vec![
+                        Callback {
+                            rank: 2,
+                            ..cb("urgent", 1, 50, 0)
+                        },
+                        Callback {
+                            rank: 1,
+                            ..cb("slow", 9, 47, 0)
+                        },
+                        Callback {
+                            rank: 1,
+                            ..cb("other", 9, 53, 0)
+                        },
+                    ],
+                )
+            }],
+            ..Default::default()
+        };
+        assert_eq!(bounds(&core)[0], Some(10));
+        let mut r = simulate::Random::new(1);
+        let picks = simulate::Picks::Snapshot;
+        let seen = simulate::longest_responses(&core, picks, false, 400_000 * MS, &mut r);
+        // One of the two, never both.
+        assert!(
+            (9..=10).contains(&(seen.longest[0] / MS)),
+            "{:?}",
+            seen.longest
+        );
     }
 }

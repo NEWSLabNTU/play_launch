@@ -2,7 +2,7 @@
 //! attack the analysis with: no response it produces may be longer than the
 //! bound.
 
-use crate::{Core, Fact, Ns, Release};
+use crate::{Core, Dispatch, Fact, Ns, Release};
 use std::{cmp::Reverse, collections::BTreeMap};
 
 /// Random numbers without a dependency (xorshift64*).
@@ -30,7 +30,8 @@ struct Job {
     started: bool,
 }
 
-/// How the executor inside a thread picks.
+/// How the executor inside a thread picks, where [`Dispatch::AnyOrder`] leaves
+/// it open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Picks {
     /// The callbacks ready at a polling point, in registration order, one run
@@ -61,7 +62,7 @@ impl Seen {
     }
 }
 
-/// The longest response of each thread's callbacks over `length`, every fact
+/// The longest response of each callback, thread by thread, over `length`, every fact
 /// of `core` being known. Releases are as early as the arrivals allow
 /// (`dense`), or later by a random time; a message takes its longest time on the
 /// way, or a random one. Each blocking section starts just
@@ -131,7 +132,11 @@ pub fn longest_responses(
     let section: Ns = core.blocking.iter().map(|b| known(&b.longest)).sum();
     // Blocking sections, each starting 1 ns before a release while no thread
     // has work: only then can a less urgent activity hold the CPU.
-    let mut longest = vec![0; n];
+    let mut longest: Vec<Vec<Ns>> = core
+        .threads
+        .iter()
+        .map(|t| vec![0; t.callbacks.len()])
+        .collect();
     let mut ran = Vec::new();
     let mut ready: Vec<Job> = Vec::new();
     let mut batch: Vec<Vec<usize>> = vec![Vec::new(); priorities.len()];
@@ -149,7 +154,10 @@ pub fn longest_responses(
         let mut coming = arrive(&mut pending, &mut ready, now);
         if ready.is_empty() {
             let Some(at) = coming else {
-                return Seen { longest, ran };
+                return Seen {
+                    longest: longest.concat(),
+                    ran,
+                };
             };
             now = now.max(at);
             if section > 0 && (dense || random.below(2) == 0) {
@@ -169,6 +177,15 @@ pub fn longest_responses(
             let mine: Vec<usize> = (0..ready.len())
                 .filter(|&i| ready[i].thread == thread)
                 .collect();
+            if core
+                .threads
+                .get(thread)
+                .is_some_and(|t| t.dispatch == Dispatch::Ranked)
+            {
+                let ranks = |i: usize| core.threads[thread].callbacks[ready[i].callback].rank;
+                let first = |&&i: &&usize| (ranks(i), Reverse(ready[i].released));
+                return *mine.iter().max_by_key(first).unwrap();
+            }
             match picks {
                 Picks::Random => mine[random.below(mine.len() as u64) as usize],
                 Picks::Newest => *mine.iter().max_by_key(|&&i| ready[i].released).unwrap(),
@@ -199,7 +216,8 @@ pub fn longest_responses(
             if done.thread >= n {
                 continue;
             }
-            longest[done.thread] = longest[done.thread].max(now - done.released);
+            let seen = &mut longest[done.thread][done.callback];
+            *seen = (*seen).max(now - done.released);
             let name = &core.threads[done.thread].callbacks[done.callback].name;
             for &(_, thread, callback, transit) in follows.iter().filter(|f| f.0 == name) {
                 // Mostly the extremes: one late and the next prompt is what

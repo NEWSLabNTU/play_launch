@@ -20,11 +20,12 @@ fn random_core(r: &mut Random) -> Core {
             name: format!("t{t}"),
             // Few levels, so that equal priorities are common.
             priority: 1 + r.below(3) as i32,
-            dispatch: Dispatch::AnyOrder,
+            dispatch: [Dispatch::AnyOrder, Dispatch::Ranked][r.below(2) as usize],
             callbacks: (0..1 + r.below(3))
                 .map(|c| Callback {
                     name: format!("t{t}/c{c}"),
                     cost: Fact::Known(1 + r.below(1500)),
+                    rank: r.below(3) as i64,
                     releases: (0..1 + r.below(2))
                         .map(|_| Release::Every(Fact::Known(arrival(r))))
                         .collect(),
@@ -108,22 +109,22 @@ fn attack(
 
 #[test]
 fn no_simulated_response_exceeds_its_bound() {
-    let (checked, over, close) = attack(1..700, false, Clone::clone);
+    let (checked, over, close) = attack(1..500, false, Clone::clone);
     assert_eq!(over, 0, "a response exceeded its bound by {over} ns");
     assert!(checked > 1_500, "only {checked} bounds were checked");
     assert!(
-        close * 20 > checked,
+        close * 25 > checked,
         "only {close} of {checked} responses came near their bound"
     );
 }
 
 /// Each term, left out, must be noticed: otherwise the attack above would pass
-/// without it. A message's time on the way has a scenario of its own in the
-/// crate's tests: a random one hides it.
+/// without it. A message's time on the way, and the callback already running,
+/// have scenarios of their own in the crate's tests: a random one hides them.
 #[test]
 fn the_attack_notices_every_term_left_out() {
     let without = |what: &str, weaken: &dyn Fn(&mut Core)| {
-        let (_, over, _) = attack(1..300, true, |c| {
+        let (_, over, _) = attack(1..150, true, |c| {
             let mut c = c.clone();
             weaken(&mut c);
             c

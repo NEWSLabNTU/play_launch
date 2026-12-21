@@ -52,6 +52,7 @@ pub fn premises(
     derived: &DerivedSchedPlan,
     budgets: &BTreeMap<String, u64>,
     reacting: &BTreeSet<String>,
+    by_rank: &dyn Fn(&str) -> bool,
 ) -> Vec<Premise> {
     if !matches!(derived.target.as_str(), "posix" | "native") {
         return Vec::new();
@@ -84,6 +85,7 @@ pub fn premises(
         .filter(|t| t.core.is_some())
         .map(|t| t.members.len())
         .sum::<usize>();
+    let by_rank: Vec<_> = nodes.iter().filter(|n| by_rank(n)).collect();
     let p = |claim, backing, by: String| Premise { claim, backing, by };
     let mut out = vec![
         p(
@@ -144,8 +146,21 @@ pub fn premises(
         ),
         p(
             "callbacks run in the order the analysis takes",
-            Backing::Assumed,
-            "the stock ROS 2 executor uses another order".into(),
+            if by_rank.len() == total {
+                Backing::Enforced
+            } else {
+                Backing::Assumed
+            },
+            format!(
+                "play_launch's executor runs the most urgent ready one first, for {} of {total} \
+                 real-time nodes{}",
+                by_rank.len(),
+                if by_rank.len() == total {
+                    ""
+                } else {
+                    "; for the others rclcpp's may pick any, and the analysis allows for that"
+                }
+            ),
         ),
         p(
             "a violation is judged on time while the CPUs are overloaded",
@@ -242,7 +257,7 @@ mod tests {
     fn only_a_reservation_enforces_the_cpus_and_a_missing_budget_is_counted() {
         let isolation = |plan: &DerivedSchedPlan| {
             let budgets = [("/a".to_string(), 5000)].into();
-            let p = premises(plan, &budgets, &BTreeSet::new());
+            let p = premises(plan, &budgets, &BTreeSet::new(), &|_| false);
             assert!(p[1].by.starts_with("1 of 2"), "{}", p[1].by);
             p[3].backing
         };
@@ -255,7 +270,30 @@ mod tests {
         assert_eq!(isolation(&pinned), Backing::Monitored);
         let edf = derived("posix", &[("/a", "SCHED_DEADLINE"), ("/b", "SCHED_FIFO")]);
         assert_eq!(isolation(&edf), Backing::Enforced);
-        assert!(render(&premises(&fifo, &BTreeMap::new(), &BTreeSet::new())).contains("ASSUMED"));
+        assert!(
+            render(&premises(
+                &fifo,
+                &BTreeMap::new(),
+                &BTreeSet::new(),
+                &|_| false
+            ))
+            .contains("ASSUMED")
+        );
+    }
+
+    #[test]
+    fn the_order_is_enforced_only_when_every_node_has_our_executor() {
+        let plan = derived("posix", &[("/a", "SCHED_FIFO"), ("/b", "SCHED_FIFO")]);
+        let order = |by_rank: &dyn Fn(&str) -> bool| {
+            premises(&plan, &BTreeMap::new(), &BTreeSet::new(), by_rank)
+                .into_iter()
+                .find(|p| p.claim.contains("order"))
+                .unwrap()
+        };
+        assert_eq!(order(&|_| true).backing, Backing::Enforced);
+        let one = order(&|n| n == "/a");
+        assert_eq!(one.backing, Backing::Assumed);
+        assert!(one.by.contains("1 of 2"), "{}", one.by);
     }
 
     #[test]
@@ -263,7 +301,9 @@ mod tests {
         let plan = derived("posix", &[("/a", "SCHED_FIFO"), ("/b", "SCHED_OTHER")]);
         let last = |nodes: &[&str]| {
             let reacting = nodes.iter().map(|n| n.to_string()).collect();
-            premises(&plan, &BTreeMap::new(), &reacting).pop().unwrap()
+            premises(&plan, &BTreeMap::new(), &reacting, &|_| false)
+                .pop()
+                .unwrap()
         };
         assert_eq!(last(&["/a"]).backing, Backing::Monitored);
         let both = last(&["/a", "/b"]);
@@ -282,7 +322,8 @@ mod tests {
             premises(
                 &derived("posix", &[("/a", "SCHED_OTHER")]),
                 &none,
-                &BTreeSet::new()
+                &BTreeSet::new(),
+                &|_| false
             )
             .is_empty()
         );
@@ -290,7 +331,8 @@ mod tests {
             premises(
                 &derived("zephyr", &[("/a", "SCHED_FIFO")]),
                 &none,
-                &BTreeSet::new()
+                &BTreeSet::new(),
+                &|_| false
             )
             .is_empty()
         );

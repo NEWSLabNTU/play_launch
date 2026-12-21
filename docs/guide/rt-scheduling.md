@@ -255,6 +255,9 @@ overrides:
   obstacle_detector: { budget: 8081us }
 ```
 
+Alone, a budget schedules nothing. A composable that has only this keeps its
+container's schedule.
+
 `play_launch measure` produces it from a run:
 
 ```bash
@@ -1188,7 +1191,10 @@ still worth reading there.
 What is not analysed, and says so: a node with `concurrency:` or a container
 with several threads, `SCHED_DEADLINE`, a node that may run on several CPUs, and
 the callbacks of service clients. A composable is analysed on its container's
-thread, or on one of its own with `--container-mode isolated`.
+thread, or on one of its own with `--container-mode isolated`. In play_launch's
+container each of its callbacks has a time of its own
+([2.11](#211-the-most-urgent-callback-first)); a node with its own `main()` has
+one for all of them, since rclcpp may pick any first.
 
 Taken as given, and printed below the table: callbacks do not block, a node has
 one executor thread, publishes once per run, and has no callback the contract
@@ -1201,6 +1207,42 @@ held a callback for 692 ms.
 A result here is *analysed*: nothing has checked the analysis itself. The way to
 a checked one is in
 [`docs/design/linux-guarantee-chain.md`](../design/linux-guarantee-chain.md).
+
+### 2.11 The most urgent callback first
+
+rclcpp's executor collects the callbacks that are ready and runs them all, in an
+order the contract has no say in, before it looks again. An urgent message can
+wait for every one of them. For real-time composables play_launch's container
+looks again after each callback and runs the most urgent ready one. An urgent
+callback then waits for at most one less urgent callback, the one already
+running.
+
+The order comes from the contract, as the `chain_aware` priorities do: event
+chains by criticality and by how little time they leave, then the paths outside
+any chain. A callback takes the rank of the most urgent path it triggers. What no
+path names, the parameter services for example, comes last.
+
+| Runs by rank | Does not |
+|---|---|
+| Composables of a real-time container (`observable`, the default) | A node with its own `main()`: it brings its own executor |
+| Real-time composables with a process each (`isolated`) | `component_container_mt`, or `--use_multi_threaded_executor` |
+| | `--container-mode stock` |
+
+Nothing has to be turned on. A run writes the order to
+`play_log/<run>/callback_ranks.tsv`, and the container logs how many callbacks of
+each node it found:
+
+```
+/worker: 4 callbacks run by rank
+```
+
+A callback the contract states and the node does not have is a warning there.
+Timers are told apart by their period, so two timers of one node with the same
+period share the more urgent rank.
+
+`realtime: { executor: stock }` in the `--config` file gives rclcpp's executor
+back. `check` does not read that file: use `--container-mode stock` to see the
+times that go with it.
 
 ## 3. Verifying
 

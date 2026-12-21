@@ -25,6 +25,9 @@ pub struct RealtimeSettings {
     /// Watch the real-time nodes' CPUs for threads the plan does not have.
     #[serde(default)]
     pub watch_cpus: super::cpu_watch::WatchCpus,
+    /// How real-time composables run their callbacks.
+    #[serde(default)]
+    pub executor: super::callback_order::Executor,
     /// Judge the contract on a thread above the real-time nodes.
     #[serde(default)]
     pub monitor: MonitorPriority,

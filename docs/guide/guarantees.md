@@ -27,7 +27,7 @@ These are shared with nano-ros, whose own status on a microcontroller can differ
 | | Property | Proved | Checked before it runs | Enforced while it runs | Monitored while it runs |
 |---|---|---|---|---|---|
 | [P1](#p1) | Per-core schedulability: every job of a path completes within its deadline | not yet | partly | not yet | not yet |
-| [P1a](#p1a) | An executor level as limited-preemptive fixed-priority scheduling on the supply the higher levels leave | not yet | partly | not yet | not yet |
+| [P1a](#p1a) | An executor level as limited-preemptive fixed-priority scheduling on the supply the higher levels leave | not yet | partly | partly | not yet |
 | [P1b](#p1b) | Schedulability across mode changes, the transient included | not yet | not yet | not yet | not yet |
 | [P1c](#p1c) | Weakly-hard deadline misses: at most m in any K | not yet | not yet | not yet | partly |
 | [P2](#p2) | Bounded blocking under each lock protocol, RMW locks included | not yet | not yet | not yet | partly |
@@ -86,9 +86,11 @@ Per-core schedulability: every job of a path completes within its deadline.
 
 An executor level as limited-preemptive fixed-priority scheduling on the supply the higher levels leave.
 
-- **Checked before it runs: partly.** The analysis assumes nothing about the order in which stock rclcpp picks ready callbacks, only that it never waits while one is ready, so all callbacks of a node share one response time.
+- **Checked before it runs: partly.** For composables in play_launch's own single-threaded container each callback has a response time of its own, from the order that container runs them in. For a node with its own main() the analysis assumes nothing about rclcpp's order, only that it never waits while a callback is ready, so all its callbacks share one. Neither is proved in Lean.
   Evidence: `response-time` (check).
   Open: [#0124](../issues/0124-timing-analysis-library.md).
+- **Enforced while it runs: partly.** play_launch's container runs a real-time composable's most urgent ready callback first and looks again after each one. A node with its own main() has rclcpp's executor.
+  Evidence: `real_time_composables_run_their_most_urgent_callback_first` (test).
 
 ### P1b
 

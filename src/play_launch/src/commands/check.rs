@@ -45,6 +45,7 @@ pub fn handle_check(args: &CheckArgs) -> Result<()> {
         ascii: args.ascii,
         width: args.width,
         process_per_composable: args.container_mode == crate::cli::options::ContainerMode::Isolated,
+        stock_containers: args.container_mode == crate::cli::options::ContainerMode::Stock,
     })?;
 
     if code != 0 {

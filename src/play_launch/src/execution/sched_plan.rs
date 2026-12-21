@@ -318,6 +318,12 @@ impl SchedPlan {
                      `play_launch resolve --target {target}`"
                 );
             };
+            // An override that states only facts, such as an execution time,
+            // schedules nothing. Read as SCHED_OTHER it would take a
+            // composable out of its container's real-time thread.
+            if spec.sched_class.is_none() && spec.core.is_none() && spec.priority == 0 {
+                continue;
+            }
             if task.class.as_deref() == Some("time_triggered") {
                 let msg = format!(
                     "task `{task_name}`: SCHED_DEADLINE not applied in v1 (time_triggered)"
@@ -884,6 +890,19 @@ mod model_tests {
         assert_eq!(t.cpus, Some(CpuSet::single(0)));
         assert_eq!(t.task_name, "ctrl");
         assert!(matches!(t.policy, SchedPolicy::Fifo));
+    }
+
+    /// `overrides.<node>: { budget: 5ms }` is an execution time and no schedule.
+    #[test]
+    fn a_budget_alone_schedules_nothing_and_is_kept() {
+        let mut m = model_with_binding(true);
+        let task = m.execution.tasks.get_mut("ctrl").unwrap();
+        task.budget = Some("5ms".parse().unwrap());
+        let spec = task.posix.as_mut().unwrap();
+        (spec.sched_class, spec.core, spec.priority) = (None, None, 0);
+        let plan = SchedPlan::from_model(&m, "posix", SchedApplyMode::Strict).expect("plan");
+        assert!(plan.for_fqn("/a/control_node").is_none());
+        assert_eq!(plan.budget_ns("/a/control_node"), Some(5_000_000));
     }
 
     /// A `time_triggered` task reaches the plan only through a model's

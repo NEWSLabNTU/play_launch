@@ -286,19 +286,51 @@ pub(crate) fn composable_containers(dump: &LaunchDump) -> BTreeMap<String, Strin
         .collect()
 }
 
-/// The containers whose composables run on one thread, by node FQN:
-/// `component_container`. The other executables start one or more per
-/// composable or several for all.
-pub(crate) fn single_threaded_containers(dump: &LaunchDump) -> std::collections::BTreeSet<String> {
-    let by_id: HashMap<usize, &str> = dump.scopes.iter().map(|s| (s.id, s.ns.as_str())).collect();
-    dump.container
-        .iter()
-        .filter(|c| c.executable == "component_container")
-        .map(|c| {
+/// How a launch's containers run their composables, by container FQN.
+#[derive(Debug, Clone, Default)]
+pub struct Containers {
+    /// One thread for all of them: `component_container`. The other
+    /// executables start one or more per composable or several for all.
+    pub single_threaded: std::collections::BTreeSet<String>,
+    /// Those whose real-time composables run by rank, in play_launch's own
+    /// container and not in stock ones.
+    pub ranked: std::collections::BTreeSet<String>,
+}
+
+impl Containers {
+    pub fn of(dump: &LaunchDump, stock: bool) -> Self {
+        let by_id: HashMap<usize, &str> =
+            dump.scopes.iter().map(|s| (s.id, s.ns.as_str())).collect();
+        let mut out = Self::default();
+        for c in &dump.container {
             let ns = effective_ns(Some(c.namespace.as_str()), c.scope, &by_id);
-            join_fqn(&ns, &c.name)
-        })
-        .collect()
+            let fqn = join_fqn(&ns, &c.name);
+            if c.executable == "component_container" {
+                out.single_threaded.insert(fqn.clone());
+            }
+            if !stock && !is_multi_threaded(&c.executable, c.args.as_deref()) {
+                out.ranked.insert(fqn);
+            }
+        }
+        out
+    }
+}
+
+impl Containers {
+    /// Whether `node`, a composable or a container, has play_launch's executor.
+    pub fn run_by_rank(&self, node: &str, index: &super::manifest_loader::ManifestIndex) -> bool {
+        let container = index.executor_of.get(node);
+        self.ranked.contains(container.map_or(node, String::as_str))
+    }
+}
+
+/// Whether a container runs its composables on several threads each.
+pub fn is_multi_threaded(executable: &str, args: Option<&[String]>) -> bool {
+    executable == "component_container_mt"
+        || args
+            .into_iter()
+            .flatten()
+            .any(|a| a == "--use_multi_threaded_executor")
 }
 
 /// `check --explain`'s note on composable tasks (phase 80, issue #0035):
@@ -321,6 +353,8 @@ pub fn render_composable_task_note(
         .tasks
         .iter()
         .filter(|t| t.name != ros_launch_manifest_sched::DEFAULT_TASK)
+        // One that states only an execution time schedules nothing.
+        .filter(|t| t.sched_class.is_some() || t.core.is_some())
         .flat_map(|t| {
             t.members
                 .iter()

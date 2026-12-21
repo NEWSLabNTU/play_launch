@@ -104,6 +104,9 @@ pub struct CheckInputs {
     /// Every composable runs in its own process (`--container-mode
     /// isolated`).
     pub process_per_composable: bool,
+    /// Containers are the launch file's own (`--container-mode stock`), with
+    /// rclcpp's executor rather than play_launch's.
+    pub stock_containers: bool,
     /// What the target host adds to a response time (issue #0130): a run's
     /// `host_model.json`, a file of measured `terms:`, or both.
     pub host: Vec<PathBuf>,
@@ -341,6 +344,7 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
         if matches!(derived.target.as_str(), "posix" | "native") {
             independence_cpus = Some(crate::ros::independence::node_cpus(&derived.plan));
         }
+        let containers = crate::ros::sched_loader::Containers::of(&dump, inputs.stock_containers);
         if inputs.explain {
             crate::ros::sched_loader::print_explain(&derived, resolved, Some(&index));
             let note = crate::ros::sched_loader::render_composable_task_note(
@@ -357,6 +361,7 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
                 &derived,
                 &budgets,
                 &crate::ros::premises::reacting_nodes(&index),
+                &|node| containers.run_by_rank(node, &index),
             ));
             if !premises.is_empty() {
                 crate::say_raw!("{premises}");
@@ -371,7 +376,10 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
             &derived,
             &budgets,
             &host,
-            &crate::ros::sched_loader::single_threaded_containers(&dump),
+            &containers,
+            &crate::ros::callback_ranks::CallbackRanks::of_model(
+                &crate::ros::sched_derive::pre_sched_model(&dump, Some(&index)),
+            ),
         );
         if inputs.explain {
             let table = responses.render();

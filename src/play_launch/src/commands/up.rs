@@ -1254,13 +1254,51 @@ pub(crate) async fn play(
                 }
                 Err(why) => warn!("Real-time nodes run without locked memory: {why}"),
             }
+            {
+                use crate::execution::callback_order;
+                let composables = load_node_contexts.iter().filter_map(|l| {
+                    Some((
+                        l.model_fqn.as_deref()?,
+                        l.record.target_container_name.as_str(),
+                    ))
+                });
+                let order = callback_order::write(
+                    runtime_config.realtime.executor,
+                    &system_model,
+                    &plan,
+                    composables,
+                    container_mode,
+                    &log_dir,
+                )?;
+                if let Some(path) = order {
+                    info!(
+                        "Real-time composables run their most urgent ready callback first ({})",
+                        path.display()
+                    );
+                    for ctx in &mut container_contexts {
+                        let env = &mut ctx.node_context.cmdline.env;
+                        env.insert(callback_order::ENV.into(), path.display().to_string());
+                    }
+                }
+            }
             // Only the real-time processes pay for reading their callbacks.
             if !interception_consumers.is_empty() {
                 use crate::interception::jobs;
-                let expected: std::collections::HashMap<_, _> = plan
+                let mut expected: std::collections::HashMap<_, _> = plan
                     .real_time_nodes()
                     .map(|(fqn, _)| (fqn.to_string(), plan.budget_ns(fqn)))
                     .collect();
+                // A real-time container's thread runs its composables, each
+                // with an execution time of its own.
+                if container_mode == crate::cli::options::ContainerMode::Observable {
+                    let inside: Vec<_> = load_node_contexts
+                        .iter()
+                        .filter(|l| expected.contains_key(&l.record.target_container_name))
+                        .filter_map(|l| l.model_fqn.clone())
+                        .map(|fqn| (fqn.clone(), plan.budget_ns(&fqn)))
+                        .collect();
+                    expected.extend(inside);
+                }
                 let real_time = |fqn: Option<&str>| fqn.is_some_and(|f| expected.contains_key(f));
                 for ctx in &mut pure_node_contexts {
                     if real_time(ctx.model_fqn.as_deref()) {

@@ -53,7 +53,7 @@ response-time theorem on Linux assumes six things no property states:
 | N2 | A callback does not suspend, except where the contract says so | A sleep, a blocking service call or I/O inside a callback breaks ordinary response-time analysis, which then gives a bound that is too low | Monitored |
 | N3 | Only planned threads run at or above a real-time node's priority on its CPUs, and interrupts stay within a stated amount | An unknown interferer is an unbounded term | Partition enforced; the remainder monitored |
 | N4 | A real-time thread takes no page fault after startup | A fault can wait on I/O | Enforced by `mlockall`; monitored |
-| N5 | The executor picks callbacks in the order the analysis assumes | P1a is proved for one dispatch rule, and stock rclcpp has another | Enforced only if we own the executor (section 5) |
+| N5 | The executor picks callbacks in the order the analysis assumes | P1a is proved for one dispatch rule, and stock rclcpp has another | Enforced for composables in our container (section 5); assumed for a node with its own `main()` |
 | N6 | A monitor and its reaction run on time while the system is overloaded | P6 charges a detection time, which had no bound (issue 0136, done in W4) | Enforced by priority and placement |
 
 Changes to existing rows:
@@ -305,7 +305,7 @@ reaction, and it withdraws the certified verdict for the paths that rest on it.
 | W3 | Test a remote partition inside a delegated subtree | N3 enforced without starting everything as root | a 6.7+ host |
 | W4 | **Done 2026-12-21**, for the monitor. The rules are judged on a thread above every real-time node, at most 2 ms of CPU time each 10 ms, and the longest wait is recorded (0136). A reaction is carried out by the nodes, so `check --explain` names those the plan leaves ordinary | N6 enforced by priority, monitored by its own delay | W0 |
 | W5 | **Done 2026-12-21**, for stock rclcpp. Response times of every callback and chain, with each host term stated or named as missing (`check --explain --host`; section 11). nano-ros's dispatch rule joins the same crate when its engine moves here (0124) | P1, P4b *analysed* | W1, W2 |
-| W6 | Container executor with nano-ros's dispatch rule | N5 | decision in section 5 |
+| W6 | Container executor that runs the most urgent ready callback first | N5 | done, section 12 |
 | W7 | Certificate accepted by rlm's checker | P1, P4b *certified* | W5, W6, rlm M3-M5 |
 
 W0 to W2 are useful on today's kernels: they turn silent assumptions into
@@ -339,7 +339,7 @@ For stock rclcpp the bound is the CPU's longest busy window at the thread's
 priority. It assumes only that the executor never waits while a callback is
 ready, so it holds for any version's dispatch order, and it gives every callback
 of a thread the same number. That is the price of option A in section 5; the
-executor of W6 would give each callback its own.
+executor of W6 gives each callback its own.
 
 A fact nobody stated is never read as zero: the result is then *unbounded* and
 names it. A kernel without PREEMPT_RT is such a fact, so **no Linux host we have
@@ -366,6 +366,47 @@ runs of each callback and rclcpp may pick any of them first.
 had given up the CPU for 692 ms in a `printf`, waiting for the disk, and
 `rt_callback_blocked` (W2) had reported that callback. The comparison now checks
 the premise monitors before it judges a response.
+
+## 12. What W6 enforces, and how it was tested
+
+`RankedExecutor` in `play_launch_container` runs the most urgent ready callback
+and looks again after each one. play_launch gives it the order
+(`ros/callback_ranks.rs`, from the model alone, so a run and `check` agree). It
+is nano-ros's rule without the four cases in which nano-ros runs a less urgent
+callback first (NEWSLabNTU/nano-ros#7191), so an urgent callback waits for one
+less urgent callback at most.
+
+It has its own `rcl_wait` loop, because rclcpp's wait set differs between ROS
+distributions. Its unit tests pass on Humble, Jazzy, Kilted, Lyrical and Rolling.
+
+**Looking again was not enough.** Every thread of a real-time process gets the
+same `SCHED_FIFO` priority, the middleware's receiving thread included. While the
+executor stays busy that thread cannot run, so a message that had arrived was
+invisible and a second less urgent callback ran first. The executor now yields to
+threads of its own priority before each look.
+
+One real-time composable takes three kinds of messages that cost 8 ms each and an
+urgent one that costs 1 ms (Neoverse-N1, 5.15, 25 s a run, 2026-12-21). Longest
+time from the publish of an urgent message to its answer:
+
+| Executor | Observed, ms | Analysed, ms |
+|---|---|---|
+| Ours | 9.1 to 9.3 (4 runs) | 19.3 |
+| Ours, without the yield | 9.2, 14.8, 16.7 | 19.3 |
+| rclcpp's | 24.3 to 25.5 (7 runs) | 169.3 |
+
+The analysed times use assumed host terms and one execution time of 9 ms for all
+callbacks of the node, since a platform file states one per node.
+
+An empty callback costs 5 us of CPU time in a node with one subscription and 29 us
+in one with 40, with either executor. rclcpp waits once for all callbacks that are ready
+together and this executor once for each, so a burst of n costs up to n - 1 more
+of these.
+
+**Not covered:** a node with its own `main()`, a container with several threads,
+and `--container-mode stock` keep rclcpp's executor. Two timers of one node with
+the same period cannot be told apart and share the more urgent rank. The rule is
+not proved in Lean.
 
 ## Sources
 

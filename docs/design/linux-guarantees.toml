@@ -48,11 +48,13 @@ note = "A job's response is not judged. `play_launch measure` records it for inp
 id = "P1a"
 [property.static]
 status = "partial"
-note = "The analysis assumes nothing about the order in which stock rclcpp picks ready callbacks, only that it never waits while one is ready, so all callbacks of a node share one response time."
+note = "For composables in play_launch's own single-threaded container each callback has a response time of its own, from the order that container runs them in. For a node with its own main() the analysis assumes nothing about rclcpp's order, only that it never waits while a callback is ready, so all its callbacks share one. Neither is proved in Lean."
 evidence = [{ kind = "rule", ref = "response-time" }]
 issues = [124]
 [property.runtime]
-status = "planned"
+status = "partial"
+note = "play_launch's container runs a real-time composable's most urgent ready callback first and looks again after each one. A node with its own main() has rclcpp's executor."
+evidence = [{ kind = "test", ref = "real_time_composables_run_their_most_urgent_callback_first" }]
 [property.monitor]
 status = "planned"
 

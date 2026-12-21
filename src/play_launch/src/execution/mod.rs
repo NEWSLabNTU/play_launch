@@ -1,3 +1,4 @@
+pub mod callback_order;
 pub mod cgroup;
 pub mod context;
 pub mod cpu_watch;

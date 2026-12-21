@@ -770,6 +770,23 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
 
 ## Key Recent Changes
 
+- **2026-12-21**: **Real-time composables run by rank** (W6 of
+  `docs/design/linux-guarantee-chain.md`, section 12). `RankedExecutor` in
+  `play_launch_container` runs the most urgent ready callback and looks again
+  after each one; `execution/callback_order.rs` writes the order
+  (`callback_ranks.tsv`, `PLAY_LAUNCH_CALLBACK_RANKS`) from
+  `ros/callback_ranks.rs`, which `check --explain` reads too, so each callback
+  has a response time of its own. `realtime.executor: stock` turns it off. Four
+  things a later change must keep: the executor yields to threads of its own
+  priority before each look, or the middleware's receiving thread cannot
+  deliver while it is busy, but never yields under `SCHED_DEADLINE`, where that
+  gives up the budget; `cancel()` clears `spinning` on Humble and Jazzy and sets
+  `cancel_requested_` on Rolling; an override that states only a `budget`
+  schedules nothing (`SchedPlan::from_model`), since read as `SCHED_OTHER` it
+  made `strict` pick `isolated` and took the composable off its container's
+  real-time thread; and a change to the executor is built and tested on
+  every distribution we ship, not on Humble alone.
+
 - **2026-12-21**: **Response times before a run** (W5 of
   `docs/design/linux-guarantee-chain.md`, #0124, #0130).
   `check --explain [--host <file>]...` prints how long each real-time callback

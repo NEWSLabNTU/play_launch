@@ -74,3 +74,10 @@ count (nano-ros#6820).
 
 Open besides that: rclcpp takes the messages of one subscription in order, which
 the bound does not use; and the certificate, whose format rlm#30 fixes.
+
+**2026-12-21, later.** The crate also bounds an executor that runs its most
+urgent ready callback and looks again after each one (`Dispatch::Ranked`),
+which play_launch's container now has. Verdicts are per callback, since such an
+executor gives each its own. nano-ros's rule differs by the four cases in which
+it runs a less urgent callback first (nano-ros#7191); it joins as a third
+dispatch model.

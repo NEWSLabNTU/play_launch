@@ -67,14 +67,6 @@ observe_ms         # SettleSuperviseContract (model, rlm v0.1.62). The
                    # arms a standstill deadline from the model yet (the
                    # safety island's route 2 is configured by hand).
 
-e2e_required       # SubContract (model, rlm v0.3.63, nano-ros #7325). The
-                   # DECLARATION is read -- `e2e-required-undeclared` checks
-                   # the contract's `e2e: required` against the topic's
-                   # `e2e.data_id` (rlm's rule and the merged-tree copy in
-                   # `check_cross_scope_e2e`). The model copy is for a
-                   # RECEIVER, which checks frames; play_launch only
-                   # publishes them, and nano-ros does not read it yet.
-
 budget_period      # EndpointProps / SrvEndpointProps (rlm v0.1.68): the
                    # server period of an input's `budget` (nano-ros reads
                    # `budget_period_ms`).

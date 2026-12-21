@@ -11,17 +11,22 @@
 //! cost is the node's `budget`, the CPU time none of the node's callbacks may
 //! pass, which a run compares with each one (`rt_budget_exceeded`).
 //!
+//! **Composables run by rank** in play_launch's own container
+//! (`callback_ranks`), so each of their callbacks has a response time of its
+//! own. A node with its own `main()` has rclcpp's executor, and one for all.
+//!
 //! **A message arrives when its publisher ran**: the engine follows it back to
 //! what released the publisher.
 
 use super::{
+    callback_ranks::{self, CallbackRanks, UNRANKED},
     host_terms::Host,
     manifest_graph::{
         GlobalDataflowGraph, build_global_graph, critical_path, subgraph_for_scope_path,
         subtree_scope_ids,
     },
     manifest_loader::ManifestIndex,
-    sched_loader::{DerivedSchedPlan, budget_for},
+    sched_loader::{Containers, DerivedSchedPlan, budget_for},
 };
 use ros_launch_manifest_check::{Diagnostic, Severity};
 use ros_launch_manifest_sched::{ResolvedTask, posix::PosixAffinity};
@@ -128,7 +133,8 @@ struct Builder<'a> {
     placed: BTreeMap<&'a str, Placed<'a>>,
     budgets: &'a BTreeMap<String, u64>,
     host: &'a Host,
-    single_threaded: &'a BTreeSet<String>,
+    containers: &'a Containers,
+    ranks: &'a CallbackRanks,
     /// Topic a subscription endpoint takes from.
     topic_of: BTreeMap<(&'a str, &'a str), &'a str>,
     callbacks: BTreeMap<&'a str, Vec<Released>>,
@@ -141,7 +147,8 @@ impl<'a> Builder<'a> {
         plan: &'a DerivedSchedPlan,
         budgets: &'a BTreeMap<String, u64>,
         host: &'a Host,
-        single_threaded: &'a BTreeSet<String>,
+        containers: &'a Containers,
+        ranks: &'a CallbackRanks,
     ) -> Self {
         let placed = real_time(plan);
         let topic_of = graph
@@ -178,10 +185,26 @@ impl<'a> Builder<'a> {
             placed,
             budgets,
             host,
-            single_threaded,
+            containers,
+            ranks,
             topic_of,
             callbacks,
         }
+    }
+
+    fn rank(&self, node: &str, callback: &Released) -> i64 {
+        let at = match &callback.by {
+            By::Timer(a) => {
+                // As the file for the executor spells it.
+                callback_ranks::Callback::Timer(a.period)
+            }
+            By::Topic(e) => match self.topic_of.get(&(node, e.as_str())) {
+                Some(t) => callback_ranks::Callback::Subscription(t.to_string()),
+                None => return UNRANKED,
+            },
+            By::Unknown(_) => return UNRANKED,
+        };
+        self.ranks.get(node, &at)
     }
 
     /// The process whose executor runs `node`.
@@ -190,6 +213,23 @@ impl<'a> Builder<'a> {
             Some(c) if !self.index.process_per_composable => c.clone(),
             _ => node.to_string(),
         }
+    }
+
+    /// The schedule of the thread that runs `node`: its container's, or where
+    /// the plan gives that none, what the plan says of the composables.
+    fn place(&self, node: &str) -> Option<&Placed<'a>> {
+        let executor = self.executor(node);
+        let in_container = || {
+            self.index
+                .executor_of
+                .iter()
+                .filter(|(_, c)| **c == executor)
+                .find_map(|(n, _)| self.placed.get(n.as_str()))
+        };
+        self.placed
+            .get(executor.as_str())
+            .or_else(|| self.placed.get(node))
+            .or_else(in_container)
     }
 
     /// What releases a subscription's callback.
@@ -265,19 +305,7 @@ impl<'a> Builder<'a> {
             let executor = self.executor(node);
             let shared = executor != node;
             let is_container = self.index.executor_of.values().any(|c| c == node);
-            let in_container = || {
-                self.index
-                    .executor_of
-                    .iter()
-                    .filter(|(_, c)| **c == executor)
-                    .find_map(|(n, _)| self.placed.get(n.as_str()))
-            };
-            let Some(place) = self
-                .placed
-                .get(executor.as_str())
-                .or_else(|| self.placed.get(node))
-                .or_else(in_container)
-            else {
+            let Some(place) = self.place(node) else {
                 continue;
             };
             let cost = match budget_for(self.budgets, node) {
@@ -296,7 +324,7 @@ impl<'a> Builder<'a> {
             }
             if (shared || is_container)
                 && !self.index.process_per_composable
-                && !self.single_threaded.contains(&executor)
+                && !self.containers.single_threaded.contains(&executor)
             {
                 missing.insert(format!(
                     "a single thread for the composables of {executor}: only \
@@ -338,6 +366,7 @@ impl<'a> Builder<'a> {
                 .map(|c| Callback {
                     name: format!("{node}/{}", c.name),
                     cost: cost.clone(),
+                    rank: self.rank(node, c),
                     releases: match &c.by {
                         By::Timer(a) => vec![Release::Every(Fact::Known(*a))],
                         By::Topic(e) => self.releases(node, e),
@@ -351,6 +380,7 @@ impl<'a> Builder<'a> {
             mine.extend(servers.into_iter().flatten().map(|(ep, s)| Callback {
                 name: format!("{node}/{ep}"),
                 cost: cost.clone(),
+                rank: UNRANKED,
                 releases: vec![Release::Every(
                     match s.min_interarrival.filter(|d| d.as_nanos() > 0) {
                         Some(d) => Fact::Known(Arrival {
@@ -369,7 +399,11 @@ impl<'a> Builder<'a> {
                     Thread {
                         name: executor,
                         priority: place.task.priority as i32,
-                        dispatch: Dispatch::AnyOrder,
+                        dispatch: if self.containers.run_by_rank(node, self.index) {
+                            Dispatch::Ranked
+                        } else {
+                            Dispatch::AnyOrder
+                        },
                         callbacks: vec![],
                         missing: vec![],
                     },
@@ -423,7 +457,7 @@ impl<'a> Builder<'a> {
         })
     }
 
-    /// The verdict of every executor, by its name.
+    /// The verdict of every callback, by its name.
     ///
     /// Before 6.12 the kernel stops the real-time work that used its share of
     /// a period on a CPU. That is charged only where the work can reach it,
@@ -454,7 +488,7 @@ impl<'a> Builder<'a> {
         };
         cpus.iter()
             .zip(found.verdicts)
-            .flat_map(|(cpu, v)| v.into_iter().map(|v| (v.thread.clone(), (*cpu, v))))
+            .flat_map(|(cpu, v)| v.into_iter().map(|v| (v.callback.clone(), (*cpu, v))))
             .collect()
     }
 }
@@ -516,7 +550,7 @@ fn released(graph: &GlobalDataflowGraph, node: &str) -> Vec<Released> {
                 push(
                     name.clone(),
                     By::Timer(Arrival {
-                        period: (1e9 / rate_hz) as Ns,
+                        period: callback_ranks::period_ns(rate_hz),
                         jitter: up(jitter),
                     }),
                 );
@@ -548,36 +582,47 @@ fn released(graph: &GlobalDataflowGraph, node: &str) -> Vec<Released> {
     out
 }
 
-/// The response times of every path of a real-time node, and of the event
-/// chains. Empty when the plan has none or is not for Linux. `single_threaded`
-/// names the containers whose composables share one thread.
+/// The response times of every path that a real-time thread runs, and of the event
+/// chains. Empty when the plan has none or is not for Linux. `ranks`
+/// is the order in which play_launch's containers run their callbacks.
 pub fn responses(
     index: &ManifestIndex,
     plan: &DerivedSchedPlan,
     budgets: &BTreeMap<String, u64>,
     host: &Host,
-    single_threaded: &BTreeSet<String>,
+    containers: &Containers,
+    ranks: &CallbackRanks,
 ) -> Responses {
     if !matches!(plan.target.as_str(), "posix" | "native") || real_time(plan).is_empty() {
         return Responses::default();
     }
     let graph = build_global_graph(index);
-    let builder = Builder::new(&graph, index, plan, budgets, host, single_threaded);
+    let builder = Builder::new(&graph, index, plan, budgets, host, containers, ranks);
     let verdicts = builder.solve();
     let mut out = Responses::default();
-    for &node in builder.placed.keys() {
-        let Some((cpu, v)) = verdicts.get(&builder.executor(node)) else {
+    for (&node, callbacks) in &builder.callbacks {
+        let Some(place) = builder.place(node) else {
             continue;
         };
         for (path, decl) in graph.nodes.get(node).iter().flat_map(|n| &n.paths) {
-            if matches!(decl.effective_trigger(), EffectiveTrigger::Once) {
+            // A path that several messages release takes as long as the slowest.
+            let slowest = callbacks
+                .iter()
+                .filter(|c| c.paths.contains(path))
+                .filter_map(|c| verdicts.get(&format!("{node}/{}", c.name)))
+                .max_by_key(|(_, v)| match &v.outcome {
+                    Outcome::Bounded(x) => (0, *x),
+                    Outcome::Unbounded { known, .. } => (1, known.unwrap_or(Ns::MAX)),
+                    Outcome::Overloaded => (2, 0),
+                });
+            let Some((cpu, v)) = slowest else {
                 continue;
-            }
+            };
             out.paths.push(PathResponse {
                 node: node.to_string(),
                 path: path.clone(),
                 cpu: *cpu,
-                priority: builder.placed[node].task.priority,
+                priority: place.task.priority,
                 max_latency_ms: decl.max_latency.as_ref().and_then(|b| b.ms()),
                 outcome: v.outcome.clone(),
                 shares: v.shares.clone(),
@@ -908,6 +953,17 @@ overrides:
          middleware_locks: { longest: 0us, source: test }\n";
 
     fn run(launch: &str, contract: &str, plan: &str, host: &[&str], isolated: bool) -> Responses {
+        run_in(launch, contract, plan, host, isolated, false)
+    }
+
+    fn run_in(
+        launch: &str,
+        contract: &str,
+        plan: &str,
+        host: &[&str],
+        isolated: bool,
+        stock: bool,
+    ) -> Responses {
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str, text: &str| {
             let p = dir.path().join(name);
@@ -947,7 +1003,11 @@ overrides:
             &derived,
             &budgets,
             &hosts::host(host).unwrap(),
-            &sched_loader::single_threaded_containers(&dump),
+            &Containers::of(&dump, stock),
+            &CallbackRanks::of_model(&super::super::sched_derive::pre_sched_model(
+                &dump,
+                Some(&index),
+            )),
         )
     }
 
@@ -1088,13 +1148,36 @@ overrides:
             + "  box: { sched_class: SCHED_FIFO, priority: 20, core: 2, budget: 8ms }\n";
         let q = quiet();
         let q: Vec<&str> = q.iter().map(String::as_str).collect();
-        let of = |exec: &str, isolated| run(&launch(exec), CONTRACT, &plan, &q, isolated);
-        let r = of("component_container", false);
+        let of = |exec: &str, isolated, stock| {
+            run_in(&launch(exec), CONTRACT, &plan, &q, isolated, stock)
+        };
+        let r = of("component_container", false, true);
         assert_eq!(ms(&r, "/detect"), ms(&r, "/brake"), "one thread");
         assert_eq!(ms(&r, "/brake"), Some(15.0));
-        let r = of("component_container_mt", false);
+        let r = of("component_container_mt", false, false);
         assert!(missing(&r, "/brake")[0].contains("a single thread"));
-        let r = of("component_container_mt", true);
+        let r = of("component_container_mt", true, false);
         assert_eq!(ms(&r, "/brake"), Some(8.0), "a process of its own");
+        // By rank, brake comes before detect: 3 twice, lidar 2, and detect's 8
+        // when it is running.
+        let r = of("component_container", false, false);
+        assert_eq!(ms(&r, "/brake"), Some(16.0));
+        assert_eq!(ms(&r, "/detect"), Some(15.0));
+
+        // The container's schedule is theirs, with none of their own.
+        let own = |node: &str, prio| {
+            format!("{node}: {{ sched_class: SCHED_FIFO, priority: {prio}, core: 2, ")
+        };
+        let only_box = plan
+            .replace(&own("detect", 20), "detect: { ")
+            .replace(&own("brake", 25), "brake: { ");
+        let r = run(
+            &launch("component_container"),
+            CONTRACT,
+            &only_box,
+            &q,
+            false,
+        );
+        assert_eq!(ms(&r, "/brake"), Some(16.0));
     }
 }
