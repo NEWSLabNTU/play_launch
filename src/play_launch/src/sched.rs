@@ -216,6 +216,10 @@ impl CpuSet {
         CpuSet(cpus)
     }
 
+    pub fn iter(&self) -> impl Iterator<Item = u32> {
+        self.0.iter().copied()
+    }
+
     /// The single-CPU case, which is what the old `core:` field expressed.
     pub fn single(cpu: u32) -> Self {
         CpuSet(vec![cpu])
@@ -276,6 +280,13 @@ pub enum SchedPolicy {
 }
 
 impl SchedPolicy {
+    pub fn is_real_time(self) -> bool {
+        matches!(
+            self,
+            SchedPolicy::Fifo | SchedPolicy::Rr | SchedPolicy::Deadline
+        )
+    }
+
     /// Map a task `sched_class` string. Unknown / None → Other.
     pub fn from_sched_class(s: Option<&str>) -> Self {
         match s {

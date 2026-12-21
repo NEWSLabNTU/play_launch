@@ -236,6 +236,31 @@ impl SchedPlan {
         self.by_fqn.get(fqn)
     }
 
+    /// The nodes with a real-time policy.
+    pub fn real_time_nodes(&self) -> impl Iterator<Item = (&str, &AppliedTask)> {
+        self.by_fqn
+            .iter()
+            .filter(|(_, t)| t.policy.is_real_time())
+            .map(|(fqn, t)| (fqn.as_str(), t))
+    }
+
+    /// The CPUs the real-time nodes are confined to; `None` when one is not.
+    pub fn real_time_cpus(&self) -> Option<BTreeSet<u32>> {
+        let mut out = BTreeSet::new();
+        for (_, t) in self.real_time_nodes() {
+            match &t.cpus {
+                Some(cpus) => out.extend(cpus.iter()),
+                // A reservation runs in the partition play_launch was started in.
+                None if t.reservation.is_some() => {
+                    use super::cpuset::{effective_cpus, self_cgroup_dir};
+                    out.extend(effective_cpus(&self_cgroup_dir()?)?);
+                }
+                None => return None,
+            }
+        }
+        Some(out)
+    }
+
     /// How many node FQNs got a non-default scheduling assignment. Reported
     /// by `run --check` so the "OK" line names what was actually resolved.
     pub fn assignment_count(&self) -> usize {

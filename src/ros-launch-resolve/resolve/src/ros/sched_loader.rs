@@ -1642,7 +1642,10 @@ fn node_deadline_us(input: &ros_launch_manifest_sched::MapperInput, node: &str) 
 
 /// Look up a declared budget by full FQN or bare name, matching how
 /// `posix_budgets` keys them.
-fn budget_for(budgets: &std::collections::BTreeMap<String, u64>, node: &str) -> Option<u64> {
+pub(crate) fn budget_for(
+    budgets: &std::collections::BTreeMap<String, u64>,
+    node: &str,
+) -> Option<u64> {
     budgets.get(node).copied().or_else(|| {
         node.rsplit('/')
             .next()

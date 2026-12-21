@@ -365,7 +365,8 @@ class is honest. Both are tested against a running system.
 ## 8. Order of work
 
 1. D1 probe and record; `verify --host-model`; host model in the run
-   bundle.
+   bundle. **Done 2026-12-21** (`execution/host_model.rs`), without
+   `--host-model`, which waits for step 2's format.
 2. Assumed copy in the platform file; the comparison at run start.
 3. rlm `sched::rta` with unit tests.
 4. play_launch task-set builder and Linux terms; diagnostics.

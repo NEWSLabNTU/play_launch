@@ -9,8 +9,13 @@
 //! another program that changed it, a CPU set the kernel narrowed (a cpuset, an
 //! offline CPU), and a thread that did not inherit its creator's policy.
 
+use super::{host_model::Weakness, memory_lock};
 use crate::sched::{AppliedTask, Deviation, deviations, proc_start_time};
-use std::{collections::BTreeMap, sync::Mutex, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 /// How often every planned process is compared, and so the longest a change
 /// goes unreported, plus the time the Health task itself is delayed.
@@ -25,6 +30,85 @@ struct Planned {
     start_time: u64,
     /// The kernel has held the plan at least once.
     held: bool,
+    since: Instant,
+    memory: Memory,
+}
+
+/// How long after a process starts its disk faults count: until then it is
+/// loading its libraries.
+const STARTUP: Duration = Duration::from_secs(60);
+/// How long a burst of disk faults stays reported.
+const FAULT_SHOWN: Duration = Duration::from_secs(60);
+
+/// What the audit remembers about a process's memory.
+#[derive(Debug, Clone, Default)]
+struct Memory {
+    /// Sweeps in a row that found no lock.
+    unlocked: u32,
+    /// The disk-fault count at the last sweep.
+    faults: Option<u64>,
+    /// Faults since startup ended, and when the last ones came.
+    late: u64,
+    last: Option<Duration>,
+}
+
+impl Memory {
+    /// One sweep at `age`; returns what to report.
+    fn observe(
+        &mut self,
+        age: Duration,
+        expect_lock: bool,
+        locked: Option<u64>,
+        faults: Option<u64>,
+    ) -> Option<MemoryProblem> {
+        // Twice, since the first can fall before the node's own code ran.
+        self.unlocked = if expect_lock && locked == Some(0) {
+            self.unlocked + 1
+        } else {
+            0
+        };
+        if let (Some(before), Some(now)) = (self.faults, faults)
+            && age >= STARTUP
+            && now > before
+        {
+            self.late += now - before;
+            self.last = Some(age);
+        }
+        self.faults = faults.or(self.faults);
+        if self.unlocked >= 2 {
+            return Some(MemoryProblem::NotLocked);
+        }
+        self.last
+            .filter(|&t| age.saturating_sub(t) < FAULT_SHOWN)
+            .map(|_| MemoryProblem::DiskFaults(self.late))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MemoryProblem {
+    /// The run locks real-time nodes and this one is not.
+    NotLocked,
+    /// Page faults that waited for the disk, since startup ended.
+    DiskFaults(u64),
+}
+
+/// A real-time process and what is wrong with its memory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryFinding {
+    pub member: String,
+    pub pid: u32,
+    pub problem: MemoryProblem,
+}
+
+static HOST: Mutex<Vec<Weakness>> = Mutex::new(Vec::new());
+
+/// What the host probe found at launch, for the Health page.
+pub fn set_host_weaknesses(w: Vec<Weakness>) {
+    *HOST.lock().unwrap() = w;
+}
+
+pub fn host_weaknesses() -> Vec<Weakness> {
+    HOST.lock().unwrap().clone()
 }
 
 /// Every process given a schedule, by pid.
@@ -59,6 +143,8 @@ pub fn register(member: &str, pid: u32, task: &AppliedTask, held: bool) {
                 task: task.clone(),
                 start_time,
                 held,
+                since: Instant::now(),
+                memory: Memory::default(),
             },
         );
     }
@@ -67,6 +153,30 @@ pub fn register(member: &str, pid: u32, task: &AppliedTask, held: bool) {
 /// Compare every process entered so far.
 pub fn sweep() -> Vec<Finding> {
     AUDIT.lock().unwrap().sweep()
+}
+
+/// Look at the memory of every real-time process entered so far.
+pub fn sweep_memory() -> Vec<MemoryFinding> {
+    let mut audit = AUDIT.lock().unwrap();
+    let expect = memory_lock::enabled();
+    audit
+        .planned
+        .iter_mut()
+        .filter(|(_, p)| p.task.policy.is_real_time())
+        .filter_map(|(&pid, p)| {
+            let problem = p.memory.observe(
+                p.since.elapsed(),
+                expect,
+                memory_lock::locked_bytes(pid),
+                memory_lock::disk_faults(pid),
+            )?;
+            Some(MemoryFinding {
+                member: p.member.clone(),
+                pid,
+                problem,
+            })
+        })
+        .collect()
 }
 
 impl Audit {
@@ -110,6 +220,27 @@ pub fn describe(deviations: &[Deviation]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disk_faults_count_only_after_startup_and_a_lock_is_expected_twice() {
+        let s = Duration::from_secs;
+        let mut m = Memory::default();
+        assert_eq!(m.observe(s(5), false, Some(0), Some(100)), None);
+        assert_eq!(m.observe(s(55), false, Some(0), Some(900)), None);
+        assert_eq!(m.observe(s(65), false, Some(0), Some(900)), None);
+        let faults = |n| Some(MemoryProblem::DiskFaults(n));
+        assert_eq!(m.observe(s(70), false, Some(0), Some(903)), faults(3));
+        assert_eq!(m.observe(s(100), false, Some(0), Some(903)), faults(3));
+        assert_eq!(m.observe(s(130), false, Some(0), Some(903)), None);
+
+        let mut m = Memory::default();
+        assert_eq!(m.observe(s(0), true, Some(0), Some(0)), None);
+        assert_eq!(
+            m.observe(s(5), true, Some(0), Some(0)),
+            Some(MemoryProblem::NotLocked)
+        );
+        assert_eq!(m.observe(s(10), true, Some(4096), Some(0)), None);
+    }
     use crate::{
         health::sched::conditions,
         sched::{CpuSet, SchedPolicy, apply_task},
@@ -148,6 +279,8 @@ mod tests {
             task: task.clone(),
             start_time: proc_start_time(pid).unwrap(),
             held,
+            since: Instant::now(),
+            memory: Memory::default(),
         };
         Audit {
             planned: [(pid, planned)].into(),

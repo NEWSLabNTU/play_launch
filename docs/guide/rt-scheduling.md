@@ -1009,6 +1009,42 @@ Kernel-level notes:
 
 ---
 
+### 2.6 The host, and locked memory
+
+A schedule alone does not bound a delay. At launch play_launch reads what else
+real-time work depends on and names each weakness: a kernel that is not
+PREEMPT_RT, a CPU frequency that changes with load, a deep idle state, other
+work or device interrupts on the real-time CPUs, transparent huge pages, and
+memory that is not locked. The same list is in `play_launch verify` (for all
+CPUs), on the Health page (`rt_host`) and, with every value read, in
+`play_log/<run>/host_model.json`. It does not stop a launch, `strict` included.
+The values are not yet compared with the ones the plan was made for.
+
+`check --explain` prints what the guarantees assume for your plan, and whether
+each assumption is enforced, monitored or only assumed.
+
+**Locked memory.** A page that is not in RAM makes a thread wait for the disk.
+play_launch can lock a real-time node's memory before its `main()` runs:
+
+```yaml
+# --config file
+realtime:
+  lock_memory: auto      # auto (default) | on | off
+```
+
+- `auto` locks only when the user's locked-memory limit is unlimited. To allow
+  it, put `<user> - memlock unlimited` in a file in `/etc/security/limits.d/`
+  and log in again.
+- `on` locks under any limit. **A node that reaches the limit aborts**: with a
+  hard limit of 100 MB the demo talker does.
+- Only nodes with a real-time policy are locked. Each costs memory, mostly
+  thread stacks: the demo talker goes from about 10 MB to about 95 MB.
+- This happens on `launch` and `up`, not on `run`.
+
+The Health page reports `rt_memory_not_locked` when a lock was asked for and the
+kernel holds none, and `rt_disk_fault` when a real-time node waited for the disk
+more than a minute after it started.
+
 ## 3. Verifying
 
 ```bash

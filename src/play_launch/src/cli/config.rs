@@ -45,6 +45,10 @@ pub struct RuntimeConfig {
     /// E2E protection of listed topics by `libplay_launch_e2e.so`
     #[serde(default)]
     pub e2e: Option<crate::execution::e2e::E2eSettings>,
+
+    /// Host settings for real-time nodes
+    #[serde(default)]
+    pub realtime: crate::execution::memory_lock::RealtimeSettings,
 }
 
 /// Retention of earlier runs under `play_log/`. Off by default: nothing a
@@ -968,6 +972,8 @@ pub struct ResolvedRuntimeConfig {
     pub play_log: PlayLogSettings,
     /// E2E protection, resolved and checked (`execution::e2e`).
     pub e2e: Option<crate::execution::e2e::E2eInjection>,
+    /// Host settings for real-time nodes.
+    pub realtime: crate::execution::memory_lock::RealtimeSettings,
 }
 
 /// Resolved monitoring configuration
@@ -1097,6 +1103,7 @@ pub fn load_runtime_config(
         startup: config.startup,
         cgroups: config.cgroups,
         play_log: config.play_log,
+        realtime: config.realtime,
         e2e: crate::execution::e2e::resolve(config.e2e.as_ref(), config_path)?,
     })
 }

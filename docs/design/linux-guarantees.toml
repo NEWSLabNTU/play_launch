@@ -437,12 +437,22 @@ evidence = [
 id = "P20"
 [property.static]
 status = "planned"
-note = "Nothing records these facts or compares them with the ones the plan was made for. Designed in `docs/design/host-model-and-rta.md`. Nodes' memory is not locked, so a page fault can delay a real-time callback."
+note = "`check --explain` names each assumption and whether anything backs it. The host's facts are not yet compared with the ones the plan was made for; designed in `docs/design/host-model-and-rta.md`."
 issues = [130]
 [property.runtime]
-status = "planned"
+status = "partial"
+note = "Only memory: real-time nodes are locked in RAM when the locked-memory limit is unlimited, or on request. The kernel, the frequency and the interrupts are left as they are."
+evidence = [
+  { kind = "test", ref = "only_real_time_nodes_have_their_memory_locked" },
+]
 [property.monitor]
-status = "planned"
+status = "partial"
+note = "The host is read once, at launch, so a later change is missed. Locked memory and page faults that wait for the disk are checked each 5 s on `launch` and `up`; faults in a node's first minute are not counted."
+evidence = [
+  { kind = "health", ref = "rt_host" },
+  { kind = "health", ref = "rt_memory_not_locked" },
+  { kind = "health", ref = "rt_disk_fault" },
+]
 
 [[property]]
 id = "P21"

@@ -1,7 +1,73 @@
 //! Scheduling that is not what the plan gives (`execution::sched_audit`).
 
 use super::{Condition, Severity, Subject};
-use crate::execution::sched_audit::{Finding, describe};
+use crate::execution::{
+    host_model::Weakness,
+    sched_audit::{Finding, MemoryFinding, MemoryProblem, describe},
+};
+
+/// The memory of real-time processes, and the host they run on.
+pub fn memory_and_host_conditions(memory: &[MemoryFinding], host: &[Weakness]) -> Vec<Condition> {
+    let mut out: Vec<Condition> = memory
+        .iter()
+        .map(|f| {
+            let (kind, title, detail) = match f.problem {
+                MemoryProblem::NotLocked => (
+                    "rt_memory_not_locked",
+                    "a real-time node's memory is not locked".to_string(),
+                    "this run locks real-time nodes, but the kernel holds no lock for this \
+                     one. Its `err` file says why"
+                        .to_string(),
+                ),
+                MemoryProblem::DiskFaults(n) => (
+                    "rt_disk_fault",
+                    format!(
+                        "a real-time node waited for the disk {n} time{} since it started up",
+                        if n == 1 { "" } else { "s" }
+                    ),
+                    "a page of its memory was not in RAM. Lock its memory \
+                     (`realtime.lock_memory`) or free some"
+                        .to_string(),
+                ),
+            };
+            Condition {
+                key: format!("{kind}:{}", f.member),
+                kind,
+                severity: Severity::Warning,
+                subject: Subject {
+                    kind: "member",
+                    name: f.member.clone(),
+                },
+                title,
+                detail: format!("pid {}: {detail}", f.pid),
+                link: None,
+            }
+        })
+        .collect();
+    if !host.is_empty() {
+        out.push(Condition {
+            key: "rt_host".to_string(),
+            kind: "rt_host",
+            severity: Severity::Info,
+            subject: Subject {
+                kind: "host",
+                name: "host".to_string(),
+            },
+            title: format!(
+                "this host weakens the real-time plan in {} way{}",
+                host.len(),
+                if host.len() == 1 { "" } else { "s" }
+            ),
+            detail: host
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>()
+                .join(". "),
+            link: None,
+        });
+    }
+    out
+}
 
 /// One issue per process that lost its schedule; one for the run when
 /// schedules were never applied, since that has one cause.

@@ -541,6 +541,7 @@ play_log/<timestamp>/
 ├── play_launch.log                 # the launcher's OWN log (#0023): header (version, argv,
 │                                   #   config), then play_launch=debug regardless of RUST_LOG
 ├── run_info.json                   # version, argv, cwd, pid, config path — what produced the bundle
+├── host_model.json                 # the host as real-time work sees it, when the plan has any
 ├── health.jsonl                    # every Health issue opened and closed
 ├── dds_report.txt                  # the DDS facts to paste (phase 89), each minute + at end
 ├── startup_timeline.json           # per member: spawn, first endpoint/publish, load, ready
@@ -766,6 +767,22 @@ scroll past), so an Autoware-less machine gets a visible skip rather than a red
 gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising RT scheduling + contract shipping; tests in `tests/tests/rt_workspace.rs` (excluded from `just test`, run by `just test-all`). **`just test-all` now builds `rt_workspace` and `io_stress` itself**, because a guarded test that skips still reports as PASSED — 27 of 108 integration tests were silently skipping on unbuilt fixtures, concealing 4 real failures. `test-all` also prints a "Silently-skipped tests" summary so a guard that starts always-skipping is visible rather than green.
 
 ## Key Recent Changes
+
+- **2026-12-21**: **The host is read, and real-time memory is locked** (W1 of
+  `docs/design/linux-guarantee-chain.md`). `execution/host_model.rs` probes
+  `/proc` and `/sys` at launch when the plan has a real-time node
+  (`play_log/<run>/host_model.json`, Health `rt_host`, `verify`).
+  `src/play_launch_memlock` is a preload library that calls `mlockall` before
+  `main()`, since an exec drops a lock; `execution/memory_lock.rs` injects it
+  last in `LD_PRELOAD`, and the audit reads it back (`rt_memory_not_locked`)
+  and counts disk faults (`rt_disk_fault`). `check --explain` lists the
+  premises (`ros/premises.rs`). Three things a later change must keep:
+  `realtime.lock_memory: auto` locks only under an UNLIMITED memlock limit,
+  because `MCL_FUTURE` under a finite one makes a node's own `mmap` fail (the
+  demo talker aborts at 100 MB); a container's variable is a list of node
+  names, not `all`, since every composable it forks inherits it; and a premise
+  that gains a mechanism or a monitor moves class in `premises.rs` and in the
+  ledger in the same commit.
 
 - **2026-12-21**: **The kernel is asked, not the helper** (W0 of
   `docs/design/linux-guarantee-chain.md`). `apply_sched` reads every thread

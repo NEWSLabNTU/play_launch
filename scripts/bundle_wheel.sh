@@ -129,6 +129,19 @@ chmod +x "$DEST_ROOT/lib/libplay_launch_interception.so"
 echo "  libplay_launch_interception.so -> lib/libplay_launch_interception.so"
 copied=$((copied + 1))
 
+# The library that locks a real-time node's memory (src/play_launch_memlock).
+MEMLOCK_SO="$REPO_ROOT/src/play_launch_memlock/target/release/libplay_launch_memlock.so"
+if [[ ! -f "$MEMLOCK_SO" ]]; then
+  echo "Error: release build of libplay_launch_memlock.so not found:" >&2
+  echo "         $MEMLOCK_SO" >&2
+  echo "       Run 'just build-memlock' first, or 'just build', which does it for you." >&2
+  exit 1
+fi
+cp "$MEMLOCK_SO" "$DEST_ROOT/lib/"
+chmod +x "$DEST_ROOT/lib/libplay_launch_memlock.so"
+echo "  libplay_launch_memlock.so -> lib/libplay_launch_memlock.so"
+copied=$((copied + 1))
+
 # The E2E preload library (`e2e:` in --config; src/play_launch_e2e). Release
 # only, as above.
 E2E_SO="$REPO_ROOT/src/play_launch_e2e/target/release/libplay_launch_e2e.so"

@@ -145,7 +145,7 @@ callback's execution time. Its result is measured, not a bound.
 
 | Feature | Use |
 |---|---|
-| `mlockall`, no transparent huge pages | N4. Neither is done today |
+| `mlockall`, no transparent huge pages | N4. The first is done (W1), the second reported |
 | `resctrl`: Intel cache and bandwidth allocation; Arm MPAM since 7.1 | bounds cache *capacity*. Its timing effect is measured |
 | `rtla timerlat`, `osnoise`, `hwlat` | measure the kernel term and interrupt load; the source of P20's numbers |
 
@@ -269,7 +269,7 @@ reaction, and it withdraws the certified verdict for the paths that rest on it.
 | | Work | Result | Needs |
 |---|---|---|---|
 | W0 | **Done 2026-12-21.** Helper fix (0135); scheduling read back, and compared each 5 s. It found issue 0137 on its first run | P19 enforced and checked | nothing |
-| W1 | Host model probe; `mlockall` for real-time nodes; premise list in `check` | N4, P20; every premise has a class | nothing |
+| W1 | **Done 2026-12-21**, except comparing the host with the plan's facts, which needs a place for them in rlm's platform file. Host model probe; `mlockall` for real-time nodes; premise list in `check` | N4, P20; every premise has a class | nothing |
 | W2 | BPF helper with one program: per-thread CPU time, suspension, foreign threads. **Measure its cost first** | N1, N2, N3 monitored | W0 |
 | W3 | Test a remote partition inside a delegated subtree | N3 enforced without starting everything as root | a 6.7+ host |
 | W4 | Monitor and reaction on reserved CPU time (0136) | N6; a bounded P6 | W0 |

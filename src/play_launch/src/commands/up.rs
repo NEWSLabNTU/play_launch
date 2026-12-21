@@ -1230,6 +1230,58 @@ pub(crate) async fn play(
             (None, None)
         };
 
+        if common.sched_opts.sched_apply != crate::execution::sched_apply::SchedApplyMode::Off
+            && plan.real_time_nodes().next().is_some()
+        {
+            use crate::execution::{host_model, memory_lock::MemoryLock, sched_audit};
+            let lock = MemoryLock::new(runtime_config.realtime.lock_memory, &plan);
+            match &lock {
+                Ok(lock) => {
+                    for ctx in &mut pure_node_contexts {
+                        lock.inject_node(ctx.model_fqn.as_deref(), &mut ctx.cmdline.env);
+                    }
+                    for ctx in &mut container_contexts {
+                        let Some(fqn) = ctx.node_context.model_fqn.clone() else {
+                            continue;
+                        };
+                        let members = load_node_contexts
+                            .iter()
+                            .filter(|l| l.record.target_container_name == fqn)
+                            .filter_map(|l| l.model_fqn.as_deref())
+                            .chain([fqn.as_str()]);
+                        lock.inject_container(members, &mut ctx.node_context.cmdline.env);
+                    }
+                }
+                Err(why) => warn!("Real-time nodes run without locked memory: {why}"),
+            }
+            let host = host_model::probe();
+            let weak = host.weaknesses(plan.real_time_cpus().as_ref(), lock.is_ok());
+            match serde_json::to_string_pretty(&serde_json::json!({
+                "host": host,
+                "weaknesses": weak,
+            })) {
+                Ok(text) => {
+                    if let Err(e) = fs::write(log_dir.join(host_model::FILE_NAME), text) {
+                        warn!("could not write {}: {e}", host_model::FILE_NAME);
+                    }
+                }
+                Err(e) => warn!("could not record the host model: {e}"),
+            }
+            if !weak.is_empty() {
+                warn!(
+                    "This host weakens the real-time plan in {} way(s): {}. Details: \
+                     `play_launch verify`, the Health page, or {}",
+                    weak.len(),
+                    weak.iter()
+                        .map(|w| w.premise)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    host_model::FILE_NAME
+                );
+            }
+            sched_audit::set_host_weaknesses(weak);
+        }
+
         (
             Some(std::sync::Arc::new(plan)),
             sched_helper,

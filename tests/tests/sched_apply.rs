@@ -756,3 +756,100 @@ fn a_schedule_changed_during_the_run_is_reported() {
         "{line}"
     );
 }
+
+/// Bytes `pid` has locked, from the kernel.
+fn locked_kib(pid: &str) -> Option<u64> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let line = status.lines().find_map(|l| l.strip_prefix("VmLck:"))?;
+    line.split_whitespace().next()?.parse().ok()
+}
+
+/// A real-time node's memory is locked and an ordinary one's is not, for a
+/// plain node and for a composable whose container passes its environment to
+/// both. `on` is used because a test user's memlock limit is finite; the
+/// lock itself needs no privilege.
+#[test]
+fn only_real_time_nodes_have_their_memory_locked() {
+    let env = fixtures::install_env();
+    let nodes = fixtures::test_workspace_path("simple_test").join("launch/pure_nodes.launch.xml");
+    let container = fixtures::test_workspace_path("container_events")
+        .join("launch/container_events.launch.xml");
+    let so = fixtures::repo_root()
+        .join("src/play_launch_memlock/target/release/libplay_launch_memlock.so");
+    assert!(so.exists(), "run `just build-memlock`: {}", so.display());
+    let run = |launch: &std::path::Path, extra: &[&str]| {
+        let work = tempfile::TempDir::new().unwrap();
+        let sched = work.path().join("bringup.system.posix.yaml");
+        std::fs::write(
+            &sched,
+            "target: posix\npriority_assignment: manual\noverrides:\n  \
+             talker: { sched_class: SCHED_FIFO, priority: 20, core: 0 }\n",
+        )
+        .unwrap();
+        let config = work.path().join("config.yaml");
+        std::fs::write(&config, "realtime: { lock_memory: on }\n").unwrap();
+        let mut cmd = fixtures::play_launch_cmd(&env);
+        cmd.current_dir(work.path())
+            .env("PLAY_LAUNCH_MEMLOCK_SO", &so)
+            .env("PLAY_LAUNCH_TEST_RUN", work.path())
+            .args(["launch", "--disable-web-ui", "--sched-apply", "warn"])
+            .args(extra)
+            .arg("--sched")
+            .arg(&sched)
+            .arg("--config")
+            .arg(&config)
+            .arg(launch)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let proc = ManagedProcess::spawn(&mut cmd).expect("spawn play_launch");
+        (work, proc)
+    };
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        let start = std::time::Instant::now();
+        while !done() {
+            assert!(start.elapsed().as_secs() < 30, "{what}: never happened");
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    };
+
+    let (work, proc) = run(&nodes, &[]);
+    let log = work.path().join("play_log/latest");
+    let lock_of = |node: &str| {
+        let pid = std::fs::read_to_string(log.join("node").join(node).join("pid")).ok()?;
+        locked_kib(pid.trim())
+    };
+    until("talker locked", &|| {
+        lock_of("talker").is_some_and(|k| k > 0)
+    });
+    until("listener started", &|| lock_of("listener").is_some());
+    assert_eq!(lock_of("listener"), Some(0));
+    let host: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(log.join("host_model.json")).unwrap())
+            .unwrap();
+    assert!(host["host"]["facts"]["kernel_release"]["value"].is_string());
+    drop(proc);
+
+    let (work, proc) = run(&container, &["--container-mode", "isolated"]);
+    let children = || -> Vec<(String, u64)> {
+        std::fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            .filter_map(|e| {
+                let pid = e.file_name().into_string().ok()?;
+                let environ = std::fs::read(e.path().join("environ")).ok()?;
+                let mine = format!("PLAY_LAUNCH_TEST_RUN={}", work.path().display());
+                let cmd = std::fs::read(e.path().join("cmdline")).ok()?;
+                let cmd = String::from_utf8_lossy(&cmd).replace('\0', " ");
+                (environ.split(|b| *b == 0).any(|v| v == mine.as_bytes())
+                    && cmd.contains("component_node"))
+                .then(|| Some((cmd, locked_kib(&pid)?)))?
+            })
+            .collect()
+    };
+    until("both composables started", &|| children().len() >= 2);
+    let found = children();
+    for (cmd, kib) in &found {
+        assert_eq!(*kib > 0, cmd.contains("__node:=talker"), "{kib} KiB: {cmd}");
+    }
+    drop(proc);
+}

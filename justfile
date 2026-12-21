@@ -140,6 +140,7 @@ build: check-submodules
     just build-pyexec
     just build-interception
     just build-e2e
+    just build-memlock
     # The layer-2 developer binary. `play_launch` carries every verb a user
     # needs, so this is NOT bundled into the wheel — but the integration
     # tests, `just compare-dumps` and the layer-2 isolation gate all run it,
@@ -317,6 +318,20 @@ build-e2e:
     fault="src/play_launch_e2e/target/release/libplay_launch_e2e_fault.so"
     cp -f "${target_dir}/fault/release/libplay_launch_e2e.so" "$fault"
     echo "Built: $fault ($(stat -c %s "$fault") bytes)"
+
+# Build the preload library that locks a real-time node's memory
+build-memlock:
+    #!/usr/bin/env bash
+    set -e
+    cd src/play_launch_memlock
+    cargo build --release
+    # Cargo's config walk can put the output elsewhere: ask it.
+    dir=$(cargo metadata --format-version 1 --no-deps 2>/dev/null \
+        | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+    so=libplay_launch_memlock.so
+    mkdir -p target/release
+    [ "$dir/release/$so" -ef "target/release/$so" ] || cp -f "$dir/release/$so" target/release/
+    echo "Built: src/play_launch_memlock/target/release/$so"
 
 # Bundle colcon artifacts + build wheel (no colcon rebuild)
 build-wheel:
@@ -562,7 +577,7 @@ clean:
     # standalone build, while a fresh container had only colcon's redirected
     # target dir and nothing in the canonical path.
     rm -rf src/ros-launch-resolve/target
-    rm -rf src/play_launch_interception/target src/spsc_shm/target src/play_launch_e2e/target
+    rm -rf src/play_launch_interception/target src/spsc_shm/target src/play_launch_e2e/target src/play_launch_memlock/target
     rm -rf .cargo/config.toml
     rm -rf play_log tmp *.egg-info
     scripts/bundle_wheel.sh --clean
@@ -709,6 +724,7 @@ test-all:
     # checks an rclrs listener beside the rclpy and C++ ones; without the
     # example it checks only those two, and says so.
     just build-e2e
+    just build-memlock
     (cd src/play_launch && cargo build --release --example e2e_rclrs_listener 2>&1 | tail -1)
     echo ""
     # Collect the parity result rather than aborting on it (`set -e` is on),
@@ -1308,6 +1324,9 @@ check:
     # The crate an rclrs node reads its verdict through: standalone too.
     step "play_launch_e2e_sys (clippy + rustfmt + tests)" \
         bash -c 'cd src/play_launch_e2e_sys && cargo +nightly fmt --check && cargo clippy --all-targets -- -D warnings && cargo test -q'
+
+    step "play_launch_memlock (clippy + rustfmt + tests)" \
+        bash -c 'cd src/play_launch_memlock && cargo +nightly fmt --check && cargo clippy --all-targets -- -D warnings && cargo test -q'
 
     step "Python (ruff)" python3 -m ruff check python/
 

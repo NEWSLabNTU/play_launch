@@ -22,6 +22,7 @@ pub mod manifest_loader;
 pub mod model_builder;
 pub mod param_check;
 pub mod period_range;
+pub mod premises;
 pub(crate) mod publish_age;
 pub(crate) mod recovery;
 pub mod rlm_lock;

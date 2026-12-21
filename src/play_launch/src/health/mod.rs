@@ -935,6 +935,10 @@ pub async fn run_health_task(inputs: HealthInputs) {
         ticks += 1;
         if ticks.is_multiple_of(sched_audit::AUDIT_PERIOD.as_secs()) {
             sched_conds = sched::conditions(&sched_audit::sweep());
+            sched_conds.extend(sched::memory_and_host_conditions(
+                &sched_audit::sweep_memory(),
+                &sched_audit::host_weaknesses(),
+            ));
         }
         conditions.extend(sched_conds.iter().cloned());
         // Members exist once the coordinator is built, after this task starts.

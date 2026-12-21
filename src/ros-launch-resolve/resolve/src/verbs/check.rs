@@ -347,6 +347,14 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
             if !note.is_empty() {
                 crate::say_raw!("{note}");
             }
+            let budgets = ros_launch_manifest_sched::parse_platform_file(&resolved.path)
+                .map(|f| crate::ros::sched_loader::posix_budgets(&f))
+                .unwrap_or_default();
+            let premises =
+                crate::ros::premises::render(&crate::ros::premises::premises(&derived, &budgets));
+            if !premises.is_empty() {
+                crate::say_raw!("{premises}");
+            }
         }
         // Phase 93 S5: the platform file's budgets are a timer's work when
         // its contract states none.

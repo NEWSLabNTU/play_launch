@@ -292,6 +292,7 @@ pub fn handle_verify() -> eyre::Result<()> {
     all_ok &= verify_cap(find_io_helper_path(), "cap_sys_ptrace", "I/O monitoring");
     all_ok &= verify_cap(find_rt_helper_path(), "cap_sys_nice", "RT scheduling");
     report_reservation_readiness();
+    report_real_time_host();
 
     if !all_ok {
         std::process::exit(1);
@@ -323,6 +324,29 @@ fn report_reservation_readiness() {
             println!("· SCHED_DEADLINE reservations unavailable (SCHED_FIFO is unaffected)");
             println!("  {reason}");
         }
+    }
+}
+
+/// Say what real-time nodes cannot rely on here. Like the reservation report,
+/// it leaves the exit status alone: a stock desktop has most of these.
+fn report_real_time_host() {
+    use crate::execution::{host_model, memory_lock};
+
+    let lock = memory_lock::decide(Default::default(), memory_lock::hard_limit());
+    let weak = host_model::probe().weaknesses(None, matches!(lock, memory_lock::Decision::Lock));
+    if weak.is_empty() {
+        println!("✓ Real-time host: no weakness found");
+        return;
+    }
+    println!(
+        "· Real-time host: {} weakness(es) for real-time nodes",
+        weak.len()
+    );
+    for w in &weak {
+        println!("  {}: {}", w.premise, w.text);
+    }
+    if let memory_lock::Decision::Skip(why) = lock {
+        println!("  Memory is not locked because {why}");
     }
 }
 

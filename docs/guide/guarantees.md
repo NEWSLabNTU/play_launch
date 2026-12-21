@@ -57,7 +57,7 @@ These are shared with nano-ros, whose own status on a microcontroller can differ
 | [P17](#p17) | Determinism of the analysis | not yet | partly | n/a | n/a |
 | [P18](#p18) | Fact monotonicity: a weaker fact never yields a stronger verdict | not yet | not yet | n/a | n/a |
 | [P19](#p19) | Applied scheduling: every thread or task runs with its planned policy, priority and CPU set | n/a | partly | partly | partly |
-| [P20](#p20) | Host premises: the platform meets what the timing results assume (preemption model, real-time throttling, interrupts, CPU frequency, memory residency) | n/a | not yet | not yet | not yet |
+| [P20](#p20) | Host premises: the platform meets what the timing results assume (preemption model, real-time throttling, interrupts, CPU frequency, memory residency) | n/a | not yet | partly | partly |
 | [P21](#p21) | E2E receive: a receiver detects a corrupted, lost, repeated or misrouted message on a protected topic | n/a | partly | not yet | partly |
 | [P22](#p22) | Monitor coverage: a monitor sees every event it judges, or reports that it did not | n/a | n/a | partly | partly |
 
@@ -339,8 +339,12 @@ Applied scheduling: every thread or task runs with its planned policy, priority 
 
 Host premises: the platform meets what the timing results assume (preemption model, real-time throttling, interrupts, CPU frequency, memory residency).
 
-- **Checked before it runs: not yet.** Nothing records these facts or compares them with the ones the plan was made for. Designed in `docs/design/host-model-and-rta.md`. Nodes' memory is not locked, so a page fault can delay a real-time callback.
+- **Checked before it runs: not yet.** `check --explain` names each assumption and whether anything backs it. The host's facts are not yet compared with the ones the plan was made for; designed in `docs/design/host-model-and-rta.md`.
   Open: [#0130](../issues/0130-linux-task-set-builder.md).
+- **Enforced while it runs: partly.** Only memory: real-time nodes are locked in RAM when the locked-memory limit is unlimited, or on request. The kernel, the frequency and the interrupts are left as they are.
+  Evidence: `only_real_time_nodes_have_their_memory_locked` (test).
+- **Monitored while it runs: partly.** The host is read once, at launch, so a later change is missed. Locked memory and page faults that wait for the disk are checked each 5 s on `launch` and `up`; faults in a node's first minute are not counted.
+  Evidence: `rt_host` (Health page), `rt_memory_not_locked` (Health page), `rt_disk_fault` (Health page).
 
 ### P21
 
