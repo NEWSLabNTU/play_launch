@@ -825,7 +825,7 @@ _run-suites mode="fast":
 
     run "Parser unit tests" src/ros-launch-resolve/parser -p play_launch_parser
     run "play_launch unit tests" src/play_launch --lib
-    run "ros-launch-resolve unit tests (layer 2)" src/ros-launch-resolve -p ros-launch-resolve
+    run "ros-launch-resolve unit tests (layer 2)" src/ros-launch-resolve -p ros-launch-resolve -p ros-launch-rt-engine
     # The wheel's entry point: which ROS distribution payload it runs (phase 92).
     echo "=== Wheel entry point (pytest) ==="
     python3 -m pytest -q tests/python 2>&1 | tee -a "$log" | tail -3

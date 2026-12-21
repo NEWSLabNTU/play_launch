@@ -20,3 +20,14 @@ the plan and the platform file, and add the Linux terms from the host model
 note §11). Designed in `docs/design/host-model-and-rta.md` (D1, D2; design
 only); this issue tracks building it, as `ros_launch_resolve::ros::sched_rta`
 calling the library rather than an rlm module.
+
+**2026-12-21.** Built: `ros/sched_rta.rs` and `ros/host_terms.rs`, shown by
+`check --explain --host <file>`, with the rules `response-time` and
+`chain-response-time`. Results are in `docs/design/linux-guarantee-chain.md`
+section 11.
+
+Open: several-threaded executors, `SCHED_DEADLINE`, nodes free to use several
+CPUs and client callbacks have no bound and say so; the parameter services every
+rclcpp node has are not counted; the lock table of note §11 is one stated term;
+the host terms are a file given to `check`, since rlm's platform file has no
+place for them; and nothing was measured on a PREEMPT_RT kernel.

@@ -304,12 +304,13 @@ reaction, and it withdraws the certified verdict for the paths that rest on it.
 | W2 | **Done 2026-12-21.** The BPF helper watches unplanned threads and displaced ones; execution time and blocking per callback come from the interceptor, without privilege. Interrupt time is not counted | N1, N2, N3 monitored | W0 |
 | W3 | Test a remote partition inside a delegated subtree | N3 enforced without starting everything as root | a 6.7+ host |
 | W4 | **Done 2026-12-21**, for the monitor. The rules are judged on a thread above every real-time node, at most 2 ms of CPU time each 10 ms, and the longest wait is recorded (0136). A reaction is carried out by the nodes, so `check --explain` names those the plan leaves ordinary | N6 enforced by priority, monitored by its own delay | W0 |
-| W5 | Analysis library with the Linux supply terms (0124, 0130) | P1, P4b *analysed* | W1, W2 |
+| W5 | **Done 2026-12-21**, for stock rclcpp. Response times of every callback and chain, with each host term stated or named as missing (`check --explain --host`; section 11). nano-ros's dispatch rule joins the same crate when its engine moves here (0124) | P1, P4b *analysed* | W1, W2 |
 | W6 | Container executor with nano-ros's dispatch rule | N5 | decision in section 5 |
 | W7 | Certificate accepted by rlm's checker | P1, P4b *certified* | W5, W6, rlm M3-M5 |
 
 W0 to W2 are useful on today's kernels: they turn silent assumptions into
-reported ones. W5 onwards needs a 6.12+ PREEMPT_RT machine, which we do not have.
+reported ones. W5 names what is missing there; a bound needs a 6.12+ PREEMPT_RT
+machine, which we do not have.
 
 **How to tell it works.** On `rt_av_demo`, whose costs are known by
 construction, the analysed R must bound every observed response. Then break
@@ -326,6 +327,45 @@ violation nothing reports is misclassified.
 - `/sys/kernel/debug/sched/fair_server/cpuN/` is confirmed.
 - The survey does not cover eBPF, the RV application monitors or remote
   partitions.
+
+## 11. What W5 computes, and how it was tested
+
+`src/ros-launch-resolve/rt-engine` holds the arithmetic and knows nothing of ROS
+or Linux; its crate documentation states the model and why the bound holds.
+`ros/sched_rta.rs` builds the threads and callbacks from the contract and the
+plan, `ros/host_terms.rs` the terms of the host.
+
+For stock rclcpp the bound is the CPU's longest busy window at the thread's
+priority. It assumes only that the executor never waits while a callback is
+ready, so it holds for any version's dispatch order, and it gives every callback
+of a thread the same number. That is the price of option A in section 5; the
+executor of W6 would give each callback its own.
+
+A fact nobody stated is never read as zero: the result is then *unbounded* and
+names it. A kernel without PREEMPT_RT is such a fact, so **no Linux host we have
+gives a bound yet**.
+
+**Against a simulator.** On 700 random task sets with chains, release jitter,
+blocking and three dispatch orders, no simulated response passes its bound, and
+some come within 2% of it. Leaving any one term out of the analysis is noticed.
+
+**Against real nodes** (`just bound` in `examples/rt_av_demo`, Neoverse-N1, 5.15,
+one CPU per run, 2026-12-21). Host terms were assumed, not measured, so this
+shows the arithmetic fits, not that these numbers are guaranteed.
+
+| Longest, ms | Observed | Analysed |
+|---|---|---|
+| Chain of three nodes, CPU 80% busy | 15.0 | 29.7 |
+| The same with a more urgent node, 85% busy | 33.9 | 248.3 |
+| That run against an analysis that does not know the node | 33.9 | 29.7, exceeded as it must be |
+
+The bound loosens fast as the CPU fills, since a busy window then holds many
+runs of each callback and rclcpp may pick any of them first.
+
+**A premise broke first.** In the first run one chain took 700 ms. The brake node
+had given up the CPU for 692 ms in a `printf`, waiting for the disk, and
+`rt_callback_blocked` (W2) had reported that callback. The comparison now checks
+the premise monitors before it judges a response.
 
 ## Sources
 

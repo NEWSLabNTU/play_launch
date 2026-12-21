@@ -1,0 +1,158 @@
+//! The analysis against the simulator: on random task sets, no simulated
+//! response may exceed its bound, and some must reach it, or the attack is too
+//! weak to mean anything.
+
+use ros_launch_rt_engine::{
+    Arrival, Blocking, Callback, Core, Dispatch, Fact, Load, Ns, Outcome, Release, Thread, analyse,
+    simulate::{Picks, Random, longest_responses},
+};
+
+fn random_core(r: &mut Random) -> Core {
+    let arrival = |r: &mut Random| {
+        let period = [20, 50, 70, 100, 130, 200][r.below(6) as usize] * 100;
+        Arrival {
+            period,
+            jitter: if r.below(2) == 0 { 0 } else { r.below(period) },
+        }
+    };
+    let mut threads: Vec<Thread> = (0..1 + r.below(4))
+        .map(|t| Thread {
+            name: format!("t{t}"),
+            // Few levels, so that equal priorities are common.
+            priority: 1 + r.below(3) as i32,
+            dispatch: Dispatch::AnyOrder,
+            callbacks: (0..1 + r.below(3))
+                .map(|c| Callback {
+                    name: format!("t{t}/c{c}"),
+                    cost: Fact::Known(1 + r.below(1500)),
+                    releases: (0..1 + r.below(2))
+                        .map(|_| Release::Every(Fact::Known(arrival(r))))
+                        .collect(),
+                })
+                .collect(),
+            missing: vec![],
+        })
+        .collect();
+    // Some callbacks follow an earlier one instead.
+    let mut before: Vec<String> = Vec::new();
+    for c in threads.iter_mut().flat_map(|t| &mut t.callbacks) {
+        if !before.is_empty() && r.below(2) == 0 {
+            c.releases = vec![Release::After {
+                callback: before[r.below(before.len() as u64) as usize].clone(),
+                transit: Fact::Known(r.below(3) * r.below(1500)),
+            }];
+        }
+        before.push(c.name.clone());
+    }
+    // Priorities along a chain in either direction.
+    if r.below(2) == 0 {
+        threads.reverse();
+    }
+    Core {
+        threads,
+        loads: (0..r.below(2))
+            .map(|i| Load {
+                name: format!("load{i}"),
+                above: (r.below(2) == 0).then(|| 1 + r.below(3) as i32),
+                work: Fact::Known((1 + r.below(400), arrival(r))),
+            })
+            .collect(),
+        blocking: (0..r.below(2))
+            .map(|i| Blocking {
+                name: format!("section{i}"),
+                longest: Fact::Known(1 + r.below(800)),
+            })
+            .collect(),
+    }
+}
+
+/// How many bounds were checked, the largest overshoot seen (0 when sound),
+/// and how many responses came within 2% of their bound.
+fn attack(
+    seeds: std::ops::Range<u64>,
+    weakened: bool,
+    weaken: impl Fn(&Core) -> Core,
+) -> (usize, Ns, usize) {
+    let (mut checked, mut over, mut close) = (0, 0, 0);
+    for seed in seeds {
+        let mut r = Random::new(seed);
+        let core = random_core(&mut r);
+        let analysis = analyse(&[weaken(&core)]);
+        let bounds = &analysis.verdicts[0];
+        if bounds
+            .iter()
+            .any(|v| !matches!(v.outcome, Outcome::Bounded(_)))
+        {
+            continue;
+        }
+        for picks in [Picks::Snapshot, Picks::Random, Picks::Newest] {
+            for dense in [true, false] {
+                let seen = longest_responses(&core, picks, dense, 150_000, &mut r);
+                for window in [3_000, 20_000] {
+                    let most = analysis.most_work(0, window).unwrap();
+                    assert!(weakened || seen.most_work(window) <= most, "seed {seed}");
+                }
+                for (v, seen) in bounds.iter().zip(seen.longest) {
+                    let Outcome::Bounded(bound) = v.outcome else {
+                        unreachable!()
+                    };
+                    checked += 1;
+                    over = over.max(seen.saturating_sub(bound));
+                    close += usize::from(seen * 100 >= bound * 98);
+                }
+            }
+        }
+    }
+    (checked, over, close)
+}
+
+#[test]
+fn no_simulated_response_exceeds_its_bound() {
+    let (checked, over, close) = attack(1..700, false, Clone::clone);
+    assert_eq!(over, 0, "a response exceeded its bound by {over} ns");
+    assert!(checked > 1_500, "only {checked} bounds were checked");
+    assert!(
+        close * 20 > checked,
+        "only {close} of {checked} responses came near their bound"
+    );
+}
+
+/// Each term, left out, must be noticed: otherwise the attack above would pass
+/// without it. A message's time on the way has a scenario of its own in the
+/// crate's tests: a random one hides it.
+#[test]
+fn the_attack_notices_every_term_left_out() {
+    let without = |what: &str, weaken: &dyn Fn(&mut Core)| {
+        let (_, over, _) = attack(1..300, true, |c| {
+            let mut c = c.clone();
+            weaken(&mut c);
+            c
+        });
+        assert!(over > 0, "leaving out {what} went unnoticed");
+    };
+    without("blocking", &|c| c.blocking.clear());
+    without("a load", &|c| c.loads.clear());
+    without("release jitter", &|c| {
+        for cb in c.threads.iter_mut().flat_map(|t| &mut t.callbacks) {
+            for a in &mut cb.releases {
+                if let Release::Every(Fact::Known(a)) = a {
+                    a.jitter = 0;
+                }
+            }
+        }
+    });
+    without("equal priorities", &|c| {
+        for (i, t) in c.threads.iter_mut().enumerate() {
+            t.priority = t.priority * 10 + i as i32;
+        }
+        for l in &mut c.loads {
+            l.above = l.above.map(|p| p * 10 + 9);
+        }
+    });
+    without("a thread's other callbacks", &|c| {
+        for t in &mut c.threads {
+            // Those that nothing follows.
+            t.callbacks.retain(|c| c.name.ends_with("c0"));
+        }
+    });
+}

@@ -32,6 +32,7 @@ indexmap = { version = "2", features = ["serde"] }
 # phase 106: selectors match FQNs and file names with the same glob crate
 # `startup.order` and `cgroups.limits` use in play_launch.
 glob = "0.3"
+ros-launch-rt-engine = { workspace = true }
 ros-launch-manifest-types = { workspace = true }
 ros-launch-manifest-model = { workspace = true }
 ros-launch-manifest-sched = { workspace = true }

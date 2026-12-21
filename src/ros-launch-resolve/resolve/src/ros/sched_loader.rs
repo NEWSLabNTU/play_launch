@@ -286,6 +286,21 @@ pub(crate) fn composable_containers(dump: &LaunchDump) -> BTreeMap<String, Strin
         .collect()
 }
 
+/// The containers whose composables run on one thread, by node FQN:
+/// `component_container`. The other executables start one or more per
+/// composable or several for all.
+pub(crate) fn single_threaded_containers(dump: &LaunchDump) -> std::collections::BTreeSet<String> {
+    let by_id: HashMap<usize, &str> = dump.scopes.iter().map(|s| (s.id, s.ns.as_str())).collect();
+    dump.container
+        .iter()
+        .filter(|c| c.executable == "component_container")
+        .map(|c| {
+            let ns = effective_ns(Some(c.namespace.as_str()), c.scope, &by_id);
+            join_fqn(&ns, &c.name)
+        })
+        .collect()
+}
+
 /// `check --explain`'s note on composable tasks (phase 80, issue #0035):
 /// every composable the plan gives a non-default task, with its container.
 /// Only `--container-mode isolated` gives a composable a process of its own;

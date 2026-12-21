@@ -1121,6 +1121,7 @@ dependencies = [
  "ros-launch-manifest-rlx",
  "ros-launch-manifest-sched",
  "ros-launch-manifest-types",
+ "ros-launch-rt-engine",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -1140,6 +1141,13 @@ dependencies = [
  "eyre",
  "ros-launch-resolve",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "ros-launch-rt-engine"
+version = "0.9.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

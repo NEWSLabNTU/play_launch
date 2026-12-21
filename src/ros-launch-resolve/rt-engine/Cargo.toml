@@ -1,0 +1,10 @@
+[package]
+name = "ros-launch-rt-engine"
+description = "Response-time arithmetic shared by the realizers of a launch contract: no ROS, no kernel, no launch files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { workspace = true }

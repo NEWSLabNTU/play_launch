@@ -126,3 +126,11 @@ slow-timeout = { period = "60s", terminate-after = 2 }
 [[profile.default.overrides]]
 filter = "binary(e2e_protection)"
 slow-timeout = { period = "60s", terminate-after = 2 }
+
+# Two launches in which real-time nodes hold two CPUs for most of the time. On a
+# small machine that is every CPU, so it runs with no other test beside it, and
+# each launch takes up to 60 s to be judged often enough.
+[[profile.default.overrides]]
+filter = "binary(sched_apply) & test(the_contract_is_judged_on_time)"
+threads-required = "num-test-threads"
+slow-timeout = { period = "60s", terminate-after = 3 }

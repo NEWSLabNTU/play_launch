@@ -537,6 +537,12 @@ pub struct CheckArgs {
     #[arg(long, value_name = "PCT", default_value_t = 20.0)]
     pub silence_margin: f64,
 
+    /// What the target host adds to the response times: the
+    /// `host_model.json` of a run there, a file of measured `terms:`, or both
+    /// (repeat the flag). Without it no response time is bounded.
+    #[arg(long, value_name = "FILE")]
+    pub host: Vec<std::path::PathBuf>,
+
     /// Output format: terminal (default, with source excerpts) or json
     #[arg(long, default_value = "terminal")]
     pub format: String,

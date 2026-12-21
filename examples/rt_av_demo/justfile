@@ -217,6 +217,19 @@ measure:
     print("ground truth OK — measured cost matches the declared burn")
     PY
 
+# Do the analysed response times bound the observed ones? See bound.py.
+#
+# Uses CPU `cpus` and the next one. Needs `just setcap`.
+bound:
+    #!/usr/bin/env bash
+    set -e
+    source /opt/ros/humble/setup.bash
+    source "{{ repo }}/install/setup.bash"
+    source "{{ justfile_directory() }}/install/setup.bash"
+    export PLAY_LAUNCH_INTERCEPTION_SO="{{ interception_so }}"
+    python3 "{{ justfile_directory() }}/bound.py" "{{ play_launch }}" \
+        "{{ justfile_directory() }}/out/bound" {{ cpus }} {{ duration }}
+
 # Verify the jitter vocabulary on a RUNNING system (phase 70 W5).
 #
 # Everything about `max_jitter`/`min_latency` was checked only by unit tests

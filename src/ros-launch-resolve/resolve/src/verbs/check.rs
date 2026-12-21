@@ -104,6 +104,9 @@ pub struct CheckInputs {
     /// Every composable runs in its own process (`--container-mode
     /// isolated`).
     pub process_per_composable: bool,
+    /// What the target host adds to a response time (issue #0130): a run's
+    /// `host_model.json`, a file of measured `terms:`, or both.
+    pub host: Vec<PathBuf>,
 }
 
 /// `check --deny <rule>` (rlm v0.3.24): every finding of a named rule is an
@@ -359,6 +362,24 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
                 crate::say_raw!("{premises}");
             }
         }
+        let budgets = ros_launch_manifest_sched::parse_platform_file(&resolved.path)
+            .map(|f| crate::ros::sched_loader::posix_budgets(&f))
+            .unwrap_or_default();
+        let host = crate::ros::host_terms::Host::read(&inputs.host)?;
+        let responses = crate::ros::sched_rta::responses(
+            &index,
+            &derived,
+            &budgets,
+            &host,
+            &crate::ros::sched_loader::single_threaded_containers(&dump),
+        );
+        if inputs.explain {
+            let table = responses.render();
+            if !table.is_empty() {
+                crate::say_raw!("{table}");
+            }
+        }
+        index.merge_diagnostics.extend(responses.diagnostics());
         // Phase 93 S5: the platform file's budgets are a timer's work when
         // its contract states none.
         if let Ok(file) = ros_launch_manifest_sched::parse_platform_file(&resolved.path) {

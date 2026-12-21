@@ -1138,6 +1138,70 @@ run from an ordinary thread. A timely reaction belongs in a node with a
 real-time priority: `check --explain` names the nodes on a hazard's reaction
 route that have none.
 
+### 2.10 Response times, before a run
+
+`play_launch check --explain` computes how long each real-time callback can take
+from its release to its end, with everything that can delay it: the other
+callbacks of its thread, threads at its priority or above on its CPU, and the
+host's own terms. A callback that can pass its `max_latency` is
+`warning[response-time]`, and an event chain that can pass its own with these
+times is `warning[chain-response-time]`. They are warnings, since the times are
+upper bounds: one past its limit is a limit not shown to hold, not one that will
+be missed.
+
+It never fills in a number. A callback whose facts are not all known is printed
+as `NOT BOUNDED`, with the facts to state and the time the known ones alone give:
+
+| Fact | Where |
+|---|---|
+| Execution time of the node's callbacks | `overrides.<node>.budget`; [`measure`](#121-budget--and-where-the-number-comes-from) prints one, and a run reports a callback that passes it ([2.8](#28-callbacks-that-overrun-or-block)) |
+| One CPU for the node | `overrides.<node>.core` |
+| Transport of each message | the link's `max_transport` |
+| How often a message from outside, or from an ordinary node, arrives | `arrival_curve` on the subscription |
+| How often a service is called | `min_interarrival` on the server |
+| The host | `--host`, below |
+
+```sh
+play_launch check my_robot bringup.launch.xml --explain \
+    --host play_log/latest/host_model.json --host terms.yaml
+```
+
+The first file is what a run on the target recorded ([2.6](#26-the-host-and-locked-memory)).
+It says which kernel this is, and so whether real-time work is stopped at a share
+of each second (before 6.12) or shares each second with a server for ordinary
+work (6.12 and later). The second holds what has to be measured there:
+
+```yaml
+terms:
+  kernel_blocking:    { longest: 80us, source: "rtla timerlat, 24 h" }
+  interrupts:         { cost: 60us, period: 10ms, source: "rtla osnoise" }
+  middleware_threads: { cost: 200us, period: 10ms, source: "measured on the target" }
+  middleware_locks:   { longest: 30us, source: "measured on the target" }
+```
+
+A `cost` is the most CPU time in any window of `period`, on one CPU.
+
+**Without a PREEMPT_RT kernel nothing is bounded**, whatever you measured: such a
+kernel can hold a CPU for as long as it likes. The time the known facts give is
+still worth reading there.
+
+What is not analysed, and says so: a node with `concurrency:` or a container
+with several threads, `SCHED_DEADLINE`, a node that may run on several CPUs, and
+the callbacks of service clients. A composable is analysed on its container's
+thread, or on one of its own with `--container-mode isolated`.
+
+Taken as given, and printed below the table: callbacks do not block, a node has
+one executor thread, publishes once per run, and has no callback the contract
+does not state. The last is never quite true: every rclcpp node also answers its
+parameter services and `/parameter_events` (about 0.1 ms each on a Neoverse-N1).
+`interception/callbacks.json` of a run lists every callback, and each one that
+blocked. Writing a line to a file can block: in one run of the demo a `printf`
+held a callback for 692 ms.
+
+A result here is *analysed*: nothing has checked the analysis itself. The way to
+a checked one is in
+[`docs/design/linux-guarantee-chain.md`](../design/linux-guarantee-chain.md).
+
 ## 3. Verifying
 
 ```bash

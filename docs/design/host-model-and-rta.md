@@ -1,8 +1,11 @@
 # Host model and response-time analysis (D1, D2)
 
-**Status:** proposed, 2026-11-21. Design only; nothing here is implemented.
+**Status:** proposed, 2026-11-21; built since, see below.
 **Follows:** `docs/research/linux-realization-survey.md` §9, items D1 and D2.
 **Pins read:** play_launch `main` at b575d951, rlm v0.3.29 (9e3f2c4).
+
+> **D2 was built 2026-12-21**, with the arithmetic in this repository and not in
+> rlm (§5.7): see `linux-guarantee-chain.md` section 11 for what it computes.
 
 ## 1. Problem
 

@@ -61,3 +61,16 @@ realizer and must not hard-code nano-ros's. The two counting windows of
 the same section apply to both: half-open η(Δ) = ⌈(Δ + J)/T⌉ for
 interference and busy periods; the closed ⌊(t + J)/T⌋ + 1 for start times
 and occupancy; η for occupancy only where the item leaves first (C ≥ 1).
+
+**2026-12-21.** The crate exists: `src/ros-launch-resolve/rt-engine`
+(`ros-launch-rt-engine`). It holds what nano-ros has no counterpart for: a
+bound for an executor that may pick ready callbacks in any order
+(`Dispatch::AnyOrder`, stock rclcpp), release streams that follow a message
+from callback to callback and CPU to CPU, and a simulator that attacks both.
+Nothing was copied from nano-ros; its engine and its dispatch rule still move
+here as NEWSLabNTU/nano-ros#7164 says, with its tests for windows of exactly
+k·T (nano-ros#7192) and its refusal of a handoff credit without a stated core
+count (nano-ros#6820).
+
+Open besides that: rclcpp takes the messages of one subscription in order, which
+the bound does not use; and the certificate, whose format rlm#30 fixes.

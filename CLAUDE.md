@@ -770,6 +770,23 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
 
 ## Key Recent Changes
 
+- **2026-12-21**: **Response times before a run** (W5 of
+  `docs/design/linux-guarantee-chain.md`, #0124, #0130).
+  `check --explain [--host <file>]...` prints how long each real-time callback
+  and event chain can take; rules `response-time`, `chain-response-time`
+  (warnings: an upper bound past a limit proves nothing missed). The arithmetic
+  is `src/ros-launch-resolve/rt-engine` (`ros-launch-rt-engine`: no ROS, no
+  Linux, no sibling crate; nano-ros's engine joins it later),
+  the tasks `ros/sched_rta.rs`, the host `ros/host_terms.rs`. Four things a
+  later change must keep: a missing fact gives `NOT BOUNDED` with the fact
+  named, never a number, and no kernel without PREEMPT_RT gives a bound; a
+  callback that follows another on the same CPU is counted by what releases
+  the first (by lateness alone the two raise each other without end at 80%
+  load); a new term goes into `tests/attack.rs` with a check that leaving it out
+  is noticed; and `just bound` in `examples/rt_av_demo` compares with real
+  nodes, reading the premise monitors first, since its first run was late by
+  a `printf` that waited 692 ms for the disk and not by the analysis.
+
 - **2026-12-21**: **The contract is judged on a thread of its own** (W4 of
   `docs/design/linux-guarantee-chain.md`, #0136). `interception/monitor.rs`
   is the only reader of the children's rings: every 10 ms it feeds the

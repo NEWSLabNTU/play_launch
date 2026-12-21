@@ -26,8 +26,8 @@ These are shared with nano-ros, whose own status on a microcontroller can differ
 
 | | Property | Proved | Checked before it runs | Enforced while it runs | Monitored while it runs |
 |---|---|---|---|---|---|
-| [P1](#p1) | Per-core schedulability: every job of a path completes within its deadline | not yet | not yet | not yet | not yet |
-| [P1a](#p1a) | An executor level as limited-preemptive fixed-priority scheduling on the supply the higher levels leave | not yet | not yet | not yet | not yet |
+| [P1](#p1) | Per-core schedulability: every job of a path completes within its deadline | not yet | partly | not yet | not yet |
+| [P1a](#p1a) | An executor level as limited-preemptive fixed-priority scheduling on the supply the higher levels leave | not yet | partly | not yet | not yet |
 | [P1b](#p1b) | Schedulability across mode changes, the transient included | not yet | not yet | not yet | not yet |
 | [P1c](#p1c) | Weakly-hard deadline misses: at most m in any K | not yet | not yet | not yet | partly |
 | [P2](#p2) | Bounded blocking under each lock protocol, RMW locks included | not yet | not yet | not yet | partly |
@@ -77,7 +77,8 @@ These are Linux mechanisms with no counterpart on a microcontroller.
 
 Per-core schedulability: every job of a path completes within its deadline.
 
-- **Checked before it runs: not yet.** Priorities are derived from the contract, but no response time is computed, so nothing shows that a path meets its deadline.
+- **Checked before it runs: partly.** `check --explain` computes each callback's response time on its CPU and compares it with its `max_latency`. It gives no bound unless every fact is stated, and none on a kernel without PREEMPT_RT. Not analysed: executors with several threads, `SCHED_DEADLINE`, nodes free to use several CPUs, and callbacks the contract does not state. The arithmetic is tested against a simulator, not proved.
+  Evidence: `response-time` (check), `no_simulated_response_exceeds_its_bound` (test).
   Open: [#0124](../issues/0124-timing-analysis-library.md), [#0130](../issues/0130-linux-task-set-builder.md).
 - **Monitored while it runs: not yet.** A job's response is not judged. `play_launch measure` records it for input-triggered paths, after the run.
 
@@ -85,7 +86,8 @@ Per-core schedulability: every job of a path completes within its deadline.
 
 An executor level as limited-preemptive fixed-priority scheduling on the supply the higher levels leave.
 
-- **Checked before it runs: not yet.** The stock rclcpp executor dispatches from a snapshot of ready handles, not by priority; the analysis has to take that model as an input.
+- **Checked before it runs: partly.** The analysis assumes nothing about the order in which stock rclcpp picks ready callbacks, only that it never waits while one is ready, so all callbacks of a node share one response time.
+  Evidence: `response-time` (check).
   Open: [#0124](../issues/0124-timing-analysis-library.md).
 
 ### P1b
@@ -150,8 +152,8 @@ Hop latency within max_latency.
 
 Event-chain latency, latest and earliest route.
 
-- **Checked before it runs: partly.** The route's sum is made of the bounds its paths declare, which nothing on Linux shows they meet (P1). An unknown read wait adds 0 ms and is only reported as info, so a chain can appear to fit on a total that is too low.
-  Evidence: `chain-latency` (check), `chain-sampling-feasibility` (check), `chain-unrouted` (check).
+- **Checked before it runs: partly.** The route's sum is made of the bounds its paths declare (`chain-latency`), and again of their analysed response times (`chain-response-time`), which are bounds only where every fact is stated (P1). In the first, an unknown read wait adds 0 ms and is only reported as info, so a chain can appear to fit on a total that is too low.
+  Evidence: `chain-latency` (check), `chain-sampling-feasibility` (check), `chain-unrouted` (check), `chain-response-time` (check).
   Open: [#0134](../issues/0134-unknown-read-wait-charged-zero.md).
 - **Monitored while it runs: partly.** A chain is judged only where its output carries the input's stamp; otherwise `latency-unverified` is logged. Across a sampled hop a loop's latency is an estimate and never a violation.
   Evidence: `max-latency-runtime` (monitor), `loop-latency-runtime` (monitor).

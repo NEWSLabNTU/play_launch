@@ -34,8 +34,9 @@
 [[property]]
 id = "P1"
 [property.static]
-status = "planned"
-note = "Priorities are derived from the contract, but no response time is computed, so nothing shows that a path meets its deadline."
+status = "partial"
+note = "`check --explain` computes each callback's response time on its CPU and compares it with its `max_latency`. It gives no bound unless every fact is stated, and none on a kernel without PREEMPT_RT. Not analysed: executors with several threads, `SCHED_DEADLINE`, nodes free to use several CPUs, and callbacks the contract does not state. The arithmetic is tested against a simulator, not proved."
+evidence = [{ kind = "rule", ref = "response-time" }, { kind = "test", ref = "no_simulated_response_exceeds_its_bound" }]
 issues = [124, 130]
 [property.runtime]
 status = "planned"
@@ -46,8 +47,9 @@ note = "A job's response is not judged. `play_launch measure` records it for inp
 [[property]]
 id = "P1a"
 [property.static]
-status = "planned"
-note = "The stock rclcpp executor dispatches from a snapshot of ready handles, not by priority; the analysis has to take that model as an input."
+status = "partial"
+note = "The analysis assumes nothing about the order in which stock rclcpp picks ready callbacks, only that it never waits while one is ready, so all callbacks of a node share one response time."
+evidence = [{ kind = "rule", ref = "response-time" }]
 issues = [124]
 [property.runtime]
 status = "planned"
@@ -144,8 +146,8 @@ issues = [126]
 id = "P4b"
 [property.static]
 status = "partial"
-note = "The route's sum is made of the bounds its paths declare, which nothing on Linux shows they meet (P1). An unknown read wait adds 0 ms and is only reported as info, so a chain can appear to fit on a total that is too low."
-evidence = [{ kind = "rule", ref = "chain-sampling-feasibility" }, { kind = "rule", ref = "chain-unrouted" }]
+note = "The route's sum is made of the bounds its paths declare (`chain-latency`), and again of their analysed response times (`chain-response-time`), which are bounds only where every fact is stated (P1). In the first, an unknown read wait adds 0 ms and is only reported as info, so a chain can appear to fit on a total that is too low."
+evidence = [{ kind = "rule", ref = "chain-sampling-feasibility" }, { kind = "rule", ref = "chain-unrouted" }, { kind = "rule", ref = "chain-response-time" }]
 issues = [134]
 [property.runtime]
 status = "planned"

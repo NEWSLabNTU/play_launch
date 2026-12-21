@@ -1,0 +1,905 @@
+//! Response times on one CPU (issue #0124).
+//!
+//! Pure arithmetic: it knows threads, callbacks, loads and blocking, and
+//! nothing about ROS, Linux or launch files. A realizer builds the [`Core`] and
+//! states every fact in it, or says that it is missing. nano-ros's analysis
+//! joins this crate later (nano-ros#7164); what is here is the part play_launch
+//! needs and nano-ros has no counterpart for.
+//!
+//! **Model.** Threads are scheduled by fixed priority with preemption, on one
+//! CPU. Inside a thread an executor runs callbacks to completion, one at a time.
+//! How it picks the next one is an input ([`Dispatch`]), never assumed here.
+//!
+//! **The bound for [`Dispatch::AnyOrder`].** Take the CPU's busy window at the
+//! priority of a thread: the longest time during which it, or a thread at the
+//! same or a higher priority, always has released work left. Its length is at
+//! most the least `L` with
+//!
+//! ```text
+//! L = blocking + sum over callbacks and loads at this priority or above of eta(L) * C
+//! eta(L) = ceil((L + J) / T)        the most releases in a half-open window of length L
+//! ```
+//!
+//! A callback released inside the window has finished when it ends, whatever
+//! order the executor picked, so its response time is at most `L`. The one thing
+//! asked of the executor is that it never waits while a callback is ready. The
+//! price is that all callbacks of a thread share one bound.
+//!
+//! **A callback released by another's message** ([`Release::After`]) is released
+//! as often as that one, and later: by its response time and the message's
+//! transit. Seen that way two callbacks that delay each other on one CPU raise
+//! each other's response time without end. So where the producer is itself part
+//! of the window (same CPU, same priority or above), the window is taken to go on
+//! while such a message is on its way. Then nothing released before the window
+//! can release anything in it, and the consumer is counted by what releases its
+//! producer, with no lateness. The time on the way is charged as if the CPU were
+//! busy, and one more round of blocking with it, since the CPU may go idle.
+//! Both ways of counting are right, and each verdict takes the shorter window.
+//!
+//! **Missing is not zero.** A result that lacks a fact is [`Outcome::Unbounded`]
+//! and names every one. The window that the known facts alone give is carried
+//! beside it for a reader; it bounds nothing.
+//!
+//! **A window can be checked without repeating the search**: any `x` with
+//! `f(x) <= x` is at least the least fixed point.
+
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+pub mod simulate;
+
+/// Nanoseconds.
+pub type Ns = u64;
+
+/// A window longer than this counts as one that never closes.
+pub const HORIZON: Ns = 60_000_000_000;
+
+/// Streams that may release one callback.
+pub const STREAMS: usize = 64;
+
+/// Rounds in which response times may still raise each other.
+const ROUNDS: usize = 200;
+
+/// Releases at most `ceil((window + jitter) / period)` times in any window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Arrival {
+    pub period: Ns,
+    pub jitter: Ns,
+}
+
+impl Arrival {
+    /// The most releases in a half-open window of this length. A period of 0
+    /// has no such number.
+    pub fn eta(&self, window: Ns) -> Option<u64> {
+        (self.period > 0).then(|| window.saturating_add(self.jitter).div_ceil(self.period))
+    }
+}
+
+/// A value, or what has to be stated to have one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fact<T> {
+    Known(T),
+    Missing(String),
+}
+
+/// How an executor picks among ready callbacks. nano-ros's rule (the most
+/// urgent one, chosen again after each callback) will be another value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Dispatch {
+    /// Any order, as long as it never waits while a callback is ready: rclcpp's
+    /// single-threaded executor.
+    AnyOrder,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Callback {
+    pub name: String,
+    /// The most CPU time one run takes.
+    pub cost: Fact<Ns>,
+    /// Every one releases it.
+    pub releases: Vec<Release>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Release {
+    Every(Fact<Arrival>),
+    /// Once for each run of the named callback, on any CPU, at most `transit`
+    /// after it ends.
+    After {
+        callback: String,
+        transit: Fact<Ns>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Thread {
+    pub name: String,
+    /// Larger is more urgent. Equal ones delay each other.
+    pub priority: i32,
+    pub dispatch: Dispatch,
+    pub callbacks: Vec<Callback>,
+    /// What keeps this thread's own load unknown, besides its callbacks' facts.
+    pub missing: Vec<String>,
+}
+
+/// Work outside the threads above every thread up to `above`: an interrupt, a
+/// server, a middleware thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Load {
+    pub name: String,
+    /// It delays threads of this priority and lower; `None`: every thread.
+    pub above: Option<i32>,
+    /// Cost and arrival.
+    pub work: Fact<(Ns, Arrival)>,
+}
+
+/// The longest one less urgent activity can keep the CPU: a section of the
+/// kernel that cannot be preempted, a lock. Charged once, each.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Blocking {
+    pub name: String,
+    pub longest: Fact<Ns>,
+}
+
+/// One CPU.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Core {
+    pub threads: Vec<Thread>,
+    pub loads: Vec<Load>,
+    pub blocking: Vec<Blocking>,
+}
+
+/// What one source contributes to a window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Share {
+    pub name: String,
+    pub times: u64,
+    pub total: Ns,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// No callback of the thread takes longer than this from its release.
+    Bounded(Ns),
+    /// Facts are missing. `known` is the window without them: not a bound.
+    Unbounded {
+        missing: Vec<String>,
+        known: Option<Ns>,
+    },
+    /// The known work alone never leaves the CPU free within [`HORIZON`].
+    Overloaded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Verdict {
+    pub thread: String,
+    pub outcome: Outcome,
+    /// What makes the window, largest first.
+    pub shares: Vec<Share>,
+}
+
+/// One known source: `once`, or `cost` per release.
+struct Source {
+    name: String,
+    once: Ns,
+    cost: Ns,
+    arrival: Option<Arrival>,
+}
+
+fn demand(sources: &[Source], window: Ns) -> Option<Ns> {
+    sources.iter().try_fold(0u64, |sum, s| {
+        let n = s.arrival.map_or(Some(0), |a| a.eta(window))?;
+        sum.checked_add(s.once)?.checked_add(n.checked_mul(s.cost)?)
+    })
+}
+
+/// The least window its sources fit in, `None` past [`HORIZON`].
+fn window(sources: &[Source]) -> Option<Ns> {
+    // One release of everything: below any window with work in it.
+    let mut x = demand(sources, 1)?;
+    while x <= HORIZON {
+        let next = demand(sources, x)?;
+        if next <= x {
+            return Some(x);
+        }
+        x = next;
+    }
+    None
+}
+
+/// What one round found for a thread.
+#[derive(Clone, PartialEq, Default)]
+struct Known {
+    window: Ns,
+    missing: BTreeSet<String>,
+    overloaded: bool,
+}
+
+/// How a callback's releases look from outside its CPU's busy window, and the
+/// facts its producers lack.
+#[derive(Clone, PartialEq, Default)]
+struct Seen {
+    arrivals: Vec<Fact<Arrival>>,
+    missing: BTreeSet<String>,
+}
+
+struct System<'a> {
+    cores: &'a [Core],
+    /// Core, thread and callback of a name.
+    at: HashMap<&'a str, (usize, usize, usize)>,
+}
+
+fn known_blocking(core: &Core) -> Ns {
+    let known = core.blocking.iter().filter_map(|b| match b.longest {
+        Fact::Known(x) => Some(x),
+        Fact::Missing(_) => None,
+    });
+    known.sum()
+}
+
+/// A callback's releases as seen from outside, with nothing else to charge.
+fn late(outside: &HashMap<&str, Seen>, name: &str) -> Inside {
+    let seen = outside.get(name).cloned().unwrap_or_default();
+    seen.arrivals.into_iter().map(|a| (a, 0)).collect()
+}
+
+/// Releases inside a window, each with the time its message is on the way.
+type Inside = Vec<(Fact<Arrival>, Ns)>;
+
+impl<'a> System<'a> {
+    fn callback(&self, name: &str) -> Option<&'a Callback> {
+        let &(c, t, i) = self.at.get(name)?;
+        Some(&self.cores[c].threads[t].callbacks[i])
+    }
+
+    /// Every callback's releases, from the round before. `settled`: a callback
+    /// that still has none is released only by a cycle of messages.
+    fn outside(
+        &self,
+        before: &HashMap<&'a str, Seen>,
+        known: &[Vec<Known>],
+        settled: bool,
+    ) -> HashMap<&'a str, Seen> {
+        let mut out = HashMap::new();
+        for c in self
+            .cores
+            .iter()
+            .flat_map(|c| &c.threads)
+            .flat_map(|t| &t.callbacks)
+        {
+            let mut seen = Seen::default();
+            for r in &c.releases {
+                let (producer, transit) = match r {
+                    Release::Every(a) => {
+                        seen.arrivals.push(a.clone());
+                        continue;
+                    }
+                    Release::After { callback, transit } => (callback, transit),
+                };
+                let Some(&(core, thread, _)) = self.at.get(producer.as_str()) else {
+                    seen.arrivals.push(Fact::Missing(format!(
+                        "what {producer} is, which releases {}",
+                        c.name
+                    )));
+                    continue;
+                };
+                let k = &known[core][thread];
+                if k.overloaded {
+                    seen.arrivals.push(Fact::Missing(format!(
+                        "when {producer} ends: its CPU is overloaded"
+                    )));
+                    continue;
+                }
+                seen.missing.extend(k.missing.iter().cloned());
+                let transit = match transit {
+                    Fact::Known(t) => *t,
+                    Fact::Missing(what) => {
+                        seen.missing.insert(what.clone());
+                        0
+                    }
+                };
+                let Some(p) = before.get(producer.as_str()) else {
+                    continue;
+                };
+                seen.missing.extend(p.missing.iter().cloned());
+                seen.arrivals.extend(p.arrivals.iter().map(|a| match a {
+                    Fact::Known(a) => Fact::Known(Arrival {
+                        period: a.period,
+                        jitter: a.jitter.saturating_add(k.window).saturating_add(transit),
+                    }),
+                    m => m.clone(),
+                }));
+            }
+            if seen.arrivals.len() > STREAMS || (settled && seen.arrivals.is_empty()) {
+                seen.arrivals = vec![Fact::Missing(format!(
+                    "how often {} is released: its messages come round a cycle, or by more than \
+                     {STREAMS} ways",
+                    c.name
+                ))];
+            }
+            out.insert(c.name.as_str(), seen);
+        }
+        out
+    }
+
+    /// `callback`'s releases inside a busy window of `core` at `priority`.
+    fn inside(
+        &self,
+        callback: &'a Callback,
+        core: usize,
+        priority: i32,
+        outside: &HashMap<&'a str, Seen>,
+        done: &mut HashMap<&'a str, Option<Inside>>,
+    ) -> Inside {
+        match done.get(callback.name.as_str()) {
+            Some(Some(found)) => return found.clone(),
+            // A cycle of messages.
+            Some(None) => return late(outside, &callback.name),
+            None => {}
+        }
+        done.insert(&callback.name, None);
+        let blocking = known_blocking(&self.cores[core]);
+        let mut out = Inside::new();
+        for r in &callback.releases {
+            match r {
+                Release::Every(a) => out.push((a.clone(), 0)),
+                Release::After {
+                    callback: p,
+                    transit,
+                } => {
+                    let here = self.at.get(p.as_str()).is_some_and(|&(c, t, _)| {
+                        c == core && self.cores[c].threads[t].priority >= priority
+                    });
+                    let (Some(producer), true) = (self.callback(p), here) else {
+                        // One producer outside the window: as seen from outside.
+                        out = late(outside, &callback.name);
+                        break;
+                    };
+                    let way = match transit {
+                        Fact::Known(t) => t.saturating_add(blocking),
+                        Fact::Missing(_) => blocking,
+                    };
+                    let before = self.inside(producer, core, priority, outside, done);
+                    out.extend(before.into_iter().map(|(a, _)| (a, way)));
+                }
+            }
+        }
+        if out.len() > STREAMS {
+            out = late(outside, &callback.name);
+        }
+        done.insert(&callback.name, Some(out.clone()));
+        out
+    }
+
+    /// Everything that can delay `me`, and the facts it lacks.
+    fn sources(
+        &self,
+        core: usize,
+        me: &Thread,
+        outside: &HashMap<&'a str, Seen>,
+        by_source: bool,
+    ) -> (Vec<Source>, BTreeSet<String>) {
+        let here = &self.cores[core];
+        let mut known = Vec::new();
+        let mut missing = BTreeSet::new();
+        for b in &here.blocking {
+            match &b.longest {
+                Fact::Known(once) => known.push(Source {
+                    name: b.name.clone(),
+                    once: *once,
+                    cost: 0,
+                    arrival: None,
+                }),
+                Fact::Missing(what) => {
+                    missing.insert(what.clone());
+                }
+            }
+        }
+        let mut repeated = |name: String, cost, arrival: Arrival| {
+            known.push(Source {
+                name,
+                once: 0,
+                cost,
+                arrival: Some(arrival),
+            });
+        };
+        for l in &here.loads {
+            if l.above.is_some_and(|p| p < me.priority) {
+                continue;
+            }
+            match &l.work {
+                Fact::Known((cost, arrival)) => repeated(l.name.clone(), *cost, *arrival),
+                Fact::Missing(what) => {
+                    missing.insert(what.clone());
+                }
+            }
+        }
+        let mut done = HashMap::new();
+        for t in here.threads.iter().filter(|t| t.priority >= me.priority) {
+            missing.extend(t.missing.iter().cloned());
+            for c in &t.callbacks {
+                if let Some(seen) = outside.get(c.name.as_str()) {
+                    missing.extend(seen.missing.iter().cloned());
+                }
+                let cost = match &c.cost {
+                    Fact::Known(x) => Some(*x),
+                    Fact::Missing(what) => {
+                        missing.insert(what.clone());
+                        None
+                    }
+                };
+                let releases = if by_source {
+                    self.inside(c, core, me.priority, outside, &mut done)
+                } else {
+                    late(outside, &c.name)
+                };
+                for (a, way) in releases {
+                    match a {
+                        Fact::Known(a) => {
+                            if let Some(cost) = cost {
+                                repeated(c.name.clone(), cost, a);
+                            }
+                            if way > 0 {
+                                repeated(format!("waiting for the message to {}", c.name), way, a);
+                            }
+                        }
+                        Fact::Missing(what) => {
+                            missing.insert(what);
+                        }
+                    }
+                }
+            }
+        }
+        (known, missing)
+    }
+
+    fn verdict(&self, core: usize, me: &Thread, outside: &HashMap<&'a str, Seen>) -> Verdict {
+        let (found, (sources, missing)) = [true, false]
+            .map(|by_source| self.sources(core, me, outside, by_source))
+            .map(|s| (window(&s.0), s))
+            .into_iter()
+            .min_by_key(|(found, (_, missing))| (!missing.is_empty(), found.is_none(), *found))
+            .expect("two");
+        let mut shares: BTreeMap<String, Share> = BTreeMap::new();
+        for s in sources {
+            let times = s
+                .arrival
+                .and_then(|a| a.eta(found.unwrap_or(1)))
+                .unwrap_or(1);
+            let share = shares.entry(s.name.clone()).or_insert(Share {
+                name: s.name,
+                times: 0,
+                total: 0,
+            });
+            share.times += times;
+            share.total += s.once + s.cost * times;
+        }
+        let mut shares: Vec<Share> = shares.into_values().filter(|s| s.total > 0).collect();
+        shares.sort_by_key(|s| std::cmp::Reverse(s.total));
+        Verdict {
+            thread: me.name.clone(),
+            outcome: match (found, missing.is_empty()) {
+                (None, _) => Outcome::Overloaded,
+                (Some(x), true) => Outcome::Bounded(x),
+                (known, false) => Outcome::Unbounded {
+                    missing: missing.into_iter().collect(),
+                    known,
+                },
+            },
+            shares,
+        }
+    }
+}
+
+/// What [`analyse`] found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Analysis {
+    /// The verdict of every thread, by core and thread in the order given.
+    pub verdicts: Vec<Vec<Verdict>>,
+    /// Each core's known work, as [`Analysis::most_work`] counts it.
+    work: Vec<(Vec<(Ns, Arrival)>, Ns)>,
+}
+
+impl Analysis {
+    /// The most CPU time the known work of `core` takes in any window of this
+    /// length; `None` when it is overloaded.
+    ///
+    /// Let the CPU have been busy for `d` when the window starts, at most the
+    /// longest response time. Work in the window was released since then, and
+    /// `d` of it, less one round of blocking, is already done.
+    pub fn most_work(&self, core: usize, window: Ns) -> Option<Ns> {
+        let longest = self.verdicts[core]
+            .iter()
+            .map(|v| match &v.outcome {
+                Outcome::Bounded(x) => Some(*x),
+                Outcome::Unbounded { known, .. } => *known,
+                Outcome::Overloaded => None,
+            })
+            .try_fold(0, |a, x| Some(a.max(x?)))?;
+        let (work, blocking) = &self.work[core];
+        let end = window.checked_add(longest)?;
+        // The sum only grows where one more release fits in.
+        let steps = work.iter().flat_map(|(_, a)| {
+            let first = a.eta(window).unwrap_or(0);
+            let last = a.eta(end).unwrap_or(0);
+            (first..last).map(|n| (n * a.period).saturating_sub(a.jitter) + 1)
+        });
+        let mut most = 0;
+        for x in std::iter::once(window).chain(steps) {
+            let released = work.iter().try_fold(0u64, |sum, (cost, a)| {
+                sum.checked_add(a.eta(x)?.checked_mul(*cost)?)
+            })?;
+            most = most.max(released.saturating_sub(x.saturating_sub(window)));
+        }
+        most.checked_add(*blocking)
+    }
+}
+
+/// Analyse the CPUs of one system together, since a message released on one
+/// can release a callback on another.
+pub fn analyse(cores: &[Core]) -> Analysis {
+    let mut at = HashMap::new();
+    for (c, core) in cores.iter().enumerate() {
+        for (t, thread) in core.threads.iter().enumerate() {
+            for (i, cb) in thread.callbacks.iter().enumerate() {
+                at.insert(cb.name.as_str(), (c, t, i));
+            }
+        }
+    }
+    let system = System { cores, at };
+    let mut known: Vec<Vec<Known>> = cores
+        .iter()
+        .map(|c| vec![Known::default(); c.threads.len()])
+        .collect();
+    let mut outside: HashMap<&str, Seen> = HashMap::new();
+    let mut settled = false;
+    let mut round = 0;
+    let verdicts = loop {
+        let next_outside = system.outside(&outside, &known, settled);
+        let mut verdicts: Vec<Vec<Verdict>> = cores
+            .iter()
+            .enumerate()
+            .map(|(c, core)| {
+                let of = |t| system.verdict(c, t, &next_outside);
+                core.threads.iter().map(of).collect()
+            })
+            .collect();
+        let next: Vec<Vec<Known>> = verdicts
+            .iter()
+            .map(|v| v.iter().map(|v| Known::of(&v.outcome)).collect())
+            .collect();
+        if next == known && next_outside == outside {
+            if settled || outside.values().all(|s| !s.arrivals.is_empty()) {
+                break verdicts;
+            }
+            settled = true;
+            continue;
+        }
+        round += 1;
+        if round > ROUNDS + at_most(cores) {
+            // Response times that keep raising each other have no bound.
+            for (v, (new, old)) in verdicts
+                .iter_mut()
+                .flatten()
+                .zip(next.iter().flatten().zip(known.iter().flatten()))
+            {
+                if new != old {
+                    v.outcome = Outcome::Overloaded;
+                }
+            }
+            // Nor has anything that a thread of the same system delays.
+            if verdicts
+                .iter()
+                .flatten()
+                .any(|v| v.outcome == Outcome::Overloaded)
+            {
+                for v in verdicts.iter_mut().flatten() {
+                    if let Outcome::Bounded(x) = v.outcome {
+                        v.outcome = Outcome::Unbounded {
+                            missing: vec![
+                                "response times that settle: some keep raising each \
+                                           other"
+                                    .into(),
+                            ],
+                            known: Some(x),
+                        };
+                    }
+                }
+            }
+            break verdicts;
+        }
+        known = next;
+        outside = next_outside;
+    };
+    let work = cores
+        .iter()
+        .map(|core| {
+            let loads = core.loads.iter().filter_map(|l| match &l.work {
+                Fact::Known(w) => Some(*w),
+                Fact::Missing(_) => None,
+            });
+            let callbacks = core
+                .threads
+                .iter()
+                .flat_map(|t| &t.callbacks)
+                .flat_map(|c| {
+                    let seen = outside.get(c.name.as_str()).cloned().unwrap_or_default();
+                    let Fact::Known(cost) = c.cost else {
+                        return vec![];
+                    };
+                    let known = seen.arrivals.into_iter().filter_map(|a| match a {
+                        Fact::Known(a) => Some((cost, a)),
+                        Fact::Missing(_) => None,
+                    });
+                    known.collect()
+                });
+            (loads.chain(callbacks).collect(), known_blocking(core))
+        })
+        .collect();
+    Analysis { verdicts, work }
+}
+
+/// Callbacks in all: a fact travels at most this many rounds.
+fn at_most(cores: &[Core]) -> usize {
+    let threads = cores.iter().flat_map(|c| &c.threads);
+    threads.map(|t| t.callbacks.len()).sum()
+}
+
+impl Known {
+    fn of(outcome: &Outcome) -> Self {
+        match outcome {
+            Outcome::Bounded(x) => Self {
+                window: *x,
+                ..Default::default()
+            },
+            Outcome::Unbounded { missing, known } => Self {
+                window: known.unwrap_or(0),
+                missing: missing.iter().cloned().collect(),
+                overloaded: false,
+            },
+            Outcome::Overloaded => Self {
+                overloaded: true,
+                ..Default::default()
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MS: Ns = 1_000_000;
+
+    fn cb(name: &str, cost: Ns, period: Ns, jitter: Ns) -> Callback {
+        Callback {
+            name: name.into(),
+            cost: Fact::Known(cost * MS),
+            releases: vec![Release::Every(Fact::Known(Arrival {
+                period: period * MS,
+                jitter: jitter * MS,
+            }))],
+        }
+    }
+    fn thread(name: &str, priority: i32, callbacks: Vec<Callback>) -> Thread {
+        Thread {
+            name: name.into(),
+            priority,
+            dispatch: Dispatch::AnyOrder,
+            callbacks,
+            missing: vec![],
+        }
+    }
+    fn one(core: &Core) -> Vec<Verdict> {
+        analyse(std::slice::from_ref(core)).verdicts.remove(0)
+    }
+    fn bounds(core: &Core) -> Vec<Option<u64>> {
+        one(core)
+            .iter()
+            .map(|v| match v.outcome {
+                Outcome::Bounded(x) => Some(x / MS),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Burns and Wellings, Real-Time Systems and Programming Languages, the
+    /// fixed-priority example with C = 3, 3, 5 and T = 7, 12, 20: responses 3,
+    /// 6 and 20. Where a thread's busy window holds one job of its own, the
+    /// bound is the exact response time.
+    #[test]
+    fn a_textbook_task_set() {
+        let core = Core {
+            threads: vec![
+                thread("a", 3, vec![cb("a", 3, 7, 0)]),
+                thread("b", 2, vec![cb("b", 3, 12, 0)]),
+                thread("c", 1, vec![cb("c", 5, 20, 0)]),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(bounds(&core), [Some(3), Some(6), Some(20)]);
+    }
+
+    #[test]
+    fn a_window_that_ends_at_a_release_does_not_count_it() {
+        let a = Arrival {
+            period: 10,
+            jitter: 0,
+        };
+        assert_eq!(
+            [1, 9, 10, 11, 20, 21].map(|w| a.eta(w).unwrap()),
+            [1, 1, 1, 2, 2, 3]
+        );
+        let late = Arrival {
+            period: 10,
+            jitter: 1,
+        };
+        assert_eq!([9, 10].map(|w| late.eta(w).unwrap()), [1, 2]);
+    }
+
+    #[test]
+    fn equal_priorities_blocking_and_jitter_all_delay() {
+        let two = |jitter| Core {
+            threads: vec![
+                thread("a", 1, vec![cb("a", 3, 10, jitter)]),
+                thread("b", 1, vec![cb("b", 4, 20, 0)]),
+            ],
+            blocking: vec![Blocking {
+                name: "kernel".into(),
+                longest: Fact::Known(2 * MS),
+            }],
+            ..Default::default()
+        };
+        assert_eq!(bounds(&two(0)), [Some(9), Some(9)]);
+        assert_eq!(bounds(&two(2)), [Some(12), Some(12)], "a second release");
+    }
+
+    #[test]
+    fn a_missing_fact_is_named_only_where_it_can_delay() {
+        let mut low = thread("low", 1, vec![cb("low", 1, 10, 0)]);
+        low.callbacks[0].cost = Fact::Missing("the cost of low".into());
+        let core = Core {
+            threads: vec![thread("high", 2, vec![cb("high", 1, 10, 0)]), low],
+            ..Default::default()
+        };
+        let v = one(&core);
+        assert_eq!(v[0].outcome, Outcome::Bounded(MS));
+        assert_eq!(
+            v[1].outcome,
+            Outcome::Unbounded {
+                missing: vec!["the cost of low".into()],
+                known: Some(MS)
+            }
+        );
+    }
+
+    #[test]
+    fn a_full_cpu_and_a_zero_period_are_no_bound() {
+        let full = Core {
+            threads: vec![thread("a", 1, vec![cb("a", 6, 10, 0), cb("b", 6, 10, 0)])],
+            ..Default::default()
+        };
+        assert_eq!(one(&full)[0].outcome, Outcome::Overloaded);
+        let zero = Core {
+            threads: vec![thread("a", 1, vec![cb("a", 1, 0, 0)])],
+            ..Default::default()
+        };
+        assert_eq!(one(&zero)[0].outcome, Outcome::Overloaded);
+    }
+
+    #[test]
+    fn a_load_delays_only_the_threads_it_is_above() {
+        let core = Core {
+            threads: vec![
+                thread("a", 5, vec![cb("a", 1, 10, 0)]),
+                thread("b", 3, vec![cb("b", 1, 10, 0)]),
+            ],
+            loads: vec![Load {
+                name: "server".into(),
+                above: Some(4),
+                work: Fact::Known((
+                    2 * MS,
+                    Arrival {
+                        period: 100 * MS,
+                        jitter: 0,
+                    },
+                )),
+            }],
+            ..Default::default()
+        };
+        assert_eq!(bounds(&core), [Some(1), Some(4)]);
+    }
+
+    fn after(name: &str, cost: Ns, producer: &str, transit: Ns) -> Callback {
+        Callback {
+            name: name.into(),
+            cost: Fact::Known(cost * MS),
+            releases: vec![Release::After {
+                callback: producer.into(),
+                transit: Fact::Known(transit * MS),
+            }],
+        }
+    }
+
+    /// `last` follows `mid` and is more urgent, so each delays the other. By
+    /// lateness alone the two would raise each other without end at this load.
+    #[test]
+    fn a_consumer_in_its_producers_window_is_counted_by_the_source() {
+        let core = Core {
+            threads: vec![
+                thread("first", 3, vec![cb("first", 3, 20, 0)]),
+                thread("mid", 1, vec![after("mid", 8, "first", 1)]),
+                thread("last", 2, vec![after("last", 4, "mid", 1)]),
+            ],
+            ..Default::default()
+        };
+        // mid: 3 + 8 + 4, and 1 + 1 on the way. last: up to 22 late, so two of
+        // it, and first.
+        assert_eq!(bounds(&core), [Some(3), Some(17), Some(11)]);
+    }
+
+    /// A message almost a period on its way meets the next, prompt one.
+    #[test]
+    fn a_late_message_and_the_next_are_both_counted() {
+        let core = |transit| Core {
+            threads: vec![
+                thread("p", 3, vec![cb("p", 10, 100, 0)]),
+                thread("c", 2, vec![after("c", 10, "p", transit)]),
+                thread("v", 1, vec![cb("v", 5, 97, 0)]),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(bounds(&core(90))[2], Some(35));
+        assert_eq!(bounds(&core(0))[2], Some(25));
+        let mut r = simulate::Random::new(1);
+        let picks = simulate::Picks::Snapshot;
+        let seen =
+            simulate::longest_responses(&core(90), picks, false, 400_000 * MS, &mut r).longest;
+        assert!((26..=35).contains(&(seen[2] / MS)), "{seen:?}");
+    }
+
+    #[test]
+    fn a_message_crosses_to_another_cpu() {
+        let a = Core {
+            threads: vec![thread("a", 1, vec![cb("a", 5, 20, 0)])],
+            ..Default::default()
+        };
+        let b = Core {
+            threads: vec![thread("b", 1, vec![after("b", 5, "a", 1)])],
+            ..Default::default()
+        };
+        let found = analyse(&[a.clone(), b.clone()]);
+        assert_eq!(found.verdicts[1][0].outcome, Outcome::Bounded(5 * MS));
+        // Releases up to 6 late: two in 25 ms.
+        assert_eq!(found.most_work(1, 25 * MS), Some(10 * MS));
+        let mut lost = a;
+        lost.threads[0].callbacks[0].cost = Fact::Missing("the cost of a".into());
+        let v = &analyse(&[lost, b]).verdicts[1][0];
+        assert!(matches!(&v.outcome, Outcome::Unbounded { missing, .. }
+            if missing == &["the cost of a".to_string()]));
+    }
+
+    #[test]
+    fn a_cycle_of_messages_has_no_bound() {
+        let core = Core {
+            threads: vec![
+                thread("a", 1, vec![after("a", 1, "b", 0)]),
+                thread("b", 2, vec![after("b", 1, "a", 0)]),
+            ],
+            ..Default::default()
+        };
+        for v in one(&core) {
+            assert!(!matches!(v.outcome, Outcome::Bounded(_)), "{v:?}");
+        }
+        let mut fed = core;
+        let every = cb("x", 1, 20, 0).releases;
+        fed.threads[0].callbacks[0].releases.extend(every);
+        for v in one(&fed) {
+            assert!(!matches!(v.outcome, Outcome::Bounded(_)), "{v:?}");
+        }
+    }
+}

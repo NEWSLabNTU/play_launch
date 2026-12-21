@@ -1,0 +1,1100 @@
+//! Response times of the plan's real-time callbacks on Linux (issue #0130):
+//! the threads and loads of each CPU, from the contract, the plan and the host,
+//! analysed by `ros-launch-rt-engine`.
+//!
+//! **One thread per executor.** A node is a process with one executor thread;
+//! composables share their container's unless each has a process of its own.
+//! The node's other threads belong to the middleware and are a host term.
+//!
+//! **One callback per timer path and per subscription** a path is triggered by:
+//! two paths triggered by one subscription are the same rclcpp callback. Its
+//! cost is the node's `budget`, the CPU time none of the node's callbacks may
+//! pass, which a run compares with each one (`rt_budget_exceeded`).
+//!
+//! **A message arrives when its publisher ran**: the engine follows it back to
+//! what released the publisher.
+
+use super::{
+    host_terms::Host,
+    manifest_graph::{
+        GlobalDataflowGraph, build_global_graph, critical_path, subgraph_for_scope_path,
+        subtree_scope_ids,
+    },
+    manifest_loader::ManifestIndex,
+    sched_loader::{DerivedSchedPlan, budget_for},
+};
+use ros_launch_manifest_check::{Diagnostic, Severity};
+use ros_launch_manifest_sched::{ResolvedTask, posix::PosixAffinity};
+use ros_launch_manifest_types::{EffectiveTrigger, bound::spelled, field_table::Context};
+use ros_launch_rt_engine::{
+    Arrival, Callback, Core, Dispatch, Fact, Load, Ns, Outcome, Release, Share, Thread, Verdict,
+    analyse,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+const MS: f64 = 1e6;
+
+fn up(ms: f64) -> Ns {
+    (ms * MS).ceil() as Ns
+}
+
+/// play_launch's own monitor thread runs above the nodes when they leave it no
+/// CPU: 2 ms of CPU time each 10 ms, and what one batch and the check for
+/// silence can add.
+const MONITOR: (Ns, Ns) = (2_500_000, 10_000_000);
+
+/// One path of a real-time node.
+#[derive(Debug, Clone)]
+pub struct PathResponse {
+    pub node: String,
+    pub path: String,
+    pub cpu: Option<u32>,
+    pub priority: i64,
+    pub max_latency_ms: Option<f64>,
+    pub outcome: Outcome,
+    pub shares: Vec<Share>,
+}
+
+/// One event chain, with each hop charged its response time.
+#[derive(Debug, Clone)]
+pub struct ChainResponse {
+    pub scope_id: usize,
+    pub name: String,
+    pub max_latency_ms: f64,
+    pub route: Vec<String>,
+    /// The sum, over the hops that have a response time and the declared
+    /// latency of the others.
+    pub total_ms: f64,
+    /// Empty when the total is a bound.
+    pub missing: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Responses {
+    pub paths: Vec<PathResponse>,
+    pub chains: Vec<ChainResponse>,
+}
+
+struct Placed<'a> {
+    task: &'a ResolvedTask,
+    /// The one CPU it is confined to.
+    cpu: Option<u32>,
+    reserved: bool,
+}
+
+fn real_time(plan: &DerivedSchedPlan) -> BTreeMap<&str, Placed<'_>> {
+    let mut out = BTreeMap::new();
+    for task in &plan.plan.tasks {
+        let class = task.sched_class.as_deref();
+        if !matches!(class, Some("SCHED_FIFO" | "SCHED_RR" | "SCHED_DEADLINE")) {
+            continue;
+        }
+        let cpu = task.core.or_else(|| match &task.posix.as_ref()?.affinity {
+            PosixAffinity::Cpus { cpus } if cpus.len() == 1 => Some(cpus[0]),
+            _ => None,
+        });
+        for m in &task.members {
+            let reserved = class == Some("SCHED_DEADLINE");
+            out.insert(
+                m.as_str(),
+                Placed {
+                    task,
+                    cpu,
+                    reserved,
+                },
+            );
+        }
+    }
+    out
+}
+
+/// A callback of `node`: what releases it, and the paths it runs.
+struct Released {
+    name: String,
+    by: By,
+    paths: Vec<String>,
+}
+
+enum By {
+    Timer(Arrival),
+    /// A subscription, by endpoint.
+    Topic(String),
+    Unknown(String),
+}
+
+struct Builder<'a> {
+    graph: &'a GlobalDataflowGraph,
+    index: &'a ManifestIndex,
+    placed: BTreeMap<&'a str, Placed<'a>>,
+    budgets: &'a BTreeMap<String, u64>,
+    host: &'a Host,
+    single_threaded: &'a BTreeSet<String>,
+    /// Topic a subscription endpoint takes from.
+    topic_of: BTreeMap<(&'a str, &'a str), &'a str>,
+    callbacks: BTreeMap<&'a str, Vec<Released>>,
+}
+
+impl<'a> Builder<'a> {
+    fn new(
+        graph: &'a GlobalDataflowGraph,
+        index: &'a ManifestIndex,
+        plan: &'a DerivedSchedPlan,
+        budgets: &'a BTreeMap<String, u64>,
+        host: &'a Host,
+        single_threaded: &'a BTreeSet<String>,
+    ) -> Self {
+        let placed = real_time(plan);
+        let topic_of = graph
+            .topic_sub_endpoints
+            .iter()
+            .flat_map(|(t, subs)| {
+                subs.iter()
+                    .map(|(n, e, _)| ((n.as_str(), e.as_str()), t.as_str()))
+            })
+            .collect();
+        // A container's thread runs every composable in it, whatever the plan
+        // says of each.
+        let real_time_container = |c: &String| {
+            placed.contains_key(c.as_str())
+                || index
+                    .executor_of
+                    .iter()
+                    .any(|(n, d)| d == c && placed.contains_key(n.as_str()))
+        };
+        let shared = index
+            .executor_of
+            .iter()
+            .filter(|(_, c)| !index.process_per_composable && real_time_container(c))
+            .map(|(node, _)| node.as_str());
+        let callbacks = placed
+            .keys()
+            .copied()
+            .chain(shared)
+            .map(|n| (n, released(graph, n)))
+            .collect();
+        Self {
+            graph,
+            index,
+            placed,
+            budgets,
+            host,
+            single_threaded,
+            topic_of,
+            callbacks,
+        }
+    }
+
+    /// The process whose executor runs `node`.
+    fn executor(&self, node: &str) -> String {
+        match self.index.executor_of.get(node) {
+            Some(c) if !self.index.process_per_composable => c.clone(),
+            _ => node.to_string(),
+        }
+    }
+
+    /// What releases a subscription's callback.
+    fn releases(&self, node: &str, endpoint: &str) -> Vec<Release> {
+        let missing = |what: String| Release::Every(Fact::Missing(what));
+        let curve = self
+            .graph
+            .nodes
+            .get(node)
+            .and_then(|n| n.subscribers.get(endpoint))
+            .and_then(|s| s.arrival_curve.as_ref());
+        if let Some(c) = curve.filter(|c| c.rate_hz > 0.0) {
+            let period = (1e9 / c.rate_hz) as Ns;
+            return vec![Release::Every(Fact::Known(Arrival {
+                period,
+                jitter: period * u64::from(c.burst.max(1) - 1),
+            }))];
+        }
+        let Some(&topic) = self.topic_of.get(&(node, endpoint)) else {
+            return vec![missing(format!("the topic {node}/{endpoint} takes from"))];
+        };
+        let mut out = Vec::new();
+        let publishers = self.graph.topic_pub_endpoints.get(topic);
+        for (publisher, ep) in publishers.into_iter().flatten() {
+            let Some(callbacks) = self.callbacks.get(publisher.as_str()) else {
+                out.push(missing(format!(
+                    "when {topic} is published: {publisher} is not a real-time node, so its \
+                     response time has no bound (or state `arrival_curve` on {node}/{endpoint})"
+                )));
+                continue;
+            };
+            let transit = match transport(self.graph, publisher, node, Some(topic)) {
+                (_, Some(unstated)) => Fact::Missing(unstated),
+                (ms, None) => Fact::Known(up(ms)),
+            };
+            let paths = self
+                .graph
+                .nodes
+                .get(publisher)
+                .map(|n| n.paths_producing(ep))
+                .unwrap_or_default();
+            let before = out.len();
+            out.extend(
+                callbacks
+                    .iter()
+                    .filter(|c| c.paths.iter().any(|p| paths.contains(&p.as_str())))
+                    .map(|c| Release::After {
+                        callback: format!("{publisher}/{}", c.name),
+                        transit: transit.clone(),
+                    }),
+            );
+            if out.len() == before {
+                out.push(missing(format!(
+                    "when {publisher} publishes {topic}: no path of it does"
+                )));
+            }
+        }
+        if out.is_empty() {
+            out.push(missing(format!(
+                "how often {topic} is published: state `arrival_curve` on {node}/{endpoint}"
+            )));
+        }
+        out
+    }
+
+    /// Every CPU's threads and loads. `None` holds the threads confined to no
+    /// single CPU.
+    fn cores(&self) -> BTreeMap<Option<u32>, Core> {
+        let mut out: BTreeMap<Option<u32>, Core> = BTreeMap::new();
+        let mut threads: BTreeMap<String, (Option<u32>, Thread)> = BTreeMap::new();
+
+        for (&node, callbacks) in &self.callbacks {
+            let executor = self.executor(node);
+            let shared = executor != node;
+            let is_container = self.index.executor_of.values().any(|c| c == node);
+            let in_container = || {
+                self.index
+                    .executor_of
+                    .iter()
+                    .filter(|(_, c)| **c == executor)
+                    .find_map(|(n, _)| self.placed.get(n.as_str()))
+            };
+            let Some(place) = self
+                .placed
+                .get(executor.as_str())
+                .or_else(|| self.placed.get(node))
+                .or_else(in_container)
+            else {
+                continue;
+            };
+            let cost = match budget_for(self.budgets, node) {
+                Some(us) => Fact::Known(us * 1_000),
+                None => Fact::Missing(format!(
+                    "the execution time of {node}'s callbacks: `overrides.{node}.budget` in the \
+                     platform file (`play_launch measure` prints one)"
+                )),
+            };
+            let mut missing = BTreeSet::new();
+            if shared && !self.placed.contains_key(executor.as_str()) {
+                missing.insert(format!(
+                    "a real-time schedule for {executor}: its composables run on its thread, so \
+                     give the container one, or run them with `--container-mode isolated`"
+                ));
+            }
+            if (shared || is_container)
+                && !self.index.process_per_composable
+                && !self.single_threaded.contains(&executor)
+            {
+                missing.insert(format!(
+                    "a single thread for the composables of {executor}: only \
+                     `component_container` has one"
+                ));
+            }
+            if place.reserved {
+                missing.insert(format!(
+                    "a response time under SCHED_DEADLINE, which this analysis does not have \
+                     ({node})"
+                ));
+            }
+            if self
+                .graph
+                .nodes
+                .get(node)
+                .is_some_and(|n| n.concurrency.is_some())
+            {
+                missing.insert(format!(
+                    "the threads of {node}: it states `concurrency:`, and an executor with \
+                     several is not analysed"
+                ));
+            }
+            if callbacks.is_empty() && !is_container {
+                missing.insert(format!(
+                    "the callbacks of {node}: no contract states a path of it"
+                ));
+            }
+            let clients = self.graph.nodes.get(node).map(|n| n.clients.keys());
+            missing.extend(clients.into_iter().flatten().map(|c| {
+                format!(
+                    "how often a response comes back to {node}/{c}: a client's callbacks are not \
+                     analysed"
+                )
+            }));
+            let servers = self.graph.nodes.get(node).map(|n| &n.servers);
+            let mut mine: Vec<Callback> = callbacks
+                .iter()
+                .map(|c| Callback {
+                    name: format!("{node}/{}", c.name),
+                    cost: cost.clone(),
+                    releases: match &c.by {
+                        By::Timer(a) => vec![Release::Every(Fact::Known(*a))],
+                        By::Topic(e) => self.releases(node, e),
+                        By::Unknown(why) => {
+                            vec![Release::Every(Fact::Missing(why.clone()))]
+                        }
+                    },
+                })
+                .collect();
+
+            mine.extend(servers.into_iter().flatten().map(|(ep, s)| Callback {
+                name: format!("{node}/{ep}"),
+                cost: cost.clone(),
+                releases: vec![Release::Every(
+                    match s.min_interarrival.filter(|d| d.as_nanos() > 0) {
+                        Some(d) => Fact::Known(Arrival {
+                            period: d.as_nanos() as Ns,
+                            jitter: 0,
+                        }),
+                        None => Fact::Missing(format!(
+                            "how often {node}/{ep} is called: `min_interarrival`"
+                        )),
+                    },
+                )],
+            }));
+            let entry = threads.entry(executor.clone()).or_insert_with(|| {
+                (
+                    place.cpu,
+                    Thread {
+                        name: executor,
+                        priority: place.task.priority as i32,
+                        dispatch: Dispatch::AnyOrder,
+                        callbacks: vec![],
+                        missing: vec![],
+                    },
+                )
+            });
+            entry.1.callbacks.extend(mine);
+            entry.1.missing.extend(missing);
+        }
+        for (cpu, mut t) in threads.into_values() {
+            if cpu.is_none() {
+                t.missing.push(no_cpu(&t.name));
+            }
+            out.entry(cpu).or_default().threads.push(t);
+        }
+        // A thread confined to no CPU may run on every one.
+        let roaming = out.get(&None).map(|c| c.threads.clone());
+        let monitor = self.monitor(&out.keys().copied().collect::<Vec<_>>());
+        for (cpu, core) in &mut out {
+            core.blocking = self.host.blocking();
+            core.loads = self.host.loads();
+            core.loads.extend(monitor.clone());
+            if cpu.is_some() {
+                core.loads.extend(roaming.iter().flatten().map(|t| Load {
+                    name: t.name.clone(),
+                    above: Some(t.priority),
+                    work: Fact::Missing(no_cpu(&t.name)),
+                }));
+            }
+        }
+        out
+    }
+
+    /// play_launch's monitor thread, where the nodes leave it no CPU.
+    fn monitor(&self, cpus: &[Option<u32>]) -> Option<Load> {
+        // Without the host's CPUs, `Host::blocking` says the host is missing.
+        let has = self.host.cpus()?;
+        if !cpus.contains(&None) && has.iter().any(|c| !cpus.contains(&Some(*c))) {
+            return None;
+        }
+        let (cost, period) = MONITOR;
+        Some(Load {
+            name: "play_launch's monitor (no CPU is left for it alone)".into(),
+            above: None,
+            work: Fact::Known((
+                cost,
+                Arrival {
+                    period,
+                    jitter: period - cost,
+                },
+            )),
+        })
+    }
+
+    /// The verdict of every executor, by its name.
+    ///
+    /// Before 6.12 the kernel stops the real-time work that used its share of
+    /// a period on a CPU. That is charged only where the work can reach it,
+    /// which the response times without it tell.
+    fn solve(&self) -> BTreeMap<String, (Option<u32>, Verdict)> {
+        let (cpus, mut cores): (Vec<_>, Vec<_>) = self.cores().into_iter().unzip();
+        let mut limited = BTreeSet::new();
+        let found = loop {
+            let found = analyse(&cores);
+            let Some((runtime, period)) = self.host.throttle() else {
+                break found;
+            };
+            let reaches: Vec<usize> = (0..cores.len())
+                .filter(|c| !limited.contains(c))
+                .filter(|&c| found.most_work(c, period).is_none_or(|w| w >= runtime))
+                .collect();
+            if reaches.is_empty() {
+                break found;
+            }
+            for c in reaches {
+                limited.insert(c);
+                cores[c].loads.push(Load {
+                    name: "the kernel's limit on real-time work (sched_rt_runtime_us)".into(),
+                    above: None,
+                    work: Fact::Known((period - runtime, Arrival { period, jitter: 0 })),
+                });
+            }
+        };
+        cpus.iter()
+            .zip(found.verdicts)
+            .flat_map(|(cpu, v)| v.into_iter().map(|v| (v.thread.clone(), (*cpu, v))))
+            .collect()
+    }
+}
+
+fn no_cpu(executor: &str) -> String {
+    format!(
+        "one CPU for {executor}: `core` in the platform file. It may run on any, and so delay \
+         every thread"
+    )
+}
+
+/// The longest a message from `from` takes to `to`, and what is missing for
+/// that to be a bound.
+fn transport(
+    graph: &GlobalDataflowGraph,
+    from: &str,
+    to: &str,
+    topic: Option<&str>,
+) -> (f64, Option<String>) {
+    let mut longest = 0.0;
+    let mut unstated = None;
+    for e in &graph.edges {
+        if e.from != from || e.to != to || topic.is_some_and(|t| t != e.topic) {
+            continue;
+        }
+        match e.max_transport_ms {
+            Some(ms) => longest = f64::max(longest, ms),
+            None => {
+                unstated = Some(format!(
+                    "how long {} takes from {from} to {to}: a link's `max_transport`",
+                    e.topic
+                ));
+            }
+        }
+    }
+    (longest, unstated)
+}
+
+/// The callbacks the contract states for `node`: one per timer path, and one
+/// per subscription whether or not a path is triggered by it.
+fn released(graph: &GlobalDataflowGraph, node: &str) -> Vec<Released> {
+    let mut out: Vec<Released> = Vec::new();
+    let Some(n) = graph.nodes.get(node) else {
+        return out;
+    };
+    for (name, decl) in &n.paths {
+        let mut push = |callback: String, by: By| match out.iter_mut().find(|c| c.name == callback)
+        {
+            Some(c) => c.paths.push(name.clone()),
+            None => out.push(Released {
+                name: callback,
+                by,
+                paths: vec![name.clone()],
+            }),
+        };
+        match decl.effective_trigger() {
+            EffectiveTrigger::Timer { rate_hz } if rate_hz > 0.0 => {
+                let jitter = decl.timer_jitter().and_then(|j| j.ms()).unwrap_or(0.0);
+                push(
+                    name.clone(),
+                    By::Timer(Arrival {
+                        period: (1e9 / rate_hz) as Ns,
+                        jitter: up(jitter),
+                    }),
+                );
+            }
+            EffectiveTrigger::Input(endpoints) => {
+                for e in endpoints {
+                    push(e.clone(), By::Topic(e));
+                }
+            }
+            // At start-up, before the system is judged.
+            EffectiveTrigger::Once => {}
+            _ => push(
+                name.clone(),
+                By::Unknown(format!(
+                    "how often {node}/{name} runs: its trigger states no rate"
+                )),
+            ),
+        }
+    }
+    for e in n.subscribers.keys() {
+        if !out.iter().any(|c| matches!(&c.by, By::Topic(t) if t == e)) {
+            out.push(Released {
+                name: e.clone(),
+                by: By::Topic(e.clone()),
+                paths: vec![],
+            });
+        }
+    }
+    out
+}
+
+/// The response times of every path of a real-time node, and of the event
+/// chains. Empty when the plan has none or is not for Linux. `single_threaded`
+/// names the containers whose composables share one thread.
+pub fn responses(
+    index: &ManifestIndex,
+    plan: &DerivedSchedPlan,
+    budgets: &BTreeMap<String, u64>,
+    host: &Host,
+    single_threaded: &BTreeSet<String>,
+) -> Responses {
+    if !matches!(plan.target.as_str(), "posix" | "native") || real_time(plan).is_empty() {
+        return Responses::default();
+    }
+    let graph = build_global_graph(index);
+    let builder = Builder::new(&graph, index, plan, budgets, host, single_threaded);
+    let verdicts = builder.solve();
+    let mut out = Responses::default();
+    for &node in builder.placed.keys() {
+        let Some((cpu, v)) = verdicts.get(&builder.executor(node)) else {
+            continue;
+        };
+        for (path, decl) in graph.nodes.get(node).iter().flat_map(|n| &n.paths) {
+            if matches!(decl.effective_trigger(), EffectiveTrigger::Once) {
+                continue;
+            }
+            out.paths.push(PathResponse {
+                node: node.to_string(),
+                path: path.clone(),
+                cpu: *cpu,
+                priority: builder.placed[node].task.priority,
+                max_latency_ms: decl.max_latency.as_ref().and_then(|b| b.ms()),
+                outcome: v.outcome.clone(),
+                shares: v.shares.clone(),
+            });
+        }
+    }
+    out.chains = chains(index, &graph, &out.paths);
+    out
+}
+
+/// Each event chain on the route its budget is judged on, with every path's
+/// declared `max_latency` replaced by its response time.
+fn chains(
+    index: &ManifestIndex,
+    graph: &GlobalDataflowGraph,
+    paths: &[PathResponse],
+) -> Vec<ChainResponse> {
+    let of: BTreeMap<(&str, &str), &PathResponse> = paths
+        .iter()
+        .map(|p| ((p.node.as_str(), p.path.as_str()), p))
+        .collect();
+    let mut analysed = graph.clone();
+    for (fqn, n) in &mut analysed.nodes {
+        for (name, decl) in &mut n.paths {
+            let window = of
+                .get(&(fqn.as_str(), name.as_str()))
+                .and_then(|p| match &p.outcome {
+                    Outcome::Bounded(x) => Some(*x),
+                    Outcome::Unbounded { known, .. } => *known,
+                    Outcome::Overloaded => None,
+                });
+            if let Some(x) = window {
+                let value = ros_launch_manifest_types::duration::Duration::from_nanos(x as i64);
+                decl.max_latency = Some(spelled(Context::Path, "max_latency", value));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for sp in &index.scope_paths {
+        let Some(max_latency_ms) = sp.path.max_latency.as_ref().and_then(|b| b.ms()) else {
+            continue;
+        };
+        let moded = analysed.running_in(&sp.path.in_mode);
+        let subgraph = subgraph_for_scope_path(
+            &moded,
+            subtree_scope_ids(index, sp.scope_id),
+            &sp.input_topics,
+            &sp.output_topics,
+        );
+        let Some(cp) = critical_path(&subgraph, sp.path.chain_route()) else {
+            continue;
+        };
+        let mut missing = BTreeSet::new();
+        let mut any = false;
+        for (node, path) in &cp.vertices {
+            match path.as_deref().and_then(|p| of.get(&(node.as_str(), p))) {
+                Some(p) => {
+                    any = true;
+                    match &p.outcome {
+                        Outcome::Bounded(_) => {}
+                        Outcome::Unbounded { missing: m, .. } => missing.extend(m.iter().cloned()),
+                        Outcome::Overloaded => {
+                            missing.insert(format!("a free CPU for {node}: it is overloaded"));
+                        }
+                    }
+                }
+                None => {
+                    missing.insert(format!(
+                        "a response time for {node}: it is not a real-time node"
+                    ));
+                }
+            }
+        }
+        for hop in cp.nodes.windows(2) {
+            missing.extend(transport(&moded, &hop[0], &hop[1], None).1);
+        }
+        // No hop was analysed: `chain-latency` says all there is.
+        if !any {
+            continue;
+        }
+        missing.extend(
+            cp.unknown_reads
+                .iter()
+                .map(|r| format!("how long {r} waits for its trigger")),
+        );
+        out.push(ChainResponse {
+            scope_id: sp.scope_id,
+            name: sp.path_name.clone(),
+            max_latency_ms,
+            route: cp.nodes,
+            total_ms: cp.total_ms,
+            missing: missing.into_iter().collect(),
+        });
+    }
+    out
+}
+
+impl Responses {
+    /// What the plan does not keep. A warning and never an error: a response
+    /// time is an upper bound, so one past its limit shows that the limit is
+    /// not proved, not that it will be missed.
+    pub fn diagnostics(&self) -> Vec<Diagnostic> {
+        let warning = |rule: &str, path: String, message: String| Diagnostic {
+            rule_id: rule.into(),
+            severity: Severity::Warning,
+            message,
+            path,
+            span: None,
+        };
+        let mut out = Vec::new();
+        for p in &self.paths {
+            let at = format!("nodes.{}.paths.{}.max_latency", p.node, p.path);
+            let reasons = || {
+                let parts: Vec<String> = p.shares.iter().take(4).map(share).collect();
+                parts.join(", ")
+            };
+            match &p.outcome {
+                Outcome::Overloaded => out.push(warning(
+                    "response-time",
+                    at,
+                    format!(
+                        "{}/{} has no response time: the real-time work at its priority and \
+                         above needs a whole CPU or more ({})",
+                        p.node,
+                        p.path,
+                        reasons()
+                    ),
+                )),
+                Outcome::Bounded(x) | Outcome::Unbounded { known: Some(x), .. } => {
+                    if let Some(max) = p.max_latency_ms
+                        && *x as f64 / MS > max
+                    {
+                        out.push(warning(
+                            "response-time",
+                            at,
+                            format!(
+                                "{}/{} can take {:.2} ms from its release, past its max_latency \
+                                 {max} ms: {}{}",
+                                p.node,
+                                p.path,
+                                *x as f64 / MS,
+                                reasons(),
+                                if matches!(p.outcome, Outcome::Unbounded { .. }) {
+                                    ". Facts are missing, so it can take longer still"
+                                } else {
+                                    ""
+                                }
+                            ),
+                        ));
+                    }
+                }
+                Outcome::Unbounded { known: None, .. } => {}
+            }
+        }
+        for c in self.chains.iter().filter(|c| c.total_ms > c.max_latency_ms) {
+            out.push(warning(
+                "chain-response-time",
+                format!("event_chains.{}", c.name),
+                format!(
+                    "event chain '{}' (scope {}) can take {:.2} ms with each hop's response \
+                     time, past its max_latency {} ms: {}",
+                    c.name,
+                    c.scope_id,
+                    c.total_ms,
+                    c.max_latency_ms,
+                    c.route.join(" -> ")
+                ),
+            ));
+        }
+        out
+    }
+
+    /// The table `check --explain` prints; empty without a real-time path.
+    pub fn render(&self) -> String {
+        if self.paths.is_empty() {
+            return String::new();
+        }
+        let mut notes: Vec<&String> = Vec::new();
+        for m in self
+            .paths
+            .iter()
+            .filter_map(|p| match &p.outcome {
+                Outcome::Unbounded { missing, .. } => Some(missing),
+                _ => None,
+            })
+            .chain(self.chains.iter().map(|c| &c.missing))
+            .flatten()
+        {
+            if !notes.contains(&m) {
+                notes.push(m);
+            }
+        }
+        let cite = |missing: &[String]| {
+            let mut n: Vec<usize> = missing
+                .iter()
+                .filter_map(|m| notes.iter().position(|n| *n == m))
+                .map(|i| i + 1)
+                .collect();
+            n.sort_unstable();
+            let n: Vec<String> = n.iter().map(ToString::to_string).collect();
+            format!("NOT BOUNDED: missing {}", n.join(", "))
+        };
+        let limit = |x: f64, max: Option<f64>| match max {
+            Some(m) if x > m => format!("LATE, past {m} ms"),
+            Some(m) => format!("within {m} ms"),
+            None => "no max_latency to judge".into(),
+        };
+        let mut out =
+            String::from("\n-- Response times of the real-time callbacks (--explain) --\n");
+        for p in &self.paths {
+            let place = match p.cpu {
+                Some(c) => format!("CPU {c}, priority {}", p.priority),
+                None => format!("any CPU, priority {}", p.priority),
+            };
+            let (time, verdict) = match &p.outcome {
+                Outcome::Bounded(x) => {
+                    let x = *x as f64 / MS;
+                    (format!("{x:.2} ms"), limit(x, p.max_latency_ms))
+                }
+                Outcome::Unbounded { missing, known } => (
+                    known.map_or("?".into(), |x| format!("over {:.2} ms", x as f64 / MS)),
+                    cite(missing),
+                ),
+                Outcome::Overloaded => ("?".into(), "OVERLOADED: the CPU is full".into()),
+            };
+            out.push_str(&format!(
+                "  {}/{}  [{place}]\n             {time}  {verdict}\n",
+                p.node, p.path
+            ));
+            let shares: Vec<String> = p.shares.iter().map(share).collect();
+            if !shares.is_empty() {
+                out.push_str(&format!("             = {}\n", shares.join(" + ")));
+            }
+        }
+        for c in &self.chains {
+            let verdict = if c.missing.is_empty() {
+                format!(
+                    "{:.2} ms  {}",
+                    c.total_ms,
+                    limit(c.total_ms, Some(c.max_latency_ms))
+                )
+            } else {
+                format!("over {:.2} ms  {}", c.total_ms, cite(&c.missing))
+            };
+            out.push_str(&format!(
+                "  event chain {}\n             {verdict}\n",
+                c.name
+            ));
+        }
+        if !notes.is_empty() {
+            out.push_str("  Missing:\n");
+            for (i, n) in notes.iter().enumerate() {
+                out.push_str(&format!("  {:>4}. {n}\n", i + 1));
+            }
+        }
+        out.push_str(
+            "  Taken as given: callbacks do not block, a node runs one executor thread and publishes \
+             once per run, and it has no callback the contract does not state. Not counted: the \
+             parameter services and /parameter_events, which every rclcpp node also answers. \
+             `callbacks.json` of a run lists every callback and each one that blocked.\n",
+        );
+        out
+    }
+}
+
+fn share(s: &Share) -> String {
+    let ms = s.total as f64 / MS;
+    if s.times > 1 {
+        format!("{} {ms:.2} ms in {} runs", s.name, s.times)
+    } else {
+        format!("{} {ms:.2} ms", s.name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ros::{host_terms::tests as hosts, launch_dump::LaunchDump, sched_loader};
+
+    const LAUNCH: &str = r#"<launch>
+  <node pkg="p" exec="lidar" name="lidar"/>
+  <node pkg="p" exec="detect" name="detect"/>
+  <node pkg="p" exec="brake" name="brake"/>
+</launch>"#;
+
+    /// lidar 2 ms each 20 ms, then detect 8 ms, then brake 3 ms.
+    const CONTRACT: &str = r#"
+nodes:
+  lidar:
+    pub: { scan: {} }
+    paths:
+      sample: { trigger: { timer: { rate: 50Hz } }, output: [scan], max_latency: 5ms }
+  detect:
+    sub: { scan: { link: local } }
+    pub: { obstacles: {} }
+    paths:
+      detect: { trigger: { input: [scan] }, output: [obstacles], max_latency: 12ms }
+  brake:
+    sub: { obstacles: { link: local } }
+    pub: { cmd: {} }
+    paths:
+      brake: { trigger: { input: [obstacles] }, output: [cmd], max_latency: 15ms }
+event_chains:
+  stop: { trigger: { input: [/scan] }, output: [/cmd], max_latency: 60ms }
+links:
+  local: { max_transport: 1ms }
+topics:
+  /scan: { type: std_msgs/msg/Header, pub: [lidar/scan], sub: [detect/scan] }
+  /obstacles: { type: std_msgs/msg/Header, pub: [detect/obstacles], sub: [brake/obstacles] }
+  /cmd: { type: std_msgs/msg/Header, pub: [brake/cmd] }
+"#;
+
+    const PLAN: &str = r#"
+target: posix
+priority_assignment: manual
+resources: { rt_priority_band: { min: 10, max: 40 } }
+overrides:
+  lidar: { sched_class: SCHED_FIFO, priority: 30, core: 2, budget: 2ms }
+  detect: { sched_class: SCHED_FIFO, priority: 20, core: 2, budget: 8ms }
+  brake: { sched_class: SCHED_FIFO, priority: 25, core: 2, budget: 3ms }
+"#;
+
+    /// A PREEMPT_RT host with nothing else to charge.
+    const QUIET: &str = "terms:\n  \
+         kernel_blocking: { longest: 0us, source: test }\n  \
+         interrupts: { cost: 0us, period: 10ms, source: test }\n  \
+         middleware_threads: { cost: 0us, period: 10ms, source: test }\n  \
+         middleware_locks: { longest: 0us, source: test }\n";
+
+    fn run(launch: &str, contract: &str, plan: &str, host: &[&str], isolated: bool) -> Responses {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str, text: &str| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, text).unwrap();
+            p
+        };
+        let launch = at("bringup.launch.xml", launch);
+        at("bringup.contract.yaml", contract);
+        let platform = at("bringup.system.posix.yaml", plan);
+        let record = crate::verbs::parse_launch_file(&launch, Default::default()).unwrap();
+        let dump: LaunchDump =
+            serde_json::from_str(&serde_json::to_string(&record).unwrap()).unwrap();
+        let index = crate::ros::manifest_loader::load_manifests(
+            &dump,
+            &crate::ros::manifest_loader::ContractSources {
+                target: Default::default(),
+                overlays: Vec::new(),
+                provider: true,
+                lock: Default::default(),
+                process_per_composable: isolated,
+                supervision: None,
+                realization: None,
+            },
+        )
+        .unwrap();
+        assert!(
+            index.load_diagnostics.is_empty(),
+            "{:?}",
+            index.load_diagnostics
+        );
+        let derived = sched_loader::check_sched(&dump, Some(&index), &platform, "posix").unwrap();
+        let budgets = sched_loader::posix_budgets(
+            &ros_launch_manifest_sched::parse_platform_file(&platform).unwrap(),
+        );
+        responses(
+            &index,
+            &derived,
+            &budgets,
+            &hosts::host(host).unwrap(),
+            &sched_loader::single_threaded_containers(&dump),
+        )
+    }
+
+    fn quiet() -> Vec<String> {
+        vec![hosts::model("6.8.0-rt", true, -1), QUIET.into()]
+    }
+    fn on_quiet(contract: &str, plan: &str) -> Responses {
+        let q = quiet();
+        let q: Vec<&str> = q.iter().map(String::as_str).collect();
+        run(LAUNCH, contract, plan, &q, false)
+    }
+    fn ms(r: &Responses, node: &str) -> Option<f64> {
+        let p = r.paths.iter().find(|p| p.node == node).unwrap();
+        match p.outcome {
+            Outcome::Bounded(x) => Some(x as f64 / MS),
+            _ => None,
+        }
+    }
+    fn missing<'a>(r: &'a Responses, node: &str) -> Vec<&'a str> {
+        let p = r.paths.iter().find(|p| p.node == node).unwrap();
+        match &p.outcome {
+            Outcome::Unbounded { missing, .. } => missing.iter().map(String::as_str).collect(),
+            o => panic!("{node}: {o:?}"),
+        }
+    }
+
+    /// lidar: its own 2. detect: 8 + lidar 2 + brake 3, and 1 for each message on
+    /// its way. An obstacles message is up to 19 ms late, so two can arrive
+    /// together: brake takes
+    /// 2 * 3 + lidar 2.
+    #[test]
+    fn a_chain_on_one_cpu() {
+        let r = on_quiet(CONTRACT, PLAN);
+        assert_eq!(ms(&r, "/lidar"), Some(2.0));
+        assert_eq!(ms(&r, "/brake"), Some(8.0));
+        assert_eq!(ms(&r, "/detect"), Some(15.0));
+        let c = &r.chains[0];
+        // The stimulus costs nothing: 1 + 15 + 1 + 8.
+        assert_eq!((c.total_ms, c.missing.len()), (25.0, 0));
+        let d = r.diagnostics();
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert!(d[0].message.starts_with("/detect/detect can take 15.00 ms"));
+        assert!(matches!(d[0].severity, Severity::Warning));
+        let t = r.render();
+        assert!(
+            t.contains("within 60 ms") && !t.contains("NOT BOUNDED"),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn each_missing_fact_is_named_and_leaves_no_bound() {
+        let has = |r: &Responses, node: &str, what: &str| {
+            let m = missing(r, node);
+            assert!(m.iter().any(|m| m.contains(what)), "{what}: {m:?}");
+        };
+        let r = on_quiet(CONTRACT, &PLAN.replace(", budget: 3ms", ""));
+        has(&r, "/brake", "execution time of /brake");
+        has(&r, "/detect", "execution time of /brake");
+        assert_eq!(ms(&r, "/lidar"), Some(2.0), "above brake");
+        assert!(!r.chains[0].missing.is_empty());
+
+        let r = on_quiet(
+            CONTRACT,
+            &PLAN.replace("priority: 25, core: 2,", "priority: 25,"),
+        );
+        has(&r, "/brake", "one CPU for /brake");
+        has(&r, "/detect", "one CPU for /brake");
+
+        let r = on_quiet(&CONTRACT.replace("link: local", ""), PLAN);
+        has(&r, "/detect", "how long /scan takes");
+
+        let r = on_quiet(&CONTRACT.replace("pub: [lidar/scan], ", ""), PLAN);
+        has(&r, "/detect", "how often /scan is published");
+        let curve = CONTRACT.replace("pub: [lidar/scan], ", "").replace(
+            "sub: { scan: { link: local } }",
+            "sub: { scan: { link: local, arrival_curve: { rate: 50Hz, burst: 1 } } }",
+        );
+        assert!(ms(&on_quiet(&curve, PLAN), "/detect").is_some());
+
+        let r = run(LAUNCH, CONTRACT, PLAN, &[], false);
+        has(&r, "/lidar", "the target host");
+        let old = hosts::model("5.15.0-176-generic", false, 950_000);
+        let r = run(LAUNCH, CONTRACT, PLAN, &[&old, hosts::TERMS], false);
+        has(&r, "/lidar", "not PREEMPT_RT");
+        assert!(r.render().contains("NOT BOUNDED"));
+    }
+
+    #[test]
+    fn a_cycle_of_messages_ends_without_a_bound() {
+        let cycle = CONTRACT
+            .replace(
+                "sub: { obstacles: { link: local } }",
+                "sub: { obstacles: { link: local }, back: { link: local } }",
+            )
+            .replace("input: [obstacles] }", "input: [obstacles, back] }")
+            .replace(
+                "pub: [brake/cmd] }",
+                "pub: [brake/cmd], sub: [brake/back] }",
+            );
+        assert_eq!(ms(&on_quiet(&cycle, PLAN), "/brake"), None);
+    }
+
+    #[test]
+    fn the_host_is_charged() {
+        let model = hosts::model("6.8.0-rt", true, 950_000);
+        let r = run(LAUNCH, CONTRACT, PLAN, &[&model, hosts::TERMS], false);
+        // 2 + kernel 0.1 + lock 0.02 + interrupts 0.05 + middleware 0.1, the
+        // last two twice.
+        assert_eq!(ms(&r, "/lidar"), Some(2.42));
+        // 65% busy never reaches a limit of 95%; at 30% it does.
+        let low = hosts::model("6.8.0-rt", true, 300_000);
+        let r = run(LAUNCH, CONTRACT, PLAN, &[&low, hosts::TERMS], false);
+        assert!(ms(&r, "/lidar").unwrap() > 700.0);
+        let new = hosts::model("6.12.0-rt", true, 950_000);
+        let r = run(LAUNCH, CONTRACT, PLAN, &[&new, hosts::TERMS], false);
+        assert!(ms(&r, "/lidar").unwrap() > 52.0);
+        // No CPU is left for play_launch's monitor.
+        let one = hosts::model("6.8.0-rt", true, -1).replace("0-2,5", "2");
+        let r = run(LAUNCH, CONTRACT, PLAN, &[&one, hosts::TERMS], false);
+        assert_eq!(ms(&r, "/lidar"), Some(7.42), "2.5 ms, twice");
+    }
+
+    #[test]
+    fn composables_of_a_container_share_its_thread() {
+        let launch = |exec: &str| {
+            format!(
+                r#"<launch>
+  <node pkg="p" exec="lidar" name="lidar"/>
+  <node_container pkg="rclcpp_components" exec="{exec}" name="box" namespace="/">
+    <composable_node pkg="p" plugin="p::Detect" name="detect"/>
+    <composable_node pkg="p" plugin="p::Brake" name="brake"/>
+  </node_container>
+</launch>"#
+            )
+        };
+        let plan = PLAN.to_string()
+            + "  box: { sched_class: SCHED_FIFO, priority: 20, core: 2, budget: 8ms }\n";
+        let q = quiet();
+        let q: Vec<&str> = q.iter().map(String::as_str).collect();
+        let of = |exec: &str, isolated| run(&launch(exec), CONTRACT, &plan, &q, isolated);
+        let r = of("component_container", false);
+        assert_eq!(ms(&r, "/detect"), ms(&r, "/brake"), "one thread");
+        assert_eq!(ms(&r, "/brake"), Some(15.0));
+        let r = of("component_container_mt", false);
+        assert!(missing(&r, "/brake")[0].contains("a single thread"));
+        let r = of("component_container_mt", true);
+        assert_eq!(ms(&r, "/brake"), Some(8.0), "a process of its own");
+    }
+}

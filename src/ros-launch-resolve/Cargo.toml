@@ -12,7 +12,7 @@
 # layer exists to remove for downstream consumers (nano-ros issue 0285).
 [workspace]
 resolver = "2"
-members = ["resolve", "cli"]
+members = ["resolve", "cli", "rt-engine"]
 
 [workspace.package]
 # Tracks play_launch's release version. These crates lived in their own
@@ -43,6 +43,7 @@ ros-launch-manifest-check = { git = "https://github.com/nano-ros-project/ros-lau
 # reason as the checker: its `smt` (phase 91 E5, the worst-case prover) is
 # z3, and the leaf decides (`ros-launch-resolve`'s own `smt` forwards it).
 ros-launch-manifest-rlx = { git = "https://github.com/nano-ros-project/ros-launch-manifest.git", tag = "v0.3.64", default-features = false }
+ros-launch-rt-engine = { path = "rt-engine" }
 play_launch_parser = { path = "parser/crates/play_launch_parser", default-features = false }
 eyre = "0.6"
 serde = { version = "1", features = ["derive"] }

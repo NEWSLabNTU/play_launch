@@ -6544,3 +6544,35 @@ fn an_algebraic_loop_is_named_and_its_chain_reported() {
         "{out}"
     );
 }
+
+/// W5 (#0130): `check --explain` prints the response times of the plan's
+/// real-time callbacks, names what keeps each from being a bound, and `--host`
+/// adds the target's terms. The arithmetic is tested in the resolver.
+#[test]
+fn check_explain_names_what_keeps_a_response_time_from_being_a_bound() {
+    let check = |host: Option<&str>| {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("host.yaml");
+        let mut args = vec!["--explain"];
+        if let Some(text) = host {
+            std::fs::write(&file, text).unwrap();
+            args.extend(["--host", file.to_str().unwrap()]);
+        }
+        check_takeover("contract_derived_chain", &args)
+    };
+    let (code, out) = check(None);
+    assert_eq!(code, 0, "{out}");
+    for needle in [
+        "/control/control_node/control  [CPU 0, priority 20]",
+        "NOT BOUNDED: missing",
+        "the execution time of /control/control_node's callbacks",
+        "the target host: pass the host_model.json",
+    ] {
+        assert!(out.contains(needle), "`{needle}` not in:\n{out}");
+    }
+    assert!(!out.contains("[response-time]"), "{out}");
+
+    let (code, out) = check(Some("terms: { interupts: { cost: 1us } }"));
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("interupts"), "{out}");
+}

@@ -48,11 +48,13 @@ public:
 
         // Unbuffered and flushed: a run killed by the harness must not lose
         // its tail, or the miss count silently under-reports.
-        std::printf(
-          "CHAIN seq=%u latency_ms=%.3f deadline_ms=%.1f late=%d total=%lu missed=%lu\n",
-          in->seq, latency_ms, deadline_ms_, late ? 1 : 0,
-          static_cast<unsigned long>(total_), static_cast<unsigned long>(missed_));
-        std::fflush(stdout);
+        if (!rt_av_demo::for_bound()) {
+          std::printf(
+            "CHAIN seq=%u latency_ms=%.3f deadline_ms=%.1f late=%d total=%lu missed=%lu\n",
+            in->seq, latency_ms, deadline_ms_, late ? 1 : 0,
+            static_cast<unsigned long>(total_), static_cast<unsigned long>(missed_));
+          std::fflush(stdout);
+        }
 
         pub_->publish(rt_av_demo::make_msg(in->header.stamp, in->seq, "brake"));
       });
