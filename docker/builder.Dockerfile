@@ -49,6 +49,9 @@ RUN apt-get update && \
       ros-humble-ament-index-cpp \
       ros-humble-ros2launch \
       ros-humble-demo-nodes-cpp \
+      ros-humble-demo-nodes-py \
+      ros-humble-action-tutorials-cpp \
+      ros-humble-lifecycle \
       ros-humble-composition \
       ros-humble-ament-cpplint \
       ros-humble-ament-clang-format \

@@ -61,14 +61,18 @@ jobs:
         just build
         pip3 install --no-deps dist/*.whl
 
-    # The lifecycle gate (phase 86) and the startup-timeline test
-    # (interception.rs) launch the `lifecycle` demo package's
-    # lifecycle_talker, so the package must be installed before `just test`
-    # as well as the parity gates. The builder image does not ship it.
-    - name: Install the lifecycle demo package
+    # Demo packages the tests launch that the builder image does not ship
+    # (it has demo_nodes_cpp and composition): `lifecycle` for the
+    # lifecycle gate (phase 86) and the startup-timeline test
+    # (interception.rs), `demo_nodes_py` for e2e_protection.rs and
+    # `action_tutorials_cpp` for graph_endpoints.rs. Without one, the launch
+    # fails to resolve, and the test reports what it waited for (no frames,
+    # no /api/graph), not the missing package.
+    - name: Install the demo packages the tests launch
       run: |
         apt-get update
-        apt-get install -y --no-install-recommends ros-humble-lifecycle
+        apt-get install -y --no-install-recommends \
+          ros-humble-lifecycle ros-humble-demo-nodes-py ros-humble-action-tutorials-cpp
 
     - name: Run tests
       run: |
