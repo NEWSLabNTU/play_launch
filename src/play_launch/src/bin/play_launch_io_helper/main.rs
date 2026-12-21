@@ -7,7 +7,11 @@
 //! length-prefixed bincode messages.
 
 use eyre::{Context, Result};
-use play_launch::ipc::{ProcIoResult, Request, Response, decode_message, encode_message};
+use play_launch::ipc::{
+    ProcIoError, ProcIoResult, ProcIoStats, Request, Response,
+    caller::{Caller, Refusal},
+    decode_message, encode_message,
+};
 use std::os::unix::io::{FromRawFd, RawFd};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::{debug, error, info};
@@ -52,6 +56,8 @@ impl HelperConfig {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let caller = Caller::of_this_process();
+
     // CRITICAL: Set up parent death signal to prevent orphans
     // If play_launch (parent) crashes, helper receives SIGTERM and exits
     #[cfg(target_os = "linux")]
@@ -92,7 +98,7 @@ async fn main() -> Result<()> {
     info!("Pipe streams ready, starting request handler");
 
     // Handle requests from pipes
-    if let Err(e) = handle_client(request_stream, response_stream).await {
+    if let Err(e) = handle_client(caller, request_stream, response_stream).await {
         error!("Error handling client: {}", e);
     }
 
@@ -103,6 +109,7 @@ async fn main() -> Result<()> {
 
 /// Handle requests from pipes (separate read and write streams)
 async fn handle_client(
+    caller: Caller,
     mut request_stream: tokio::fs::File,
     mut response_stream: tokio::fs::File,
 ) -> Result<()> {
@@ -144,8 +151,8 @@ async fn handle_client(
 
         // Process request
         let response = match request {
-            Request::ReadProcIo { pid } => handle_read_proc_io(pid),
-            Request::ReadProcIoBatch { pids } => handle_read_proc_io_batch(pids),
+            Request::ReadProcIo { pid } => handle_read_proc_io(&caller, pid),
+            Request::ReadProcIoBatch { pids } => handle_read_proc_io_batch(&caller, pids),
             Request::Ping => Response::Pong,
             Request::Shutdown => {
                 shutdown_requested = true;
@@ -173,20 +180,32 @@ async fn handle_client(
 }
 
 /// Handle single PID I/O read request
-fn handle_read_proc_io(pid: u32) -> Response {
-    let result = read_proc_io_stats(pid);
+fn handle_read_proc_io(caller: &Caller, pid: u32) -> Response {
+    let result = read_for(caller, pid);
     Response::ProcIo(ProcIoResult { pid, result })
 }
 
 /// Handle batch PID I/O read request
-fn handle_read_proc_io_batch(pids: Vec<u32>) -> Response {
+fn handle_read_proc_io_batch(caller: &Caller, pids: Vec<u32>) -> Response {
     let results: Vec<ProcIoResult> = pids
         .into_iter()
         .map(|pid| ProcIoResult {
             pid,
-            result: read_proc_io_stats(pid),
+            result: read_for(caller, pid),
         })
         .collect();
 
     Response::ProcIoBatch(results)
+}
+
+/// Read `pid`'s I/O statistics if it is the caller's user's process (#0135).
+fn read_for(caller: &Caller, pid: u32) -> Result<ProcIoStats, ProcIoError> {
+    caller.owns(pid).map_err(|refusal| {
+        debug!("refusing to read pid {pid}: {refusal}");
+        match refusal {
+            Refusal::NoSuchProcess => ProcIoError::ProcessNotFound,
+            _ => ProcIoError::PermissionDenied,
+        }
+    })?;
+    read_proc_io_stats(pid)
 }

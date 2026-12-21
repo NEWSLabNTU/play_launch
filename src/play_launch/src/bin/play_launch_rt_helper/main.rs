@@ -17,12 +17,12 @@
 
 use eyre::{Context, Result};
 use play_launch::{
-    ipc::{SchedRequest, SchedResponse, decode_message, encode_message},
-    sched::apply_task,
+    ipc::{SchedRequest, SchedResponse, caller::Caller, decode_message, encode_message},
+    sched::{AppliedTask, SchedApplyError, apply_task, proc_start_time},
 };
 use std::os::unix::io::{FromRawFd, RawFd};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 
 #[derive(Debug)]
 struct HelperConfig {
@@ -60,6 +60,9 @@ impl HelperConfig {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // First, while the parent is certainly the process that started us.
+    let caller = Caller::of_this_process();
+
     // CRITICAL: Set up parent death signal to prevent orphans
     // If play_launch (parent) crashes, helper receives SIGTERM and exits
     #[cfg(target_os = "linux")]
@@ -100,7 +103,7 @@ async fn main() -> Result<()> {
     info!("Pipe streams ready, starting request handler");
 
     // Handle requests from pipes
-    if let Err(e) = handle_client(request_stream, response_stream).await {
+    if let Err(e) = handle_client(caller, request_stream, response_stream).await {
         error!("Error handling client: {}", e);
     }
 
@@ -111,6 +114,7 @@ async fn main() -> Result<()> {
 
 /// Handle requests from pipes (separate read and write streams)
 async fn handle_client(
+    caller: Caller,
     mut request_stream: tokio::fs::File,
     mut response_stream: tokio::fs::File,
 ) -> Result<()> {
@@ -154,7 +158,7 @@ async fn handle_client(
         // Process request
         let response = match request {
             SchedRequest::ApplySched { pid, task } => {
-                SchedResponse::Applied(apply_task(pid, &task))
+                SchedResponse::Applied(apply_for(&caller, pid, &task))
             }
             SchedRequest::Ping => SchedResponse::Pong,
             SchedRequest::Shutdown => {
@@ -180,4 +184,26 @@ async fn handle_client(
     }
 
     Ok(())
+}
+
+/// Apply `task` to `pid` if the caller owns and started it.
+///
+/// The check and the syscalls are not atomic: scheduling is set by thread id
+/// and Linux has no pidfd form. If the pid changed hands in between, that is
+/// reported, but the change has been made.
+fn apply_for(caller: &Caller, pid: u32, task: &AppliedTask) -> Result<(), SchedApplyError> {
+    let refused = |reason: String| {
+        warn!("refusing to schedule pid {pid}: {reason}");
+        SchedApplyError::Refused { pid, reason }
+    };
+    let started = proc_start_time(pid);
+    caller.started(pid).map_err(|r| refused(r.to_string()))?;
+    apply_task(pid, task)?;
+    match proc_start_time(pid) {
+        // Gone is an ordinary exit; another start time is another process.
+        Some(now) if Some(now) != started => Err(refused(
+            "the pid was reused by another process while its scheduling was being set".into(),
+        )),
+        _ => Ok(()),
+    }
 }

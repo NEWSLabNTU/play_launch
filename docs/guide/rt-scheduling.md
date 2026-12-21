@@ -905,6 +905,21 @@ play_launch_rt_helper  (ROS-free, holds CAP_SYS_NICE only)
   path, and the only one available from a `pip install` — the `just` recipe
   below needs a source checkout. File capabilities do not change the user —
   the helper runs as *you*, with exactly one extra permission.
+- **The helper acts only for the user who started it.** It refuses a process
+  that runs as another user, or that the calling play_launch did not start,
+  so a node started through `sudo` in a launch prefix is not scheduled unless
+  play_launch itself runs as root. The I/O helper refuses other users'
+  processes too.
+- **Choose who may run it.** Anyone who can execute the helper can still give
+  their own processes real-time priority, and one busy loop at any real-time
+  priority can starve the rest of the machine. On a shared machine, limit both
+  helpers to one group before granting the capability (changing the owner
+  or group drops it):
+
+      sudo chgrp realtime play_launch_rt_helper play_launch_io_helper
+      chmod 750 play_launch_rt_helper play_launch_io_helper
+      play_launch setcap
+
 - **Re-run it after every rebuild or upgrade.** A file capability is bound to
   the exact CONTENTS of a binary, so replacing the binary drops it. That is the
   kernel being correct rather than a limitation to work around: carrying a

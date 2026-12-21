@@ -398,6 +398,10 @@ pub enum SchedApplyError {
         call: String,
         errno: i32,
     },
+    /// The RT helper acts only on processes its caller owns and started
+    /// (`ipc::caller`, issue #0135).
+    #[error("the RT helper refused pid {pid}: {reason}")]
+    Refused { pid: u32, reason: String },
 }
 
 /// All thread IDs of a process, from `/proc/<pid>/task/`. Empty if the

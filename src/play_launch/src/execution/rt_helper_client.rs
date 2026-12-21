@@ -629,6 +629,13 @@ mod tests {
         let result = helper.apply(pid, &fifo_task(10)).await;
         assert_eq!(result, Err(SchedApplyError::PermissionDenied { pid }));
 
+        // Another user's process is refused before any syscall (#0135).
+        let refused = helper.apply(1, &fifo_task(10)).await;
+        assert!(
+            matches!(refused, Err(SchedApplyError::Refused { pid: 1, .. })),
+            "pid 1 must be refused, got {refused:?}"
+        );
+
         // Reap the child so no orphan leaks regardless of test outcome.
         let _ = child.kill().await;
         let _ = child.wait().await;
