@@ -1,0 +1,553 @@
+# play_launch's guarantees ledger: how far each property holds ON LINUX today.
+#
+# rlm's `docs/design/guarantees.toml` is the shared ledger. One cell there
+# speaks for nano-ros and play_launch together, so it cannot say what a Linux
+# system has. This file gives the Linux verdict for each of rlm's properties,
+# under rlm's ids, and adds host properties (H1...) that only play_launch's
+# side has: scheduling applied, CPU partition, memory, fault containment.
+#
+# What is NOT written here, because a second copy could disagree:
+#   - a P property's title and its `lean` status: read from rlm's ledger;
+#   - evidence rlm's ledger already lists for play_launch or for rlm: it is
+#     merged into the matching cell. Only additional evidence is listed here.
+#
+# Columns: static (checked before the run), runtime (a violation is prevented
+# or contained while running), monitor (a violation is detected and reported).
+# H properties also state `lean`.
+#
+# Status: done, partial (`note` says what is missing), planned (nothing covers
+# it on Linux yet), n/a. done and partial need evidence, written or merged.
+# `issues` lists open files of docs/issues/ that would close the gap; closing
+# one fails the check, so the cell is read again.
+# `disputes_rlm` is required where this file contradicts a `done` in rlm's.
+#
+# Evidence kinds, all resolved in this tree:
+#   rule         a static rule id, as a string literal in non-test Rust
+#   monitor-key  a run-time rule id, as a literal under runtime_enforcement/
+#   health       a Health page issue kind, as a literal under health/
+#   symbol       a Rust path naming one definition
+#   test         a test function's name
+#
+# Checked against the PINNED rlm, and docs/guide/guarantees.md generated, by
+# scripts/linux_guarantees.py (`just check-guarantees`, `just gen-guarantees`).
+
+[[property]]
+id = "P1"
+[property.static]
+status = "planned"
+note = "Priorities are derived from the contract, but no response time is computed, so nothing shows that a path meets its deadline."
+issues = [124, 130]
+[property.runtime]
+status = "planned"
+[property.monitor]
+status = "planned"
+note = "A job's response is not judged. `play_launch measure` records it for input-triggered paths, after the run."
+
+[[property]]
+id = "P1a"
+[property.static]
+status = "planned"
+note = "The stock rclcpp executor dispatches from a snapshot of ready handles, not by priority; the analysis has to take that model as an input."
+issues = [124]
+[property.runtime]
+status = "planned"
+[property.monitor]
+status = "planned"
+
+[[property]]
+id = "P1b"
+[property.static]
+status = "planned"
+[property.runtime]
+status = "planned"
+[property.monitor]
+status = "planned"
+
+[[property]]
+id = "P1c"
+[property.static]
+status = "planned"
+issues = [124]
+[property.runtime]
+status = "planned"
+[property.monitor]
+status = "partial"
+note = "Judged on event chains, not on a path's jobs, and only where the output carries the input's stamp. Counting starts at the chain's first matched output."
+
+[[property]]
+id = "P2"
+[property.static]
+status = "planned"
+issues = [130]
+[property.runtime]
+status = "planned"
+[property.monitor]
+status = "planned"
+
+[[property]]
+id = "P2a"
+[property.static]
+status = "partial"
+note = "A blocking service call on a reaction route, from a node whose callbacks serialise, is a warning. Other calls and lock order are not checked."
+evidence = [{ kind = "rule", ref = "call-deadlock" }]
+[property.runtime]
+status = "planned"
+[property.monitor]
+status = "planned"
+
+[[property]]
+id = "P2b"
+[property.static]
+status = "partial"
+note = "Each derived priority is kept inside the platform file's real-time band. A server below its client, and the middleware's threads, are not checked."
+[property.runtime]
+status = "planned"
+[property.monitor]
+status = "planned"
+
+[[property]]
+id = "P3"
+[property.static]
+status = "partial"
+note = "A `buffer: queue` input drained by a timer is checked against its arrival rate. Pools inside rclcpp and the middleware are allocated dynamically and nothing bounds them."
+[property.runtime]
+status = "planned"
+note = "A node group's memory and task count can be capped (H4); queues and pools cannot."
+[property.monitor]
+status = "partial"
+note = "A subscriber that takes well under its topic's publish rate is reported as an advisory. Queue depth is not read."
+evidence = [{ kind = "health", ref = "take_deficit" }]
+
+[[property]]
+id = "P4a"
+[property.static]
+status = "partial"
+note = "A link whose stated or measured latency exceeds the hop's bound is reported. The time from delivery to take is not analysed."
+[property.runtime]
+status = "planned"
+[property.monitor]
+status = "partial"
+note = "A late take is not reported by itself: it counts as not on time for `max_outage` and as lost on a `lossless` topic. The Health page reports slow delivery against its own threshold, not the contract's."
+evidence = [
+  { kind = "monitor-key", ref = "outage-runtime" },
+  { kind = "monitor-key", ref = "lossless-runtime" },
+  { kind = "health", ref = "delivery_latency" },
+]
+issues = [126]
+
+[[property]]
+id = "P4b"
+[property.static]
+status = "partial"
+note = "The route's sum is made of the bounds its paths declare, which nothing on Linux shows they meet (P1). An unknown read wait adds 0 ms and is only reported as info, so a chain can appear to fit on a total that is too low."
+evidence = [{ kind = "rule", ref = "chain-sampling-feasibility" }, { kind = "rule", ref = "chain-unrouted" }]
+issues = [134]
+disputes_rlm = "rlm says done. On Linux `manifest_graph.rs` charges an unknown read wait as 0 ms and still judges the chain (issue 0134)."
+[property.runtime]
+status = "planned"
+[property.monitor]
+status = "partial"
+note = "A chain is judged only where its output carries the input's stamp; otherwise `latency-unverified` is logged. Across a sampled hop a loop's latency is an estimate and never a violation."
+
+[[property]]
+id = "P4c"
+[property.static]
+status = "done"
+note = "Judged by `play_launch check`, not when a launch starts."
+[property.runtime]
+status = "planned"
+[property.monitor]
+status = "planned"
+note = "The age of each topic's data is recorded in `interception/chains.json` and not judged."
+
+[[property]]
+id = "P4d"
+[property.static]
+status = "partial"
+note = "Rates are derived and checked along the graph; arrival curves beyond period and jitter are not."
+[property.runtime]
+status = "planned"
+[property.monitor]
+status = "partial"
+note = "A publisher's and a subscriber's `min_rate` are judged only where the producing timer's release jitter is stated; otherwise the bound is logged as unverified."
+evidence = [{ kind = "monitor-key", ref = "sub-rate-runtime" }]
+
+[[property]]
+id = "P4e"
+[property.static]
+status = "partial"
+note = "A server whose `max_response` is below a path of its own node is a warning, and a timeout is charged on reaction routes. There is no retry model and no end-to-end check."
+[property.runtime]
+status = "planned"
+[property.monitor]
+status = "partial"
+note = "Requests left unanswered are reported on the Health page. `max_response` is not judged."
+evidence = [{ kind = "health", ref = "call_unanswered" }]
+
+[[property]]
+id = "P5a"
+[property.static]
+status = "partial"
+note = "Outages are checked per link, and a chain whose outages cannot be shown is reported; the chain rule is a necessary condition only."
+[property.runtime]
+status = "planned"
+[property.monitor]
+status = "partial"
+note = "Judged per subscription, one hop at a time, not along a chain."
+evidence = [{ kind = "monitor-key", ref = "outages-runtime" }]
+
+[[property]]
+id = "P5b"
+[property.static]
+status = "planned"
+[property.runtime]
+status = "planned"
+[property.monitor]
+status = "partial"
+note = "Every subscriber is expected to receive from its creation on, because the model does not yet say which mode's publishers are active."
+issues = [126]
+
+[[property]]
+id = "P5c"
+[property.static]
+status = "partial"
+note = "Lossless over a link with no loss bound is refused; the retransmission bound is not derived."
+[property.runtime]
+status = "planned"
+[property.monitor]
+status = "partial"
+note = "Loss is matched by `header.stamp`, so a topic without one is not judged, and rclcpp's intra-process delivery is not seen."
+issues = [126]
+
+[[property]]
+id = "P5d"
+[property.static]
+status = "partial"
+note = "Cycles and unknown targets are refused. That a run respects the order is not checked."
+[property.runtime]
+status = "planned"
+[property.monitor]
+status = "planned"
+
+[[property]]
+id = "P6"
+[property.static]
+status = "partial"
+note = "Detection, the reaction route and the settling time are summed against the interval. The route's terms are declared bounds, not analysed ones (P1), and the sum assumes the monitors are sound (P9)."
+evidence = [
+  { kind = "rule", ref = "degradation-level-time" },
+  { kind = "rule", ref = "reaction-unreachable" },
+]
+[property.runtime]
+status = "planned"
+note = "play_launch observes the reaction; the node carries it out. `--enforce-rules strict` ends the run on a violation, which is a test gate and not a safe state."
+[property.monitor]
+status = "partial"
+note = "Detection, reaction and the safe state are judged against their bounds. A monitored topic with no stated detector is not judged for silence (`detection-unverified`)."
+evidence = [
+  { kind = "monitor-key", ref = "hazard-detected" },
+  { kind = "monitor-key", ref = "hazard-reaction" },
+  { kind = "monitor-key", ref = "safe-state-violated" },
+  { kind = "monitor-key", ref = "final-element-silent" },
+  { kind = "monitor-key", ref = "mode-availability" },
+]
+
+[[property]]
+id = "P7"
+[property.static]
+status = "partial"
+note = "With `reservations: required`, a node in the real-time band with no stated budget is refused. Total interference is not analysed."
+evidence = [{ kind = "symbol", ref = "sched_loader::derive_reservations" }]
+issues = [130]
+[property.runtime]
+status = "partial"
+note = "`SCHED_DEADLINE` throttles a node at its budget, only with `reservations: required` (off by default) and a cpuset partition. It covers one thread per process, so a multi-threaded executor is not contained."
+evidence = [{ kind = "symbol", ref = "sched::apply_reservation" }]
+[property.monitor]
+status = "planned"
+note = "No overrun is reported. Where a reserved node's path states `miss:`, the kernel sends the node SIGXCPU on an overrun; play_launch does not record it, and the signal's default action ends the process."
+
+[[property]]
+id = "P8"
+[property.static]
+status = "partial"
+note = "Jitter ranges are checked, and a chain whose `max_jitter` is below its sampling jitter is a warning. Best-case times are not computed and clock drift has no model."
+issues = [128]
+[property.runtime]
+status = "planned"
+[property.monitor]
+status = "partial"
+note = "A chain's latency spread is judged against `max_jitter` where its outputs carry the input's stamp. A timer's own release jitter is measured by `play_launch measure`, not judged, and drift is not observed."
+
+[[property]]
+id = "P9"
+[property.static]
+status = "partial"
+note = "The outage, availability, lossless, rate and miss monitors give rlm's verdict on every one of its reference traces. The other monitors have no reference trace, and the time to detect is not pinned. H7 says what the monitors cannot see."
+evidence = [{ kind = "test", ref = "rlm_trace_conformance" }]
+issues = [125]
+[property.runtime]
+status = "n/a"
+[property.monitor]
+status = "n/a"
+
+[[property]]
+id = "P10"
+[property.static]
+status = "partial"
+note = "A monitor that lacks a number logs the bound as unverified and judges nothing. The chain route still charges an unknown read wait as zero."
+evidence = [
+  { kind = "monitor-key", ref = "rate-unverified" },
+  { kind = "monitor-key", ref = "detection-unverified" },
+  { kind = "rule", ref = "read-wait-unknown" },
+]
+issues = [134]
+[property.runtime]
+status = "n/a"
+[property.monitor]
+status = "n/a"
+
+[[property]]
+id = "P11"
+[property.static]
+status = "partial"
+note = "rlm's conformance suite runs in this repository at the pinned tag. There is no witness per refusal, and play_launch's own cross-file rules have no second implementation."
+evidence = [{ kind = "test", ref = "rlm_conformance_suite_holds_at_the_pinned_tag" }]
+issues = [127]
+[property.runtime]
+status = "n/a"
+[property.monitor]
+status = "n/a"
+
+[[property]]
+id = "P12"
+[property.static]
+status = "planned"
+note = "The platform file's discovery allowance is taken as stated."
+[property.runtime]
+status = "planned"
+[property.monitor]
+status = "partial"
+note = "A first sample that never arrives counts as an outage from the subscription's creation, widened by the stated discovery allowance. A member not ready after 60 s is reported; there is no contract bound on startup."
+evidence = [
+  { kind = "monitor-key", ref = "outage-runtime" },
+  { kind = "health", ref = "never_ready" },
+]
+
+[[property]]
+id = "P13"
+[property.static]
+status = "planned"
+[property.runtime]
+status = "planned"
+note = "Linux's real-time throttling or fair server protects best-effort work, but play_launch neither reads nor requires either (H3)."
+[property.monitor]
+status = "planned"
+
+[[property]]
+id = "P14"
+[property.static]
+status = "partial"
+note = "Each link's stated or measured facts are checked against their use. Images are not composed by assume and guarantee."
+[property.runtime]
+status = "planned"
+[property.monitor]
+status = "planned"
+
+[[property]]
+id = "P15"
+[property.static]
+status = "planned"
+issues = [129]
+[property.runtime]
+status = "planned"
+note = "A node is pinned to the CPUs its plan names (H1); that the partition is schedulable is not shown."
+[property.monitor]
+status = "planned"
+
+[[property]]
+id = "P16"
+[property.static]
+status = "partial"
+note = "A mechanism the contract needs and the platform file does not state, or cannot provide, is refused. That the host provides it is not checked (H3)."
+evidence = [
+  { kind = "rule", ref = "realization-unstated" },
+  { kind = "rule", ref = "realization-unusable" },
+]
+[property.runtime]
+status = "partial"
+note = "With `--block-unauthorized-endpoints` a node cannot create a publisher or subscription on a topic the plan does not name. It is off by default, and services are not covered. For scheduling see H1."
+evidence = [{ kind = "test", ref = "block_unauthorized_endpoints_writes_allowlist_file" }]
+[property.monitor]
+status = "partial"
+note = "Undeclared topics, message types, QoS and parameters are compared with the plan while it runs. The scheduling the kernel holds is not (H1)."
+evidence = [
+  { kind = "monitor-key", ref = "consistency-runtime" },
+  { kind = "monitor-key", ref = "qos-match-runtime" },
+  { kind = "health", ref = "param_drift" },
+]
+
+[[property]]
+id = "P17"
+[property.static]
+status = "partial"
+note = "play_launch derives through the same function as nano-ros, and both launch parsers are compared on the resulting model. Purity is not proved."
+[property.runtime]
+status = "n/a"
+[property.monitor]
+status = "n/a"
+
+[[property]]
+id = "P18"
+[property.static]
+status = "planned"
+issues = [127]
+[property.runtime]
+status = "n/a"
+[property.monitor]
+status = "n/a"
+
+# ---------------------------------------------------------------------------
+# Host properties: what the P properties assume about Linux, and what only a
+# process-based system has. rlm has no rows for these.
+# ---------------------------------------------------------------------------
+
+[[property]]
+id = "H1"
+title = "Every thread of a planned process runs with the planned policy, priority and CPU set"
+[property.lean]
+status = "n/a"
+[property.static]
+status = "partial"
+note = "A composable whose schedule cannot be applied in the chosen container mode is named, and refused under `--sched-apply strict`. Only `isolated` gives a composable its own process to schedule."
+evidence = [
+  { kind = "symbol", ref = "sched_plan::composable_tasks_not_applied" },
+  { kind = "test", ref = "composable_task_strict_refuses_before_spawn_under_stock" },
+]
+[property.runtime]
+status = "partial"
+note = "The plan is applied to every thread at spawn, and later threads inherit it. Under `strict` a failed apply fails the member; under the default `warn` the node keeps running with the scheduling it had."
+evidence = [
+  { kind = "symbol", ref = "sched::apply_task" },
+  { kind = "test", ref = "per_tid_apply_reaches_every_thread_unprivileged" },
+  { kind = "test", ref = "sched_apply_strict_aborts_before_spawn_when_unprivileged" },
+]
+[property.monitor]
+status = "planned"
+note = "Scheduling is not read back after it is applied, so a thread that changes its own policy goes unnoticed."
+
+[[property]]
+id = "H2"
+title = "No other work runs on the CPUs the real-time nodes use"
+[property.lean]
+status = "n/a"
+[property.static]
+status = "planned"
+[property.runtime]
+status = "partial"
+note = "Only a reservation needs an isolated cpuset partition, which the kernel enforces and `play_launch verify` reports. Pinning a node to a CPU does not keep other processes off that CPU. play_launch does not create partitions."
+evidence = [
+  { kind = "symbol", ref = "cpuset::reservation_readiness" },
+  { kind = "test", ref = "a_reservation_outside_a_partition_names_the_partition" },
+]
+[property.monitor]
+status = "planned"
+
+[[property]]
+id = "H3"
+title = "The host meets what the timing results assume: preemption model, real-time throttling, interrupts, CPU frequency, locked memory"
+[property.lean]
+status = "n/a"
+[property.static]
+status = "planned"
+note = "Nothing records these facts or compares them with the ones the plan was made for. Designed in `docs/design/host-model-and-rta.md`. Nodes' memory is not locked, so a page fault can delay a real-time callback."
+issues = [130]
+[property.runtime]
+status = "planned"
+[property.monitor]
+status = "planned"
+
+[[property]]
+id = "H4"
+title = "A node group stays within its stated memory and task limits"
+[property.lean]
+status = "n/a"
+[property.static]
+status = "planned"
+[property.runtime]
+status = "partial"
+note = "The kernel enforces `cgroups.limits` per node and per container, set before the process starts. It needs a delegated cgroup, which a plain terminal does not have: the limits are then dropped with a warning. No limit is set by default, and the contract cannot state one."
+evidence = [{ kind = "symbol", ref = "CgroupLimits::apply" }]
+[property.monitor]
+status = "partial"
+note = "Out-of-memory kills and memory throttling are reported, only where the group exists."
+evidence = [
+  { kind = "health", ref = "oom_kill" },
+  { kind = "health", ref = "memory_high" },
+]
+
+[[property]]
+id = "H5"
+title = "A crash takes down no node outside its own process"
+[property.lean]
+status = "n/a"
+[property.static]
+status = "partial"
+note = "Nodes the contract requires to be independent but that share a process are reported, for the container mode given to the check."
+evidence = [
+  { kind = "rule", ref = "independence-violated" },
+  { kind = "rule", ref = "interference-shared-process" },
+]
+[property.runtime]
+status = "partial"
+note = "Plain nodes, and composables under `--container-mode isolated`, each have a process. Under the default `observable`, the composables of one container share a process and a crash takes all of them."
+evidence = [{ kind = "test", ref = "test_crash_detection" }]
+[property.monitor]
+status = "partial"
+note = "Exits, crash loops and members that stay down are reported. A composable that hangs without exiting is seen only through its silent topics."
+evidence = [
+  { kind = "health", ref = "crash_loop" },
+  { kind = "health", ref = "down" },
+]
+
+[[property]]
+id = "H6"
+title = "A receiver detects a corrupted, lost, repeated or misrouted message on a protected topic"
+[property.lean]
+status = "n/a"
+[property.static]
+status = "partial"
+note = "A hazard that needs protection on an unprotected topic, a repeated data id and an unstated carrier are refused. Intra-process delivery, which carries no frame, is not detected."
+evidence = [
+  { kind = "rule", ref = "e2e-required-undeclared" },
+  { kind = "rule", ref = "e2e-data-id-duplicate" },
+  { kind = "rule", ref = "e2e-carrier-unstated" },
+]
+[property.runtime]
+status = "planned"
+note = "The sample is delivered whatever the verdict; the node decides what to do with it. A launch that cannot protect a stated topic is refused."
+[property.monitor]
+status = "partial"
+note = "Each sample taken gets a verdict, checked with injected faults for C++, Python and Rust receivers. A message delivered intra-process has no frame, and a verdict is not a contract violation in `runtime_violations.jsonl`."
+evidence = [
+  { kind = "test", ref = "every_receiver_names_exactly_the_faulted_frames" },
+]
+
+[[property]]
+id = "H7"
+title = "The monitors see every message they judge"
+[property.lean]
+status = "n/a"
+[property.static]
+status = "n/a"
+[property.runtime]
+status = "partial"
+note = "`--enforce-rules strict` refuses to start without the interceptor. Under `warn` the run goes on unmonitored, with a warning."
+evidence = [
+  { kind = "test", ref = "strict_refuses_to_start_without_an_event_source" },
+  { kind = "test", ref = "strict_without_the_interception_library_fails_before_spawn" },
+]
+[property.monitor]
+status = "partial"
+note = "Events dropped from a full ring buffer are counted, as a lower bound, and reported at the end of the run; the monitors do not take the loss into account. Intra-process delivery and nodes play_launch did not start are not seen."
+evidence = [{ kind = "symbol", ref = "drop_counter::dropped_count" }]

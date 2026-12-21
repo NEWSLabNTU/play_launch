@@ -767,6 +767,23 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
 
 ## Key Recent Changes
 
+- **2026-12-21**: **A guarantees ledger for Linux**
+  (`docs/design/linux-guarantees.toml`, page `docs/guide/guarantees.md`).
+  rlm's `docs/design/guarantees.toml` is the shared ledger, and one cell of
+  it speaks for nano-ros and play_launch together. Ours gives the Linux
+  verdict for each of rlm's properties, under rlm's ids, plus host
+  properties `H1`-`H7` rlm has no row for (scheduling applied, CPU
+  partition, host premises, memory limits, crash containment, E2E, monitor
+  coverage). `scripts/linux_guarantees.py` reads both, at the PINNED tag,
+  and generates the page; `just check-guarantees` (in `just check`) gates
+  it, `just gen-guarantees` rewrites it. Three things a later change must
+  keep: titles, `lean` cells and evidence rlm already cites are merged from
+  rlm, never copied here; a cell that contradicts an rlm `done` needs
+  `disputes_rlm` (today only P4b static, issue #0134); and `issues` lists
+  open issues, so closing one fails the check until the cell is read
+  again. A change that closes or opens a gap (a new monitor, a rule, an
+  enforcement mode) updates its cell in the same commit.
+
 - **2026-12-19**: **Back steps through the web UI** (`web/assets/js/router.js`).
   Every change a user makes to what a page shows is one history entry:
   the page, a selection (a member, a graph element, a launch-tree scope or

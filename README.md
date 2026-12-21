@@ -132,6 +132,9 @@ grammar (rlm tag) it reads. Through a pipe the output is ASCII without colour
 (`NO_COLOR` is honoured on a terminal too). Exit codes, `--expect`, the JSON
 report and the `--explain` table: [Checking contracts in CI](docs/guide/check-in-ci.md).
 
+How far each bound is checked, enforced and monitored on Linux today, and what
+is still missing: [What play_launch guarantees on Linux](docs/guide/guarantees.md).
+
 ## Features
 
 All features enabled by default:
