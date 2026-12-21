@@ -2,7 +2,7 @@
 """Check play_launch's guarantees ledger and generate the guide page from it.
 
 `docs/design/linux-guarantees.toml` says how far each property of rlm's
-shared ledger holds on Linux, plus the host properties (H1...) only this side
+shared ledger holds on Linux, plus the host properties (H<n>) only this side
 has. It is read together with rlm's `docs/design/guarantees.toml` at the tag
 this repository PINS, so a bump that adds a property, or changes what rlm
 claims for play_launch, fails here until the Linux cell has been read again.
@@ -37,7 +37,6 @@ LEDGER = REPO / "docs/design/linux-guarantees.toml"
 PAGE = REPO / "docs/guide/guarantees.md"
 HEALTH_DIR = REPO / "src/play_launch/src/health"
 ISSUES = REPO / "docs/issues"
-TEST_ROOTS = [*cg.SOURCES, REPO / "tests"]
 
 COLUMNS = [
     ("lean", "Proved"),
@@ -54,18 +53,6 @@ KIND = {
     "test": "test",
     "lean-decl": "theorem",
 }
-TEST_FN = re.compile(
-    r"#\[(?:tokio::)?test[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*(?:async\s+)?fn\s+(\w+)"
-)
-
-
-def test_names() -> set[str]:
-    names = set()
-    for root in TEST_ROOTS:
-        for p in root.rglob("*.rs"):
-            if "target" not in p.parts:
-                names |= set(TEST_FN.findall(p.read_text(errors="replace")))
-    return names
 
 
 def open_issues() -> set[int]:
@@ -209,7 +196,7 @@ def render(rows: list[dict], tag: str) -> str:
         ),
         (
             "Host properties",
-            "These are about Linux itself. The contract properties above rest on them.",
+            "These are Linux mechanisms with no counterpart on a microcontroller.",
             [r for r in rows if r["id"].startswith("H")],
         ),
     ]
@@ -321,7 +308,7 @@ monitor = { status = "partial", note = "x", evidence = [{ kind = "monitor-key", 
 
 def main() -> int:
     files = cg.sources()
-    tests = test_names()
+    tests = set(cg.test_names())
     self_test(files, tests)
     if "--self-test" in sys.argv:
         print("linux_guarantees: self-test OK")

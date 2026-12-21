@@ -1032,7 +1032,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 [[package]]
 name = "ros-launch-manifest-check"
 version = "0.37.0"
-source = "git+https://github.com/nano-ros-project/ros-launch-manifest.git?tag=v0.3.63#3825b5b815d13cc1054fe867022112df2377684b"
+source = "git+https://github.com/nano-ros-project/ros-launch-manifest.git?tag=v0.3.64#21cd19052ffb952d55c76b7c3d6df70f30e9a1df"
 dependencies = [
  "codespan-reporting",
  "petgraph",
@@ -1046,7 +1046,7 @@ dependencies = [
 [[package]]
 name = "ros-launch-manifest-derive"
 version = "0.37.0"
-source = "git+https://github.com/nano-ros-project/ros-launch-manifest.git?tag=v0.3.63#3825b5b815d13cc1054fe867022112df2377684b"
+source = "git+https://github.com/nano-ros-project/ros-launch-manifest.git?tag=v0.3.64#21cd19052ffb952d55c76b7c3d6df70f30e9a1df"
 dependencies = [
  "ros-launch-manifest-model",
  "ros-launch-manifest-sched",
@@ -1056,7 +1056,7 @@ dependencies = [
 [[package]]
 name = "ros-launch-manifest-model"
 version = "0.37.0"
-source = "git+https://github.com/nano-ros-project/ros-launch-manifest.git?tag=v0.3.63#3825b5b815d13cc1054fe867022112df2377684b"
+source = "git+https://github.com/nano-ros-project/ros-launch-manifest.git?tag=v0.3.64#21cd19052ffb952d55c76b7c3d6df70f30e9a1df"
 dependencies = [
  "indexmap",
  "ros-launch-manifest-sched",
@@ -1070,7 +1070,7 @@ dependencies = [
 [[package]]
 name = "ros-launch-manifest-rlx"
 version = "0.37.0"
-source = "git+https://github.com/nano-ros-project/ros-launch-manifest.git?tag=v0.3.63#3825b5b815d13cc1054fe867022112df2377684b"
+source = "git+https://github.com/nano-ros-project/ros-launch-manifest.git?tag=v0.3.64#21cd19052ffb952d55c76b7c3d6df70f30e9a1df"
 dependencies = [
  "libc",
  "sha2",
@@ -1081,7 +1081,7 @@ dependencies = [
 [[package]]
 name = "ros-launch-manifest-sched"
 version = "0.37.0"
-source = "git+https://github.com/nano-ros-project/ros-launch-manifest.git?tag=v0.3.63#3825b5b815d13cc1054fe867022112df2377684b"
+source = "git+https://github.com/nano-ros-project/ros-launch-manifest.git?tag=v0.3.64#21cd19052ffb952d55c76b7c3d6df70f30e9a1df"
 dependencies = [
  "ros-launch-manifest-types",
  "serde",
@@ -1092,7 +1092,7 @@ dependencies = [
 [[package]]
 name = "ros-launch-manifest-types"
 version = "0.37.0"
-source = "git+https://github.com/nano-ros-project/ros-launch-manifest.git?tag=v0.3.63#3825b5b815d13cc1054fe867022112df2377684b"
+source = "git+https://github.com/nano-ros-project/ros-launch-manifest.git?tag=v0.3.64#21cd19052ffb952d55c76b7c3d6df70f30e9a1df"
 dependencies = [
  "ros-launch-manifest-rlx",
  "serde",

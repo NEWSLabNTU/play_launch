@@ -33,14 +33,15 @@ verdict, and the facts it assumes.
 
 ## 2. Review of the properties
 
-The 30 shared properties and H1-H7 mix three kinds of statement. Sorting
+The 34 shared properties and H2, H4, H5 mix three kinds of statement.
+(H1, H3, H6 and H7 became rlm's P19 to P22 in v0.3.64.) Sorting
 them shows what is missing.
 
 | Kind | Properties | Backed by |
 |---|---|---|
 | **Goals**: what the contract asks for | P1, P1b, P1c, P4a-P4e, P5a-P5d, P6, P12, P13 | theorem, then a monitor on the outcome |
 | **Lemmas**: what a goal's proof uses | P1a, P2, P2a, P2b, P3, P7, P8, P14, P15 | theorem plus certificate |
-| **Premises**: what must be true of this host | P16, H1-H7 | enforcement or monitor |
+| **Premises**: what must be true of this host | P16, P19-P22, H2, H4, H5 | enforcement or monitor |
 | **About the method** | P9, P10, P11, P17, P18 | theorem and tests |
 
 Goals and lemmas are well covered as a list. **The premises are not.** A
@@ -62,7 +63,7 @@ Changes to existing rows:
   is not. One row hides which is claimed.
 - **P13 becomes a configured fact.** The fair server guarantees best-effort
   work about 50 ms per second per CPU from 6.12. The same 50 ms must be charged to P1.
-- **H3 splits** into settings that can be read (kernel, throttling,
+- **P20 splits** into settings that can be read (kernel, throttling,
   frequency governor) and the kernel's longest non-preemptible section,
   which can only be measured. N4 leaves it.
 - **H2 is absorbed by N3**, which is what the proof needs.
@@ -146,7 +147,7 @@ callback's execution time. Its result is measured, not a bound.
 |---|---|
 | `mlockall`, no transparent huge pages | N4. Neither is done today |
 | `resctrl`: Intel cache and bandwidth allocation; Arm MPAM since 7.1 | bounds cache *capacity*. Its timing effect is measured |
-| `rtla timerlat`, `osnoise`, `hwlat` | measure the kernel term and interrupt load; the source of H3's numbers |
+| `rtla timerlat`, `osnoise`, `hwlat` | measure the kernel term and interrupt load; the source of P20's numbers |
 
 ### What each kernel can support
 
@@ -175,7 +176,7 @@ requirement that needs one belongs on nano-ros.
 | P5 outages | rlm milestone M9 | as today | interceptor, as today |
 | P6 fault reaction | rlm milestone M6, needs N6 | detection + reaction + settling | hazard monitors |
 | P7 isolation | CBS theorem | admission test | `SCHED_DEADLINE`; RV `nomiss` |
-| H1 scheduling holds | premise | plan can be applied | apply, **read back every thread**, BPF on later changes |
+| P19 scheduling holds | premise | plan can be applied | apply, **read back every thread**, BPF on later changes |
 
 ## 5. Decision: which executor
 
@@ -240,9 +241,10 @@ One helper per privilege, as now. No capability on the main binary.
 - Partitions stay out of a helper: writing them needs file ownership in the
   cgroup tree, and a capability that bypasses that is as strong as root.
 
-**The current helper must be fixed first** (issue 0135). It applies any
-request to any process and never checks who asks. A helper that also
-carried BPF rights with that design would be worse.
+Each helper answers only for processes its caller owns (`ipc::caller`; until
+issue 0135 the RT helper acted on any process for anyone). The BPF helper's
+programs see every process on the machine, so it must filter to the caller's
+own before anything leaves the kernel.
 
 ## 8. The process, end to end
 
@@ -266,8 +268,8 @@ reaction, and it withdraws the certified verdict for the paths that rest on it.
 
 | | Work | Result | Needs |
 |---|---|---|---|
-| W0 | Fix the helper (0135). Read back scheduling after applying | H1 enforced and checked | nothing |
-| W1 | Host model probe; `mlockall` for real-time nodes; premise list in `check` | N4, H3; every premise has a class | nothing |
+| W0 | Read back scheduling after applying (the helper fix, 0135, is done) | P19 enforced and checked | nothing |
+| W1 | Host model probe; `mlockall` for real-time nodes; premise list in `check` | N4, P20; every premise has a class | nothing |
 | W2 | BPF helper with one program: per-thread CPU time, suspension, foreign threads. **Measure its cost first** | N1, N2, N3 monitored | W0 |
 | W3 | Test a remote partition inside a delegated subtree | N3 enforced without starting everything as root | a 6.7+ host |
 | W4 | Monitor and reaction on reserved CPU time (0136) | N6; a bounded P6 | W0 |

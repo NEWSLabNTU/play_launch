@@ -15,6 +15,7 @@ Grammar (the ledger's header, agreed between rlm, play_launch and nano-ros):
                a run-time id (ending -runtime or -unverified)
   symbol       a Rust path qualified until it names one definition:
                `module::item` or `Type::method`
+  test         a test function's bare name (rlm v0.3.64)
   lean-decl    rlm only; refused here
 
 Non-test means: files outside a `tests/` directory, with every
@@ -27,6 +28,7 @@ exit 0 when every play_launch pointer resolves, 1 otherwise.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import subprocess
@@ -122,6 +124,21 @@ def resolve_symbol(ref: str, files: dict[Path, str]) -> str | None:
     return None
 
 
+TEST_FN = re.compile(r"#\[(?:tokio::)?test[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*(?:async\s+)?fn\s+(\w+)")
+
+
+@functools.cache
+def test_names() -> frozenset[str]:
+    """Every test function in this tree, unit and integration."""
+    return frozenset(
+        name
+        for root in (*SOURCES, REPO / "tests")
+        for p in root.rglob("*.rs")
+        if "target" not in p.parts
+        for name in TEST_FN.findall(p.read_text(errors="replace"))
+    )
+
+
 def resolve(entry: dict, files: dict[Path, str]) -> str | None:
     kind, ref = entry["kind"], entry["ref"]
     literal = f'"{ref}"'
@@ -136,6 +153,8 @@ def resolve(entry: dict, files: dict[Path, str]) -> str | None:
         return resolve_symbol(ref, files)
     if kind == "lean-decl":
         return "play_launch has no Lean declarations"
+    if kind == "test":
+        return None if ref in test_names() else "no test function has this name"
     return f"unknown kind {kind!r}"
 
 
@@ -176,6 +195,7 @@ def self_test(files: dict[Path, str]) -> None:
         {"repo": "play_launch", "kind": "rule", "ref": "fault-reaction-time"},
         {"repo": "play_launch", "kind": "monitor-key", "ref": "outage-runtime"},
         {"repo": "play_launch", "kind": "symbol", "ref": "fault::Plan"},
+        {"repo": "play_launch", "kind": "test", "ref": "rlm_trace_conformance"},
     ]
     bad = [
         {"repo": "play_launch", "kind": "rule", "ref": "fault-reaction-tim"},
@@ -184,6 +204,7 @@ def self_test(files: dict[Path, str]) -> None:
         {"repo": "play_launch", "kind": "symbol", "ref": "no_such_item"},
         {"repo": "play_launch", "kind": "symbol", "ref": "new"},
         {"repo": "play_launch", "kind": "lean-decl", "ref": "Rlm.thing"},
+        {"repo": "play_launch", "kind": "test", "ref": "no_such_test"},
     ]
     for e in good:
         assert resolve(e, files) is None, f"self-test: {e} should resolve: {resolve(e, files)}"
