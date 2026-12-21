@@ -4,9 +4,12 @@
 //! `PLAY_LAUNCH_E2E_CONFIG`, the library creates a COMPANION publisher on the
 //! same node, `<companion_prefix><topic>` (`std_msgs/msg/UInt8MultiArray`,
 //! the original's QoS). Every message the original publishes is serialized
-//! (`rmw_serialize`), framed with a Data ID, a counter, its length, a
-//! wall-clock timestamp and a CRC (see [`frame`]), and published on the
-//! companion after the original went out. Nothing the original publishes
+//! (`rmw_serialize`), put in normal form ([`cdr::wire_form`]: Fast DDS
+//! leaves alignment pads uninitialized), framed with a Data ID, a counter,
+//! its length, a wall-clock timestamp and a CRC (see [`frame`]), and
+//! published on the companion after the original went out.
+//!
+//! The receiving side, for subscribers of the same topics, is [`receiver`]. Nothing the original publishes
 //! changes: other subscribers see the stock topic as before.
 //!
 //! The counter belongs to the companion publisher: 0 first, +1 per frame
@@ -30,9 +33,14 @@
 //! cannot be read is reported on stderr and leaves it inert: the receiver
 //! then sees no companion at all, which it treats as a silent input.
 
+pub mod cdr;
+pub mod check;
 pub mod config;
 pub mod fault;
 pub mod frame;
+pub mod introspect;
+pub mod matcher;
+pub mod receiver;
 
 use std::{
     collections::HashMap,
@@ -290,6 +298,9 @@ struct Companion {
     /// Boxed: rcl keeps no pointer to it, but a stable address costs nothing.
     publisher: Box<RclPublisher>,
     type_support: *const c_void,
+    /// The message's CDR shape: its frames carry the CDR with every pad
+    /// zeroed ([`cdr::wire_form`]). `None` without introspection.
+    ty: Option<cdr::Type>,
     data_id: u16,
     topic: String,
     state: Mutex<State>,
@@ -363,12 +374,16 @@ impl Companion {
             None => (self.data_id, st.counter, timestamp_ns),
         };
         st.counter = counter.wrapping_add(1);
-        let payload: &[u8] = match src {
+        let raw: &[u8] = match src {
             Source::Serialized(b) => b,
             Source::Message(_) => unsafe {
                 std::slice::from_raw_parts(st.serialized.buffer, st.serialized.buffer_length)
             },
         };
+        // Fast DDS leaves alignment padding uninitialized: zero it, so the
+        // frame is deterministic and carries no stray memory.
+        let normal = self.ty.as_ref().and_then(|t| cdr::wire_form(raw, t));
+        let payload: &[u8] = normal.as_deref().unwrap_or(raw);
         // Split borrow: the frame buffer and the serialized buffer are
         // different fields.
         let mut frame = std::mem::take(&mut st.frame);
@@ -457,7 +472,7 @@ pub unsafe extern "C" fn rcl_publisher_init(
     let topic = unsafe { CStr::from_ptr(resolved) }
         .to_string_lossy()
         .into_owned();
-    let Some(&data_id) = cfg.topics.get(&topic) else {
+    let Some(data_id) = cfg.topics.get(&topic).map(|s| s.data_id) else {
         return ret;
     };
     let Some(h) = helpers() else { return ret };
@@ -507,6 +522,7 @@ pub unsafe extern "C" fn rcl_publisher_init(
         Arc::new(Companion {
             publisher: cpub,
             type_support,
+            ty: unsafe { introspect::type_of(type_support) },
             data_id,
             topic: topic.clone(),
             state: Mutex::new(State {

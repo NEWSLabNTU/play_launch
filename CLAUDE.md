@@ -496,6 +496,25 @@ Since rlm v0.3.63 a contract states the same thing (`topics.<t>.e2e:
 table (or builds one with no section), writes it to the run's
 `e2e_topics.yaml`, and `e2e::preflight` refuses `native`, an unstated
 carrier or a missing library before `create_log_dir`.
+**The receiving side** (`docs/design/e2e-receiver.md`, `receiver.rs`):
+each subscription to a listed topic gets a companion subscription, and
+each sample taken a verdict (`valid` with late/repeated/lost flags,
+`refused` with nano-ros's `FrameFault`, `no_frame`), read through
+`play_launch_e2e_last_verdict` (thread-local: rclcpp, rclpy),
+`play_launch_e2e_verdict_of` (by message info: rclrs runs a callback after
+its take, so the thread-local was always empty there; crate
+`src/play_launch_e2e_sys`), or `/si/e2e_status` JSON. The sample is
+delivered either way. Three things a later change must keep: a sample
+meets its frame by CDR in NORMAL FORM (`cdr.rs`: pads zero, nothing past
+the last member, from introspection), because Fast DDS and zenoh leave
+pads uninitialized, so two serializations of one message differ, and the
+SENDER frames that normal form too; an empty sequence is not aligned by
+any Humble RMW or nano-ros (the play_launch#28 claim otherwise was a
+miscount, closed); and `match_wait` (200 µs default, per topic) is paid
+only when nothing matching is queued, and not again after a `no_frame`
+until a frame arrives, since a 4 ms path budget cannot afford more. The
+release ships `lib/libplay_launch_e2e_fault.so` (the fault build) and
+`share/play_launch_e2e/include/play_launch_e2e.h`.
 
 When enabled, play_launch creates a shared memory ring buffer per child, injects `LD_PRELOAD` + fd env vars, and spawns a consumer tokio task that writes `frontier_summary.json` and `stats_summary.json` to `play_log/<ts>/interception/` on shutdown.
 

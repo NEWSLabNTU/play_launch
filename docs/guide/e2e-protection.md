@@ -5,6 +5,9 @@ carry a Data ID, a sequence counter, a timestamp and a CRC. Stock ROS 2
 publishers send none of these. play_launch can add them without changing a
 line of the publishing nodes: name the topics to protect, and every publisher
 of one of them gets a companion topic that carries each message, framed.
+Every subscriber of one, in the same run, checks the frames and learns, for
+each sample it takes, whether it was protected (see
+[Receiving](#receiving)).
 
 ## Turning it on
 
@@ -87,7 +90,7 @@ in `data`:
 | 3      | length    | u32  | yes        | bytes of CDR that follow the header       |
 | 7      | timestamp | u64  | yes        | `CLOCK_REALTIME`, ns since the Unix epoch |
 | 15     | crc       | u32  | yes        | CRC-32/ISO-HDLC over bytes 0..15, then the CDR |
-| 19     | CDR       |      |            | the message as `rmw_serialize` returns it, encapsulation header included |
+| 19     | CDR       |      |            | the message as `rmw_serialize` returns it, encapsulation header included, with every alignment pad zero and nothing after the last member |
 
 The CRC is the Ethernet CRC (polynomial 0x04C11DB7, reflected, initial value
 and final XOR 0xFFFFFFFF; check value 0xCBF43926). The counter belongs to the
@@ -97,9 +100,13 @@ the wall clock even under `use_sim_time`, because a receiver compares it with
 its own wall clock. Nothing about the original topic changes: other
 subscribers see it as before.
 
-The CDR is the same bytes under Cyclone DDS, Fast DDS and zenoh (measured on
-Humble), and a receiver decodes it with its own codec after checking the CRC
-over exactly the bytes it received.
+Fast DDS and zenoh leave the pads in `rmw_serialize`'s output uninitialized
+(and add bytes past the end after a trailing empty `float64[]`), so the
+library rewrites the pads as zeros and drops what follows the last member,
+from the message's introspection data. That is the bytes Cyclone DDS and
+nano-ros write, so a frame of one message is the same from any of them. A
+receiver decodes the CDR with its own codec after checking the CRC over
+exactly the bytes it received.
 
 ## Cost
 
@@ -130,13 +137,59 @@ the E2E library second. The interceptor then observes each original
 publisher and never the companions, so a contract's endpoint checks
 (`graph-deviation-runtime`, an endpoint allowlist) are not affected by them.
 
+## Receiving
+
+In the same run, every subscription to a protected topic gets a companion
+subscription on its node, and each sample the node takes gets a verdict:
+
+- `valid`: a frame carrying this sample's CDR passed every check. It can
+  still be `late` (older than the topic's `max_latency`, or of unknown age),
+  `repeated` (a counter from the past), follow `lost` frames (a gap in the
+  counter), or start a new publisher's sequence.
+- `refused`: no valid frame matched, and a frame was refused since the last
+  take: `short_header`, `length_mismatch`, `crc_mismatch` or
+  `wrong_data_id` (nano-ros's names and order).
+- `no_frame`: no frame matched and none was refused.
+
+The sample itself is delivered either way, as stock ROS 2 delivers it; the
+node decides what to do with an unprotected one. It reads the verdict:
+
+- in C or C++, with `play_launch_e2e_last_verdict()` from
+  `share/play_launch_e2e/include/play_launch_e2e.h` (declared weak: a node
+  built with it still runs without play_launch), in the callback;
+- in Python, the same function through `ctypes.CDLL(None)`;
+- in Rust (rclrs), with the `play_launch_e2e_sys` crate's
+  `verdict_of(&info.publisher_gid.data, stamp_ns,
+  info.publication_sequence_number)` in a callback that takes
+  `rclrs::MessageInfo`, since rclrs runs a callback after its take;
+- without changing the node, on `/si/e2e_status`: one JSON object
+  (`std_msgs/msg/String`, `"v": 1`) per verdict that is not plain `valid`,
+  and a summary per subscription at most once a second.
+
+A take whose frame has not arrived yet waits for it, at most `match_wait`
+(200 µs by default), and only when nothing matching is queued; after a
+sample with no frame, the subscription does not wait again until a frame
+arrives. The table takes the receiving side's settings:
+
+```yaml
+topics:
+  /cmd: { data_id: 0x0102, max_latency: 50ms, match_wait: 100us }
+receiver: on                   # off: subscribers check nothing
+status_topic: /si/e2e_status   # '': no status topic
+match_wait: 200us              # for topics that do not set their own
+```
+
+From a contract, a protected topic's `max_latency` is the tightest its
+subscribers state. Design: `docs/design/e2e-receiver.md`.
+
 ## Testing a receiver
 
-A build with the `fault-injection` feature
-(`cargo build --release --features fault-injection` in
-`src/play_launch_e2e`) corrupts chosen frames on purpose:
-`PLAY_LAUNCH_E2E_FAULT=crc|data_id|counter|truncate|stale` with
-`PLAY_LAUNCH_E2E_FAULT_EVERY=<n>` (default 10) faults frame `k` of each
-companion when `(k + 1) % n == 0`. The library shipped with play_launch is
-built without the feature and refuses the variable with a warning. See
+The release ships `lib/libplay_launch_e2e_fault.so` beside the library: the
+same library built with the `fault-injection` feature (`cargo build
+--release --features fault-injection` in `src/play_launch_e2e`), which
+corrupts chosen frames on purpose. Name it with `e2e.library` and set
+`PLAY_LAUNCH_E2E_FAULT=crc|data_id|counter|truncate|stale`: with
+`PLAY_LAUNCH_E2E_FAULT_EVERY=<n>` (default 10) it faults frame `k` of each
+companion when `(k + 1) % n == 0`. The default library refuses the variable
+with a warning. See
 `src/play_launch_e2e/src/fault.rs` for what each mode does to a frame.

@@ -1,0 +1,17 @@
+{
+  "source": "nros 139, 2026-12-21: nano-ros CdrWriter::new_with_header over the generated Humble std_msgs crates, the typed publish path's writer. XCDR1 LE, padding zeros, no trailing pad.",
+  "cases": [
+    {"type": "std_msgs/msg/Header", "value": {"stamp": {"sec": 7, "nanosec": 9}, "frame_id": "ab"}, "hex": "00010000070000000900000003000000616200"},
+    {"type": "std_msgs/msg/Header", "value": {"stamp": {"sec": 1797724800, "nanosec": 123456789}, "frame_id": "base_link"}, "hex": "00010000801a276b15cd5b070a000000626173655f6c696e6b00"},
+    {"type": "std_msgs/msg/String", "value": {"data": ""}, "hex": "000100000100000000"},
+    {"type": "std_msgs/msg/String", "value": {"data": "a"}, "hex": "00010000020000006100"},
+    {"type": "std_msgs/msg/String", "value": {"data": "ab"}, "hex": "0001000003000000616200"},
+    {"type": "std_msgs/msg/String", "value": {"data": "abc"}, "hex": "000100000400000061626300"},
+    {"type": "std_msgs/msg/String", "value": {"data": "abcd"}, "hex": "00010000050000006162636400"},
+    {"type": "std_msgs/msg/UInt8MultiArray", "value": {"layout": {"dim": [], "data_offset": 0}, "data": [1, 2, 3]}, "hex": "00010000000000000000000003000000010203"},
+    {"type": "std_msgs/msg/UInt8MultiArray", "value": {"layout": {"dim": [{"label": "x", "size": 3, "stride": 3}], "data_offset": 0}, "data": [1, 2, 3]}, "hex": "0001000001000000020000007800000003000000030000000000000003000000010203"},
+    {"type": "std_msgs/msg/Float64MultiArray", "value": {"layout": {"dim": [], "data_offset": 0}, "data": [1.5, -2.0]}, "hex": "0001000000000000000000000200000000000000000000000000f83f00000000000000c0"},
+    {"type": "std_msgs/msg/Float64MultiArray", "value": {"layout": {"dim": [{"label": "x", "size": 2, "stride": 2}], "data_offset": 0}, "data": [1.5, -2.0]}, "hex": "000100000100000002000000780000000200000002000000000000000200000000000000000000000000f83f00000000000000c0"},
+    {"type": "std_msgs/msg/Float64MultiArray", "value": {"layout": {"dim": [], "data_offset": 0}, "data": []}, "hex": "00010000000000000000000000000000"}
+  ]
+}

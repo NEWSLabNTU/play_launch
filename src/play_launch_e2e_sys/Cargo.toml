@@ -1,0 +1,13 @@
+[package]
+name = "play_launch_e2e_sys"
+version = "0.1.0"
+edition = "2024"
+description = "Read play_launch's E2E verdict for the sample a ROS 2 callback is handling, from Rust (rclrs) nodes"
+license = "Apache-2.0"
+
+# Standalone: a node links it without linking play_launch. Not part of the
+# main workspace.
+[workspace]
+
+[dependencies]
+libc = "0.2"

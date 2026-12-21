@@ -202,7 +202,9 @@ fn the_contract_alone_protects_its_topics() {
     let table = work.path().join("play_log/latest/e2e_topics.yaml");
     let text =
         std::fs::read_to_string(&table).unwrap_or_else(|e| panic!("{}: {e}", table.display()));
+    // The table is written as YAML, Data IDs in decimal.
     for (t, _, id) in TOPICS {
+        let id = u16::from_str_radix(id.trim_start_matches("0x"), 16).unwrap();
         assert!(text.contains(&format!("{t}: {id}")), "{t} missing:\n{text}");
     }
 }

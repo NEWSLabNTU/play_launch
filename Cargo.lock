@@ -1790,6 +1790,7 @@ dependencies = [
  "num_cpus",
  "nvml-wrapper",
  "pkg-config",
+ "play_launch_e2e_sys",
  "play_launch_msgs",
  "play_launch_parser",
  "pyo3",
@@ -1819,6 +1820,13 @@ dependencies = [
  "ts-rs",
  "which",
  "yaml-rust2 0.11.0",
+]
+
+[[package]]
+name = "play_launch_e2e_sys"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

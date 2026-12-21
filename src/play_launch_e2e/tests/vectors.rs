@@ -96,3 +96,45 @@ fn every_vector_frame_is_built_and_judged_as_l4_specifies() {
         "the vector file changed: update this test with its new sha256"
     );
 }
+
+/// The receiver's checker against every frame of every case, in order, as
+/// one subscription sees them: the verdict it gives is the vector's.
+#[test]
+#[cfg(not(feature = "crc32c"))]
+fn the_receiver_judges_every_vector_frame_as_l4_specifies() {
+    use play_launch_e2e::check::{Checker, Judgement};
+    let text = include_str!("vectors/e2e_companion.json");
+    let v: Value = serde_json::from_str(text).unwrap();
+    let mut checked = 0;
+    for case in v["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let row_id = case["data_id"].as_u64().unwrap() as u16;
+        let max_ns = case["max_latency_ms"].as_u64().unwrap() * 1_000_000;
+        let mut checker = Checker::new(row_id, Some(max_ns));
+        for (i, f) in case["frames"].as_array().unwrap().iter().enumerate() {
+            let at = format!("{name}[{i}]");
+            let mut received = f
+                .get("received_hex")
+                .map(|h| hex(h.as_str().unwrap()))
+                .unwrap_or_else(|| hex(f["frame_hex"].as_str().unwrap()));
+            if let Some(len) = f.get("length") {
+                // The sender declared a wrong length: the frame as sent.
+                let len = len.as_u64().unwrap() as u32;
+                received[3..7].copy_from_slice(&len.to_be_bytes());
+            }
+            let source = f["source"].as_str().unwrap().as_bytes()[0];
+            let gid = Some([source; 24]);
+            let now = f["received_ns"].as_u64().unwrap();
+            let got = match checker.judge(&received, gid, now) {
+                Judgement::Accepted(a, payload) => {
+                    assert_eq!(payload, hex(f["payload_hex"].as_str().unwrap()), "{at}");
+                    a.verdict()
+                }
+                Judgement::Refused(fault) => fault.name().to_string(),
+            };
+            assert_eq!(got, f["verdict"].as_str().unwrap(), "{at}");
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 59);
+}

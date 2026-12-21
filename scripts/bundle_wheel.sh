@@ -143,6 +143,22 @@ chmod +x "$DEST_ROOT/lib/libplay_launch_e2e.so"
 echo "  libplay_launch_e2e.so -> lib/libplay_launch_e2e.so"
 copied=$((copied + 1))
 
+# Its fault-injection build (test only: named by e2e.library, never loaded
+# otherwise) and the header a C or C++ node reads the verdict through.
+E2E_FAULT_SO="$REPO_ROOT/src/play_launch_e2e/target/release/libplay_launch_e2e_fault.so"
+if [[ ! -f "$E2E_FAULT_SO" ]]; then
+  echo "Error: libplay_launch_e2e_fault.so not found: $E2E_FAULT_SO" >&2
+  echo "       Run 'just build-e2e' first, or 'just build', which does it for you." >&2
+  exit 1
+fi
+cp "$E2E_FAULT_SO" "$DEST_ROOT/lib/"
+chmod +x "$DEST_ROOT/lib/libplay_launch_e2e_fault.so"
+echo "  libplay_launch_e2e_fault.so -> lib/libplay_launch_e2e_fault.so"
+mkdir -p "$DEST_ROOT/share/play_launch_e2e/include"
+cp "$REPO_ROOT/src/play_launch_e2e/include/play_launch_e2e.h" "$DEST_ROOT/share/play_launch_e2e/include/"
+echo "  play_launch_e2e.h -> share/play_launch_e2e/include/play_launch_e2e.h"
+copied=$((copied + 2))
+
 # ---------------------------------------------------------------------------
 # Copy the parser's Python half (0897 W3). Also outside colcon — its own cargo
 # workspace under src/ros-launch-resolve/parser — so it is NOT under

@@ -15,6 +15,9 @@ exclude = [
     "src/ros-launch-resolve",
     "src/vendor/rcl_interception_sys",
     "src/spsc_shm",
+    # Standalone, so an rclrs node outside this repository can depend on it;
+    # play_launch's E2E receiver example takes it as a path dev-dependency.
+    "src/play_launch_e2e_sys",
 ]
 
 [patch.crates-io]

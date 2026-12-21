@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<launch>
+  <!-- E2E receiving side (tests/tests/e2e_receiver.rs): an rclpy publisher
+       and a C++ talker under the fault-injection library, and receivers in
+       Python, Rust (rclrs, when the test passes its binary) and C++, whose
+       verdicts the test reads from their output and the status topic. -->
+  <arg name="rclrs_listener" default=""/>
+  <executable cmd="python3 $(dirname)/../scripts/e2e_receiver_probe.py status" name="e2e_status" output="screen"/>
+  <executable cmd="python3 $(dirname)/../scripts/e2e_receiver_probe.py listen" name="e2e_py_listener" output="screen"/>
+  <executable cmd="$(var rclrs_listener) /diag 600" name="e2e_rclrs_listener" output="screen" unless="$(eval '\'$(var rclrs_listener)\' == \'\'')"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="e2e_listener"/>
+  <executable cmd="python3 $(dirname)/../scripts/e2e_receiver_probe.py pub" name="e2e_pub" output="screen"/>
+  <node pkg="demo_nodes_cpp" exec="talker" name="e2e_talker"/>
+</launch>

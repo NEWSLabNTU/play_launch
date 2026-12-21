@@ -310,6 +310,13 @@ build-e2e:
         cp -f "$built" "$canonical"
     fi
     echo "Built: $canonical ($(stat -c %s "$canonical") bytes)"
+    # The fault-injection build, shipped beside it so a receiver can be
+    # tested against corrupted frames without building play_launch
+    # (docs/design/e2e-receiver.md). Never loaded unless e2e.library names it.
+    (cd src/play_launch_e2e && cargo build --release --features fault-injection --target-dir "${target_dir}/fault")
+    fault="src/play_launch_e2e/target/release/libplay_launch_e2e_fault.so"
+    cp -f "${target_dir}/fault/release/libplay_launch_e2e.so" "$fault"
+    echo "Built: $fault ($(stat -c %s "$fault") bytes)"
 
 # Bundle colcon artifacts + build wheel (no colcon rebuild)
 build-wheel:
@@ -696,6 +703,13 @@ test-all:
     # release branch did not catch it; an old binary writing an old schema is
     # the likely way). Building it here makes the newest one this checkout's.
     (cd src/ros-launch-resolve && cargo build -p ros-launch-resolve-cli --bin ros-launch-resolve 2>&1 | tail -1)
+    echo ""
+    echo "=== E2E receiver fixtures (the fault library, the rclrs listener) ==="
+    # e2e_receiver.rs runs every process under the fault-injection build and
+    # checks an rclrs listener beside the rclpy and C++ ones; without the
+    # example it checks only those two, and says so.
+    just build-e2e
+    (cd src/play_launch && cargo build --release --example e2e_rclrs_listener 2>&1 | tail -1)
     echo ""
     # Collect the parity result rather than aborting on it (`set -e` is on),
     # so a parity failure does not hide the test suites behind it — and vice
@@ -1291,6 +1305,9 @@ check:
     # format is a contract with a receiver on another machine.
     step "play_launch_e2e (clippy + rustfmt + tests)" \
         bash -c 'cd src/play_launch_e2e && cargo +nightly fmt --check && cargo clippy --all-targets -- -D warnings && cargo test -q && cargo test -q --features crc32c'
+    # The crate an rclrs node reads its verdict through: standalone too.
+    step "play_launch_e2e_sys (clippy + rustfmt + tests)" \
+        bash -c 'cd src/play_launch_e2e_sys && cargo +nightly fmt --check && cargo clippy --all-targets -- -D warnings && cargo test -q'
 
     step "Python (ruff)" python3 -m ruff check python/
 

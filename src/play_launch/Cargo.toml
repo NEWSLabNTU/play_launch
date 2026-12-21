@@ -87,6 +87,8 @@ pkg-config = "0.3"
 bindings = []
 
 [dev-dependencies]
+# The rclrs fixture of the E2E receiver tests (examples/e2e_rclrs_listener.rs).
+play_launch_e2e_sys = { path = "../play_launch_e2e_sys" }
 tempfile = "3.8"
 # `test-util` is the paused clock: `execution::start_delay`'s waits are
 # measured in seconds of launch time, and a test that spent them for real
