@@ -739,7 +739,10 @@ mod tests {
         // SAFETY: flock on a descriptor this test owns.
         assert_eq!(unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_SH) }, 0);
         assert_eq!(fastdds_shm(dir.path()), (1, 1, 4096));
-        drop(f);
+        // Unlock, not just close: a child another test is forking holds a copy
+        // of the descriptor, and so the lock, until it execs.
+        // SAFETY: as above.
+        assert_eq!(unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_UN) }, 0);
         assert_eq!(fastdds_shm(dir.path()).0, 0, "released: no longer live");
     }
 }
