@@ -38,6 +38,8 @@ use ros_launch_resolve::ros::{
 #[derive(Debug)]
 pub struct SchedPlan {
     by_fqn: HashMap<String, AppliedTask>,
+    /// The execution time stated for a node (`budget`), in ns.
+    budgets: HashMap<String, u64>,
     pub mode: SchedApplyMode,
     /// User-facing warnings emitted at build (also logged). Kept for testability.
     pub warnings: Vec<String>,
@@ -225,6 +227,12 @@ impl SchedPlan {
 
         Ok(SchedPlan {
             by_fqn,
+            budgets: table
+                .tasks
+                .iter()
+                .filter_map(|t| Some((t, t.budget_us? * 1_000)))
+                .flat_map(|(t, ns)| t.members.iter().map(move |m| (m.clone(), ns)))
+                .collect(),
             mode,
             warnings,
             chain_member_nodes,
@@ -234,6 +242,11 @@ impl SchedPlan {
     /// Look up the resolved scheduling knobs for a fully-qualified node name.
     pub fn for_fqn(&self, fqn: &str) -> Option<&AppliedTask> {
         self.by_fqn.get(fqn)
+    }
+
+    /// The execution time stated for `fqn` (`budget`), in ns.
+    pub fn budget_ns(&self, fqn: &str) -> Option<u64> {
+        self.budgets.get(fqn).copied()
     }
 
     /// The nodes with a real-time policy.
@@ -373,6 +386,15 @@ impl SchedPlan {
 
         Ok(SchedPlan {
             by_fqn,
+            budgets: model
+                .execution
+                .bindings
+                .iter()
+                .filter_map(|(fqn, task)| {
+                    let budget = model.execution.tasks.get(task)?.budget?;
+                    Some((fqn.clone(), budget.as_nanos() as u64))
+                })
+                .collect(),
             mode,
             warnings,
             // Phase 45.10 — resolved chains are no longer embedded in the

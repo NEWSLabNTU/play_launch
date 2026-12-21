@@ -1,10 +1,13 @@
 //! Scheduling that is not what the plan gives (`execution::sched_audit`).
 
 use super::{Condition, Severity, Subject};
-use crate::execution::{
-    cpu_watch::Finding as CpuFinding,
-    host_model::Weakness,
-    sched_audit::{Finding, MemoryFinding, MemoryProblem, describe},
+use crate::{
+    execution::{
+        cpu_watch::Finding as CpuFinding,
+        host_model::Weakness,
+        sched_audit::{Finding, MemoryFinding, MemoryProblem, describe},
+    },
+    interception::jobs::CallbackUse,
 };
 
 /// The memory of real-time processes, and the host they run on.
@@ -66,6 +69,67 @@ pub fn memory_and_host_conditions(memory: &[MemoryFinding], host: &[Weakness]) -
                 .join(". "),
             link: None,
         });
+    }
+    out
+}
+
+/// Real-time callbacks that ran longer than the node's stated `budget`, or
+/// blocked. One issue per node; the callback with the most of it is named.
+pub fn callback_conditions(rows: &[CallbackUse]) -> Vec<Condition> {
+    let mut nodes: Vec<&str> = rows.iter().map(|r| r.node.as_str()).collect();
+    nodes.dedup();
+    let condition = |node: &str, kind: &'static str, severity, title: &str, detail| Condition {
+        key: format!("{kind}:{node}"),
+        kind,
+        severity,
+        subject: Subject {
+            kind: "member",
+            name: node.to_string(),
+        },
+        title: title.to_string(),
+        detail,
+        link: None,
+    };
+    let mut out = Vec::new();
+    for node in nodes {
+        let of_node = || rows.iter().filter(|r| r.node == node);
+        if let Some(r) = of_node()
+            .filter(|r| r.over_budget > 0)
+            .max_by(|a, b| a.cpu_max_us.total_cmp(&b.cpu_max_us))
+        {
+            out.push(condition(
+                node,
+                "rt_budget_exceeded",
+                Severity::Warning,
+                "a real-time callback ran longer than its stated execution time",
+                format!(
+                    "{}: {} of {} runs used more CPU time than `budget` ({:.0} us), at most \
+                     {:.0} us",
+                    r.callback,
+                    r.over_budget,
+                    r.runs,
+                    r.budget_us.unwrap_or_default(),
+                    r.cpu_max_us
+                ),
+            ));
+        }
+        if let Some((r, n)) = of_node()
+            .filter_map(|r| Some((r, r.blocked.filter(|&n| n > 0)?)))
+            .max_by(|a, b| a.0.blocked_longest_us.total_cmp(&b.0.blocked_longest_us))
+        {
+            out.push(condition(
+                node,
+                "rt_callback_blocked",
+                Severity::Info,
+                "a real-time callback gave up the CPU while it ran",
+                format!(
+                    "{}: {n} of {} runs waited for something (a sleep, a lock, a file, a \
+                     device); the longest took {:.0} us with {:.0} us of CPU time. Response \
+                     times are analysed as if this never happens",
+                    r.callback, r.runs, r.blocked_longest_us, r.blocked_longest_cpu_us
+                ),
+            ));
+        }
     }
     out
 }

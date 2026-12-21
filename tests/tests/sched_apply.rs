@@ -944,3 +944,119 @@ fn an_unplanned_real_time_thread_on_a_planned_cpu_is_reported() {
     assert!(!totals().contains(&mine), "{}", totals());
     assert!(!other.path().join("play_log/latest/rt_cpus.json").exists());
 }
+
+/// A callback of a real-time node that sleeps, or uses more CPU time than its
+/// node states, is reported by name; a node within its budget is not. Nothing
+/// here needs a privilege: what is measured does not depend on the policy.
+#[test]
+fn a_real_time_callback_that_blocks_or_overruns_is_reported() {
+    let env = fixtures::install_env();
+    let work = tempfile::TempDir::new().unwrap();
+    // The launch prefix runs these in place of the demo talker, whose
+    // arguments (its name, `--ros-args`) they are given.
+    let node = |file: &str, body: &str| {
+        let text = format!(
+            "import time, rclpy\nfrom std_msgs.msg import String\nrclpy.init()\n\
+             n = rclpy.create_node('n')\nruns = 0\n\
+             def burn(s):\n    end = time.thread_time() + s\n    \
+             while time.thread_time() < end: pass\n\
+             def tick():\n    global runs\n    runs += 1\n    {body}\n\
+             n.create_timer(0.1, tick)\nrclpy.spin(n)\n"
+        );
+        std::fs::write(work.path().join(file), text).unwrap();
+    };
+    node(
+        "bad.py",
+        "time.sleep(0.03) if runs % 5 == 0 else burn(0.012 if runs % 5 == 1 else 0.001)",
+    );
+    node("good.py", "burn(0.001)");
+    let element = |name: &str, file: &str| {
+        format!(
+            "<node pkg=\"demo_nodes_cpp\" exec=\"talker\" name=\"{name}\" \
+             launch-prefix=\"python3 {}\"/>",
+            work.path().join(file).display()
+        )
+    };
+    let launch = work.path().join("two.launch.xml");
+    std::fs::write(
+        &launch,
+        format!(
+            "<launch>{}{}</launch>",
+            element("bad", "bad.py"),
+            element("good", "good.py")
+        ),
+    )
+    .unwrap();
+    let sched = work.path().join("two.system.posix.yaml");
+    std::fs::write(
+        &sched,
+        "target: posix\npriority_assignment: manual\noverrides:\n  \
+         bad: { sched_class: SCHED_FIFO, priority: 20, core: 0, budget: 8ms }\n  \
+         good: { sched_class: SCHED_FIFO, priority: 21, core: 0, budget: 8ms }\n",
+    )
+    .unwrap();
+    let mut cmd = fixtures::play_launch_cmd(&env);
+    cmd.current_dir(work.path())
+        .args(["launch", "--disable-web-ui", "--sched-apply", "warn"])
+        .args(["--interception", "on", "--sched"])
+        .env(
+            "PLAY_LAUNCH_INTERCEPTION_SO",
+            fixtures::repo_root()
+                .join("src/play_launch_interception/target/release/libplay_launch_interception.so"),
+        )
+        .arg(&sched)
+        .arg(&launch)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut proc = ManagedProcess::spawn(&mut cmd).expect("spawn play_launch");
+    let log = work.path().join("play_log/latest");
+    let journal = || std::fs::read_to_string(log.join("health.jsonl")).unwrap_or_default();
+    let start = std::time::Instant::now();
+    while !(journal().contains("rt_budget_exceeded:/bad")
+        && journal().contains("rt_callback_blocked:/bad"))
+    {
+        assert!(
+            start.elapsed().as_secs() < 30,
+            "never reported: {}",
+            journal()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(
+        !journal().contains("rt_budget_exceeded:/good"),
+        "{}",
+        journal()
+    );
+    // SAFETY: signals the play_launch this test started.
+    unsafe { libc::kill(proc.id() as i32, libc::SIGINT) };
+    let table = log.join("interception/callbacks.json");
+    while !table.exists() {
+        assert!(
+            start.elapsed().as_secs() < 45,
+            "callbacks.json never written"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(&std::fs::read_to_string(&table).unwrap()).unwrap();
+    let row = |node: &str| {
+        rows.iter()
+            .find(|r| r["node"] == node && r["callback"] == "timer")
+            .unwrap_or_else(|| panic!("no timer of {node} in {rows:#?}"))
+    };
+    let (bad, runs) = (row("/bad"), row("/bad")["runs"].as_f64().unwrap());
+    let share = |key: &str| bad[key].as_f64().unwrap() / runs;
+    assert!((0.1..0.3).contains(&share("over_budget")), "{bad:#}");
+    assert!((0.1..0.5).contains(&share("blocked")), "{bad:#}");
+    assert!(
+        (12_000.0..16_000.0).contains(&bad["cpu_max_us"].as_f64().unwrap()),
+        "{bad:#}"
+    );
+    assert!(
+        bad["blocked_longest_us"].as_f64().unwrap() >= 30_000.0,
+        "{bad:#}"
+    );
+    assert_eq!(row("/good")["over_budget"], 0);
+    let _ = proc.try_wait();
+}

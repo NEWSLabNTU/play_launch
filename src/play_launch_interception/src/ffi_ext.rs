@@ -164,3 +164,11 @@ pub type FnRclTakeIdOnly =
 /// `rcl_send_response(service, request_header, ros_response)`
 pub type FnRclSendResponse =
     unsafe extern "C" fn(*const c_void, *mut rmw_request_id_t, *mut c_void) -> rcl_ret_t;
+
+/// `rcl_wait(wait_set, timeout_ns)`.
+pub type FnRclWait = unsafe extern "C" fn(wait_set: *mut c_void, timeout: i64) -> i32;
+/// `rcl_timer_call(timer)`.
+pub type FnRclTimerCall = unsafe extern "C" fn(timer: *mut c_void) -> i32;
+/// `rcl_timer_call_with_info(timer, info)`, from Jazzy on.
+pub type FnRclTimerCallWithInfo =
+    unsafe extern "C" fn(timer: *mut c_void, info: *mut c_void) -> i32;

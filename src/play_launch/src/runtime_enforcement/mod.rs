@@ -916,6 +916,7 @@ impl RuleEngine {
             | EventKind::TfFramesDeclared
             | EventKind::LifecycleTransition
             | EventKind::FieldValue
+            | EventKind::JobEnd
             | EventKind::ServiceClientInit
             | EventKind::ServiceServerInit
             | EventKind::ServiceRequestSent

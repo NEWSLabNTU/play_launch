@@ -556,6 +556,7 @@ play_log/<timestamp>/
 │   │                               #   sampled edges, chains, data age per topic
 │   │                               #   (phase 88), loop latency per topic on a
 │   │                               #   feedback loop (`loops`, rlm v0.3.52)
+│   ├── callbacks.json              # each real-time callback: runs, CPU time, blocking
 │   ├── calls.json                  # service clients/servers that called or served:
 │   │                               #   requests, answers, open, request legs (phase 95)
 │   ├── endpoint_stats.json         # every pub/sub created: messages, rate, est. bytes,
@@ -768,8 +769,8 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
 
 ## Key Recent Changes
 
-- **2026-12-21**: **Real-time CPUs are watched for unplanned threads** (first
-  half of W2, `docs/design/linux-guarantee-chain.md`).
+- **2026-12-21**: **Real-time CPUs and callbacks are watched** (W2 of
+  `docs/design/linux-guarantee-chain.md`).
   `src/play_launch_bpf_helper` (standalone crate, needs clang, built into
   `install/` by `just build-bpf-helper`) attaches one program to
   `sched_switch`; `execution/cpu_watch.rs` tells it the planned processes and
@@ -782,6 +783,14 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   judged one reading late, since a node runs before its schedule, and so its
   place in the plan, is set. The cost per switch is in the design document:
   measure again after a change to `watch.bpf.c`.
+  Callbacks: the interceptor hooks `rcl_wait` and `rcl_timer_call`
+  (`play_launch_interception/src/jobs.rs`) and sends one `JobEnd` per callback
+  in the processes `PLAY_LAUNCH_INTERCEPTION_JOBS` names, the real-time ones;
+  `interception/jobs.rs` totals them into `interception/callbacks.json` and
+  Health `rt_budget_exceeded`, `rt_callback_blocked`. A stated `budget` is now
+  on a fixed-priority task in the model too, where it schedules nothing. A
+  process whose wait set several threads wait on is marked, since its threads
+  block on the executor's lock between callbacks.
 
 - **2026-12-21**: **The host is read, and real-time memory is locked** (W1 of
   `docs/design/linux-guarantee-chain.md`). `execution/host_model.rs` probes

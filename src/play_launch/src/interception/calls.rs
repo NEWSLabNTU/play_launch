@@ -108,6 +108,18 @@ fn push_capped(v: &mut Vec<u64>, x: u64) {
 }
 
 impl CallBook {
+    /// `(service hash, node hash)` of a client or a server.
+    pub(super) fn endpoint(&self, child: usize, id: u64) -> Option<(u64, u64)> {
+        let key = (child, id);
+        self.clients
+            .get(&key)
+            .map(|c| (c.service_hash, c.node_hash))
+            .or_else(|| {
+                let s = self.servers.get(&key)?;
+                Some((s.service_hash, s.node_hash))
+            })
+    }
+
     /// No request was sent or taken.
     pub(crate) fn is_empty(&self) -> bool {
         self.clients.values().all(|c| c.sent == 0) && self.servers.values().all(|s| s.taken == 0)

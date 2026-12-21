@@ -1077,6 +1077,25 @@ with the time of ordinary threads. Interrupts are not counted. The program adds
 kernel with type information (`/sys/kernel/btf/vmlinux`), which some vendor
 kernels lack, and does not work inside a container.
 
+### 2.8 Callbacks that overrun or block
+
+With interception on, play_launch reads what each callback of a real-time node
+used. A contract turns interception on; `--interception on` does it without
+one. No privilege is needed. The Health page reports:
+
+- `rt_budget_exceeded`: a callback used more CPU time than the node's `budget`
+  in the platform file. A budget on a `SCHED_FIFO` node schedules nothing; it is
+  only compared.
+- `rt_callback_blocked`: a callback gave up the CPU, for a sleep, a lock, a file
+  or a device. This is information: the middleware's own locks count too.
+
+`play_log/<run>/interception/callbacks.json` lists every such callback with its
+runs, CPU time, elapsed time and longest wait. The CPU time includes the take
+and the executor's few microseconds. Blocking is not judged for a node with a
+multi-threaded executor, and a timer inside a container shared by several nodes
+is left out. The cost is about 0.5 us before and after each callback, in
+real-time processes only.
+
 ## 3. Verifying
 
 ```bash

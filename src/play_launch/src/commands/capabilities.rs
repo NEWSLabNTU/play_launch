@@ -220,7 +220,10 @@ pub fn handle_setcap(watch_cpus: bool) -> eyre::Result<()> {
                 }
             }
             None => {
-                println!("! {} was not found, skipping", cpu_watch::HELPER);
+                println!(
+                    "! {} was not found, so nothing was granted to it",
+                    cpu_watch::HELPER
+                );
                 any_failed = true;
             }
         }

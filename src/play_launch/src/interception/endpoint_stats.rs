@@ -225,6 +225,8 @@ pub(crate) struct EndpointTracker {
     pub(super) chains: super::chains::ChainBook,
     /// Service calls (phase 95, `calls.rs`).
     pub(crate) calls: super::calls::CallBook,
+    /// What each real-time callback used (`jobs.rs`).
+    pub(super) jobs: super::jobs::JobBook,
 }
 
 /// `/clock` as published: its value (the interceptor reads a
@@ -259,6 +261,40 @@ impl ClockTrack {
 }
 
 impl EndpointTracker {
+    /// Name what the ids in `jobs` stand for.
+    fn with_job_names<T>(
+        &self,
+        members: &[String],
+        topics: &HashMap<u64, String>,
+        f: impl FnOnce(&dyn Fn(usize, u64) -> super::jobs::Entity) -> T,
+    ) -> T {
+        f(&|child, id| {
+            let call = self.calls.endpoint(child, id);
+            let owner = self.owners.get(&(child, id)).copied();
+            let hash = (self.live.get(&(child, id)).map(|e| e.topic_hash)).or(call.map(|c| c.0));
+            super::jobs::Entity {
+                member: members.get(child).cloned().unwrap_or_default(),
+                node: owner
+                    .or(call.map(|c| c.1))
+                    .and_then(|h| self.node_names.get(&h).cloned()),
+                name: hash.and_then(|h| topics.get(&h).cloned()),
+            }
+        })
+    }
+
+    pub(super) fn publish_jobs(&self, members: &[String], topics: &HashMap<u64, String>) {
+        self.with_job_names(members, topics, |of| self.jobs.publish(of));
+    }
+
+    pub(super) fn write_jobs(
+        &self,
+        dir: &std::path::Path,
+        members: &[String],
+        topics: &HashMap<u64, String>,
+    ) -> eyre::Result<()> {
+        self.with_job_names(members, topics, |of| self.jobs.write(dir, of))
+    }
+
     pub(crate) fn observe(&mut self, child: usize, member: &str, event: &InterceptionEvent) {
         let key = (child, event.handle);
         match event.kind {
@@ -285,6 +321,15 @@ impl EndpointTracker {
             | EventKind::ServiceResponseTaken => self.calls.observe(child, member, event),
             EventKind::TfFramesDeclared => self.tf.observe_names(event),
             EventKind::FieldValue => self.fields.observe(child, event),
+            EventKind::JobEnd => {
+                let node = self
+                    .owners
+                    .get(&key)
+                    .copied()
+                    .or_else(|| self.calls.endpoint(child, event.handle).map(|c| c.1))
+                    .and_then(|h| self.node_names.get(&h));
+                self.jobs.observe(child, member, node, event);
+            }
             EventKind::EndpointOwner => {
                 self.owners.insert(key, event.topic_hash);
             }

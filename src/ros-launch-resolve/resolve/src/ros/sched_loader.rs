@@ -946,6 +946,15 @@ pub fn derive_sched_plan(
         &budgets,
         &mut warnings,
     )?;
+    // A stated cost rides on a fixed-priority task too, where it schedules
+    // nothing: the run compares each callback with it.
+    for task in &mut plan.tasks {
+        if task.budget_us.is_none()
+            && let [node] = &task.members[..]
+        {
+            task.budget_us = budget_for(&budgets, node);
+        }
+    }
     report_jitter_placement(&plan, &input, &mut warnings);
     // Chain members an override pinned below their chain-derived rank
     // (45.1b): every contradiction where this node is the fact-implied

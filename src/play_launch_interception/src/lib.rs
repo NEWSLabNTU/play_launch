@@ -35,6 +35,7 @@ mod event;
 mod ffi_ext;
 mod fields;
 mod introspection;
+mod jobs;
 mod node_identity;
 mod plugin;
 mod plugin_dispatch;
@@ -113,6 +114,10 @@ struct Originals {
     send_response: Option<ffi_ext::FnRclSendResponse>,
     take_response: Option<ffi_ext::FnRclTakeIdOnly>,
     take_response_with_info: Option<ffi_ext::FnRclTakeWithInfo>,
+    /// Callback boundaries (`jobs`).
+    wait: Option<ffi_ext::FnRclWait>,
+    timer_call: Option<ffi_ext::FnRclTimerCall>,
+    timer_call_with_info: Option<ffi_ext::FnRclTimerCallWithInfo>,
     /// RMW-layer originals (Phase 36.1). Optional — resolved separately
     /// from rcl symbols because the rmw symbols live in
     /// `librmw_implementation.so`, which may not be loaded under
@@ -326,6 +331,9 @@ unsafe fn resolve_from(source: *mut c_void) -> Option<Originals> {
     let take_response_with_info = opt!(c"rcl_take_response_with_info", ffi_ext::FnRclTakeWithInfo);
 
     Some(Originals {
+        wait: opt!(c"rcl_wait", ffi_ext::FnRclWait),
+        timer_call: opt!(c"rcl_timer_call", ffi_ext::FnRclTimerCall),
+        timer_call_with_info: opt!(c"rcl_timer_call_with_info", ffi_ext::FnRclTimerCallWithInfo),
         client_init,
         service_init,
         client_get_service_name,
@@ -923,7 +931,9 @@ fn try_open_producer() -> Option<Arc<Mutex<Producer<InterceptionEvent>>>> {
     // Phase 42.0: register the process-exit drop-count report as soon
     // as we know a ring is actually in use.
     drop_counter::install_atexit_report();
-    Some(Arc::new(Mutex::new(producer)))
+    let producer = Arc::new(Mutex::new(producer));
+    jobs::enable(&producer);
+    Some(producer)
 }
 
 /// Build the list of compiled-in plugins, activating each based on env vars.
@@ -1250,7 +1260,9 @@ pub unsafe extern "C" fn rcl_take(
         return 1;
     };
 
-    let ret = unsafe { (rt.originals.take)(subscription, ros_message, message_info, allocation) };
+    let ret = jobs::before_callback(jobs::Trigger::Message, rcl_id(subscription), || unsafe {
+        (rt.originals.take)(subscription, ros_message, message_info, allocation)
+    });
 
     if ret == 0 && !rt.plugins.is_empty() {
         unsafe { on_typed_take(rt, rcl_id(subscription), ros_message) };
@@ -1345,7 +1357,9 @@ pub unsafe extern "C" fn rcl_take_serialized_message(
     let Some(original) = rt.originals.take_serialized else {
         return RCL_RET_ERROR;
     };
-    let ret = unsafe { original(subscription, serialized_message, message_info, allocation) };
+    let ret = jobs::before_callback(jobs::Trigger::Message, rcl_id(subscription), || unsafe {
+        original(subscription, serialized_message, message_info, allocation)
+    });
     if ret == 0
         && !rt.plugins.is_empty()
         // `now_ns` 0: see `rcl_publish_serialized_message`.
@@ -1378,7 +1392,9 @@ pub unsafe extern "C" fn rcl_take_loaned_message(
     let Some(original) = rt.originals.take_loaned else {
         return RCL_RET_ERROR;
     };
-    let ret = unsafe { original(subscription, loaned_message, message_info, allocation) };
+    let ret = jobs::before_callback(jobs::Trigger::Message, rcl_id(subscription), || unsafe {
+        original(subscription, loaned_message, message_info, allocation)
+    });
     if ret == 0 && !rt.plugins.is_empty() && !loaned_message.is_null() {
         let msg = unsafe { *loaned_message };
         unsafe { on_typed_take(rt, rcl_id(subscription), msg) };
@@ -1922,7 +1938,9 @@ pub unsafe extern "C" fn rcl_take_request_with_info(
     let Some(original) = rt.originals.take_request_with_info else {
         return RCL_RET_ERROR;
     };
-    let ret = unsafe { original(service, request_header, ros_request) };
+    let ret = jobs::before_callback(jobs::Trigger::Request, rcl_id(service), || unsafe {
+        original(service, request_header, ros_request)
+    });
     if ret == 0 && !rt.plugins.is_empty() && !request_header.is_null() {
         let info = unsafe { *request_header };
         CALL_TAKE_REPORTED.with(|c| c.set(true));
@@ -1954,7 +1972,9 @@ pub unsafe extern "C" fn rcl_take_request(
         return RCL_RET_ERROR;
     };
     CALL_TAKE_REPORTED.with(|c| c.set(false));
-    let ret = unsafe { original(service, request_header, ros_request) };
+    let ret = jobs::before_callback(jobs::Trigger::Request, rcl_id(service), || unsafe {
+        original(service, request_header, ros_request)
+    });
     let reported = CALL_TAKE_REPORTED.with(|c| c.replace(false));
     if ret == 0 && !reported && !rt.plugins.is_empty() && !request_header.is_null() {
         let id = unsafe { *request_header };
@@ -2021,7 +2041,9 @@ pub unsafe extern "C" fn rcl_take_response_with_info(
     let Some(original) = rt.originals.take_response_with_info else {
         return RCL_RET_ERROR;
     };
-    let ret = unsafe { original(client, request_header, ros_response) };
+    let ret = jobs::before_callback(jobs::Trigger::Response, rcl_id(client), || unsafe {
+        original(client, request_header, ros_response)
+    });
     if ret == 0 && !rt.plugins.is_empty() && !request_header.is_null() {
         let info = unsafe { *request_header };
         CALL_TAKE_REPORTED.with(|c| c.set(true));
@@ -2053,7 +2075,9 @@ pub unsafe extern "C" fn rcl_take_response(
         return RCL_RET_ERROR;
     };
     CALL_TAKE_REPORTED.with(|c| c.set(false));
-    let ret = unsafe { original(client, request_header, ros_response) };
+    let ret = jobs::before_callback(jobs::Trigger::Response, rcl_id(client), || unsafe {
+        original(client, request_header, ros_response)
+    });
     let reported = CALL_TAKE_REPORTED.with(|c| c.replace(false));
     if ret == 0 && !reported && !rt.plugins.is_empty() && !request_header.is_null() {
         let id = unsafe { *request_header };
@@ -2067,4 +2091,49 @@ pub unsafe extern "C" fn rcl_take_response(
         );
     }
     ret
+}
+
+// ---------------------------------------------------------------------------
+// Callback boundaries (`jobs`)
+// ---------------------------------------------------------------------------
+
+/// # Safety
+///
+/// Called by the dynamic linker as an override for `rcl_wait`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rcl_wait(wait_set: *mut c_void, timeout: i64) -> rcl_ret_t {
+    let Some(original) = runtime().and_then(|rt| rt.originals.wait) else {
+        return RCL_RET_ERROR;
+    };
+    jobs::before_wait(wait_set as usize);
+    unsafe { original(wait_set, timeout) }
+}
+
+/// # Safety
+///
+/// Called by the dynamic linker as an override for `rcl_timer_call`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rcl_timer_call(timer: *mut c_void) -> rcl_ret_t {
+    let Some(original) = runtime().and_then(|rt| rt.originals.timer_call) else {
+        return RCL_RET_ERROR;
+    };
+    jobs::before_callback(jobs::Trigger::Timer, rcl_id(timer), || unsafe {
+        original(timer)
+    })
+}
+
+/// # Safety
+///
+/// Called by the dynamic linker as an override for `rcl_timer_call_with_info`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rcl_timer_call_with_info(
+    timer: *mut c_void,
+    info: *mut c_void,
+) -> rcl_ret_t {
+    let Some(original) = runtime().and_then(|rt| rt.originals.timer_call_with_info) else {
+        return RCL_RET_ERROR;
+    };
+    jobs::before_callback(jobs::Trigger::Timer, rcl_id(timer), || unsafe {
+        original(timer, info)
+    })
 }

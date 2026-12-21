@@ -1254,6 +1254,33 @@ pub(crate) async fn play(
                 }
                 Err(why) => warn!("Real-time nodes run without locked memory: {why}"),
             }
+            // Only the real-time processes pay for reading their callbacks.
+            if !interception_consumers.is_empty() {
+                use crate::interception::jobs;
+                let expected: std::collections::HashMap<_, _> = plan
+                    .real_time_nodes()
+                    .map(|(fqn, _)| (fqn.to_string(), plan.budget_ns(fqn)))
+                    .collect();
+                let real_time = |fqn: Option<&str>| fqn.is_some_and(|f| expected.contains_key(f));
+                for ctx in &mut pure_node_contexts {
+                    if real_time(ctx.model_fqn.as_deref()) {
+                        ctx.cmdline.env.insert(jobs::ENV.into(), "1".into());
+                    }
+                }
+                for ctx in &mut container_contexts {
+                    let fqn = ctx.node_context.model_fqn.clone();
+                    let has_one = real_time(fqn.as_deref())
+                        || load_node_contexts.iter().any(|l| {
+                            Some(&l.record.target_container_name) == fqn.as_ref()
+                                && real_time(l.model_fqn.as_deref())
+                        });
+                    if has_one {
+                        let env = &mut ctx.node_context.cmdline.env;
+                        env.insert(jobs::ENV.into(), "1".into());
+                    }
+                }
+                jobs::expect(expected);
+            }
             let host = host_model::probe();
             let weak = host.weaknesses(plan.real_time_cpus().as_ref(), lock.is_ok());
             match serde_json::to_string_pretty(&serde_json::json!({

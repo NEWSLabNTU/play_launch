@@ -77,9 +77,14 @@ pub fn premises(derived: &DerivedSchedPlan, budgets: &BTreeMap<String, u64>) -> 
         ),
         p(
             "no callback runs longer than its stated execution time",
-            Backing::Assumed,
+            if stated == total {
+                Backing::Monitored
+            } else {
+                Backing::Assumed
+            },
             format!(
-                "{stated} of {total} real-time nodes state one (`budget`){}",
+                "{stated} of {total} real-time nodes state one (`budget`), and each callback's \
+                 CPU time is compared with it when interception is on{}",
                 if reserved {
                     "; a reservation protects the other nodes from an overrun, not the node itself"
                 } else {
@@ -89,8 +94,10 @@ pub fn premises(derived: &DerivedSchedPlan, budgets: &BTreeMap<String, u64>) -> 
         ),
         p(
             "no callback blocks or sleeps, except where the contract says so",
-            Backing::Assumed,
-            "nothing watches it".into(),
+            Backing::Monitored,
+            "a thread that gives up the CPU inside a callback is reported when interception is \
+             on; with a multi-threaded executor that cannot be told"
+                .into(),
         ),
         p(
             "nothing unplanned runs above a real-time node on its CPUs",

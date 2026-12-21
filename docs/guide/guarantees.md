@@ -30,7 +30,7 @@ These are shared with nano-ros, whose own status on a microcontroller can differ
 | [P1a](#p1a) | An executor level as limited-preemptive fixed-priority scheduling on the supply the higher levels leave | not yet | not yet | not yet | not yet |
 | [P1b](#p1b) | Schedulability across mode changes, the transient included | not yet | not yet | not yet | not yet |
 | [P1c](#p1c) | Weakly-hard deadline misses: at most m in any K | not yet | not yet | not yet | partly |
-| [P2](#p2) | Bounded blocking under each lock protocol, RMW locks included | not yet | not yet | not yet | not yet |
+| [P2](#p2) | Bounded blocking under each lock protocol, RMW locks included | not yet | not yet | not yet | partly |
 | [P2a](#p2a) | Deadlock freedom | not yet | partly | not yet | not yet |
 | [P2b](#p2b) | Priority bands: no server below its client, transport and application | not yet | partly | not yet | not yet |
 | [P3](#p3) | Resource sufficiency: pools, tables and queues never overflow | not yet | partly | not yet | partly |
@@ -44,7 +44,7 @@ These are shared with nano-ros, whose own status on a microcontroller can differ
 | [P5c](#p5c) | Lossless delivery | not yet | partly | not yet | partly |
 | [P5d](#p5d) | depends_on is well-founded and respected | not yet | partly | not yet | not yet |
 | [P6](#p6) | Safety outside the fault hypothesis: detection plus reaction within the fault-tolerant time interval | not yet | partly | not yet | partly |
-| [P7](#p7) | Overload and budget enforcement: temporal isolation between criticalities | not yet | partly | partly | not yet |
+| [P7](#p7) | Overload and budget enforcement: temporal isolation between criticalities | not yet | partly | partly | partly |
 | [P8](#p8) | Clock drift, timer jitter and tick granularity | not yet | partly | not yet | partly |
 | [P9](#p9) | Monitor soundness: a monitor reports every violation it is meant to | not yet | partly | n/a | n/a |
 | [P10](#p10) | Honest gap reports: a missing number is reported, never assumed | not yet | partly | n/a | n/a |
@@ -109,6 +109,8 @@ Bounded blocking under each lock protocol, RMW locks included.
 
 - **Checked before it runs: not yet.**
   Open: [#0130](../issues/0130-linux-task-set-builder.md).
+- **Monitored while it runs: partly.** That a real-time callback waited, and for how long, is reported with interception on; not what it waited for, and there is no bound to judge it by. Not for a multi-threaded executor.
+  Evidence: `rt_callback_blocked` (Health page), `a_real_time_callback_that_blocks_or_overruns_is_reported` (test).
 
 ### P2a
 
@@ -233,7 +235,8 @@ Overload and budget enforcement: temporal isolation between criticalities.
   Open: [#0130](../issues/0130-linux-task-set-builder.md).
 - **Enforced while it runs: partly.** `SCHED_DEADLINE` throttles a node at its budget, only with `reservations: required` (off by default) and a cpuset partition. It covers one thread per process, so a multi-threaded executor is not contained.
   Evidence: `sched::apply_reservation` (code).
-- **Monitored while it runs: not yet.** No overrun is reported. Where a reserved node's path states `miss:`, the kernel sends the node SIGXCPU on an overrun; play_launch does not record it, and the signal's default action ends the process.
+- **Monitored while it runs: partly.** A callback of a real-time node that uses more CPU time than the node's `budget` is reported, with interception on. A reservation's own overrun is not: where a reserved node's path states `miss:`, the kernel sends the node SIGXCPU on an overrun; play_launch does not record it, and the signal's default action ends the process.
+  Evidence: `rt_budget_exceeded` (Health page), `a_real_time_callback_that_blocks_or_overruns_is_reported` (test).
 
 ### P8
 

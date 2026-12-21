@@ -172,6 +172,13 @@ pub enum EventKind {
     /// `cpu_ns` = the value's 64 bits, `stamp_*` = the message's stamp when
     /// it has one, `monotonic_ns` = the publish.
     FieldValue = 29,
+    /// One callback ended (`crate::jobs`). Field overload: `handle` = the rcl
+    /// id of the subscription, timer, service or client that started it,
+    /// `_pad[0]` = `jobs::Trigger`, `_pad[1]` = 1 when several threads wait on
+    /// one wait set, `monotonic_ns` = its end, `topic_hash` = its elapsed
+    /// time in ns, `cpu_ns` = its CPU time, `stamp_sec` = times the thread
+    /// left the CPU by itself, `stamp_nanosec` = times it was preempted.
+    JobEnd = 30,
 }
 
 /// A single interception event (56 bytes, `#[repr(C)]`).

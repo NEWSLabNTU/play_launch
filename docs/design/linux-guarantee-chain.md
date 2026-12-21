@@ -155,6 +155,18 @@ A trace-based timing model for ROS 2 built this way exists (arXiv
 2311.13333): eBPF probes on ROS 2 functions plus `sched_switch` give each
 callback's execution time. Its result is measured, not a bound.
 
+BPF is not needed for execution time or suspension (W2). A callback starts at
+the executor's `rcl_take` or `rcl_timer_call` and ends at the next of those or
+at `rcl_wait`, calls the interceptor already sees or can. At each it reads the
+thread's CPU clock and its count of voluntary context switches
+(`getrusage`), about 0.5 us together, and only in real-time processes. Limits:
+
+- a multi-threaded executor blocks on its own lock between callbacks, so
+  suspension is not judged there;
+- a callback that spins its own executor (a synchronous service call) ends, for
+  this measure, where that inner wait begins;
+- a timer of a node in a shared container has no known owner and is left out.
+
 ### Memory and hardware
 
 | Feature | Use |
@@ -179,8 +191,8 @@ requirement that needs one belongs on nano-ros.
 | Property | Lean | Static analysis | Run time |
 |---|---|---|---|
 | P1 response time | fixed-priority analysis on reduced supply (section 6) | task set from plan and host model; certificate | response per job against R |
-| N1 execution time | premise | `budget` stated for every real-time path | BPF: CPU time per job. Reservation where others need protection |
-| N2 no suspension | premise | blocking calls the contract states | BPF: thread leaves the CPU, not runnable, inside a callback. RV `sleep` |
+| N1 execution time | premise | `budget` stated for every real-time path | interceptor: CPU time per callback against `budget`. Reservation where others need protection |
+| N2 no suspension | premise | blocking calls the contract states | interceptor: a thread that gives up the CPU inside a callback. RV `sleep` |
 | N3 only planned work | supply term | partition and interrupt placement in the host model | partition readback; BPF: any other thread on the CPU, interrupt time per window |
 | N4 no page fault | premise | host model | `mlockall`; RV `pagefault` or fault counters |
 | N5 dispatch order | executor model | which executor the node uses | our executor by construction |
@@ -289,7 +301,7 @@ reaction, and it withdraws the certified verdict for the paths that rest on it.
 |---|---|---|---|
 | W0 | **Done 2026-12-21.** Helper fix (0135); scheduling read back, and compared each 5 s. It found issue 0137 on its first run | P19 enforced and checked | nothing |
 | W1 | **Done 2026-12-21**, except comparing the host with the plan's facts, which needs a place for them in rlm's platform file. Host model probe; `mlockall` for real-time nodes; premise list in `check` | N4, P20; every premise has a class | nothing |
-| W2 | BPF helper with one program: per-thread CPU time, suspension, foreign threads. **Measure its cost first** | N1, N2, N3 monitored | W0 |
+| W2 | **Done 2026-12-21.** The BPF helper watches unplanned threads and displaced ones; execution time and blocking per callback come from the interceptor, without privilege. Interrupt time is not counted | N1, N2, N3 monitored | W0 |
 | W3 | Test a remote partition inside a delegated subtree | N3 enforced without starting everything as root | a 6.7+ host |
 | W4 | Monitor and reaction on reserved CPU time (0136) | N6; a bounded P6 | W0 |
 | W5 | Analysis library with the Linux supply terms (0124, 0130) | P1, P4b *analysed* | W1, W2 |

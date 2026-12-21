@@ -12,6 +12,7 @@ pub(crate) mod calls;
 pub(crate) mod chains;
 pub(crate) mod endpoint_stats;
 pub mod fields;
+pub mod jobs;
 mod latency;
 pub(crate) mod live;
 mod tf;
@@ -139,6 +140,11 @@ pub enum EventKind {
     /// (`fields`). `handle` = publisher id, `_pad[0]` = the field's index,
     /// `_pad[1]` = its encoding, `cpu_ns` = the value's bits.
     FieldValue = 29,
+    /// One callback ended (`jobs`): `handle` = what started it, `_pad[0]` =
+    /// `jobs::Trigger`, `_pad[1]` = 1 with a multi-threaded executor,
+    /// `topic_hash` = elapsed ns, `cpu_ns` = CPU ns, `stamp_sec` = times its
+    /// thread left the CPU by itself, `stamp_nanosec` = times preempted.
+    JobEnd = 30,
 }
 
 /// Interception event (56 bytes, matches play_launch_interception::event::InterceptionEvent).
@@ -682,6 +688,8 @@ pub async fn run_interception_task(
     let mut stats: HashMap<u64, TopicStats> = HashMap::new();
     let mut names = NameCatalog::default();
     let mut endpoints = endpoint_stats::EndpointTracker::default();
+    let mut next_jobs_ns: u64 = 0;
+    let members: Vec<String> = consumers.iter().map(|c| c.node_name.clone()).collect();
     // Phase 42.0: per-child (per-process) latest reported cumulative
     // drop count, keyed by index into `consumers`. `RingOverflowReport`
     // carries a cumulative-since-process-start count, so later reports
@@ -755,6 +763,10 @@ pub async fn run_interception_task(
                 }
                 endpoints.settle(crate::runtime_enforcement::monotonic_now_ns());
                 endpoints.calls.expire(crate::runtime_enforcement::monotonic_now_ns());
+                if crate::runtime_enforcement::monotonic_now_ns() >= next_jobs_ns {
+                    next_jobs_ns = crate::runtime_enforcement::monotonic_now_ns() + 1_000_000_000;
+                    endpoints.publish_jobs(&members, &names.names);
+                }
                 drop(drain_cost);
                 // The Entities page: one snapshot a second, built only while
                 // the web server holds a receiver.
@@ -840,6 +852,10 @@ pub async fn run_interception_task(
 
     if let Some(log) = event_log.take() {
         log.finish(&names, &log_dir, records_before);
+    }
+
+    if let Err(e) = endpoints.write_jobs(&log_dir.join("interception"), &members, &names.names) {
+        warn!("Interception: {} not written: {e:#}", jobs::FILE_NAME);
     }
 
     // Declared fields (phase 102 M0): one row per field the model asked for.
@@ -1005,6 +1021,9 @@ fn process_event(
         | EventKind::ServiceResponseSent
         | EventKind::ServiceResponseTaken => {
             // Phase 95: paired by `EndpointTracker`'s `CallBook`.
+        }
+        EventKind::JobEnd => {
+            // Totalled by `jobs::JobBook`.
         }
         EventKind::RingOverflowReport => {
             // Phase 42.0: handled directly in `run_interception_task`'s
