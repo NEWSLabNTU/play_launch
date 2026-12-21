@@ -153,6 +153,12 @@ pub struct ContractView {
     pub externals: BTreeSet<String>,
     /// `"<node FQN>/<endpoint>"` → declared publisher `min_rate_hz`.
     pub pub_min_rate: HashMap<String, f64>,
+    /// `"<node FQN>/<endpoint>"` → declared publisher `max_rate`, Hz: at
+    /// most `1 + f·Δ` publishes in any interval Δ (4.3, rlm f7354ef).
+    pub pub_max_rate: HashMap<String, f64>,
+    /// `"<node FQN>/<endpoint>"` → declared subscriber `max_rate`, Hz,
+    /// judged on each instance's takes.
+    pub sub_max_rate: HashMap<String, f64>,
     /// `"<node FQN>/<endpoint>"` → the tolerance `min_rate` is judged
     /// with, ms: the release jitter of the timer path producing the
     /// endpoint, where a fact states one (contract-semantics.md 4.3). Absent:
@@ -523,6 +529,9 @@ impl ContractView {
                     if let Some(min) = props.min_rate_hz.hz() {
                         view.pub_min_rate.insert(format!("{node_fqn}/{ep}"), min);
                     }
+                    if let Some(max) = props.max_rate_hz.hz() {
+                        view.pub_max_rate.insert(format!("{node_fqn}/{ep}"), max);
+                    }
                 }
                 for path in node.paths.values() {
                     let Some(jitter) = path
@@ -584,6 +593,9 @@ impl ContractView {
                     }
                     if let Some(min) = props.min_rate_hz.hz() {
                         view.sub_min_rate.insert(format!("{node_fqn}/{ep}"), min);
+                    }
+                    if let Some(max) = props.max_rate_hz.hz() {
+                        view.sub_max_rate.insert(format!("{node_fqn}/{ep}"), max);
                     }
                     if let Some(ms) = props
                         .link
@@ -867,6 +879,9 @@ impl ContractView {
             if let Some(min) = c.min_rate_hz {
                 view.pub_min_rate.insert(ep_ref.clone(), min);
             }
+            if let Some(max) = c.max_rate_hz {
+                view.pub_max_rate.insert(ep_ref.clone(), max);
+            }
         }
         for p in m.contracts.node_paths.values() {
             let Some(jitter) = p.timer_jitter_ms else {
@@ -887,6 +902,9 @@ impl ContractView {
             }
         }
         for (ep_ref, c) in &m.contracts.sub_endpoints {
+            if let Some(max) = c.max_rate_hz {
+                view.sub_max_rate.insert(ep_ref.clone(), max);
+            }
             let t = SubTransmission {
                 max_latency_ms: c.max_latency_ms,
                 max_outage_ms: c.max_outage_ms,

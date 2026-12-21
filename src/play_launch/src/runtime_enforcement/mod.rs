@@ -186,6 +186,10 @@ struct TopicRuntimeState {
     unexpected: bool,
     /// Subscription handle -> its arrival-curve monitor (register K13).
     arrivals: HashMap<u64, timing::ArrivalMonitor>,
+    /// Publisher handle -> its `max_rate` monitor (4.3, rlm f7354ef).
+    pub_max_rate: HashMap<u64, timing::ArrivalMonitor>,
+    /// Subscription handle -> its `max_rate` monitor, per instance.
+    take_max_rate: HashMap<u64, timing::ArrivalMonitor>,
 }
 
 /// The time a `min_rate` gap has accrued since an endpoint's last event.
@@ -707,6 +711,8 @@ impl RuleEngine {
                     drop_borrow(&mut self.state);
                     self.check_rate_gap(event.topic_hash, event.handle, gap, event.monotonic_ns);
                 }
+                drop_borrow(&mut self.state);
+                self.check_max_rate(event.topic_hash, event.handle, true, event.monotonic_ns);
                 // max-latency-runtime: on every publish, check any
                 // scope path whose output is this topic.
                 drop_borrow(&mut self.state);
@@ -821,6 +827,8 @@ impl RuleEngine {
                         event.monotonic_ns,
                     );
                 }
+                drop_borrow(&mut self.state);
+                self.check_max_rate(event.topic_hash, event.handle, false, event.monotonic_ns);
 
                 // lossless: settle publishes old enough to have been taken.
                 drop_borrow(&mut self.state);
@@ -1102,6 +1110,78 @@ impl RuleEngine {
             Some(t) => Ok(((1e3 / rate + t) * 1e6) as u64),
             None => Err(rate),
         })
+    }
+
+    /// `max-rate-runtime` (4.3, rlm f7354ef): at most `1 + f·Δ` of an
+    /// endpoint's events in any interval of length Δ, i.e. a token bucket of
+    /// depth 1 at rate `f`: any two events at least `1 / f` apart, so two at
+    /// one instant breach it. The events are a publisher's publishes
+    /// (`publisher`), or one subscription instance's takes. Judged by the
+    /// endpoint's own declaration; with the owner unknown, the most
+    /// permissive among the topic's declared endpoints, and not at all if
+    /// any of them states no `max_rate`.
+    fn check_max_rate(&mut self, topic_hash: u64, handle: u64, publisher: bool, ts: u64) {
+        let Some(fqn) = self.topic_hash_to_fqn.get(&topic_hash).cloned() else {
+            return;
+        };
+        let Some(topic) = self.view.topics.get(&fqn) else {
+            return;
+        };
+        let (declared, rates) = if publisher {
+            (&topic.publishers, &self.view.pub_max_rate)
+        } else {
+            (&topic.subscribers, &self.view.sub_max_rate)
+        };
+        let refs = refs_of(&self.handle_owner, declared, topic_hash, handle);
+        let mut rate: Option<f64> = None;
+        for r in &refs {
+            let Some(&hz) = rates.get(*r).filter(|hz| **hz > 0.0) else {
+                return;
+            };
+            if let Some((node, _)) = split_endpoint_ref(r)
+                && !self.is_node_enforceable(&node)
+            {
+                return;
+            }
+            rate = Some(rate.map_or(hz, |f: f64| f.max(hz)));
+        }
+        let Some(rate) = rate else {
+            return;
+        };
+        let curve = timing::ArrivalCurve {
+            rate_hz: None,
+            burst: None,
+            min_interarrival_ns: Some((1e9 / rate) as u64),
+        };
+        let st = self.state.entry(topic_hash).or_default();
+        let monitors = if publisher {
+            &mut st.pub_max_rate
+        } else {
+            &mut st.take_max_rate
+        };
+        let found = monitors.entry(handle).or_default().arrive(ts, &curve);
+        for v in found {
+            let timing::ArrivalViolation::Interarrival { gap_ns, min_ns } = v else {
+                continue;
+            };
+            let (what, whose) = if publisher {
+                ("publishes", "publisher")
+            } else {
+                ("takes", "subscription")
+            };
+            self.emit(
+                "max-rate-runtime".to_string(),
+                Severity::Error,
+                fqn.clone(),
+                format!(
+                    "topic '{fqn}': two {what} of one {whose} {:.3} ms apart, closer than \
+                     1 / max_rate ({rate} Hz, {:.3} ms)",
+                    gap_ns as f64 / 1e6,
+                    min_ns as f64 / 1e6
+                ),
+                ts,
+            );
+        }
     }
 
     /// `rate-hierarchy-runtime` — a gap between two publishes of one
@@ -5390,6 +5470,28 @@ mod tests {
             run_rate(rate_view(Some(5.0)), &[0, 100, 206, 300], "r2")
                 .contains("rate-hierarchy-runtime")
         );
+    }
+
+    /// `max_rate` (4.3, rlm f7354ef): at most `1 + f·Δ` publishes in any
+    /// interval Δ, so publishes 100 ms apart meet 10 Hz, one 99 ms after
+    /// the last does not, and two at one instant do not.
+    #[test]
+    fn a_publisher_faster_than_its_max_rate_is_reported() {
+        use crate::interception::EventKind::Publish;
+        let run = |times: &[u64], tag: &str| {
+            let mut view = rate_view(None);
+            view.pub_max_rate.insert("/p/out".into(), 10.0);
+            let (mut re, tmp) = trace_engine(view, tag);
+            for &t in times {
+                re.observe(&ev(Publish, "/r", 1, t, 0));
+            }
+            let out = violations(&mut re, &tmp);
+            let _ = std::fs::remove_dir_all(&tmp);
+            out
+        };
+        assert!(!run(&[0, 100, 200, 300], "mx1").contains("max-rate-runtime"));
+        assert!(run(&[0, 100, 199], "mx2").contains("max-rate-runtime"));
+        assert!(run(&[0, 100, 100], "mx3").contains("max-rate-runtime"));
     }
 
     /// A `min_rate` gap accrues only while a mode publishes the topic (4.3,
