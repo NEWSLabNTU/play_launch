@@ -1,6 +1,6 @@
 //! The library against L4's E2E companion vectors
 //! (`tests/vectors/e2e_companion.json`, sha256
-//! 953ce1509a61081ca78ce08c6d1e114c3c9934dbc550787af6153a18937be9ea,
+//! 583492b53567e0903f668363469934a3254c5d74d269c161e799831b02b9a5ce,
 //! PROVISIONAL until the nano-ros transport check lands).
 //!
 //! Each frame of each case is checked two ways:
@@ -92,7 +92,7 @@ fn every_vector_frame_is_built_and_judged_as_l4_specifies() {
         }
     }
     assert_eq!(
-        checked, 59,
+        checked, 69,
         "the vector file changed: update this test with its new sha256"
     );
 }
@@ -109,8 +109,9 @@ fn the_receiver_judges_every_vector_frame_as_l4_specifies() {
     for case in v["cases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let row_id = case["data_id"].as_u64().unwrap() as u16;
-        let max_ns = case["max_latency_ms"].as_u64().unwrap() * 1_000_000;
-        let mut checker = Checker::new(row_id, Some(max_ns));
+        // null: no bound (v2).
+        let max_ns = case["max_latency_ms"].as_u64().map(|ms| ms * 1_000_000);
+        let mut checker = Checker::new(row_id, max_ns);
         for (i, f) in case["frames"].as_array().unwrap().iter().enumerate() {
             let at = format!("{name}[{i}]");
             let mut received = f
@@ -128,6 +129,8 @@ fn the_receiver_judges_every_vector_frame_as_l4_specifies() {
             let got = match checker.judge(&received, gid, now) {
                 Judgement::Accepted(a, payload) => {
                     assert_eq!(payload, hex(f["payload_hex"].as_str().unwrap()), "{at}");
+                    let unknown = f.get("age_unknown").and_then(Value::as_bool) == Some(true);
+                    assert_eq!(a.age_ns.is_none(), unknown, "{at}: age_unknown");
                     a.verdict()
                 }
                 Judgement::Refused(fault) => fault.name().to_string(),
@@ -136,5 +139,5 @@ fn the_receiver_judges_every_vector_frame_as_l4_specifies() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 59);
+    assert_eq!(checked, 69);
 }

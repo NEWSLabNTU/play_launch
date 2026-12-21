@@ -204,7 +204,7 @@ names it. The default library still refuses `PLAY_LAUNCH_E2E_FAULT`.
 
 ## Tests
 
-- Unit: the checker against all 59 frames of the committed vectors
+- Unit: the checker against all 69 frames of the committed vectors (v2, sha256 583492b5…a5ce)
   (`tests/vectors.rs`); the matcher; the normal form against Fast DDS,
   Cyclone DDS, zenoh and nano-ros bytes (`cdr.rs`).
 - Integration (`tests/tests/e2e_receiver.rs`): every process under the
