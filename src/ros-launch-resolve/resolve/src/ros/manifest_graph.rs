@@ -862,6 +862,72 @@ pub struct CriticalPath {
     /// `max_outage` on the trigger and no rate for its topic. Charged
     /// nothing in `total_ms`, and named, since absent is not zero.
     pub unknown_reads: Vec<String>,
+    /// Everything `total_ms` was decided over, the losing branches included.
+    pub decided: Decided,
+}
+
+/// What a route's total depends on. A step with an unstated cost is read as
+/// 0 by the search, so it can lose to a stated one and still be the longer:
+/// whoever calls the total a bound must look here, not only at the route.
+#[derive(Debug, Clone, Default)]
+pub struct Decided {
+    pub vertices: Vec<(String, Option<String>)>,
+    /// `(from, to)` node FQNs of each hop.
+    pub hops: Vec<(String, String)>,
+    /// As [`CriticalPath::unknown_reads`], on every branch.
+    pub unknown_reads: Vec<String>,
+}
+
+/// Walk back from the end over what each arrival was chosen from: every
+/// incoming branch where the slowest counts, the chosen one where the first
+/// does (it bounds the first arrival whatever the others cost).
+#[allow(clippy::too_many_arguments)]
+fn decided(
+    sg: &ScopeSubgraph,
+    route: ChainRoute,
+    vertices: &[PathVertex],
+    incoming: &[Vec<(usize, f64)>],
+    latency: &[Option<f64>],
+    prev: &[Option<usize>],
+    ends: Vec<usize>,
+    is_start: &dyn Fn(usize) -> bool,
+    wait: &dyn Fn(Option<usize>, usize) -> Option<Option<f64>>,
+) -> Decided {
+    let mut out = Decided::default();
+    let mut seen = vec![false; vertices.len()];
+    let mut stack = ends;
+    while let Some(v) = stack.pop() {
+        if latency[v].is_none() || std::mem::replace(&mut seen[v], true) {
+            continue;
+        }
+        out.vertices.push(vertices[v].clone());
+        let all = route == ChainRoute::Latest || synchronises(sg, &vertices[v]);
+        let mut from: Vec<Option<usize>> = if all {
+            incoming[v]
+                .iter()
+                .filter(|(p, _)| latency[*p].is_some())
+                .map(|(p, _)| Some(*p))
+                .collect()
+        } else {
+            vec![prev[v]]
+        };
+        if all && is_start(v) {
+            from.push(None);
+        }
+        for p in from {
+            if wait(p, v) == Some(None) {
+                let (node, path) = &vertices[v];
+                out.unknown_reads
+                    .push(format!("{node}/{}", path.as_deref().unwrap_or("?")));
+            }
+            if let Some(p) = p {
+                out.hops
+                    .push((vertices[p].0.clone(), vertices[v].0.clone()));
+                stack.push(p);
+            }
+        }
+    }
+    out
 }
 
 /// A vertex of the PATH-level dataflow graph: one declared path of one node.
@@ -1435,6 +1501,20 @@ pub fn loop_route(sg: &ScopeSubgraph, route: ChainRoute) -> Result<CriticalPath,
             _ => Some((v, l)),
         })
         .ok_or(LoopFailure::NoRoute)?;
+    let decided = decided(
+        sg,
+        route,
+        &vertices,
+        &incoming,
+        &latency,
+        &prev,
+        match route {
+            ChainRoute::Latest => ends.clone(),
+            ChainRoute::Earliest => vec![sink_v],
+        },
+        &|_| false,
+        &|p, v| p.and_then(|p| split_waits.get(&(p, v)).copied()),
+    );
 
     let mut nodes: Vec<String> = Vec::new();
     let mut traversed: Vec<(String, Option<String>)> = Vec::new();
@@ -1475,6 +1555,7 @@ pub fn loop_route(sg: &ScopeSubgraph, route: ChainRoute) -> Result<CriticalPath,
         vertices: traversed,
         sampling_cost_ms,
         unknown_reads,
+        decided,
     })
 }
 
@@ -1625,6 +1706,29 @@ fn critical_path_with(
         }
     }
     let (sink_v, total_ms) = best_sink?;
+    // The stimulus is where the chain starts: nothing upstream of it counts.
+    for v in 0..n {
+        if subgraph.stimulus_paths.contains(&vertices[v]) {
+            incoming[v].clear();
+        }
+    }
+    let decided = decided(
+        subgraph,
+        route,
+        &vertices,
+        &incoming,
+        &latency,
+        &prev,
+        match route {
+            ChainRoute::Latest => ends,
+            ChainRoute::Earliest => vec![sink_v],
+        },
+        &|v| is_start(&vertices[v]),
+        &|p, v| match p {
+            Some(p) => waits.get(&(p, v)).copied(),
+            None => subgraph.start_wait.get(&vertices[v]).copied(),
+        },
+    );
 
     // Walk `prev` back to the source, reporting NODE names — several
     // consecutive vertices can belong to one node, and the diagnostic speaks
@@ -1674,6 +1778,7 @@ fn critical_path_with(
         vertices: traversed,
         sampling_cost_ms,
         unknown_reads,
+        decided,
     })
 }
 

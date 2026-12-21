@@ -794,8 +794,10 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   (warnings: an upper bound past a limit proves nothing missed). The arithmetic
   is `src/ros-launch-resolve/rt-engine` (`ros-launch-rt-engine`: no ROS, no
   Linux, no sibling crate; nano-ros's engine joins it later),
-  the tasks `ros/sched_rta.rs`, the host `ros/host_terms.rs`. Four things a
-  later change must keep: a missing fact gives `NOT BOUNDED` with the fact
+  the tasks `ros/sched_rta.rs`, the host `ros/host_terms.rs`. Five things a
+  later change must keep: a chain's missing facts come from every branch its
+  total was decided over (`CriticalPath::decided`), since the search reads an
+  unstated step as 0 and its branch then loses (#0139); a missing fact gives `NOT BOUNDED` with the fact
   named, never a number, and no kernel without PREEMPT_RT gives a bound; a
   callback that follows another on the same CPU is counted by what releases
   the first (by lateness alone the two raise each other without end at 80%

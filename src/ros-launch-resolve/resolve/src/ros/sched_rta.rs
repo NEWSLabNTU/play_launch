@@ -677,7 +677,10 @@ fn chains(
         };
         let mut missing = BTreeSet::new();
         let mut any = false;
-        for (node, path) in &cp.vertices {
+        // Every branch the total was decided over, not the route alone: the
+        // search reads an unstated step as 0, so its branch loses to a stated
+        // one and can still be the longer.
+        for (node, path) in &cp.decided.vertices {
             match path.as_deref().and_then(|p| of.get(&(node.as_str(), p))) {
                 Some(p) => {
                     any = true;
@@ -696,15 +699,16 @@ fn chains(
                 }
             }
         }
-        for hop in cp.nodes.windows(2) {
-            missing.extend(transport(&moded, &hop[0], &hop[1], None).1);
+        for (from, to) in &cp.decided.hops {
+            missing.extend(transport(&moded, from, to, None).1);
         }
         // No hop was analysed: `chain-latency` says all there is.
         if !any {
             continue;
         }
         missing.extend(
-            cp.unknown_reads
+            cp.decided
+                .unknown_reads
                 .iter()
                 .map(|r| format!("how long {r} waits for its trigger")),
         );
@@ -1094,6 +1098,51 @@ overrides:
         let r = run(LAUNCH, CONTRACT, PLAN, &[&old, hosts::TERMS], false);
         has(&r, "/lidar", "not PREEMPT_RT");
         assert!(r.render().contains("NOT BOUNDED"));
+    }
+
+    /// A chain with two ends, /cmd through detect and brake, and /alarm on a
+    /// CPU of its own over a link nobody states. As far as it is known the
+    /// alarm comes first, so it is not the route, and the total is no bound.
+    /// (Branches that join need no such look: the join's own response time
+    /// already rests on how late each of its inputs is.)
+    #[test]
+    fn an_unstated_step_on_the_way_to_another_end_leaves_no_bound() {
+        let launch = LAUNCH.replace(
+            "</launch>",
+            "  <node pkg=\"p\" exec=\"alarm\" name=\"alarm\"/>\n</launch>",
+        );
+        let plan = PLAN.to_string()
+            + "  alarm: { sched_class: SCHED_FIFO, priority: 20, core: 1, budget: 1ms }\n";
+        let q = quiet();
+        let q: Vec<&str> = q.iter().map(String::as_str).collect();
+        let chain = |link: &str, route: &str| {
+            let contract = CONTRACT
+                .replace(
+                    "event_chains:",
+                    &format!(
+                        "  alarm:\n    sub: {{ scan: {{ {link} }} }}\n    pub: {{ alarm: {{}} }}\n    \
+                         paths:\n      raise: {{ trigger: {{ input: [scan] }}, output: [alarm], \
+                         max_latency: 5ms }}\nevent_chains:"
+                    ),
+                )
+                .replace("sub: [detect/scan]", "sub: [detect/scan, alarm/scan]")
+                .replace("output: [/cmd]", "output: [/cmd, /alarm]")
+                .replace("max_latency: 60ms", &format!("max_latency: 60ms{route}"))
+                + "  /alarm: { type: std_msgs/msg/Header, pub: [alarm/alarm] }\n";
+            let r = run(&launch, &contract, &plan, &q, false);
+            let c = &r.chains[0];
+            (c.route.clone(), c.total_ms, c.missing.clone())
+        };
+        let long: Vec<String> = ["/lidar", "/detect", "/brake"].map(String::from).into();
+        assert_eq!(chain("link: local", ""), (long.clone(), 25.0, vec![]));
+        let (route, _, missing) = chain("", "");
+        assert_eq!(route, long);
+        assert!(
+            missing
+                .iter()
+                .any(|m| m.contains("/scan takes from /lidar to /alarm")),
+            "{missing:?}"
+        );
     }
 
     #[test]
