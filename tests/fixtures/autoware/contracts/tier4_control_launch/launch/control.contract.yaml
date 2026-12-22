@@ -19,9 +19,13 @@ nodes:
         max_latency: 100ms         # update_rate 10 Hz
         safe_state: { emits: control_cmd, settle: 1200ms }
       gate_emergency:
-        trigger: { input: [emergency_cmd] }
+        # onTimer at update_rate 10 Hz checks the heartbeat timeout (rlm
+        # v0.3.65, K46: a path the silent topic triggers never runs). The
+        # tick is charged as the timer's period; the work of one tick is not
+        # a parameter, and the 100ms this path carried was the tick alone.
+        trigger: { timer: { rate: 10Hz } }
         output: [control_cmd]
-        max_latency: 100ms
+        max_latency: 0ms
         safe_state: { emits: control_cmd, settle: 1200ms }   # emergency_acceleration: -2.4
 
 topics:

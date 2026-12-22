@@ -4,6 +4,8 @@ nodes:
   mrm_handler:
     sub:
       operation_mode_availability:
+        # The callback stores the message; onTimer reads it.
+        sampled: true
         # timeout_operation_mode_availability: 0.5 — the detector.
         qos: { liveliness: manual_by_topic, lease_duration: 500ms }
         fault_reaction:
@@ -14,10 +16,13 @@ nodes:
       emergency_stop_operate: {}
     paths:
       call_mrm:
-        trigger: { input: [operation_mode_availability] }
+        # onTimer at update_rate 10 Hz checks the availability timeout: once
+        # the topic stops, no callback of its own runs (rlm v0.3.65, K46).
+        # The tick is charged as the timer's period, so max_latency is the
+        # call alone: timeout_call_mrm_behavior 0.01 s.
+        trigger: { timer: { rate: 10Hz } }
         output: [emergency_stop_operate]
-        # update_rate 10 Hz + timeout_call_mrm_behavior 0.01 s
-        max_latency: 110ms
+        max_latency: 10ms
 
 topics:
   /system/operation_mode/availability:

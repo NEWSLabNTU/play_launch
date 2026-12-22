@@ -1,8 +1,8 @@
 # Phase 82 -- what a detector may see.
 #
-# One reaction route for every hazard: the detector's declare_* path (2ms),
-# then brake_controller/emergency_stop (5ms) and its settle (200ms), so every
-# verdict below reads `+ reaction 7.00ms ... + settle 200.00ms`. What varies
+# One reaction route for every hazard but one (odom, below): the detector's
+# declare_* path (2ms), then brake_controller/emergency_stop (5ms) and its
+# settle (200ms), so every verdict below reads `+ reaction 7.00ms ... + settle 200.00ms`. What varies
 # is detection, the FDTI, and each hazard pins one rule of it:
 #
 #   scan_classes      on: [omission, late]. /safety/scan has a 100ms lease
@@ -20,7 +20,9 @@
 #   odom_age_evaluated on: omission; /safety/odom declares the same 30ms age
 #                     limit under `mechanism: application`, where the node
 #                     evaluates the age on its own clock. It notices silence:
-#                     detection 30ms.
+#                     detection 30ms. Its reaction is the watchdog's 200 Hz
+#                     timer path, not one odom triggers, so that hop is
+#                     charged its 5ms tick: reaction 12ms, not 7ms.
 use:
   iso26262: "^1"
 
@@ -78,6 +80,8 @@ nodes:
           reaction: declare_imu_lost
           within: 10ms
       odom:
+        # The callback stores the arrival time; the watchdog reads it.
+        sampled: true
         min_rate: 50Hz
         max_outage: 30ms
         fault_reaction:
@@ -100,7 +104,10 @@ nodes:
         output: [obstacles]
         max_latency: 2ms
       declare_odom_lost:
-        trigger: { input: [odom] }
+        # The watchdog that evaluates odom's age: a 200 Hz tick. Triggered
+        # by odom itself it would never run once odom stops (rlm v0.3.65,
+        # K46), so the tick is a sampling hop, 5ms.
+        trigger: { timer: { rate: 200Hz } }
         output: [obstacles]
         max_latency: 2ms
 

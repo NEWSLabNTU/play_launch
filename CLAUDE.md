@@ -770,6 +770,31 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
 
 ## Key Recent Changes
 
+- **2026-12-22**: **rlm v0.3.65: a reaction no fault starts, and the
+  earliest route's two short bounds** (rlm #71, #79, K46; issue 0140).
+  `reaction-unreachable` refuses a reaction path released by the input it
+  reacts to when only the node's clock notices that input's silence
+  (`mechanism: application`, `on:` omission or loss), and a timer path that
+  does not read a `sampled: true` input; `manifest_loader::reaction_facts`
+  computes rlm's `ReactionFacts` after the platform file is folded in, and
+  `unreachable_why` names which reason applies. The reaction walk drops such
+  a path where the fault is on its input, and charges a timer path named as
+  the reaction its tick past the guard too. Both route searches
+  (`critical_path_with`, `loop_route`) go through `longest_or_first`, rlm
+  derive's rule: a vertex has a FIRST and a LAST instant, a read through a
+  cache (or a hop no declared path accounts for) counts from the writer's
+  LAST, and an input published inside the scope is charged its link
+  (`ScopeSubgraph::source_delay`). The in-tree contracts this refused were
+  fixed in what they claim, not only in the contract: `rt_av_demo`'s
+  `brake_controller` gained the watchdog timer its contract implied (`just
+  fault-detector` stops the detector's output and checks the brake within
+  60-90 ms), and the Autoware MRM reactions are their nodes' 10 Hz timers with
+  the tick taken out of `max_latency`. Two things a later change must keep:
+  a timer path's tick is charged by the walk, so a `max_latency` must not
+  fold it in again; and derive's five route tests are copied into
+  `manifest_graph::longest_or_first_tests` with derive's answers, so a
+  change to either search moves both.
+
 - **2026-12-21**: **Real-time composables run by rank** (W6 of
   `docs/design/linux-guarantee-chain.md`, section 12). `RankedExecutor` in
   `play_launch_container` runs the most urgent ready callback and looks again

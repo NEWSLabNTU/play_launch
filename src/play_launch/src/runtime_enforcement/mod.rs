@@ -5616,8 +5616,11 @@ mod tests {
         };
         re.tick(end);
         let mut out = violations(&mut re, &tmp);
-        if re.seen.keys().any(|(rule, _)| rule == "outages-unverified") {
-            out.push_str("\noutages-unverified");
+        for rule in ["outages-unverified", "lossless-unverified"] {
+            if re.seen.keys().any(|(r, _)| r == rule) {
+                out.push('\n');
+                out.push_str(rule);
+            }
         }
         let _ = std::fs::remove_dir_all(&tmp);
         out
@@ -5680,8 +5683,14 @@ mod tests {
                 }
                 TraceCheck::Lossless(t) => {
                     let out = run_sub_trace(t, None, true, &tag);
+                    // rlm v0.3.65: a subscriber with no `max_latency` has
+                    // no instant at which a sample is settled, so it is
+                    // unverified, not violated, even with a sample never
+                    // taken.
                     if out.contains("lossless-runtime") {
                         Verdict::Violated
+                    } else if out.contains("lossless-unverified") {
+                        Verdict::Unverified
                     } else {
                         Verdict::Holds
                     }

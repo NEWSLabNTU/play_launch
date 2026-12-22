@@ -617,6 +617,12 @@ pub struct ScopeSubgraph<'a> {
     /// 65): a route starting there waits for the path's next release first,
     /// `GlobalDataflowGraph::read_wait_ms`. `None`: the wait is unknown.
     pub start_wait: HashMap<(String, Option<String>), Option<f64>>,
+    /// What a route that starts at one of `source_paths` has already spent:
+    /// the transport of an input published inside the subtree, where the
+    /// chain starts at the publication and this path's hop from it is not an
+    /// edge (a cached input). 0 where absent (rlm v0.3.65, play_launch issue
+    /// 0140).
+    pub source_delay: HashMap<(String, Option<String>), f64>,
     /// The chain states a feedback loop: its one input topic is its one
     /// output (rlm docs/design/feedback-loops.md). Routed by [`loop_route`].
     pub is_loop: bool,
@@ -760,7 +766,20 @@ pub fn subgraph_for_scope_path<'a>(
     let mut source_paths: HashSet<(String, Option<String>)> = HashSet::new();
     let mut stimulus_paths: HashSet<(String, Option<String>)> = HashSet::new();
     let mut start_wait: HashMap<(String, Option<String>), Option<f64>> = HashMap::new();
+    let mut source_delay: HashMap<(String, Option<String>), f64> = HashMap::new();
     for topic in input_topics {
+        // An input published inside the subtree starts the chain at that
+        // publication. A subscriber it triggers is then reached over its
+        // link, not a second start: as one, it let an earliest chain skip
+        // the link (issue 0140, rlm v0.3.65). A cached input is still a
+        // start, since its read is no edge of the triggered search, and
+        // begins with its link's transport.
+        let published_inside = graph
+            .topic_pub_endpoints
+            .get(topic)
+            .into_iter()
+            .flatten()
+            .any(|(node, _)| in_subtree(node));
         for (node, ep) in graph.topic_pub_endpoints.get(topic).into_iter().flatten() {
             if in_subtree(node) {
                 let ends = paths_or_fallback(node, &produces(ep));
@@ -770,6 +789,13 @@ pub fn subgraph_for_scope_path<'a>(
         }
         for (node, ep, sampled) in graph.topic_sub_endpoints.get(topic).into_iter().flatten() {
             if !in_subtree(node) {
+                continue;
+            }
+            let triggered = graph
+                .nodes
+                .get(node)
+                .is_some_and(|n| !n.paths_consuming(ep).is_empty());
+            if published_inside && !*sampled && triggered {
                 continue;
             }
             // A sampled input starts at the paths that read it (design
@@ -808,6 +834,18 @@ pub fn subgraph_for_scope_path<'a>(
                     }
                 }
             }
+            if published_inside {
+                let delay = graph
+                    .edges
+                    .iter()
+                    .filter(|e| e.topic == *topic && e.to == *node && e.sub_endpoint == *ep)
+                    .filter_map(|e| e.max_transport_ms)
+                    .fold(0.0_f64, f64::max);
+                for v in &ends {
+                    let d = source_delay.entry(v.clone()).or_insert(delay);
+                    *d = d.max(delay);
+                }
+            }
             source_paths.extend(ends);
         }
     }
@@ -829,6 +867,7 @@ pub fn subgraph_for_scope_path<'a>(
         sink_paths: Some(sink_paths),
         stimulus_paths,
         start_wait,
+        source_delay,
         is_loop: input_topics.len() == 1 && input_topics == output_topics,
     }
 }
@@ -878,56 +917,334 @@ pub struct Decided {
     pub unknown_reads: Vec<String>,
 }
 
-/// Walk back from the end over what each arrival was chosen from: every
-/// incoming branch where the slowest counts, the chosen one where the first
-/// does (it bounds the first arrival whatever the others cost).
-#[allow(clippy::too_many_arguments)]
-fn decided(
-    sg: &ScopeSubgraph,
+/// Which of a vertex's two instants an arrival comes through (rlm derive's
+/// `longest_or_first`, v0.3.65): the FIRST output that reflects the input,
+/// or the LAST, after which every output does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Which {
+    First = 0,
+    Last = 1,
+}
+
+/// A vertex's arrival, and the vertex it came from, through that one's first
+/// output or its last.
+#[derive(Clone, Copy, Debug)]
+struct Arrival {
+    ms: f64,
+    from: Option<(usize, Which)>,
+}
+
+/// How a vertex's FIRST instant was reached, for [`Decided`]: from a start,
+/// over one edge, or through a cache, where every writer of that
+/// subscription counts.
+#[derive(Clone, Debug)]
+enum Way {
+    Start,
+    Edge(usize),
+    Cache(String),
+}
+
+fn later(a: Option<Arrival>, b: Arrival) -> Option<Arrival> {
+    match a {
+        Some(a) if a.ms >= b.ms => Some(a),
+        _ => Some(b),
+    }
+}
+
+/// What [`longest_or_first`] searches over.
+struct Search<'a> {
+    sg: &'a ScopeSubgraph<'a>,
     route: ChainRoute,
-    vertices: &[PathVertex],
-    incoming: &[Vec<(usize, f64)>],
-    latency: &[Option<f64>],
-    prev: &[Option<usize>],
-    ends: Vec<usize>,
-    is_start: &dyn Fn(usize) -> bool,
-    wait: &dyn Fn(Option<usize>, usize) -> Option<Option<f64>>,
-) -> Decided {
-    let mut out = Decided::default();
-    let mut seen = vec![false; vertices.len()];
-    let mut stack = ends;
-    while let Some(v) = stack.pop() {
-        if latency[v].is_none() || std::mem::replace(&mut seen[v], true) {
+    vertices: &'a [PathVertex],
+    edges: &'a [(usize, usize, f64)],
+    /// For each edge, the subscription whose cache it reads, `None` for a
+    /// triggering hop.
+    caches: &'a [Option<String>],
+    /// Where a route may start, and what it has spent before the vertex's
+    /// own cost: a cached input's link, an input-triggered reader's wait.
+    start: &'a [Option<f64>],
+    /// A stimulus (or a feedback loop's source copy): both instants are its
+    /// start, and nothing before it is the chain's.
+    fixed: &'a [bool],
+    ends: &'a [usize],
+    /// A sampled read's wait for an input-triggered reader, by edge
+    /// `(from, to)`; `Some(None)` is a wait that is unknown.
+    waits: &'a HashMap<(usize, usize), Option<f64>>,
+    /// The same wait at a route's start.
+    start_wait: &'a dyn Fn(usize) -> Option<Option<f64>>,
+}
+
+/// Why [`longest_or_first`] found no route.
+enum RouteError {
+    Cycle,
+    NoRoute,
+}
+
+/// The forward DP every chain is routed by, rlm derive's rule of the same
+/// name (rlm #71, v0.3.65). Each vertex has two instants: when it first puts
+/// out something that reflects the input, and when everything it puts out
+/// from then on does.
+///
+/// - The last is the largest over every way in, and is all a latest route
+///   needs.
+/// - The first is the smallest where the ways in are alternatives, and the
+///   largest at a `sync:` path, which waits for its matched set.
+/// - **A value read from a cache counts from the last instant of what wrote
+///   it, not the first.** Until every branch upstream has caught up, one of
+///   them can overwrite the new value with one made from an older input, and
+///   the reader finds that one. This holds wherever the branches met, also
+///   before the cached topic. A hop no declared path accounts for (the
+///   fallback vertex) may be such a read, so it is treated as one.
+/// - A path that reads two caches uses both values, so the first to be ready
+///   counts between two subscriptions, and the last writer within one.
+///
+/// The last instant is right only if each hop and path keeps the order of
+/// what passes through it, and nothing off the route writes the cache; no
+/// contract key states either (rlm #72).
+fn longest_or_first(s: &Search) -> Result<CriticalPath, RouteError> {
+    let n = s.vertices.len();
+    let order = topo_sort_paths(n, s.edges).ok_or(RouteError::Cycle)?;
+    let mut incoming: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (e, &(_, b, _)) in s.edges.iter().enumerate() {
+        incoming[b].push(e);
+    }
+    let mut out: Vec<[Option<Arrival>; 2]> = vec![[None; 2]; n];
+    let mut first_way: Vec<Option<Way>> = vec![None; n];
+    for &v in &order {
+        let begin = s.start[v].map(|ms| Arrival { ms, from: None });
+        if s.fixed[v] {
+            out[v] = [begin; 2];
+            first_way[v] = begin.map(|_| Way::Start);
             continue;
         }
-        out.vertices.push(vertices[v].clone());
-        let all = route == ChainRoute::Latest || synchronises(sg, &vertices[v]);
-        let mut from: Vec<Option<usize>> = if all {
-            incoming[v]
-                .iter()
-                .filter(|(p, _)| latency[*p].is_some())
-                .map(|(p, _)| Some(*p))
-                .collect()
-        } else {
-            vec![prev[v]]
-        };
-        if all && is_start(v) {
-            from.push(None);
+        let (fqn, path) = &s.vertices[v];
+        let cost =
+            s.sg.graph
+                .nodes
+                .get(fqn)
+                .map(|node| node.traversal_latency_ms(path.as_deref()))
+                .unwrap_or(0.0);
+        let sync = synchronises(s.sg, &s.vertices[v]);
+        let mut last: Option<Arrival> = None;
+        let mut ways: Vec<(Arrival, Way)> = Vec::new();
+        let mut cached: std::collections::BTreeMap<String, Option<Arrival>> =
+            std::collections::BTreeMap::new();
+        for &e in &incoming[v] {
+            let (pred, _, transport) = s.edges[e];
+            let via = |which: Which| {
+                out[pred][which as usize].map(|a| Arrival {
+                    ms: a.ms + transport,
+                    from: Some((pred, which)),
+                })
+            };
+            let (Some(first_in), Some(last_in)) = (via(Which::First), via(Which::Last)) else {
+                continue;
+            };
+            last = later(last, last_in);
+            match (&s.caches[e], path) {
+                (Some(sub), _) => {
+                    let c = cached.entry(sub.clone()).or_default();
+                    *c = later(*c, last_in);
+                }
+                (None, None) => {
+                    let c = cached.entry(String::new()).or_default();
+                    *c = later(*c, last_in);
+                }
+                (None, Some(_)) => ways.push((first_in, Way::Edge(e))),
+            }
         }
-        for p in from {
-            if wait(p, v) == Some(None) {
-                let (node, path) = &vertices[v];
-                out.unknown_reads
+        ways.extend(
+            cached
+                .into_iter()
+                .filter_map(|(k, a)| a.map(|a| (a, Way::Cache(k)))),
+        );
+        let mut first: Option<(Arrival, Way)> = None;
+        for (a, w) in ways {
+            let keep = first
+                .as_ref()
+                .is_some_and(|(f, _)| if sync { f.ms >= a.ms } else { f.ms <= a.ms });
+            if !keep {
+                first = Some((a, w));
+            }
+        }
+        // A source may start the route but must not truncate one: when the
+        // input also comes from upstream, "nothing upstream" would drop the
+        // hop that produced its data. An arrival that adds nothing (from the
+        // stimulus, at no transport) still joins the route, so the stimulus
+        // stays on it and is ranked.
+        if let Some(b) = begin {
+            last = Some(match last {
+                Some(l) if l.ms >= b.ms => l,
+                _ => b,
+            });
+            let joins = first
+                .as_ref()
+                .is_some_and(|(f, _)| (sync && f.ms >= b.ms) || (!sync && f.ms <= b.ms));
+            if !joins {
+                first = Some((b, Way::Start));
+            }
+        }
+        let (first, way) = match first {
+            Some((a, w)) => (Some(a), Some(w)),
+            None => (None, None),
+        };
+        first_way[v] = way;
+        out[v] = [first, last].map(|a| {
+            a.map(|a| Arrival {
+                ms: a.ms + cost,
+                from: a.from,
+            })
+        });
+    }
+
+    let which = match s.route {
+        ChainRoute::Latest => Which::Last,
+        ChainRoute::Earliest => Which::First,
+    };
+    let mut best: Option<(usize, f64)> = None;
+    for &v in s.ends {
+        let Some(a) = out[v][which as usize] else {
+            continue;
+        };
+        if best.is_none_or(|(_, b)| match s.route {
+            ChainRoute::Latest => a.ms > b,
+            ChainRoute::Earliest => a.ms < b,
+        }) {
+            best = Some((v, a.ms));
+        }
+    }
+    let (sink, total_ms) = best.ok_or(RouteError::NoRoute)?;
+
+    // What the total was decided over: every way in where the slowest
+    // counts (a last instant, a `sync:` path, every writer of a cache), the
+    // chosen one where the first does (it bounds the first arrival whatever
+    // the others cost).
+    let wait_of = |p: Option<usize>, v: usize| match p {
+        Some(p) => s.waits.get(&(p, v)).copied(),
+        None => (s.start_wait)(v),
+    };
+    let mut decided = Decided::default();
+    let mut seen = vec![[false; 2]; n];
+    let mut named = vec![false; n];
+    let mut stack: Vec<(usize, Which)> = match s.route {
+        ChainRoute::Latest => s.ends.iter().map(|&v| (v, Which::Last)).collect(),
+        ChainRoute::Earliest => vec![(sink, Which::First)],
+    };
+    while let Some((v, w)) = stack.pop() {
+        if out[v][w as usize].is_none() || std::mem::replace(&mut seen[v][w as usize], true) {
+            continue;
+        }
+        if !std::mem::replace(&mut named[v], true) {
+            decided.vertices.push(s.vertices[v].clone());
+        }
+        if s.fixed[v] {
+            continue;
+        }
+        let cache_of = |e: usize| -> Option<String> {
+            match (&s.caches[e], &s.vertices[v].1) {
+                (Some(sub), _) => Some(sub.clone()),
+                (None, None) => Some(String::new()),
+                (None, Some(_)) => None,
+            }
+        };
+        let every = |pick: &dyn Fn(usize) -> Option<Which>| -> Vec<(Option<usize>, Which)> {
+            let mut from: Vec<(Option<usize>, Which)> = incoming[v]
+                .iter()
+                .filter_map(|&e| {
+                    let p = s.edges[e].0;
+                    let which = pick(e)?;
+                    out[p][which as usize].map(|_| (Some(p), which))
+                })
+                .collect();
+            if s.start[v].is_some() {
+                from.push((None, w));
+            }
+            from
+        };
+        let from: Vec<(Option<usize>, Which)> = match w {
+            Which::Last => every(&|_| Some(Which::Last)),
+            Which::First if synchronises(s.sg, &s.vertices[v]) => every(&|e| {
+                Some(if cache_of(e).is_some() {
+                    Which::Last
+                } else {
+                    Which::First
+                })
+            }),
+            Which::First => match &first_way[v] {
+                Some(Way::Start) | None => vec![(None, w)],
+                Some(Way::Edge(e)) => vec![(Some(s.edges[*e].0), Which::First)],
+                Some(Way::Cache(k)) => incoming[v]
+                    .iter()
+                    .filter(|&&e| cache_of(e).as_deref() == Some(k.as_str()))
+                    .filter_map(|&e| {
+                        let p = s.edges[e].0;
+                        out[p][Which::Last as usize].map(|_| (Some(p), Which::Last))
+                    })
+                    .collect(),
+            },
+        };
+        for (p, which) in from {
+            if wait_of(p, v) == Some(None) {
+                let (node, path) = &s.vertices[v];
+                decided
+                    .unknown_reads
                     .push(format!("{node}/{}", path.as_deref().unwrap_or("?")));
             }
             if let Some(p) = p {
-                out.hops
-                    .push((vertices[p].0.clone(), vertices[v].0.clone()));
-                stack.push(p);
+                decided
+                    .hops
+                    .push((s.vertices[p].0.clone(), s.vertices[v].0.clone()));
+                stack.push((p, which));
             }
         }
     }
-    out
+
+    // Walk back to the start, reporting NODE names: several consecutive
+    // vertices can belong to one node, and the diagnostic speaks in nodes.
+    // The sampling term is summed over the same walk, so it is the sampling
+    // cost of the winning route alone.
+    let mut nodes: Vec<String> = Vec::new();
+    let mut traversed: Vec<PathVertex> = Vec::new();
+    let mut sampling_cost_ms = 0.0_f64;
+    let mut unknown_reads: Vec<String> = Vec::new();
+    let mut cur = Some((sink, which));
+    while let Some((v, w)) = cur {
+        let (name, path_name) = &s.vertices[v];
+        traversed.push((name.clone(), path_name.clone()));
+        let prev = out[v][w as usize].and_then(|a| a.from);
+        // A sampled read's wait for an input-triggered reader: on the edge
+        // that reached it, or, at the route's start, before it.
+        match wait_of(prev.map(|(p, _)| p), v) {
+            Some(Some(ms)) => sampling_cost_ms += ms,
+            Some(None) => {
+                unknown_reads.push(format!("{name}/{}", path_name.as_deref().unwrap_or("?")))
+            }
+            None => {}
+        }
+        if !s.fixed[v] {
+            sampling_cost_ms +=
+                s.sg.graph
+                    .nodes
+                    .get(name)
+                    .map(|node| node.sampling_cost_ms(path_name.as_deref()))
+                    .unwrap_or(0.0);
+        }
+        if nodes.last() != Some(name) {
+            nodes.push(name.clone());
+        }
+        cur = prev;
+    }
+    nodes.reverse();
+    traversed.reverse();
+    unknown_reads.reverse();
+    Ok(CriticalPath {
+        total_ms,
+        nodes,
+        vertices: traversed,
+        sampling_cost_ms,
+        unknown_reads,
+        decided,
+    })
 }
 
 /// A vertex of the PATH-level dataflow graph: one declared path of one node.
@@ -936,6 +1253,28 @@ fn decided(
 /// declared path accounts for" — the fallback that preserves the old node-wide
 /// cost rather than inventing a cheaper one.
 type PathVertex = (String, Option<String>);
+
+/// An edge of the path graph: `(from, to, transport_ms)`.
+type PathEdge = (usize, usize, f64);
+
+/// A hop before indexing: its two vertices, transport, the subscription
+/// whose cache it reads, and a sampled read's wait.
+type RawPathEdge = (
+    PathVertex,
+    PathVertex,
+    f64,
+    Option<String>,
+    Option<Option<f64>>,
+);
+
+/// [`build_path_graph_with`]'s answer: vertices, edges, for each edge the
+/// subscription whose cache it reads, and the sampled reads' waits by edge.
+type PathGraph = (
+    Vec<PathVertex>,
+    Vec<PathEdge>,
+    Vec<Option<String>>,
+    HashMap<(usize, usize), Option<f64>>,
+);
 
 /// Lower a node-level subgraph to path granularity.
 ///
@@ -952,17 +1291,9 @@ type PathVertex = (String, Option<String>);
 ///
 /// With `sampled`, also the hops into a sampled
 /// (`state: true`) subscriber: each lands on the timer paths of the node
-/// that read it on their tick (#47). The third list says which edges are
-/// such reads.
-fn build_path_graph_with(
-    sg: &ScopeSubgraph,
-    sampled: bool,
-) -> (
-    Vec<PathVertex>,
-    Vec<(usize, usize, f64)>,
-    Vec<bool>,
-    HashMap<(usize, usize), Option<f64>>,
-) {
+/// that read it on their tick (#47). The third list names, for those
+/// edges, the subscription whose cache is read.
+fn build_path_graph_with(sg: &ScopeSubgraph, sampled: bool) -> PathGraph {
     use std::collections::BTreeSet;
 
     let mut vset: BTreeSet<PathVertex> = BTreeSet::new();
@@ -983,7 +1314,7 @@ fn build_path_graph_with(
     // The fifth field is a sampled read's wait for an input-triggered
     // reader's next release (a timer reader's period is its own vertex's);
     // `Some(None)` is a wait that is unknown.
-    let mut raw: Vec<(PathVertex, PathVertex, f64, bool, Option<Option<f64>>)> = Vec::new();
+    let mut raw: Vec<RawPathEdge> = Vec::new();
     for edge in &sg.graph.edges {
         if !sg.contains_node(&edge.from) || !sg.contains_node(&edge.to) {
             continue;
@@ -1048,7 +1379,7 @@ fn build_path_graph_with(
                 let b = (edge.to.clone(), c.clone());
                 vset.insert(a.clone());
                 vset.insert(b.clone());
-                raw.push((a, b, transport, false, None));
+                raw.push((a, b, transport, None, None));
             }
         }
         let consumers = read;
@@ -1071,7 +1402,7 @@ fn build_path_graph_with(
                     a,
                     b,
                     transport + wait.flatten().unwrap_or(0.0),
-                    edge.is_state,
+                    edge.is_state.then(|| edge.sub_endpoint.clone()),
                     wait,
                 ));
             }
@@ -1082,14 +1413,14 @@ fn build_path_graph_with(
     let index: HashMap<&PathVertex, usize> =
         vertices.iter().enumerate().map(|(i, v)| (v, i)).collect();
     let mut waits: HashMap<(usize, usize), Option<f64>> = HashMap::new();
-    let (edges, reads): (Vec<(usize, usize, f64)>, Vec<bool>) = raw
+    let (edges, reads): (Vec<PathEdge>, Vec<Option<String>>) = raw
         .iter()
         .filter_map(|(a, b, t, s, w)| {
             let (ia, ib) = (*index.get(a)?, *index.get(b)?);
             if let Some(w) = w {
                 waits.insert((ia, ib), *w);
             }
-            Some(((ia, ib, *t), *s))
+            Some(((ia, ib, *t), s.clone()))
         })
         .unzip();
 
@@ -1107,14 +1438,14 @@ fn build_path_graph_with(
 fn fewest_reads(
     n: usize,
     edges: &[(usize, usize, f64)],
-    reads: &[bool],
+    reads: &[Option<String>],
     starts: &[usize],
     ends: &[usize],
-) -> Vec<(usize, usize, f64)> {
+) -> Vec<usize> {
     let bfs = |seeds: &[usize], forward: bool| {
         let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
         for (i, &(a, b, _)) in edges.iter().enumerate() {
-            let w = usize::from(reads[i]);
+            let w = usize::from(reads[i].is_some());
             if forward {
                 adj[a].push((b, w));
             } else {
@@ -1158,9 +1489,9 @@ fn fewest_reads(
         .filter(|&(i, &(a, b, _))| {
             from[a] != usize::MAX
                 && to[b] != usize::MAX
-                && from[a] + usize::from(reads[i]) + to[b] == best
+                && from[a] + usize::from(reads[i].is_some()) + to[b] == best
         })
-        .map(|(_, e)| *e)
+        .map(|(i, _)| i)
         .collect()
 }
 
@@ -1190,16 +1521,19 @@ fn topo_sort_paths(n: usize, edges: &[(usize, usize, f64)]) -> Option<Vec<usize>
 /// The edges of the path graph that lie between a start and an end (#47):
 /// both ends of the edge are reached from a start and reach an end. Cycles
 /// among them are cut at the edges a depth-first walk from the starts (in
-/// vertex order, so deterministically) meets as back edges.
+/// vertex order, so deterministically) meets as back edges. Takes and
+/// returns indices into `edges`.
 fn between_ends(
     n: usize,
     edges: &[(usize, usize, f64)],
+    among: &[usize],
     starts: &[usize],
     ends: &[usize],
-) -> Vec<(usize, usize, f64)> {
+) -> Vec<usize> {
     let mut out: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut inc: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for &(a, b, _) in edges {
+    for &e in among {
+        let (a, b, _) = edges[e];
         out[a].push(b);
         inc[b].push(a);
     }
@@ -1216,14 +1550,18 @@ fn between_ends(
     };
     let fwd = reach(starts, &out);
     let bwd = reach(ends, &inc);
-    let kept: Vec<(usize, usize, f64)> = edges
+    let kept: Vec<usize> = among
         .iter()
         .copied()
-        .filter(|&(a, b, _)| fwd[a] && bwd[a] && fwd[b] && bwd[b])
+        .filter(|&e| {
+            let (a, b, _) = edges[e];
+            fwd[a] && bwd[a] && fwd[b] && bwd[b]
+        })
         .collect();
     // Back edges of an iterative depth-first walk over the kept edges.
     let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
-    for (i, &(a, b, _)) in kept.iter().enumerate() {
+    for (i, &e) in kept.iter().enumerate() {
+        let (a, b, _) = edges[e];
         adj[a].push((b, i));
     }
     // 0 unvisited, 1 on the stack, 2 done.
@@ -1306,18 +1644,6 @@ fn synchronises(sg: &ScopeSubgraph, v: &PathVertex) -> bool {
             .and_then(|n| n.paths.get(p))
             .is_some_and(|d| d.sync.is_some())
     })
-}
-
-/// Whether `candidate` replaces `best` as an arrival (or an end): the later
-/// one on a latest route and at a `sync:` path, the earlier one on an
-/// earliest route, where the incoming routes are alternatives. rlm derive's
-/// rule of the same name.
-fn replaces(route: ChainRoute, sync: bool, candidate: f64, best: f64) -> bool {
-    match route {
-        ChainRoute::Latest => candidate > best,
-        ChainRoute::Earliest if sync => candidate > best,
-        ChainRoute::Earliest => candidate < best,
-    }
 }
 
 /// Why a feedback loop has no route.
@@ -1455,107 +1781,27 @@ pub fn loop_route(sg: &ScopeSubgraph, route: ChainRoute) -> Result<CriticalPath,
         .collect();
     let n = vertices.len();
     let kept = fewest_reads(n, &split, &reads, &starts, &ends);
-    let kept = between_ends(n, &kept, &starts, &ends);
-    let order =
-        topo_sort_paths(n, &kept).ok_or_else(|| LoopFailure::Cycle(cycles(&vertices, &kept)))?;
-
-    let mut incoming: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
-    for &(a, b, t) in &kept {
-        incoming[b].push((a, t));
-    }
-    let mut latency: Vec<Option<f64>> = vec![None; n];
-    let mut prev: Vec<Option<usize>> = vec![None; n];
-    for &v in &order {
-        if v >= n0 {
-            latency[v] = Some(0.0);
-            continue;
-        }
-        let (fqn, path) = &vertices[v];
-        let cost = sg
-            .graph
-            .nodes
-            .get(fqn)
-            .map(|node| node.traversal_latency_ms(path.as_deref()))
-            .unwrap_or(0.0);
-        let sync = synchronises(sg, &vertices[v]);
-        let mut best: Option<(f64, usize)> = None;
-        for &(pred, transport) in &incoming[v] {
-            let Some(pred_lat) = latency[pred] else {
-                continue;
-            };
-            let candidate = pred_lat + transport;
-            if best.is_none_or(|(b, _)| replaces(route, sync, candidate, b)) {
-                best = Some((candidate, pred));
-            }
-        }
-        if let Some((arrival, pred)) = best {
-            latency[v] = Some(arrival + cost);
-            prev[v] = Some(pred);
-        }
-    }
-    let (sink_v, total_ms) = ends
-        .iter()
-        .filter_map(|&v| latency[v].map(|l| (v, l)))
-        .fold(None, |acc: Option<(usize, f64)>, (v, l)| match acc {
-            Some((_, b)) if !replaces(route, false, l, b) => acc,
-            _ => Some((v, l)),
-        })
-        .ok_or(LoopFailure::NoRoute)?;
-    let decided = decided(
+    let all: Vec<usize> = kept;
+    let kept = between_ends(n, &split, &all, &starts, &ends);
+    let edges: Vec<(usize, usize, f64)> = kept.iter().map(|&e| split[e]).collect();
+    let caches: Vec<Option<String>> = kept.iter().map(|&e| reads[e].clone()).collect();
+    let start: Vec<Option<f64>> = (0..n).map(|v| (v >= n0).then_some(0.0)).collect();
+    let fixed: Vec<bool> = (0..n).map(|v| v >= n0).collect();
+    longest_or_first(&Search {
         sg,
         route,
-        &vertices,
-        &incoming,
-        &latency,
-        &prev,
-        match route {
-            ChainRoute::Latest => ends.clone(),
-            ChainRoute::Earliest => vec![sink_v],
-        },
-        &|_| false,
-        &|p, v| p.and_then(|p| split_waits.get(&(p, v)).copied()),
-    );
-
-    let mut nodes: Vec<String> = Vec::new();
-    let mut traversed: Vec<(String, Option<String>)> = Vec::new();
-    let mut sampling_cost_ms = 0.0_f64;
-    let mut unknown_reads: Vec<String> = Vec::new();
-    let mut cur = Some(sink_v);
-    while let Some(v) = cur {
-        let (name, path_name) = &vertices[v];
-        traversed.push((name.clone(), path_name.clone()));
-        if let Some(u) = prev[v] {
-            match split_waits.get(&(u, v)) {
-                Some(Some(ms)) => sampling_cost_ms += ms,
-                Some(None) => {
-                    unknown_reads.push(format!("{name}/{}", path_name.as_deref().unwrap_or("?")))
-                }
-                None => {}
-            }
-        }
-        if v < n0 {
-            sampling_cost_ms += sg
-                .graph
-                .nodes
-                .get(name)
-                .map(|n| n.sampling_cost_ms(path_name.as_deref()))
-                .unwrap_or(0.0);
-        }
-        if nodes.last() != Some(name) {
-            nodes.push(name.clone());
-        }
-        cur = prev[v];
-    }
-    nodes.reverse();
-    traversed.reverse();
-    unknown_reads.reverse();
-    Ok(CriticalPath {
-        total_ms,
-        nodes,
-        vertices: traversed,
-        sampling_cost_ms,
-        unknown_reads,
-        decided,
+        vertices: &vertices,
+        edges: &edges,
+        caches: &caches,
+        start: &start,
+        fixed: &fixed,
+        ends: &ends,
+        waits: &split_waits,
+        start_wait: &|_| None,
+    })
+    .map_err(|e| match e {
+        RouteError::Cycle => LoopFailure::Cycle(cycles(&vertices, &edges)),
+        RouteError::NoRoute => LoopFailure::NoRoute,
     })
 }
 
@@ -1592,194 +1838,58 @@ fn critical_path_with(
     let n = vertices.len();
     let starts: Vec<usize> = (0..n).filter(|v| is_start(&vertices[*v])).collect();
     let ends: Vec<usize> = (0..n).filter(|v| is_end(&vertices[*v])).collect();
-    let edges = if sampled {
+    let among: Vec<usize> = if sampled {
         fewest_reads(n, &edges, &reads, &starts, &ends)
     } else {
-        edges
+        (0..edges.len()).collect()
     };
-    let edges = between_ends(n, &edges, &starts, &ends);
-    let order = topo_sort_paths(vertices.len(), &edges)?;
-
-    let mut incoming: Vec<Vec<(usize, f64)>> = vec![Vec::new(); vertices.len()];
-    for &(a, b, t) in &edges {
-        incoming[b].push((a, t));
-    }
-
-    let mut latency: Vec<Option<f64>> = vec![None; vertices.len()];
-    let mut prev: Vec<Option<usize>> = vec![None; vertices.len()];
-
-    for &v in &order {
-        let (node_fqn, path_name) = &vertices[v];
-        // autoware-contract #86: a path that publishes the chain's input is
-        // its stimulus. The chain starts at that publication, so what the
-        // path waited for and ran before it is not the chain's, and nothing
-        // upstream of it is either.
-        if subgraph.stimulus_paths.contains(&vertices[v]) {
-            latency[v] = Some(0.0);
-            continue;
-        }
-        let cost = subgraph
-            .graph
-            .nodes
-            .get(node_fqn)
-            .map(|n| n.traversal_latency_ms(path_name.as_deref()))
-            .unwrap_or(0.0);
-
-        // A source may start the route — but it must not *truncate* one.
-        //
-        // `subgraph_for_scope_path` seeds sources from both the publishers and
-        // the subscribers of the input topic, because an input published
-        // outside the subtree has no publisher to start from. When the
-        // publisher IS in the subtree, that makes the subscriber a source too,
-        // and treating a source as having nothing upstream then discards the
-        // hop that produced its data — dropping every node before it. So a
-        // source takes the LARGER of "start here" and "arrive from upstream"
-        // rather than skipping its incoming edges.
-        let is_source = source_nodes.contains(node_fqn.as_str())
-            && subgraph
-                .source_paths
-                .as_ref()
-                .is_none_or(|s| s.contains(&vertices[v]));
-
-        let sync = synchronises(subgraph, &vertices[v]);
-        let mut best: Option<(f64, usize)> = None;
-        for &(pred, transport) in &incoming[v] {
-            let Some(pred_lat) = latency[pred] else {
-                continue;
-            };
-            let candidate = pred_lat + transport;
-            if best.is_none_or(|(b, _)| replaces(route, sync, candidate, b)) {
-                best = Some((candidate, pred));
+    let kept = between_ends(n, &edges, &among, &starts, &ends);
+    let caches: Vec<Option<String>> = kept.iter().map(|&e| reads[e].clone()).collect();
+    let edges: Vec<(usize, usize, f64)> = kept.iter().map(|&e| edges[e]).collect();
+    // autoware-contract #86: a path that publishes the chain's input is its
+    // stimulus. The chain starts at that publication, so what the path
+    // waited for and ran before it is not the chain's, and nothing upstream
+    // of it is either.
+    let fixed: Vec<bool> = (0..n)
+        .map(|v| subgraph.stimulus_paths.contains(&vertices[v]))
+        .collect();
+    // A source may start the route. An input-triggered path that reads a
+    // sampled chain input starts at its next release (design issue 65), and
+    // a cached input published inside the scope after its link (issue 0140).
+    let start: Vec<Option<f64>> = (0..n)
+        .map(|v| {
+            if fixed[v] {
+                Some(0.0)
+            } else {
+                is_start(&vertices[v]).then(|| {
+                    subgraph
+                        .source_delay
+                        .get(&vertices[v])
+                        .copied()
+                        .unwrap_or(0.0)
+                        + subgraph
+                            .start_wait
+                            .get(&vertices[v])
+                            .copied()
+                            .flatten()
+                            .unwrap_or(0.0)
+                })
             }
-        }
-        // An input-triggered path that reads a sampled chain input starts at
-        // its next release (design issue 65).
-        let start = cost
-            + subgraph
-                .start_wait
-                .get(&vertices[v])
-                .copied()
-                .flatten()
-                .unwrap_or(0.0);
-        match (best, is_source) {
-            // Arriving from upstream beats starting here, or there is no
-            // "starting here" to compare against.
-            (Some((arrival, pred)), false) => {
-                latency[v] = Some(arrival + cost);
-                prev[v] = Some(pred);
-            }
-            // `>=`: an arrival that adds nothing (from the stimulus, at no
-            // transport) still joins the route, so the route names where
-            // the chain starts, as rlm's `derive` does. On an earliest
-            // route the input reaches a source both ways, and the sooner
-            // counts (`<=`, so an arrival that adds nothing still joins).
-            (Some((arrival, pred)), true) => {
-                let joins = match route {
-                    ChainRoute::Earliest if !sync => arrival + cost <= start,
-                    _ => arrival + cost >= start,
-                };
-                if joins {
-                    latency[v] = Some(arrival + cost);
-                    prev[v] = Some(pred);
-                } else {
-                    latency[v] = Some(start);
-                }
-            }
-            (None, true) => latency[v] = Some(start),
-            (None, false) => {}
-        }
-    }
-
-    let mut best_sink: Option<(usize, f64)> = None;
-    for (v, (node_fqn, _)) in vertices.iter().enumerate() {
-        if !sink_nodes.contains(node_fqn.as_str())
-            || subgraph
-                .sink_paths
-                .as_ref()
-                .is_some_and(|s| !s.contains(&vertices[v]))
-        {
-            continue;
-        }
-        let Some(lat) = latency[v] else { continue };
-        if best_sink.is_none_or(|(_, b)| replaces(route, false, lat, b)) {
-            best_sink = Some((v, lat));
-        }
-    }
-    let (sink_v, total_ms) = best_sink?;
-    // The stimulus is where the chain starts: nothing upstream of it counts.
-    for v in 0..n {
-        if subgraph.stimulus_paths.contains(&vertices[v]) {
-            incoming[v].clear();
-        }
-    }
-    let decided = decided(
-        subgraph,
+        })
+        .collect();
+    longest_or_first(&Search {
+        sg: subgraph,
         route,
-        &vertices,
-        &incoming,
-        &latency,
-        &prev,
-        match route {
-            ChainRoute::Latest => ends,
-            ChainRoute::Earliest => vec![sink_v],
-        },
-        &|v| is_start(&vertices[v]),
-        &|p, v| match p {
-            Some(p) => waits.get(&(p, v)).copied(),
-            None => subgraph.start_wait.get(&vertices[v]).copied(),
-        },
-    );
-
-    // Walk `prev` back to the source, reporting NODE names — several
-    // consecutive vertices can belong to one node, and the diagnostic speaks
-    // in nodes. The sampling term is summed over the SAME walk, so it is the
-    // sampling cost of the winning route rather than of the whole subgraph.
-    let mut nodes: Vec<String> = Vec::new();
-    let mut traversed: Vec<(String, Option<String>)> = Vec::new();
-    let mut sampling_cost_ms = 0.0_f64;
-    let mut unknown_reads: Vec<String> = Vec::new();
-    let mut cur = Some(sink_v);
-    while let Some(v) = cur {
-        let (name, path_name) = &vertices[v];
-        traversed.push((name.clone(), path_name.clone()));
-        // A sampled read's wait for an input-triggered reader: on the edge
-        // that reached it, or, at the route's start, before it.
-        let wait = match prev[v] {
-            Some(u) => waits.get(&(u, v)).copied(),
-            None => subgraph.start_wait.get(&vertices[v]).copied(),
-        };
-        match wait {
-            Some(Some(ms)) => sampling_cost_ms += ms,
-            Some(None) => {
-                unknown_reads.push(format!("{name}/{}", path_name.as_deref().unwrap_or("?")))
-            }
-            None => {}
-        }
-        if !subgraph.stimulus_paths.contains(&vertices[v]) {
-            sampling_cost_ms += subgraph
-                .graph
-                .nodes
-                .get(name)
-                .map(|n| n.sampling_cost_ms(path_name.as_deref()))
-                .unwrap_or(0.0);
-        }
-        if nodes.last().map(|n| n != name).unwrap_or(true) {
-            nodes.push(name.clone());
-        }
-        cur = prev[v];
-    }
-    nodes.reverse();
-    traversed.reverse();
-    unknown_reads.reverse();
-
-    Some(CriticalPath {
-        total_ms,
-        nodes,
-        vertices: traversed,
-        sampling_cost_ms,
-        unknown_reads,
-        decided,
+        vertices: &vertices,
+        edges: &edges,
+        caches: &caches,
+        start: &start,
+        fixed: &fixed,
+        ends: &ends,
+        waits: &waits,
+        start_wait: &|v| subgraph.start_wait.get(&vertices[v]).copied(),
     })
+    .ok()
 }
 
 // ── Rate propagation (phase 68 follow-up) ────────────────────────────────────
@@ -2013,6 +2123,7 @@ mod tests {
             stimulus_paths: HashSet::new(),
             is_loop: false,
             start_wait: HashMap::new(),
+            source_delay: HashMap::new(),
         }
     }
 
@@ -2088,6 +2199,7 @@ mod tests {
             stimulus_paths: HashSet::new(),
             is_loop: false,
             start_wait: HashMap::new(),
+            source_delay: HashMap::new(),
         };
         let cp = critical_path(&sg, ChainRoute::Latest).expect("fork-join has a critical path");
         assert_eq!(cp.total_ms, 70.0, "max(50,30)+20, not the sum 100");
@@ -2138,6 +2250,7 @@ mod tests {
                 stimulus_paths: HashSet::new(),
                 is_loop: false,
                 start_wait: HashMap::new(),
+                source_delay: HashMap::new(),
             };
             critical_path(&sg, route).expect("a route")
         };
@@ -2244,6 +2357,7 @@ mod tests {
             stimulus_paths: HashSet::new(),
             is_loop: false,
             start_wait: HashMap::new(),
+            source_delay: HashMap::new(),
         };
         let cp = critical_path(&sg, ChainRoute::Latest).expect("the chain has a critical path");
         assert_eq!(
@@ -2615,9 +2729,269 @@ mod between_ends_tests {
             (4, 5, 0.0),
             (5, 4, 0.0),
         ];
-        let kept = between_ends(vertices.len(), &edges, &[0], &[3]);
+        let all: Vec<usize> = (0..edges.len()).collect();
+        let kept: Vec<(usize, usize, f64)> = between_ends(vertices.len(), &edges, &all, &[0], &[3])
+            .into_iter()
+            .map(|e| edges[e])
+            .collect();
         let pairs: Vec<(usize, usize)> = kept.iter().map(|&(a, b, _)| (a, b)).collect();
         assert_eq!(pairs, vec![(0, 1), (1, 2), (2, 3)]);
         assert!(topo_sort_paths(vertices.len(), &kept).is_some());
+    }
+}
+
+/// rlm v0.3.65's derive tests (`derive/src/tests.rs`, rlm #71 and issue
+/// 0140), on the same graphs and with the same answers: the checker and the
+/// scheduler route a chain by one rule (`longest_or_first`).
+#[cfg(test)]
+mod longest_or_first_tests {
+    use super::*;
+    use ros_launch_manifest_types::{ChainRoute, PathDecl};
+
+    fn ms(v: f64) -> Option<ros_launch_manifest_types::bound::Bound> {
+        Some(ros_launch_manifest_types::bound::spelled(
+            ros_launch_manifest_types::field_table::Context::Path,
+            "max_latency",
+            ros_launch_manifest_types::duration::Duration::from_millis_f64(v),
+        ))
+    }
+
+    fn input(trigger: &[&str], out: &[&str], latency: f64) -> PathDecl {
+        PathDecl {
+            trigger: Some(ros_launch_manifest_types::Trigger::Input(
+                trigger.iter().map(|s| s.to_string()).collect(),
+            )),
+            output: out.iter().map(|s| s.to_string()).collect(),
+            max_latency: ms(latency),
+            ..Default::default()
+        }
+    }
+
+    fn timer(rate_hz: f64, out: &[&str], latency: f64) -> PathDecl {
+        PathDecl {
+            trigger: Some(ros_launch_manifest_types::Trigger::Timer {
+                rate_hz,
+                jitter: None,
+            }),
+            output: out.iter().map(|s| s.to_string()).collect(),
+            max_latency: ms(latency),
+            ..Default::default()
+        }
+    }
+
+    /// A graph built the way `build_global_graph` lays one out: every node
+    /// in scope 0, a topic joining each publisher to each subscriber.
+    #[derive(Default)]
+    struct G(GlobalDataflowGraph);
+
+    impl G {
+        fn node(mut self, fqn: &str, paths: &[(&str, PathDecl)]) -> Self {
+            self.0.nodes.insert(
+                fqn.to_string(),
+                GlobalNode {
+                    fqn: fqn.to_string(),
+                    scope_id: 0,
+                    paths: paths
+                        .iter()
+                        .map(|(n, p)| (n.to_string(), p.clone()))
+                        .collect(),
+                    subscribers: BTreeMap::new(),
+                    publishers: BTreeMap::new(),
+                    clients: BTreeMap::new(),
+                    servers: BTreeMap::new(),
+                    concurrency: None,
+                },
+            );
+            self
+        }
+
+        /// `pubs` and `subs` as `node/endpoint`; a sub `(ref, sampled,
+        /// transport)`.
+        fn topic(mut self, name: &str, pubs: &[&str], subs: &[(&str, bool, f64)]) -> Self {
+            let split = |r: &str| {
+                let (n, e) = r.rsplit_once('/').expect("node/endpoint");
+                (n.to_string(), e.to_string())
+            };
+            let g = &mut self.0;
+            for p in pubs {
+                let (n, e) = split(p);
+                g.topic_publishers
+                    .entry(name.into())
+                    .or_default()
+                    .push(n.clone());
+                g.topic_pub_endpoints
+                    .entry(name.into())
+                    .or_default()
+                    .push((n, e));
+            }
+            for (s, sampled, _) in subs {
+                let (n, e) = split(s);
+                if *sampled {
+                    g.nodes
+                        .get_mut(&n)
+                        .expect("the subscriber's node")
+                        .subscribers
+                        .insert(
+                            e.clone(),
+                            ros_launch_manifest_types::EndpointProps {
+                                state: Some(true),
+                                ..Default::default()
+                            },
+                        );
+                }
+                g.topic_subscribers
+                    .entry(name.into())
+                    .or_default()
+                    .push(n.clone());
+                g.topic_sub_endpoints
+                    .entry(name.into())
+                    .or_default()
+                    .push((n, e, *sampled));
+            }
+            for p in pubs {
+                let (from, pub_endpoint) = split(p);
+                for (s, sampled, transport) in subs {
+                    let (to, sub_endpoint) = split(s);
+                    let i = g.edges.len();
+                    g.out_edges.entry(from.clone()).or_default().push(i);
+                    g.in_edges.entry(to.clone()).or_default().push(i);
+                    g.edges.push(GlobalEdge {
+                        from: from.clone(),
+                        to,
+                        topic: name.into(),
+                        pub_endpoint: pub_endpoint.clone(),
+                        sub_endpoint,
+                        max_transport_ms: (*transport > 0.0).then_some(*transport),
+                        is_state: *sampled,
+                    });
+                }
+            }
+            self
+        }
+
+        fn route(&self, input: &str, output: &str, route: ChainRoute) -> (f64, Vec<String>) {
+            let sg = subgraph_for_scope_path(
+                &self.0,
+                HashSet::from([0usize]),
+                &[input.to_string()],
+                &[output.to_string()],
+            );
+            let cp = critical_path(&sg, route).expect("a route");
+            let paths = cp
+                .vertices
+                .into_iter()
+                .map(|(n, p)| format!("{n}/{}", p.unwrap_or_else(|| "?".into())))
+                .collect();
+            (cp.total_ms, paths)
+        }
+    }
+
+    /// A loop on `/p/x`: a timer path (100 Hz, 2 ms) publishes it and reads
+    /// the cached `m`. `/p/x` triggers a fast branch (5 ms) and a slow one
+    /// (40 ms).
+    fn branches_into_a_cache() -> G {
+        G::default()
+            .node("/p/fast", &[("main", input(&["x"], &["a"], 5.0))])
+            .node("/p/slow", &[("main", input(&["x"], &["a"], 40.0))])
+            .node("/p/loop", &[("tick", timer(100.0, &["x"], 2.0))])
+            .topic(
+                "/p/x",
+                &["/p/loop/x"],
+                &[("/p/fast/x", false, 0.0), ("/p/slow/x", false, 0.0)],
+            )
+    }
+
+    /// rlm #71: on an earliest chain the fastest branch does not bound a
+    /// value that waits in a cache. The slow branch can overwrite the new
+    /// value with one made from an older input, and the reader finds that
+    /// one.
+    #[test]
+    fn an_earliest_chain_takes_the_slowest_branch_into_a_cache() {
+        let g = branches_into_a_cache().topic(
+            "/p/m",
+            &["/p/fast/a", "/p/slow/a"],
+            &[("/p/loop/m", true, 0.0)],
+        );
+        let (ms, paths) = g.route("/p/x", "/p/x", ChainRoute::Earliest);
+        assert_eq!(ms, 52.0, "40 + a period of 10 + 2");
+        assert_eq!(paths, ["/p/loop/tick", "/p/slow/main", "/p/loop/tick"]);
+    }
+
+    /// The branches may meet before the cache: a relay (1 ms) without
+    /// `sync:` runs on both, so its late run overwrites its early one.
+    #[test]
+    fn an_earliest_chain_takes_the_slowest_branch_that_met_before_a_cache() {
+        let g = branches_into_a_cache()
+            .node("/p/relay", &[("fwd", input(&["a"], &["m"], 1.0))])
+            .topic(
+                "/p/a",
+                &["/p/fast/a", "/p/slow/a"],
+                &[("/p/relay/a", false, 0.0)],
+            )
+            .topic("/p/m", &["/p/relay/m"], &[("/p/loop/m", true, 0.0)]);
+        let (ms, paths) = g.route("/p/x", "/p/x", ChainRoute::Earliest);
+        assert_eq!(ms, 53.0);
+        assert_eq!(
+            paths,
+            [
+                "/p/loop/tick",
+                "/p/slow/main",
+                "/p/relay/fwd",
+                "/p/loop/tick"
+            ]
+        );
+    }
+
+    /// Two caches do not overwrite each other: a tick uses both values, so
+    /// the first branch is enough on an earliest chain, and the last counts
+    /// on a latest one.
+    #[test]
+    fn an_earliest_chain_takes_the_fastest_of_two_caches() {
+        let g = branches_into_a_cache()
+            .topic("/p/m", &["/p/fast/a"], &[("/p/loop/m", true, 0.0)])
+            .topic("/p/m2", &["/p/slow/a"], &[("/p/loop/m2", true, 0.0)]);
+        assert_eq!(g.route("/p/x", "/p/x", ChainRoute::Earliest).0, 17.0);
+        assert_eq!(g.route("/p/x", "/p/x", ChainRoute::Latest).0, 52.0);
+    }
+
+    /// A hop no declared path accounts for may be a read through a cache, so
+    /// an earliest chain takes the slowest branch there too.
+    #[test]
+    fn an_earliest_chain_takes_the_slowest_branch_into_an_unattributed_hop() {
+        let g = G::default()
+            .node("/p/fast", &[("main", input(&["in"], &["a"], 5.0))])
+            .node("/p/slow", &[("main", input(&["in"], &["a"], 40.0))])
+            .node("/p/sink", &[("tick", timer(100.0, &["out"], 1.0))])
+            .topic(
+                "/in",
+                &[],
+                &[("/p/fast/in", false, 0.0), ("/p/slow/in", false, 0.0)],
+            )
+            .topic(
+                "/p/a",
+                &["/p/fast/a", "/p/slow/a"],
+                &[("/p/sink/a", false, 0.0)],
+            )
+            .topic("/p/out", &["/p/sink/out"], &[]);
+        let (_, paths) = g.route("/in", "/p/out", ChainRoute::Earliest);
+        assert_eq!(paths, ["/p/slow/main", "/p/sink/?"]);
+    }
+
+    /// Issue 0140: an input published inside the scope starts the chain at
+    /// that publication, so its own link (1 ms) is charged on an earliest
+    /// chain as on a latest one. The subscriber was a second, free start,
+    /// and the earliest chain took it: 11 ms.
+    #[test]
+    fn an_input_published_in_the_scope_is_charged_its_link_on_either_route() {
+        let g = G::default()
+            .node("/p/src", &[("tick", timer(100.0, &["in"], 3.0))])
+            .node("/p/sink", &[("fwd", input(&["in"], &["out"], 11.0))])
+            .topic("/p/in", &["/p/src/in"], &[("/p/sink/in", false, 1.0)])
+            .topic("/p/out", &["/p/sink/out"], &[]);
+        for route in [ChainRoute::Latest, ChainRoute::Earliest] {
+            let (ms, paths) = g.route("/p/in", "/p/out", route);
+            assert_eq!(ms, 12.0, "{route:?}");
+            assert_eq!(paths, ["/p/src/tick", "/p/sink/fwd"], "{route:?}");
+        }
     }
 }

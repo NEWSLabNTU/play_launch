@@ -19,6 +19,12 @@
   <arg name="lidar_respawn" default="false"/>
   <arg name="lidar_respawn_delay" default="0.0"/>
   <arg name="watchdog_ms"   default="100.0"/>
+  <!-- The brake's watchdog on obstacles: the contract's max_outage, and the
+       tick that evaluates it. detector_silent_after stops the detector's
+       output (`just fault-detector`); 0 never. -->
+  <arg name="obstacles_outage_ms" default="60.0"/>
+  <arg name="brake_watch_hz" default="100.0"/>
+  <arg name="detector_silent_after" default="0.0"/>
   <arg name="brake_burn"    default="3.0"/>
   <arg name="deadline_ms"   default="60.0"/>
   <arg name="planner_burn"  default="40.0"/>
@@ -40,10 +46,13 @@
       <param name="burn_ms" value="$(var detect_burn)"/>
       <param name="burn_jitter_ms" value="$(var detect_jitter)"/>
       <param name="watchdog_ms" value="$(var watchdog_ms)"/>
+      <param name="silent_after" value="$(var detector_silent_after)"/>
     </node>
     <node pkg="rt_av_demo" exec="brake_controller" name="brake_controller" output="screen">
       <param name="burn_ms" value="$(var brake_burn)"/>
       <param name="deadline_ms" value="$(var deadline_ms)"/>
+      <param name="max_outage_ms" value="$(var obstacles_outage_ms)"/>
+      <param name="watch_hz" value="$(var brake_watch_hz)"/>
     </node>
   </group>
 

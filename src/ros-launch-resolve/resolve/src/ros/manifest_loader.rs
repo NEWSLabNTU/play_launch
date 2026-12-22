@@ -3266,10 +3266,31 @@ fn walk_with(
             let ov = props.and_then(|p| p.on_violation.as_ref()).filter(|_| {
                 at_guard || !cx.fewest_reads || cx.starts.iter().any(|s| s == topic_fqn)
             });
+            let at_reaction_start =
+                at_guard || (cx.fewest_reads && cx.starts.iter().any(|s| s == topic_fqn));
+            // Where the fault is on this input, a named reaction that no
+            // fault starts (`reaction-unreachable`, rlm K34/K46) is no route:
+            // charged as an ordinary hop it would print a reaction time
+            // beside the error that nothing realizes. Past the guard a
+            // message does arrive, so only how the path starts matters.
+            let facts = ov.zip(props).map(|(ov, props)| {
+                let mut f = reaction_facts(cx.graph, &node_fqn, &ep, props, ov);
+                if !at_reaction_start {
+                    f.silent = false;
+                }
+                f
+            });
             let hop_paths: Vec<&ResolvedNodePath> = match ov {
                 Some(ov) => node_paths
                     .iter()
                     .filter(|p| p.node_fqn == node_fqn && p.path_name == ov.reaction)
+                    .filter(|p| {
+                        !at_reaction_start
+                            || facts.is_none_or(|f| {
+                            ros_launch_manifest_types::consequence::reaction_start(&p.path, &ep, f)
+                                != ros_launch_manifest_types::consequence::ReactionStart::Unreachable
+                        })
+                    })
                     .collect(),
                 None if !at_guard => node_paths
                     .iter()
@@ -3301,14 +3322,18 @@ fn walk_with(
             // (autoware-contract #33: `system.gate_heartbeat_stop` was judged
             // on the heartbeat timer's 100 ms latency alone, without the tick
             // it waits for).
-            let at_reaction_start =
-                at_guard || (cx.fewest_reads && cx.starts.iter().any(|s| s == topic_fqn));
-            let polled_at_guard = at_reaction_start
-                && ov.is_some()
+            // Past the guard too: the message arrives, and a timer path
+            // named as the reaction takes it on at its next tick, which is
+            // a sampling hop (it used to be charged its `max_latency` alone).
+            let polled_reaction = ov.is_some()
                 && !hop_paths.is_empty()
                 && hop_paths.iter().all(|p| {
                     matches!(
-                        ros_launch_manifest_types::consequence::reaction_start(&p.path, &ep),
+                        ros_launch_manifest_types::consequence::reaction_start(
+                            &p.path,
+                            &ep,
+                            facts.expect("a reaction is named"),
+                        ),
                         ros_launch_manifest_types::consequence::ReactionStart::Polled { .. }
                             | ros_launch_manifest_types::consequence::ReactionStart::Read
                     )
@@ -3334,7 +3359,7 @@ fn walk_with(
             let (hop_paths, sampled) = if hop_paths.is_empty() && cached {
                 (reading_paths(&node_fqn, &ep, cx), true)
             } else {
-                (hop_paths, polled_at_guard)
+                (hop_paths, polled_reaction)
             };
             let Some(mut candidate) = advance(&node_fqn, hop_paths, sampled, commanded, cx, lap)
             else {
@@ -4529,17 +4554,13 @@ fn check_fault_reaction(
             use ros_launch_manifest_types::consequence::{
                 ReactionStart, reaction_hop_reading_ms, reaction_start,
             };
-            let start = reaction_start(&reaction.path, &ep);
+            let facts = reaction_facts(graph, &node_fqn, &ep, props, ov);
+            let start = reaction_start(&reaction.path, &ep, facts);
             if start == ReactionStart::Unreachable {
                 diags.push(Diagnostic {
                     rule_id: "reaction-unreachable".to_string(),
                     severity: Severity::Error,
-                    message: format!(
-                        "subscriber '{sub_ref}' declares reaction '{}', but that path's trigger \
-                         does not include '{ep}', it is not a timer path that polls it, and it \
-                         does not read it (`reads:`) -- the violation would never start it",
-                        ov.reaction
-                    ),
+                    message: unreachable_why(sub_ref, &ep, &ov.reaction, &reaction.path, facts),
                     path: format!("{at}.reaction"),
                     span: None,
                 });
@@ -4553,7 +4574,7 @@ fn check_fault_reaction(
             };
             if let (Some(within), Some(hop)) = (
                 ov.within.ms(),
-                reaction_hop_reading_ms(&reaction.path, &ep, read_wait),
+                reaction_hop_reading_ms(&reaction.path, &ep, facts, read_wait),
             ) && hop > within
             {
                 let polled = match (start, read_wait) {
@@ -7840,6 +7861,59 @@ pub(crate) fn contract_line(src: &str, key: &str) -> Option<usize> {
             return Some(src.chars().take(r.start).filter(|c| *c == '\n').count() + 1);
         }
         k = k.rsplit_once('.')?.0.to_string();
+    }
+}
+
+/// What `consequence::reaction_start` needs beside the path (rlm v0.3.65,
+/// register K46): whether a timer path polls the subscription (for a
+/// `sampled: true` one, only the paths that read it) and whether only the
+/// node's own clock notices the subscription's silence (`application`). Call
+/// it after the platform file's realization is folded in, since the
+/// mechanism is the target's.
+pub(crate) fn reaction_facts(
+    graph: &super::manifest_graph::GlobalDataflowGraph,
+    node_fqn: &str,
+    ep: &str,
+    props: &ros_launch_manifest_types::EndpointProps,
+    ov: &ros_launch_manifest_types::OnViolation,
+) -> ros_launch_manifest_types::consequence::ReactionFacts {
+    use ros_launch_manifest_types::consequence::{
+        ReactionFacts, silence_is_noticed_by_the_node, timer_polls,
+    };
+    let readers = graph.paths_reading(node_fqn, ep);
+    let readers: Vec<&str> = readers.iter().map(String::as_str).collect();
+    ReactionFacts {
+        polls: timer_polls(&ov.reaction, props.state == Some(true), &readers),
+        silent: silence_is_noticed_by_the_node(&ov.on, ov.mechanism, props.max_outage.is_some()),
+    }
+}
+
+/// The `reaction-unreachable` message for a named reaction path, saying which
+/// of the three reasons applies (rlm K34, K46).
+fn unreachable_why(
+    sub_ref: &str,
+    ep: &str,
+    reaction: &str,
+    path: &ros_launch_manifest_types::PathDecl,
+    facts: ros_launch_manifest_types::consequence::ReactionFacts,
+) -> String {
+    use ros_launch_manifest_types::EffectiveTrigger;
+    match path.effective_trigger() {
+        EffectiveTrigger::Input(eps) if facts.silent && eps.iter().any(|e| e == ep) => format!(
+            "subscriber '{sub_ref}' declares reaction '{reaction}' for its silence, which the \
+             node itself notices (mechanism `application`): {}",
+            ros_launch_manifest_types::consequence::SILENT_INPUT_HELP
+        ),
+        EffectiveTrigger::Timer { rate_hz } if rate_hz > 0.0 && !facts.polls => format!(
+            "subscriber '{sub_ref}' is `sampled: true` and declares reaction '{reaction}', a \
+             timer path that does not read it: name '{ep}' in that path's `reads:`, or name a \
+             path that reads it -- the violation would never start it"
+        ),
+        _ => format!(
+            "subscriber '{sub_ref}' declares reaction '{reaction}', but that path's trigger \
+             does not include '{ep}', it is not a timer path that polls it, and it does not \
+             read it (`reads:`) -- the violation would never start it"
+        ),
     }
 }
 

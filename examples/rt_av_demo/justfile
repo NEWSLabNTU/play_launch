@@ -341,8 +341,11 @@ jitter:
 # stop. `measure` reads the run: the fault is the last scan publish, the
 # reaction is the first brake_cmd publish after it.
 #
-# The oracle: the observed fault→reaction time must be the lease plus the two
-# reaction hops plus scheduling noise — roughly `watchdog_ms` + 7ms — and
+# The oracle: the observed fault→reaction time must be at most the lease plus
+# the two reaction hops plus scheduling noise — roughly `watchdog_ms` + 17ms,
+# the brake's reaction being its 100 Hz watchdog tick (up to 10ms) — and at
+# least the brake's own `max_outage` on obstacles (60ms), since the brake's
+# watchdog notices the obstacles stop too and usually acts first — and
 # `check`'s derived FDTI + route must say the same number. Both halves are
 # compared: the observation against the run, and the derivation against the
 # observation.
@@ -384,9 +387,13 @@ fault:
     if not m:
         sys.exit("FAIL: measure did not observe a reaction to the dead lidar")
     observed = float(m.group(1))
-    lease = 100.0; route = 7.0
-    lo, hi = lease, lease + route + 40.0   # watchdog polls every 5ms; two hops; DDS wakeups
-    print(f"observed fault->reaction {observed:.2f} ms; oracle expects {lo:.0f}..{hi:.0f} ms (lease {lease:.0f} + route {route:.0f} + noise)")
+    lease = 100.0; route = 17.0; outage = 60.0
+    # Two detectors race. The detector's lease (100ms on scan) is the one the
+    # hazard names; the brake's own watchdog (max_outage 60ms on obstacles,
+    # which stop with the scans) usually wins, so the earliest reaction is
+    # the outage, and the latest the lease plus the route.
+    lo, hi = outage, lease + route + 40.0   # detector polls every 5ms, brake every 10ms; DDS wakeups
+    print(f"observed fault->reaction {observed:.2f} ms; oracle expects {lo:.0f}..{hi:.0f} ms (the brake's outage {outage:.0f}, or lease {lease:.0f} + route {route:.0f} + noise)")
     if not (lo <= observed <= hi):
         sys.exit("ORACLE MISMATCH")
     d = re.search(r"detection ([\d.]+)ms .*?reaction route .*? = ([\d.]+)ms \+ settle ([\d.]+)ms", derived)
@@ -430,6 +437,44 @@ fault:
     if abs(float(r) - observed) > 5.0:
         sys.exit(f"FAIL: live ({r}) and post-hoc ({observed}) reaction times disagree")
     print("fault-reaction vocabulary verified on a running system, live and after the fact.")
+    PY
+
+# The other way the brake can lose its input: the DETECTOR stops publishing
+# (it stays alive, as a hung node would, and sends no "lost" either). Only the
+# brake's own watchdog can notice that, on its 100 Hz tick, against the
+# contract's `max_outage` on obstacles (60ms): the reaction must come between
+# 60 and 60 + 10 ms plus scheduling noise. Before rlm v0.3.65 the contract
+# named a reaction inside the obstacles callback, which a silent topic never
+# runs, and the code had no watchdog, so this run never braked.
+fault-detector:
+    #!/usr/bin/env bash
+    set -e
+    source /opt/ros/humble/setup.bash
+    source "{{ repo }}/install/setup.bash"
+    source "{{ justfile_directory() }}/install/setup.bash"
+    cd "{{ justfile_directory() }}"
+
+    rm -rf out/fault-detector && mkdir -p out/fault-detector && cd out/fault-detector
+    export ROS_DOMAIN_ID=$(( 80 + RANDOM % 20 ))
+    share="$(ros2 pkg prefix rt_av_demo)/share/rt_av_demo/launch"
+
+    echo "=== run: the detector goes silent at 8s, RT off, 12s ==="
+    timeout 12 "{{ play_launch }}" launch rt_av_demo bringup.launch.xml \
+        --sched "$share/bringup.system.posix.yaml" --sched-apply off \
+        --disable-web-ui detector_silent_after:=8.0 {{ launch_args }} > run.log 2>&1 || true
+    out="play_log/latest/node/brake_controller/out"
+    grep -h 'DETECTOR_SILENT\|OBSTACLES_SILENT\|EMERGENCY_STOP' play_log/latest/node/*/out | sed 's/^/  /'
+    python3 - "$out" <<'PY'
+    import re, sys
+    text = open(sys.argv[1]).read()
+    m = re.search(r"OBSTACLES_SILENT after_ms=([\d.]+)", text)
+    if not m or "EMERGENCY_STOP" not in text:
+        sys.exit("FAIL: the brake never noticed that obstacles went silent")
+    after = float(m.group(1))
+    lo, hi = 60.0, 60.0 + 10.0 + 20.0   # max_outage, one tick, wakeups
+    print(f"brake noticed the silence {after:.1f} ms after the last obstacles; expected {lo:.0f}..{hi:.0f}")
+    if not (lo <= after <= hi):
+        sys.exit("ORACLE MISMATCH")
     PY
 
 # Phase 102 E4: the safety model's times against runs. The lidar's PROCESS

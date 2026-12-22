@@ -1,7 +1,7 @@
 ---
 id: 140
 title: "On an earliest route the input's own transport is not charged"
-status: open
+status: resolved
 type: bug
 severity: medium
 ---
@@ -28,3 +28,19 @@ unstated link can go unnamed the same way.
 Expected: a path that the input's publisher reaches inside the scope has no
 free start. The rule is stated in rlm, so it changes there first, and both
 follow.
+
+**Fix** (rlm v0.3.65, which changed `derive` first, and the same rule here).
+An input published inside the scope starts the chain at that publication. A
+subscriber the input triggers is then not a start: it is reached over its link
+(`subgraph_for_scope_path`, `published_inside`). A cached input is still a
+start, since its read is no edge of the triggered search, and it begins with
+its link's transport (`ScopeSubgraph::source_delay`). Test:
+`an_input_published_in_the_scope_is_charged_its_link_on_either_route` (12 ms on
+both routes; 11 ms with both changes reverted).
+
+The same release fixed the other way an earliest route came out too short
+(rlm #71): a value read from a cache counts from the slowest branch that wrote
+it, wherever those branches met. Both searches here (`critical_path_with` and
+`loop_route`) now go through one function, `longest_or_first`, which is
+derive's rule of the same name; the four tests beside the one above are
+derive's, with derive's answers.

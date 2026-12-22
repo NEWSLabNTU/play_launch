@@ -1,6 +1,7 @@
 # Phase 93 S5: a feasible range for each timer's period.
 #
-# hpc_lost: detection 300 (max_outage, evaluated by the watchdog on its tick)
+# hpc_lost: detection 300 (max_outage, evaluated by the watchdog's diagnostic
+#          updater on its tick, `mechanism: diagnostics`)
 # + route: react 136 (tick 100 + 10 x 1.2 = 112, work 20 x 1.2 = 24)
 #          + brake sampling hop 50 + brake on_timer 10
 # + settle 200 = 696 against an FTTI of 1000: slack 304.

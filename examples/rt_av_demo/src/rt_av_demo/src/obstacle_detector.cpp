@@ -25,11 +25,19 @@ public:
     // (mechanism: application). On expiry the `declare_lost` reaction
     // publishes an "unknown obstacles" message once, so the brake reacts.
     watchdog_ms_ = this->declare_parameter<double>("watchdog_ms", 0.0);
+    // `just fault-detector`: after `silent_after` seconds this node stops
+    // publishing anything, its watchdog's "lost" included, as a detector
+    // that died would. 0 never.
+    const double silent_after = this->declare_parameter<double>("silent_after", 0.0);
+    if (silent_after > 0.0) {
+      silence_at_ = this->now() + rclcpp::Duration::from_seconds(silent_after);
+      silences_ = true;
+    }
     if (watchdog_ms_ > 0.0) {
       watchdog_ = this->create_wall_timer(
         std::chrono::milliseconds(5),
         [this]() {
-          if (!seen_scan_ || lost_) {return;}
+          if (!seen_scan_ || lost_ || silent()) {return;}
           const double since_ms = (this->now() - last_scan_).nanoseconds() / 1.0e6;
           if (since_ms >= watchdog_ms_) {
             lost_ = true;
@@ -63,6 +71,14 @@ public:
       [this](const rt_av_demo::msg::Stamped::SharedPtr in) {
         last_scan_ = this->now();
         seen_scan_ = true;
+        if (silent()) {
+          if (!said_silent_) {
+            said_silent_ = true;
+            std::printf("DETECTOR_SILENT\n");
+            std::fflush(stdout);
+          }
+          return;
+        }
         // Deterministic alternation, not random: the oracle's answer has to
         // be exact, and a random draw would make it a distribution.
         const double sign = (seq_++ % 2 == 0) ? -1.0 : 1.0;
@@ -73,6 +89,10 @@ public:
   }
 
 private:
+  bool silent() {return silences_ && this->now() >= silence_at_;}
+
+  bool silences_ {false}, said_silent_ {false};
+  rclcpp::Time silence_at_ {0, 0, RCL_ROS_TIME};
   double burn_ms_;
   double burn_jitter_ms_;
   double watchdog_ms_;

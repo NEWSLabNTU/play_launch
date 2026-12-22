@@ -17,9 +17,6 @@ tracker of its own. Name the repo in the issue body. `ros-launch-resolve` and
 
 ## Open
 
-**#0140** -- on an `earliest` route the input's own transport is not charged.
-See `0140-earliest-route-starts-at-the-subscriber-for-free.md`.
-
 **#0138** -- a reserved node's later threads run as ordinary threads. See
 `0138-a-reserved-nodes-later-threads-are-ordinary.md`.
 

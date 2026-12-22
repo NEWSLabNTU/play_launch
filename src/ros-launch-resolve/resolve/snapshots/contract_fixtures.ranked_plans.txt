@@ -2786,16 +2786,6 @@ RankedPlan {
         },
         RankItem {
             node: "/safety/obstacle_detector",
-            path: "declare_odom_lost",
-            fine_group: 2,
-            coarse_group: None,
-            tie_group: Some(
-                2,
-            ),
-            provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=2)",
-        },
-        RankItem {
-            node: "/safety/obstacle_detector",
             path: "declare_scan_lost",
             fine_group: 2,
             coarse_group: None,
@@ -2807,6 +2797,16 @@ RankedPlan {
         RankItem {
             node: "/safety/brake_controller",
             path: "emergency_stop",
+            fine_group: 3,
+            coarse_group: None,
+            tie_group: Some(
+                3,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
+        },
+        RankItem {
+            node: "/safety/obstacle_detector",
+            path: "declare_odom_lost",
             fine_group: 3,
             coarse_group: None,
             tie_group: Some(

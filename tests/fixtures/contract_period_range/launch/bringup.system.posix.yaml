@@ -6,4 +6,8 @@ priority_assignment: manual
 realization:
   nodes:
     watchdog:
-      fault_reaction: { heartbeat: { mechanism: application } }
+      # The watchdog's diagnostic updater (its 10 Hz tick) evaluates the
+      # heartbeat's max_outage and its callback runs `react`. Under
+      # `application` nothing would release `react`, an input-triggered path,
+      # once the heartbeat stops (rlm v0.3.65, K46).
+      fault_reaction: { heartbeat: { mechanism: diagnostics } }

@@ -1734,7 +1734,9 @@ fn the_model_carries_the_safety_facts() {
 ///   outage bound is declared but nothing in the node evaluates it under
 ///   `qos` (issue #0046, run 4).
 /// - `odom_age_evaluated`, the same bound under `mechanism: application`:
-///   the node evaluates it, so it notices silence in 30ms.
+///   the node evaluates it, so it notices silence in 30ms. Its reaction is
+///   the watchdog's 200 Hz timer path (rlm v0.3.65, K46: a path odom
+///   triggers would never run once odom stops), so its route is 12ms.
 #[test]
 fn a_hazard_is_timed_by_the_slowest_fault_class_it_claims() {
     let out = check_fixture("contract_fault_kinds");
@@ -1744,7 +1746,7 @@ fn a_hazard_is_timed_by_the_slowest_fault_class_it_claims() {
         "hazard 'scan_unnamed': detection 100.00ms",
         "= 307.00ms fits the fault-tolerant time interval 500.00ms",
         "hazard 'odom_age_evaluated': detection 30.00ms",
-        "= 237.00ms fits",
+        "= 242.00ms fits",
         "error[hazard-unguarded]: hazard 'imu_age_under_qos' guards '/safety/imu' `on: omission`",
         "`max_outage: 30ms` is declared on '/safety/obstacle_detector/imu' but under a `qos` \
          fault-reaction mechanism nothing in the node evaluates it",
@@ -5756,7 +5758,7 @@ fn rt_av_demo_rates_follow_the_command_line() {
         "/safety/lidar_driver paths.sample.trigger.timer.rate = 100 Hz",
         // W2.3: the parameter followed to the `$(var)` it was written as,
         // and on to the command line.
-        "<- /safety/lidar_driver rate_hz = 100 Hz, <param> bringup.launch.xml:34 = $(var lidar_hz)\n",
+        "<- /safety/lidar_driver rate_hz = 100 Hz, <param> bringup.launch.xml:40 = $(var lidar_hz)\n",
         "<- lidar_hz = 100, command line\n",
         "/safety/brake_controller sub.obstacles.min_rate = 100 Hz",
         "<- lidar_hz = 100 Hz, command line",
