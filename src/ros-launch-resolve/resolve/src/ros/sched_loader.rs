@@ -2564,10 +2564,39 @@ pub fn root_scope(dump: &LaunchDump) -> Option<&crate::ros::launch_dump::ScopeEn
 ///
 /// Returns `None` when nothing resolves in any channel — the caller's
 /// existing "no `--sched`" behavior (scheduling disabled) applies unchanged.
+/// Refuse a platform file that resolves for `target`, through any channel,
+/// but does not parse. [`platform_supervision`], [`platform_realization`] and
+/// [`platform_target`] read such a file as absent, so without this the run
+/// went on as if there were none: a contract's E2E topic was refused as
+/// `e2e-carrier-unstated`, naming a missing carrier the file did state,
+/// before the scheduling check could name the real cause (nros 139). Call it
+/// before them.
+pub fn platform_file_parses(
+    dump: &LaunchDump,
+    explicit: Option<&Path>,
+    overlay_roots: &[PathBuf],
+    provider: bool,
+    target: &str,
+) -> Result<()> {
+    let Some(resolved) = resolve_platform_file(dump, explicit, overlay_roots, provider, target)
+    else {
+        return Ok(());
+    };
+    ros_launch_manifest_sched::parse_platform_file(&resolved.path)
+        .map(|_| ())
+        .map_err(|e| {
+            eyre::eyre!(
+                "failed to parse platform file {} [{}]: {e}",
+                resolved.path.display(),
+                resolved.channel
+            )
+        })
+}
+
 /// The platform file's `supervision: { tick, switch }` for `target` (rlm
 /// v0.3.22), through the same channels as [`resolve_platform_file`]. `None`
-/// when no platform file resolves, states none, or does not parse (the
-/// scheduling check reports a file that does not parse).
+/// when no platform file resolves, states none, or does not parse (callers
+/// refuse a file that does not parse first, [`platform_file_parses`]).
 pub fn platform_supervision(
     dump: &LaunchDump,
     explicit: Option<&Path>,
@@ -2583,8 +2612,8 @@ pub fn platform_supervision(
 
 /// The platform file's `realization:` for `target` (rlm v0.3.34, phase 107
 /// C), through the same channels as [`resolve_platform_file`]. `None` when no
-/// platform file resolves, states none, or does not parse (the scheduling
-/// check reports a file that does not parse).
+/// platform file resolves, states none, or does not parse (callers refuse a
+/// file that does not parse first, [`platform_file_parses`]).
 pub fn platform_realization(
     dump: &LaunchDump,
     explicit: Option<&Path>,
@@ -4762,6 +4791,38 @@ resources:
             .expect("provider sidecar present");
         assert_eq!(resolved.channel, PlatformFileChannel::Provider);
         assert_eq!(resolved.path, launch_dir.join("bringup.system.posix.yaml"));
+    }
+
+    /// A platform file that resolves but does not parse is refused naming
+    /// its parse error, in every channel. It used to read as absent, so a
+    /// contract's E2E topic was refused as `e2e-carrier-unstated` although
+    /// the file stated the carrier (nros 139: the file lacked
+    /// `priority_assignment:`).
+    #[test]
+    fn a_platform_file_that_does_not_parse_is_refused_naming_why() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let launch_dir = tmp.path().join("install/mypkg/share/mypkg/launch");
+        std::fs::create_dir_all(&launch_dir).unwrap();
+        let launch_file = launch_dir.join("bringup.launch.xml");
+        std::fs::write(&launch_file, "<launch/>").unwrap();
+        let sidecar = launch_dir.join("bringup.system.posix.yaml");
+        let broken = "target: posix\nrealization:\n  topics:\n    /chatter: { e2e: { carrier: companion } }\n";
+        std::fs::write(&sidecar, broken).unwrap();
+        let dump = dump_with_root_scope(Some("mypkg"), "bringup.launch.xml", Some(&launch_file));
+
+        for explicit in [Some(sidecar.as_path()), None] {
+            let err = platform_file_parses(&dump, explicit, &[], true, "posix")
+                .expect_err("a file that does not parse is refused")
+                .to_string();
+            assert!(err.contains("priority_assignment"), "{err}");
+            assert!(err.contains(&sidecar.display().to_string()), "{err}");
+        }
+        // The provider channel off: nothing resolves, nothing to refuse.
+        assert!(platform_file_parses(&dump, None, &[], false, "posix").is_ok());
+
+        std::fs::write(&sidecar, format!("{broken}priority_assignment: manual\n")).unwrap();
+        assert!(platform_file_parses(&dump, None, &[], true, "posix").is_ok());
+        assert!(platform_realization(&dump, None, &[], true, "posix").is_some());
     }
 
     #[test]

@@ -237,6 +237,13 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
     // channel is on by default, so `check` works with no manifest flags at
     // all whenever the launch file ships sidecar contracts.
     let mut sources = inputs.contract_sources()?;
+    crate::ros::sched_loader::platform_file_parses(
+        &dump,
+        inputs.sched.as_deref(),
+        &sources.overlays,
+        sources.provider,
+        &inputs.target,
+    )?;
     // rlm v0.3.22: the supervision terms are the target's platform file's,
     // and the overrun rows are built while loading, so they are read first.
     sources.supervision = crate::ros::sched_loader::platform_supervision(

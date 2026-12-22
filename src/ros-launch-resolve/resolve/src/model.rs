@@ -65,6 +65,13 @@ pub fn build_checked_model(
     } = inputs;
 
     let overlays = manifest_loader::discover_overlay_roots(contracts)?;
+    crate::ros::sched_loader::platform_file_parses(
+        dump,
+        sched,
+        &overlays,
+        !no_provider_contracts,
+        target,
+    )?;
     let supervision = crate::ros::sched_loader::platform_supervision(
         dump,
         sched,
