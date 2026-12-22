@@ -39,13 +39,6 @@
 # not see the read. Scanning it also showed `node_criticality` consumed there
 # (the effective criticality, phase 72), which nano-ros no longer reads itself.
 
-min_latency_ms     # PathContract (model, phase 78 W1).
-                   # The DECLARATION is read -- `jitter-range` checks
-                   # `min_latency` against the path's bounds. Phase 78 W1
-                   # lowered it into the model for the shared derivation, and
-                   # rlm's `derive` crate does not read it yet, nor does
-                   # nano-ros.
-
 rlm                # Manifest (rlm v0.1.49, phase 85 D5). The HEADER is read
                    # -- `parse_manifest_str` checks the raw `rlm:` value
                    # against `GRAMMAR_VERSION` before the body is parsed, and
