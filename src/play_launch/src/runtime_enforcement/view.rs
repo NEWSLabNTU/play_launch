@@ -211,6 +211,10 @@ pub struct ContractView {
     /// v0.3.55, register K38): how old its samples may be when published,
     /// from the instant their stamp names.
     pub pub_source_latency_ms: HashMap<String, f64>,
+    /// `"<node FQN>/<endpoint>"` -> a subscriber's `max_publish_age`, ms
+    /// (rlm v0.3.55): how old a sample it takes may already be when it is
+    /// published, from the instant its `header.stamp` names to the publish.
+    pub sub_publish_age_ms: HashMap<String, f64>,
     /// Topic FQN -> its external producer's `source_latency`, ms (rlm
     /// v0.3.55, `topics.<t>.external: { side: pub, source_latency }`). No
     /// in-tree publish times it and rlm defines no check at the take yet
@@ -619,6 +623,9 @@ impl ContractView {
                 }
                 for (ep, props) in &node.subscribers {
                     let ep_ref = format!("{node_fqn}/{ep}");
+                    if let Some(ms) = props.max_publish_age.ms() {
+                        view.sub_publish_age_ms.insert(ep_ref.clone(), ms);
+                    }
                     let t = SubTransmission {
                         max_latency_ms: props.max_latency.ms(),
                         max_outage_ms: props.max_outage.ms(),
@@ -982,6 +989,9 @@ impl ContractView {
         for (ep_ref, c) in &m.contracts.sub_endpoints {
             if let Some(max) = c.max_rate_hz {
                 view.sub_max_rate.insert(ep_ref.clone(), max);
+            }
+            if let Some(ms) = c.max_publish_age_ms {
+                view.sub_publish_age_ms.insert(ep_ref.clone(), ms);
             }
             let t = SubTransmission {
                 max_latency_ms: c.max_latency_ms,
@@ -1458,6 +1468,11 @@ mod tests {
                     "max_outage",
                     ros_launch_manifest_types::duration::Duration::from_millis_f64(50.0),
                 )),
+                max_publish_age: Some(ros_launch_manifest_types::spelled(
+                    ros_launch_manifest_types::field_table::Context::Endpoint,
+                    "max_publish_age",
+                    ros_launch_manifest_types::duration::Duration::from_millis_f64(30.0),
+                )),
                 ..Default::default()
             },
         );
@@ -1507,6 +1522,7 @@ mod tests {
             ros_launch_manifest_model::SubContract {
                 max_latency_ms: Some(5.0),
                 max_outage_ms: Some(50.0),
+                max_publish_age_ms: Some(30.0),
                 ..Default::default()
             },
         );
@@ -1540,6 +1556,8 @@ mod tests {
             vm.sub_transmission.get("/a/filter/points")
         );
         assert!(vm.sub_transmission.contains_key("/a/filter/points"));
+        assert_eq!(vi.sub_publish_age_ms.get("/a/filter/points"), Some(&30.0));
+        assert_eq!(vm.sub_publish_age_ms.get("/a/filter/points"), Some(&30.0));
         assert!(vi.lifecycle_nodes.contains("/a/sensor"));
         assert!(vm.lifecycle_nodes.contains("/a/sensor"));
     }
