@@ -1047,6 +1047,35 @@ fn a_real_time_callback_that_blocks_or_overruns_is_reported() {
         "{}",
         journal()
     );
+    // Realization map 5.3: the blocked callback fails the proof's
+    // suspension premise, in premises.json and as a Health issue.
+    let premise = || -> Option<serde_json::Value> {
+        let p: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(log.join("premises.json")).ok()?).ok()?;
+        p["premises"]
+            .as_array()?
+            .iter()
+            .find(|q| q["premise"] == "suspension")
+            .cloned()
+    };
+    while premise().is_none_or(|q| q["status"] != "failed")
+        || !journal().contains("premise_failed:suspension")
+    {
+        assert!(
+            start.elapsed().as_secs() < 40,
+            "suspension never failed: {:?}\n{}",
+            premise(),
+            journal()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(
+        premise().unwrap()["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("/bad")),
+        "{:?}",
+        premise()
+    );
     // SAFETY: signals the play_launch this test started.
     unsafe { libc::kill(proc.id() as i32, libc::SIGINT) };
     let table = log.join("interception/callbacks.json");

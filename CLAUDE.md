@@ -543,6 +543,8 @@ play_log/<timestamp>/
 ├── run_info.json                   # version, argv, cwd, pid, config path — what produced the bundle
 ├── host_model.json                 # the host as real-time work sees it, when the plan has any
 ├── health.jsonl                    # every Health issue opened and closed
+├── premises.json                   # the response-time proof's run-time premises, with the
+│                                   #   window they held over (realization map 5.3)
 ├── dds_report.txt                  # the DDS facts to paste (phase 89), each minute + at end
 ├── startup_timeline.json           # per member: spawn, first endpoint/publish, load, ready
 ├── config.yaml                     # copy of --config, when one was given
