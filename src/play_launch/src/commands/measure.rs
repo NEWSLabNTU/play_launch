@@ -792,12 +792,18 @@ fn render(results: &[PathResult], run: &Run, events_path: &Path, model_path: &Pa
         for r in paths {
             if let Outcome::Measured(s) = &r.outcome {
                 body.push_str(&format!(
-                    "    # {}: cost p50 {} p99 {} max {} ms   n={}\n",
+                    "    # {}: cost p50 {} p99 {} max {} ms   n={}{}\n",
                     r.name,
                     ms(s.cost.p50),
                     ms(s.cost.p99),
                     ms(s.cost.max),
                     s.samples,
+                    // A timer path counts every callback of its timer; say how
+                    // many of them published, so a conditional publisher's
+                    // quiet ticks are seen to be in the cost.
+                    s.timer_published.map_or(String::new(), |k| format!(
+                        " timer callbacks, {k} published one of its outputs"
+                    )),
                 ));
                 body.push_str(&format!(
                     "    #   response min {} p50 {} p99 {} max {} ms (cost + preemption + wakeup)\n",
@@ -1104,6 +1110,7 @@ mod tests {
                 },
                 cross_thread_rejected: 0,
                 impossible_rejected: 0,
+                timer_published: None,
             }),
         }
     }
