@@ -736,6 +736,9 @@ test-all:
     echo "=== Parser IR suite (--features ir) ==="
     just test-ir
     echo ""
+    echo "=== Engine verdicts against rlm's Lean checker ==="
+    just test-lean-rta
+    echo ""
     echo "=== Fixture workspaces (guarded tests skip silently without these) ==="
     # A test that skips still reports as PASSED, so an unbuilt fixture hides
     # its whole suite behind a green summary. 27 of 108 integration tests
@@ -907,6 +910,28 @@ test-ir:
     set -e
     cd src/ros-launch-resolve/parser
     cargo nextest run -p play_launch_parser --features ir --no-fail-fast --failure-output final
+
+# The response-time engine's bounded verdicts, checked by rlm's Lean checker
+# (#34): every claim on the bounded-check domain must be `bounded` by
+# `lake exe rta-check`, whose answer `answer_sound` proves. Needs the
+# executable built in rlm's `proofs/` (`lake build rta-check`); name it with
+# RTA_CHECK, or set RLM_PROOFS to that `proofs/` directory. Without it the
+# cases are written to tmp/rta_check_cases.jsonl and the check says SKIP.
+test-lean-rta:
+    #!/usr/bin/env bash
+    set -e
+    exe="${RTA_CHECK:-${RLM_PROOFS:-$HOME/repos/ros-launch-manifest/proofs}/.lake/build/bin/rta-check}"
+    mkdir -p tmp
+    cases="$PWD/tmp/rta_check_cases.jsonl"
+    cd src/ros-launch-resolve
+    if [ -x "$exe" ]; then
+        RTA_CHECK="$exe" RTA_CHECK_CASES="$cases" \
+            cargo test -p ros-launch-rt-engine --test lean_certificates -- --nocapture
+    else
+        echo "SKIP: lean-rta: no rta-check executable at $exe; cases written to $cases, not checked"
+        env -u RTA_CHECK RTA_CHECK_CASES="$cases" \
+            cargo test -p ros-launch-rt-engine --test lean_certificates -- --nocapture
+    fi
 
 # Every submodule pin is on its tracking branch on the remote (CI runs it).
 check-submodule-pins:
