@@ -187,8 +187,8 @@ Service max_response, with timeout and retry.
 
 - **Checked before it runs: partly.** A server whose `max_response` is below a path of its own node is a warning, and a timeout is charged on reaction routes. There is no retry model and no end-to-end check.
   Evidence: `response-blocking` (check), `call-unbounded` (check).
-- **Monitored while it runs: partly.** Requests left unanswered are reported on the Health page. `max_response` is not judged.
-  Evidence: `call_unanswered` (Health page).
+- **Monitored while it runs: partly.** Each request a server takes is judged against its `max_response`, from the take to its own response (`max-response-runtime`), paired exactly by sequence number and writer in the server's process; one still unanswered when the bound passes is a violation then. A response whose take was not seen is unverified, never passed. A client's `timeout` passing with no answer is written as an observation (`call-timeout`) naming the server's verdict, not a violation: it is the degraded path the contract declares. Whether the client's `on_timeout` then followed is not judged yet (#139, pending an rlm register entry). Requests left unanswered are also reported on the Health page.
+  Evidence: `call_unanswered` (Health page), `max-response-runtime` (monitor), `a_server_answers_each_request_within_its_max_response` (test), `a_client_timeout_is_an_observation_not_a_violation` (test).
 
 ### P5a
 

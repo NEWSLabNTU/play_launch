@@ -33,6 +33,7 @@ use crate::{
     interception::{EventKind, InterceptionEvent, TopicNameAssembly, decode_topic_name_chunk},
 };
 use sink::{Note, Sink};
+mod call_response;
 mod creation;
 mod drop;
 mod levels;
@@ -439,6 +440,11 @@ pub struct RuleEngine {
     /// (service hash, server handle) -> the server's node hash, from
     /// `ServiceServerInit`.
     server_owner: HashMap<(u64, u64), u64>,
+    /// `(service hash, client id)` -> FNV-1a of its node's FQN.
+    client_owner: HashMap<(u64, u64), u64>,
+    /// `max-response-runtime` and the client timeout observation
+    /// (play_launch #138, #139).
+    calls: call_response::CallResponseBook,
     /// (service hash, server handle) -> its request arrivals.
     server_arrivals: HashMap<(u64, u64), timing::ArrivalMonitor>,
     /// Node FQNs by hash, from `NodeNameDeclared` chunks (phase 102 M2), so
@@ -542,10 +548,19 @@ impl RuleEngine {
         // Include declared topics, external ones (`external:`) too, so the
         // graph-deviation-runtime check (36.5) doesn't flag externally
         // wired channels.
+        // A service is watched where a server states `min_interarrival` or
+        // `max_response`, or a client a `timeout` (#138, #139).
         let service_hash_to_fqn: HashMap<u64, String> = view
             .service_servers
             .iter()
-            .filter(|(_, servers)| servers.iter().any(|s| view.srv_arrival.contains_key(s)))
+            .filter(|(fqn, servers)| {
+                servers.iter().any(|s| {
+                    view.srv_arrival.contains_key(s) || view.srv_max_response_ms.contains_key(s)
+                }) || view
+                    .service_clients
+                    .get(*fqn)
+                    .is_some_and(|c| c.iter().any(|r| view.cli_timeout_ms.contains_key(r)))
+            })
             .map(|(fqn, _)| (fnv1a(fqn.as_bytes()), fqn.clone()))
             .collect();
         let mut topic_hash_to_fqn: HashMap<u64, String> = view
@@ -609,6 +624,8 @@ impl RuleEngine {
             creations,
             service_hash_to_fqn,
             server_owner: HashMap::new(),
+            client_owner: HashMap::new(),
+            calls: call_response::CallResponseBook::default(),
             server_arrivals: HashMap::new(),
             node_names: HashMap::new(),
             node_name_chunks: HashMap::new(),
@@ -2809,11 +2826,214 @@ impl RuleEngine {
     /// through the node that created it (`ServiceServerInit` carries the
     /// node hash); with the owner unknown, the weakest bound among the
     /// service's servers, and none when one of them states none.
+    /// The endpoint refs among `list` owned by `owner`, or all of them when
+    /// the owner is unknown or owns none (register K15).
+    fn owned_refs(list: &[String], owner: Option<u64>) -> Vec<String> {
+        let mine: Vec<String> = list
+            .iter()
+            .filter(|r| match (owner, r.rsplit_once('/')) {
+                (Some(o), Some((node, _))) => fnv1a(node.as_bytes()) == o,
+                _ => true,
+            })
+            .cloned()
+            .collect();
+        if mine.is_empty() { list.to_vec() } else { mine }
+    }
+
+    /// The weakest of `refs`' bounds in `bounds`, with the ref stating it;
+    /// `None` when any of them states none.
+    fn weakest(refs: &[String], bounds: &HashMap<String, f64>) -> Option<(f64, String)> {
+        let mut out: Option<(f64, String)> = None;
+        for r in refs {
+            let ms = *bounds.get(r)?;
+            if out.as_ref().is_none_or(|(b, _)| ms > *b) {
+                out = Some((ms, r.clone()));
+            }
+        }
+        out
+    }
+
+    /// play_launch #138, #139: a request taken, answered, sent or answered
+    /// back, for `max-response-runtime` and the client timeout observation.
+    fn observe_call(&mut self, event: &InterceptionEvent) {
+        let key = (event.topic_hash, event.handle);
+        let seq = event.cpu_ns as i64;
+        let Some(fqn) = self.service_hash_to_fqn.get(&event.topic_hash).cloned() else {
+            return;
+        };
+        match event.kind {
+            EventKind::ServiceRequestTaken | EventKind::ServiceResponseSent => {
+                if self.view.srv_max_response_ms.is_empty() {
+                    return;
+                }
+                let Some(servers) = self.view.service_servers.get(&fqn) else {
+                    return;
+                };
+                let refs = Self::owned_refs(servers, self.server_owner.get(&key).copied());
+                let Some((bound_ms, server_ref)) =
+                    Self::weakest(&refs, &self.view.srv_max_response_ms)
+                else {
+                    return;
+                };
+                let writer = ((event.tid as u64) << 32) | event.payload_bytes as u64;
+                if event.kind == EventKind::ServiceRequestTaken {
+                    self.calls.take(
+                        key,
+                        (seq, writer),
+                        call_response::OpenTake {
+                            take_ns: event.monotonic_ns,
+                            server_ref,
+                            service: fqn,
+                            bound_ms,
+                            reported: false,
+                        },
+                    );
+                    return;
+                }
+                let Some(t) = self.calls.respond(key, (seq, writer)) else {
+                    let k = ("max-response-unverified".to_string(), server_ref.clone());
+                    if self.seen.insert(k, event.monotonic_ns).is_none() {
+                        self.sink.note(Note::Warn(format!(
+                            "[runtime] server '{server_ref}' on '{fqn}' states `max_response`, but \
+                             it sent a response whose request it was not seen to take, so that \
+                             response time is not known: not judged (max-response-unverified)"
+                        )));
+                    }
+                    return;
+                };
+                let ms = event.monotonic_ns.saturating_sub(t.take_ns) as f64 / 1e6;
+                let tally = self.calls.tally.entry(fqn.clone()).or_default();
+                if ms <= t.bound_ms {
+                    tally.on_time += 1;
+                    return;
+                }
+                if t.reported {
+                    // Reported when the bound passed; the answer came late
+                    // rather than never.
+                    tally.unanswered = tally.unanswered.saturating_sub(1);
+                    tally.late += 1;
+                    return;
+                }
+                tally.late += 1;
+                self.emit_breach_episode(
+                    "max-response-runtime".to_string(),
+                    Severity::Error,
+                    fqn.clone(),
+                    format!(
+                        "service '{fqn}': server '{}' answered a request {ms:.2} ms after taking \
+                         it, past its max_response of {:.2} ms",
+                        t.server_ref, t.bound_ms
+                    ),
+                    event.monotonic_ns,
+                    t.take_ns + (t.bound_ms * 1e6) as u64,
+                );
+            }
+            EventKind::ServiceRequestSent | EventKind::ServiceResponseTaken => {
+                if self.view.cli_timeout_ms.is_empty() {
+                    return;
+                }
+                if event.kind == EventKind::ServiceResponseTaken {
+                    self.calls.answered(key, seq, event.monotonic_ns);
+                    return;
+                }
+                let Some(clients) = self.view.service_clients.get(&fqn) else {
+                    return;
+                };
+                let refs = Self::owned_refs(clients, self.client_owner.get(&key).copied());
+                let Some((timeout_ms, client_ref)) =
+                    Self::weakest(&refs, &self.view.cli_timeout_ms)
+                else {
+                    return;
+                };
+                self.calls.send(
+                    key,
+                    seq,
+                    call_response::OpenSend {
+                        send_ns: event.monotonic_ns,
+                        client_ref,
+                        service: fqn,
+                        timeout_ms,
+                        timed_out: false,
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// Requests whose server's bound passed unanswered, and calls whose
+    /// client's timeout passed, as of `now_ns`.
+    fn tick_calls(&mut self, now_ns: u64) {
+        for t in self.calls.overdue(now_ns) {
+            self.calls
+                .tally
+                .entry(t.service.clone())
+                .or_default()
+                .unanswered += 1;
+            self.emit_breach_episode(
+                "max-response-runtime".to_string(),
+                Severity::Error,
+                t.service.clone(),
+                format!(
+                    "service '{}': server '{}' took a request and had not answered it when its \
+                     max_response of {:.2} ms passed",
+                    t.service, t.server_ref, t.bound_ms
+                ),
+                now_ns,
+                t.take_ns + (t.bound_ms * 1e6) as u64,
+            );
+        }
+        for s in self.calls.timed_out(now_ns) {
+            // The degraded path the contract declares, charged by the
+            // static walk: written as an observation, never counted and
+            // never failing a strict run (play_launch #139).
+            let bound = self.view.service_servers.get(&s.service).and_then(|refs| {
+                refs.iter()
+                    .filter_map(|r| self.view.srv_max_response_ms.get(r).copied())
+                    .reduce(f64::max)
+            });
+            let verdict = self
+                .calls
+                .tally
+                .get(&s.service)
+                .copied()
+                .unwrap_or_default()
+                .describe(bound);
+            let late = self
+                .calls
+                .late_takes
+                .get(&s.client_ref)
+                .copied()
+                .unwrap_or(0);
+            let late = if late > 0 {
+                format!("; it took {late} response(s) after its timeout so far")
+            } else {
+                String::new()
+            };
+            self.note_violation(
+                "call-timeout".to_string(),
+                Severity::Warning,
+                s.service.clone(),
+                format!(
+                    "client '{}' gave up on '{}' after {:.2} ms with no response, its stated \
+                     timeout, so its on_timeout follows; {verdict}{late}",
+                    s.client_ref, s.service, s.timeout_ms
+                ),
+                now_ns,
+                Some(s.send_ns + (s.timeout_ms * 1e6) as u64),
+            );
+        }
+    }
+
     fn observe_service(&mut self, event: &InterceptionEvent) {
         let key = (event.topic_hash, event.handle);
+        self.observe_call(event);
         match event.kind {
             EventKind::ServiceServerInit => {
                 self.server_owner.insert(key, event.cpu_ns);
+            }
+            EventKind::ServiceClientInit => {
+                self.client_owner.insert(key, event.cpu_ns);
             }
             EventKind::ServiceRequestTaken => {
                 let Some(fqn) = self.service_hash_to_fqn.get(&event.topic_hash).cloned() else {
@@ -3793,6 +4013,7 @@ impl RuleEngine {
         // outage: without a take nothing else would call them.
         self.tick_outages(now_ns);
         self.tick_publish_age(now_ns);
+        self.tick_calls(now_ns);
         let topics: Vec<u64> = self.state.keys().copied().collect();
         for topic_hash in topics {
             self.check_lossless(topic_hash, now_ns);
@@ -6351,6 +6572,135 @@ mod tests {
         assert_eq!(out.matches("publish-age-runtime").count(), 11, "{out}");
         assert!(out.contains("5 more sample(s)"), "{out}");
         assert_eq!(re.violation_count, 15);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Service `/x`: server `/s/srv` with `max_response` 5 ms, client
+    /// `/c/cli` with `timeout` 10 ms.
+    fn call_view() -> ContractView {
+        let mut view = ContractView::default();
+        view.service_servers
+            .insert("/x".into(), vec!["/s/srv".into()]);
+        view.service_clients
+            .insert("/x".into(), vec!["/c/cli".into()]);
+        view.srv_max_response_ms.insert("/s/srv".into(), 5.0);
+        view.cli_timeout_ms.insert("/c/cli".into(), 10.0);
+        view
+    }
+
+    /// A service event: `kind` on service `/x` by endpoint `handle`, request
+    /// `seq` from writer `writer`, at `t_ms`.
+    fn sev(
+        kind: crate::interception::EventKind,
+        handle: u64,
+        seq: u64,
+        writer: u32,
+        t_ms: u64,
+    ) -> crate::interception::InterceptionEvent {
+        crate::interception::InterceptionEvent {
+            kind,
+            _pad: [0; 3],
+            topic_hash: fnv1a(b"/x"),
+            stamp_sec: 0,
+            stamp_nanosec: 0,
+            handle,
+            monotonic_ns: t_ms * 1_000_000,
+            cpu_ns: seq,
+            tid: 0,
+            payload_bytes: writer,
+        }
+    }
+
+    /// play_launch #138: each request a server takes is answered within its
+    /// `max_response`, from its take to its response; one answered late
+    /// and one never answered are each a violation, the second when the
+    /// bound passes.
+    #[test]
+    fn a_server_answers_each_request_within_its_max_response() {
+        use crate::interception::EventKind::{
+            ServiceRequestTaken as Take, ServiceResponseSent as Send,
+        };
+        let (mut re, tmp) = trace_engine(call_view(), "maxresp");
+        re.observe(&sev(Take, 9, 1, 1, 100));
+        re.observe(&sev(Send, 9, 1, 1, 103));
+        re.observe(&sev(Take, 9, 2, 1, 110));
+        re.observe(&sev(Send, 9, 2, 1, 118));
+        re.observe(&sev(Take, 9, 3, 1, 120));
+        re.tick(124 * 1_000_000);
+        assert_eq!(
+            violations(&mut re, &tmp)
+                .matches("max-response-runtime")
+                .count(),
+            1
+        );
+        re.tick(126 * 1_000_000);
+        let out = violations(&mut re, &tmp);
+        assert_eq!(out.matches("max-response-runtime").count(), 2, "{out}");
+        assert!(
+            out.contains("8.00 ms") && out.contains("had not answered"),
+            "{out}"
+        );
+        assert_eq!(re.calls.tally["/x"].on_time, 1);
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // A response whose take was not seen: unverified, not judged.
+        let (mut re, tmp) = trace_engine(call_view(), "maxresp_unv");
+        re.observe(&sev(Send, 9, 7, 1, 50));
+        assert!(!violations(&mut re, &tmp).contains("max-response-runtime"));
+        assert!(re.seen.keys().any(|(r, _)| r == "max-response-unverified"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// play_launch #139: a client that gets no response within its
+    /// `timeout` is written as an observation naming the server's verdict,
+    /// never counted, never failing a strict run, even with warnings
+    /// strict; a response taken after the timeout is counted.
+    #[test]
+    fn a_client_timeout_is_an_observation_not_a_violation() {
+        use crate::interception::EventKind::{
+            ServiceRequestSent as Sent, ServiceRequestTaken as Take, ServiceResponseTaken as Got,
+        };
+        let tmp =
+            std::env::temp_dir().join(format!("play_launch_f4_calltimeout_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut re = RuleEngine::new(Arc::new(call_view()), EnforceMode::Strict, &tmp)
+            .with_strict_threshold(Severity::Warning);
+        re.observe(&sev(Sent, 4, 1, 0, 100));
+        re.observe(&sev(Got, 4, 1, 0, 105));
+        re.observe(&sev(Sent, 4, 2, 0, 200));
+        re.observe(&sev(Take, 9, 2, 1, 201));
+        re.tick(212 * 1_000_000);
+        re.observe(&sev(Got, 4, 2, 0, 230));
+        let out = violations(&mut re, &tmp);
+        assert_eq!(out.matches("call-timeout").count(), 1, "{out}");
+        assert!(
+            out.contains("client '/c/cli' gave up on '/x' after 10.00 ms"),
+            "{out}"
+        );
+        assert!(out.contains("unanswered"), "names the server's miss: {out}");
+        assert_eq!(re.calls.late_takes["/c/cli"], 1);
+        // The server's own miss is a violation; the timeout is not.
+        assert_eq!(re.violation_count, 1);
+        assert_eq!(out.matches("max-response-runtime").count(), 1, "{out}");
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // Alone, a timeout trips nothing, even under strict with warnings.
+        let tmp = std::env::temp_dir().join(format!(
+            "play_launch_f4_calltimeout2_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut view = call_view();
+        view.srv_max_response_ms.clear();
+        let mut re = RuleEngine::new(Arc::new(view), EnforceMode::Strict, &tmp)
+            .with_strict_threshold(Severity::Warning);
+        re.observe(&sev(Sent, 4, 1, 0, 100));
+        re.tick(120 * 1_000_000);
+        assert!(violations(&mut re, &tmp).contains("call-timeout"));
+        assert_eq!(re.violation_count, 0);
+        assert!(!re.strict_violated_handle().load(Ordering::Acquire));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

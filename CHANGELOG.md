@@ -8,6 +8,14 @@ allowance heavily.
 
 ## Unreleased
 
+- **Added:** a server's `max_response` is judged at run time
+  (`max-response-runtime`, #138): each request from the server's take to
+  its response, paired by sequence number and writer, and one still
+  unanswered when the bound passes. A client's `timeout` passing with no
+  answer is written as a `call-timeout` observation naming the server's
+  verdict (#139); it is the degraded path the contract declares, so it is
+  never counted and never fails a strict run. A response taken after the
+  timeout is counted. Whether `on_timeout` followed is not judged yet.
 - **Fixed:** Health's `monitor_late` tracks the whole run (#142). It gives
   the longest wait and the share of late sweeps, becomes a warning when 5%
   or more of the sweeps were late, and stays open while that holds. At the
