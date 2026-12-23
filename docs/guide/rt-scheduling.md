@@ -1233,8 +1233,13 @@ kernel can hold a CPU for as long as it likes. The time the known facts give is
 still worth reading there.
 
 What is not analysed, and says so: a node with `concurrency:` or a container
-with several threads, a node that may run on several CPUs, and the callbacks of
-service clients. A composable is analysed on its container's
+with several threads, and a node that may run on several CPUs. A service
+client's response callback runs on its node's thread, released by each run of
+a server of its service and the client's link's `max_transport` after it, so
+a server outside the launch tree or a client with no link leaves it without a
+bound. With several clients of one server each client counts every answer,
+which makes its bound loose but never wrong; a callback that waits for a
+response on its own executor blocks, and that wait is not counted. A composable is analysed on its container's
 thread, or on one of its own with `--container-mode isolated`. In play_launch's
 container each of its callbacks has a time of its own
 ([2.11](#211-the-most-urgent-callback-first)); a node with its own `main()` has
