@@ -7,5 +7,6 @@
   <arg name="subs" default="1"/>
   <arg name="late" default="0"/>
   <arg name="tf" default="no"/>
-  <executable cmd="python3 $(dirname)/../scripts/k36_gate.py --subs $(var subs) --late $(var late) --tf $(var tf)" output="screen"/>
+  <arg name="clients" default="0"/>
+  <executable cmd="python3 $(dirname)/../scripts/k36_gate.py --subs $(var subs) --late $(var late) --tf $(var tf) --clients $(var clients)" output="screen"/>
 </launch>

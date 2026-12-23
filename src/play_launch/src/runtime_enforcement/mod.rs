@@ -867,6 +867,24 @@ impl RuleEngine {
                 | EventKind::ServiceResponseSent
                 | EventKind::ServiceResponseTaken
         ) {
+            // A server's or client's creation, with its node in `cpu_ns`
+            // (register K36, #69).
+            let kind = match event.kind {
+                EventKind::ServiceServerInit => Some(creation::Kind::Srv),
+                EventKind::ServiceClientInit => Some(creation::Kind::Cli),
+                _ => None,
+            };
+            if let Some(kind) = kind
+                && event.cpu_ns != 0
+                && let (_, Some(f)) = self.creations.instance(
+                    event.cpu_ns,
+                    kind,
+                    event.topic_hash,
+                    event.monotonic_ns,
+                )
+            {
+                self.emit_creation(f, event.monotonic_ns);
+            }
             self.observe_service(event);
             return;
         }
@@ -1203,7 +1221,11 @@ impl RuleEngine {
                 if let Some(o) = owner {
                     let (index, finding) = self.creations.instance(
                         o,
-                        matches!(event.kind, EventKind::PublisherInit),
+                        if matches!(event.kind, EventKind::PublisherInit) {
+                            creation::Kind::Pub
+                        } else {
+                            creation::Kind::Sub
+                        },
                         event.topic_hash,
                         event.monotonic_ns,
                     );

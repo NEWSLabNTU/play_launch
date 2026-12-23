@@ -10,6 +10,8 @@ create a subscription on the same topic. Arguments:
              thread, as C++ tf2_ros `TransformListener(spin_thread=true)`
              does (`transform_listener_impl_<hex>`), while this node is
              still creating its subscriptions
+  --clients K  service clients on `k36_srv` (std_srvs/Trigger), before it
+             spins
   --tf same  start rclpy's TransformListener(spin_thread=True) on THIS node
              first: rclpy spins the node itself on that thread, so the
              subscriptions created after it come after the node's first spin
@@ -27,6 +29,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--subs", type=int, default=1)
     p.add_argument("--late", type=int, default=0)
+    p.add_argument("--clients", type=int, default=0)
     p.add_argument("--tf", default="no")
     args, _ = p.parse_known_args()
     same = args.tf == "same"
@@ -58,6 +61,12 @@ def main():
         keep.append(node.create_subscription(String, "k36_in", lambda _m: None, 10))
         if args.tf:
             time.sleep(0.05)
+
+    if args.clients:
+        from std_srvs.srv import Trigger
+
+        for _ in range(args.clients):
+            keep.append(node.create_client(Trigger, "k36_srv"))
 
     late = {"left": args.late}
 

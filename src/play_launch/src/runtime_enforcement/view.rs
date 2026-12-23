@@ -604,13 +604,20 @@ impl ContractView {
                 if node.lifecycle.unwrap_or(false) {
                     view.lifecycle_nodes.insert(node_fqn.clone());
                 }
-                for (ep, props) in node.publishers.iter().chain(&node.subscribers) {
-                    if props.count.is_some() || props.created.is_some() {
+                let srv = node.srv.iter().map(|(e, p)| (e, p.count, p.created));
+                let rest = node
+                    .publishers
+                    .iter()
+                    .chain(&node.subscribers)
+                    .chain(&node.cli)
+                    .map(|(e, p)| (e, p.count, p.created));
+                for (ep, count, created) in rest.chain(srv) {
+                    if count.is_some() || created.is_some() {
                         view.creation.insert(
                             format!("{node_fqn}/{ep}"),
                             Creation {
-                                count: props.count.unwrap_or(1),
-                                deferred: props.created
+                                count: count.unwrap_or(1),
+                                deferred: created
                                     == Some(ros_launch_manifest_types::Created::Deferred),
                             },
                         );
@@ -1088,6 +1095,16 @@ impl ContractView {
             }
         }
         for (ep_ref, c) in &m.contracts.sub_endpoints {
+            if let Some(k) = created(c.count, c.created) {
+                view.creation.insert(ep_ref.clone(), k);
+            }
+        }
+        for (ep_ref, c) in &m.contracts.srv_endpoints {
+            if let Some(k) = created(c.count, c.created) {
+                view.creation.insert(ep_ref.clone(), k);
+            }
+        }
+        for (ep_ref, c) in &m.contracts.cli_endpoints {
             if let Some(k) = created(c.count, c.created) {
                 view.creation.insert(ep_ref.clone(), k);
             }
