@@ -8,7 +8,7 @@
 	branch = play_launch
 [submodule "src/vendor/rcl_interception_sys"]
 	path = src/vendor/rcl_interception_sys
-	url = https://github.com/jerry73204/rcl_interception_sys.git
+	url = https://github.com/nano-ros-project/rcl_interception_sys.git
 	branch = main
 [submodule "src/play_launch_container"]
 	path = src/play_launch_container
