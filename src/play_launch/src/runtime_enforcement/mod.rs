@@ -376,6 +376,9 @@ pub struct RuleEngine {
     /// turns a publish's monotonic time into the wall-clock time a
     /// `header.stamp` is written in, for `source-latency-runtime`.
     realtime_offset_ns: i128,
+    /// The run has ended and every ring is drained ([`Self::finish`]): no
+    /// event is still on its way, so nothing waits for one (#81).
+    all_read: bool,
     /// Event chain -> the spread of its observed latencies (`max_jitter`).
     chain_jitter: HashMap<String, timing::JitterSpread>,
     /// `route: earliest` event chain -> the input stamps whose first output
@@ -499,6 +502,7 @@ impl RuleEngine {
             absent_now: Default::default(),
             seen: HashMap::new(),
             realtime_offset_ns: realtime_minus_monotonic_ns(),
+            all_read: false,
             chain_jitter: HashMap::new(),
             chain_first_out: HashMap::new(),
             chain_stamps: HashMap::new(),
@@ -1489,7 +1493,7 @@ impl RuleEngine {
             // on time, as the trace cannot say otherwise.
             let verdict = match verdict {
                 Some(v) => v,
-                None if now_ns.saturating_sub(at) >= drop::SETTLE_NS => true,
+                None if self.all_read || now_ns.saturating_sub(at) >= drop::SETTLE_NS => true,
                 None => break,
             };
             o.pending.pop_front();
@@ -1849,7 +1853,7 @@ impl RuleEngine {
         let unstamped = st.loss.unstamped;
         let found = st
             .loss
-            .settle(ts, |sub| bounds.get(&sub).copied().flatten());
+            .settle(ts, self.all_read, |sub| bounds.get(&sub).copied().flatten());
         // Not a violation: the bound is unverified, which strict mode must
         // not treat as broken. Said once per topic.
         if unstamped
@@ -2985,6 +2989,27 @@ impl RuleEngine {
     /// subscribers (`max_age` today), else ten of the topic's own median
     /// inter-publish gaps and at least 50ms — the same rule `measure` uses
     /// after the fact.
+    /// The run has ended at `end_ns` and every event has been observed:
+    /// judge what the trace up to the end decides (#81). Silence up to the
+    /// end is judged as on any tick; a take whose publish was never read
+    /// counts as on time, and a lossless publish settles as soon as its
+    /// subscribers' `max_latency` has passed, since no event can still be
+    /// on its way. What the end does not decide (a bound that runs past it)
+    /// is not judged. The monitor thread calls it after its last drain; it
+    /// used to stop with no judgement at all, so silence at the end of a
+    /// run, the last second of lossless publishes and pending chain
+    /// activations were never judged.
+    pub fn finish(&mut self, end_ns: u64) {
+        self.all_read = true;
+        self.tick(end_ns);
+    }
+
+    /// Whether [`Self::finish`] has run.
+    #[cfg(test)]
+    pub fn finished(&self) -> bool {
+        self.all_read
+    }
+
     pub fn tick(&mut self, now_ns: u64) {
         if matches!(self.mode, EnforceMode::Off) {
             return;
@@ -5534,6 +5559,87 @@ mod tests {
         assert!(run_sub(v(), &one, 5_000, "l2").contains("lossless-runtime"));
         let late = [(0, Some(1)), (10, Some(9)), (20, Some(1))];
         assert!(run_sub(v(), &late, 5_000, "l3").contains("lossless-runtime"));
+    }
+
+    /// The end of a run is judged (#81). A lossless sample published 95 ms
+    /// before the end and never taken is lost once its 5 ms `max_latency`
+    /// has passed; one published 2 ms before the end is not decided by it.
+    /// A tick at the end alone (what the monitor did not even do before)
+    /// still waits a second for a take on its way, so it reports nothing.
+    #[test]
+    fn the_end_of_a_run_settles_what_it_decides() {
+        use crate::interception::EventKind::{Publish, SubscriptionInit, Take};
+        let run = |finish: bool, tag: &str| {
+            let v = sub_view(transmission(Some(5.0), Some(50.0)), true);
+            let (mut re, tmp) = trace_engine(v, tag);
+            re.observe(&ev(SubscriptionInit, "/t", 9, 0, 0));
+            re.observe(&ev(Publish, "/t", 1, 0, 1));
+            re.observe(&ev(Take, "/t", 9, 1, 1));
+            re.observe(&ev(Publish, "/t", 1, 5, 2));
+            re.observe(&ev(Take, "/t", 9, 6, 2));
+            re.observe(&ev(Publish, "/t", 1, 30, 3));
+            re.observe(&ev(Take, "/t", 9, 31, 3));
+            re.observe(&ev(Publish, "/t", 1, 98, 4));
+            if finish {
+                re.finish(100 * 1_000_000);
+            } else {
+                re.tick(100 * 1_000_000);
+            }
+            let out = violations(&mut re, &tmp);
+            let _ = std::fs::remove_dir_all(&tmp);
+            out
+        };
+        let ticked = run(false, "end_tick");
+        assert!(!ticked.contains("lossless-runtime"), "{ticked}");
+        let finished = run(true, "end_finish");
+        // Silence from the take at 31 ms past 50 ms, up to the end at 100.
+        assert!(finished.contains("outage-runtime"), "{finished}");
+        // Stamp 4 at 98 ms: its 5 ms run past the end, so it is not lost.
+        assert!(!finished.contains("lossless-runtime"), "{finished}");
+
+        // Never taken, 95 ms before the end: lost, without waiting 1 s.
+        let v = sub_view(transmission(Some(5.0), None), true);
+        let (mut re, tmp) = trace_engine(v, "end_loss");
+        re.observe(&ev(SubscriptionInit, "/t", 9, 0, 0));
+        re.observe(&ev(Publish, "/t", 1, 0, 1));
+        re.observe(&ev(Take, "/t", 9, 1, 1));
+        re.observe(&ev(Publish, "/t", 1, 5, 2));
+        re.tick(100 * 1_000_000);
+        assert!(!violations(&mut re, &tmp).contains("lossless-runtime"));
+        re.finish(100 * 1_000_000);
+        let out = violations(&mut re, &tmp);
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(out.contains("lossless-runtime"), "{out}");
+    }
+
+    /// A take whose publish was never read by the end counts as on time, and
+    /// the silence after it is judged. While held, it stops the outage
+    /// monitor at its own time, so a tick at the end alone sees no outage.
+    #[test]
+    fn a_take_held_for_its_publish_is_released_at_the_end() {
+        use crate::interception::EventKind::{SubscriptionInit, Take};
+        let run = |finish: bool, tag: &str| {
+            let v = sub_view(transmission(Some(5.0), Some(50.0)), false);
+            let (mut re, tmp) = trace_engine(v, tag);
+            re.observe(&ev(SubscriptionInit, "/t", 9, 0, 0));
+            // Takes whose publishes were never read: each is held.
+            re.observe(&ev(Take, "/t", 9, 10, 1));
+            re.observe(&ev(Take, "/t", 9, 40, 2));
+            let end = 200 * 1_000_000;
+            if finish {
+                re.finish(end);
+            } else {
+                re.tick(end);
+            }
+            let out = violations(&mut re, &tmp);
+            let _ = std::fs::remove_dir_all(&tmp);
+            out
+        };
+        let ticked = run(false, "held_tick");
+        assert!(!ticked.contains("outage-runtime"), "{ticked}");
+        // 40 ms to 200 ms with no take: past 50 ms.
+        let finished = run(true, "held_finish");
+        assert!(finished.contains("outage-runtime"), "{finished}");
     }
 
     /// A lossless subscriber with no `max_latency` is not judged: a sample
