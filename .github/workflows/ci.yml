@@ -246,6 +246,64 @@ jobs:
         PLAY_LAUNCH_FIELD_CENSUS_NANO_ROS: external/nano-ros
       run: just check
 
+  # rlm's Lean checker judges every bounded verdict of the textbook domain
+  # (`just test-lean-rta`, #102; ledger P1). Not under `gate`'s needs yet:
+  # it joins them once it has run green for a while. No ROS: the engine and
+  # the checker need neither. ros-contract is checked out at the commit or tag
+  # tests/Cargo.toml pins, so the checker is the one the crates come from.
+  lean-rta:
+    runs-on: ubuntu-22.04
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v5
+
+    - name: The ros-contract revision this tree pins
+      id: pin
+      run: |
+        line=$(grep -m1 'ros-contract\.git' tests/Cargo.toml)
+        rev=$(printf '%s' "$line" | grep -oE '(rev|tag) = "[^"]+"' | sed -E 's/.*"([^"]+)"/\1/')
+        test -n "$rev" || { echo "no ros-contract pin in tests/Cargo.toml"; exit 1; }
+        echo "rev=$rev" >> "$GITHUB_OUTPUT"
+
+    - name: Checkout ros-contract at the pin
+      uses: actions/checkout@v5
+      with:
+        repository: nano-ros-project/ros-contract
+        ref: ${{ steps.pin.outputs.rev }}
+        path: ros-contract
+
+    - name: Cache the Lean toolchain and build
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.elan
+          ros-contract/proofs/.lake
+        key: lean-rta-${{ runner.os }}-${{ steps.pin.outputs.rev }}
+        restore-keys: |
+          lean-rta-${{ runner.os }}-
+
+    - name: Install elan
+      run: |
+        if [ ! -x "$HOME/.elan/bin/elan" ]; then
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain none --no-modify-path
+        fi
+        echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+    - name: Build rta-check
+      working-directory: ros-contract/proofs
+      run: lake build rta-check
+
+    - uses: extractions/setup-just@v2
+
+    - name: Every bounded verdict is a case the Lean checker accepts
+      env:
+        RTA_CHECK: ${{ github.workspace }}/ros-contract/proofs/.lake/build/bin/rta-check
+      # The recipe skips without the executable; here a missing one fails.
+      run: |
+        test -x "$RTA_CHECK"
+        just test-lean-rta
+
   # The one required check (repository ruleset `main-rules`). Branch
   # protection names this job and nothing else, so adding or renaming a job
   # above needs no ruleset change; add it to `needs` instead. It runs even
