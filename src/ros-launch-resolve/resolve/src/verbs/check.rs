@@ -605,7 +605,7 @@ fn param_declaration_diagnostics(
 ) -> Vec<Diagnostic> {
     let found = crate::ros::param_check::check_declared_params(model);
     let diag = |severity, message: String| Diagnostic {
-        rule_id: "param-declaration".to_string(),
+        rule_id: crate::model::PARAM_DECLARATION.to_string(),
         severity,
         message,
         path: "params".to_string(),

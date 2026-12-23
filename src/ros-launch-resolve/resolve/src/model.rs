@@ -60,6 +60,10 @@ pub struct AcceptedError {
 /// written to disk says which errors it was emitted under.
 pub const ACCEPTED_ERROR_PREFIX: &str = "accepted contract error: ";
 
+/// The rule a launch parameter value that disagrees with a contract's
+/// `params:` is reported under, by `check` and by `--accept-errors`.
+pub const PARAM_DECLARATION: &str = "param-declaration";
+
 /// Build a checked [`ros_launch_manifest_model::SystemModel`] from an
 /// in-memory launch dump: resolve contracts, gate on checker errors, derive
 /// the scheduling plan, and (optionally) apply an integrator system config.
@@ -209,14 +213,6 @@ pub fn build_checked_model_accepting(
             );
         }
     }
-    for rule in accept_errors {
-        if !accepted.iter().any(|a| a.rule == *rule) {
-            tracing::warn!(
-                "--accept-errors {rule}: no contract error of that rule was raised, so it \
-                 accepts nothing"
-            );
-        }
-    }
 
     // Provenance inputs: the root launch file, every file-scope launch
     // file, and every resolved contract file (the platform file, below).
@@ -325,7 +321,17 @@ pub fn build_checked_model_accepting(
     // param-file key is only a warning: rclcpp ignores it, and shared files
     // are loaded into many nodes that each read a subset.
     let params = crate::ros::param_check::check_declared_params(&model);
-    if !params.errors.is_empty() {
+    // play_launch #104 follow-up: these refusals go through the same gate as
+    // a contract error, as the rule `check` names them (`param-declaration`,
+    // #110): `--accept-errors param-declaration` runs the tree under them,
+    // loudly, and nothing else does. `ros2 launch` runs such a tree; the node
+    // never reads the value.
+    if !params.errors.is_empty() && accept_errors.iter().any(|r| r == PARAM_DECLARATION) {
+        accepted.extend(params.errors.iter().map(|e| AcceptedError {
+            rule: PARAM_DECLARATION.to_string(),
+            text: format!("[{PARAM_DECLARATION}] error: {e}"),
+        }));
+    } else if !params.errors.is_empty() {
         eyre::bail!(
             "{} launch parameter value(s) disagree with the contract's declarations:\n  {}",
             params.errors.len(),
@@ -335,6 +341,14 @@ pub fn build_checked_model_accepting(
     for w in params.warnings {
         eprintln!("warning: {w}");
         model.meta.diagnostics.push(w);
+    }
+    for rule in accept_errors {
+        if !accepted.iter().any(|a| a.rule == *rule) {
+            tracing::warn!(
+                "--accept-errors {rule}: no contract error of that rule was raised, so it \
+                 accepts nothing"
+            );
+        }
     }
 
     // nano-ros issue 0320 — a residual absolute path in `meta.inputs` is a
@@ -624,6 +638,75 @@ topics:
             embedded[0].contains("depends-on-unknown"),
             "{}",
             embedded[0]
+        );
+    }
+
+    /// A node whose contract declares `update_rate`, and a launch file that
+    /// also sets `timeout`.
+    fn build_undeclared_param(
+        accept: &[String],
+    ) -> Result<(ros_launch_manifest_model::SystemModel, Vec<AcceptedError>)> {
+        let dir = tempfile::tempdir().unwrap();
+        let launch = dir.path().join("bringup.launch.xml");
+        std::fs::write(
+            &launch,
+            "<launch>\n  <node pkg=\"p\" exec=\"a\" name=\"a\">\n    <param name=\"update_rate\" value=\"10.0\"/>\n    <param name=\"timeout\" value=\"1.0\"/>\n  </node>\n</launch>",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("bringup.contract.yaml"),
+            "nodes:\n  a:\n    params:\n      update_rate: { type: double }\n",
+        )
+        .unwrap();
+        let record = crate::verbs::parse_launch_file(&launch, Default::default()).unwrap();
+        let dump: LaunchDump =
+            serde_json::from_str(&serde_json::to_string(&record).unwrap()).unwrap();
+        build_checked_model_accepting(ModelBuildInputs {
+            dump: &dump,
+            launch_path: Some(&launch),
+            bringup_root: None,
+            arg_binding: BTreeMap::new(),
+            contracts: &[],
+            no_provider_contracts: false,
+            sched: None,
+            system: None,
+            target: "posix",
+            explain: false,
+            process_per_composable: false,
+            accept_errors: accept,
+        })
+    }
+
+    /// A launch parameter the contract does not declare refuses the model by
+    /// default and under another rule's acceptance, and is accepted, embedded
+    /// and returned under `--accept-errors param-declaration`.
+    #[test]
+    fn an_undeclared_parameter_is_accepted_only_by_its_rule() {
+        let why = build_undeclared_param(&[])
+            .expect_err("refused")
+            .to_string();
+        assert!(why.contains("parameter `timeout`"), "{why}");
+        let why = build_undeclared_param(&["depends-on-unknown".to_string()])
+            .expect_err("another rule accepts nothing")
+            .to_string();
+        assert!(why.contains("parameter `timeout`"), "{why}");
+        let (model, accepted) =
+            build_undeclared_param(&[PARAM_DECLARATION.to_string()]).expect("accepted, so emitted");
+        assert_eq!(accepted.len(), 1, "{accepted:?}");
+        assert_eq!(accepted[0].rule, PARAM_DECLARATION);
+        assert!(
+            accepted[0].text.contains("parameter `timeout`"),
+            "{}",
+            accepted[0].text
+        );
+        assert!(
+            model
+                .meta
+                .diagnostics
+                .iter()
+                .any(|d| d.starts_with(ACCEPTED_ERROR_PREFIX) && d.contains("timeout")),
+            "{:?}",
+            model.meta.diagnostics
         );
     }
 }
