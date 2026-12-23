@@ -26,7 +26,7 @@ use parking_lot::{Mutex, RwLock};
 
 use crate::{
     Allocator, RCL_RET_OK, RclRet, Uint8Array, cdr,
-    check::Checker,
+    check::{Checker, Gid},
     config, helpers, introspect,
     matcher::{self, Matcher, Verdict},
     next_or_loaded, realtime_ns, warn,
@@ -44,11 +44,23 @@ struct RclPublisher {
     impl_: *mut c_void,
 }
 
-/// `rmw_message_info_t` with room to spare: Humble's is 72 bytes, the
-/// publisher GID's bytes at offset 40.
+/// `rmw_message_info_t` with room to spare: Humble's is 72 bytes, Jazzy's 64,
+/// the publisher GID's bytes at offset 40 in both.
 #[repr(C, align(8))]
 pub struct MessageInfo([u8; 128]);
 const GID_OFFSET: usize = 40;
+/// Bytes in the GID on the distribution this is built for (`build.rs`).
+const GID_SIZE: usize = include!(concat!(env!("OUT_DIR"), "/gid_size.rs"));
+const _: () = assert!(GID_SIZE <= std::mem::size_of::<Gid>());
+
+/// The distribution's GID as [`Gid`] keeps it, zero after its last byte.
+/// What follows it in `rmw_message_info_t` is not part of it: on Jazzy that
+/// is `from_intra_process` and padding, whose value is not defined.
+fn padded(gid: &[u8]) -> Gid {
+    let mut out: Gid = [0; 24];
+    out[..GID_SIZE].copy_from_slice(&gid[..GID_SIZE]);
+    out
+}
 
 const RCL_RET_SUBSCRIPTION_TAKE_FAILED: RclRet = 401;
 
@@ -331,7 +343,7 @@ thread_local! {
 /// sample on its executor thread and runs the callback later, after it may
 /// have taken others, so a thread's last verdict is not the callback's; the
 /// callback's message info is.
-type SampleKey = ([u8; 24], i64, u64);
+type SampleKey = (Gid, i64, u64);
 /// How many verdicts are kept for [`play_launch_e2e_verdict_of`].
 const KEPT_BY_INFO: usize = 4096;
 
@@ -357,11 +369,10 @@ fn sample_key(info: *const c_void) -> Option<SampleKey> {
     }
     // SAFETY: rcl filled an `rmw_message_info_t` there: source timestamp at
     // 0, publication sequence number at 16, the GID's bytes at 40.
-    let b = unsafe { std::slice::from_raw_parts(info.cast::<u8>(), GID_OFFSET + 24) };
+    let b = unsafe { std::slice::from_raw_parts(info.cast::<u8>(), GID_OFFSET + GID_SIZE) };
     let ts = i64::from_ne_bytes(b[0..8].try_into().ok()?);
     let seq = u64::from_ne_bytes(b[16..24].try_into().ok()?);
-    let gid: [u8; 24] = b[GID_OFFSET..GID_OFFSET + 24].try_into().ok()?;
-    Some((gid, ts, seq))
+    Some((padded(&b[GID_OFFSET..]), ts, seq))
 }
 
 fn remember(info: *const c_void, v: Verdict) {
@@ -447,8 +458,7 @@ impl Receiver {
             let cdr = unsafe {
                 std::slice::from_raw_parts(st.frame_buf.buffer, st.frame_buf.buffer_length)
             };
-            let gid: Option<[u8; 24]> = info.0[GID_OFFSET..GID_OFFSET + 24].try_into().ok();
-            let gid = gid.filter(|g| g.iter().any(|&b| b != 0));
+            let gid = Some(padded(&info.0[GID_OFFSET..])).filter(|g| g.iter().any(|&b| b != 0));
             match multi_array_data(cdr) {
                 Some(frame) => {
                     let frame = frame.to_vec();
@@ -843,8 +853,8 @@ pub unsafe extern "C" fn play_launch_e2e_last_verdict(out: *mut Verdict) -> c_in
 /// `out->size` too small.
 ///
 /// # Safety
-/// `gid` must point at 24 readable bytes, `out` at writable memory of at
-/// least `out->size` bytes.
+/// `gid` must point at the distribution's `RMW_GID_STORAGE_SIZE` readable
+/// bytes, `out` at writable memory of at least `out->size` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn play_launch_e2e_verdict_of(
     gid: *const u8,
@@ -859,8 +869,7 @@ pub unsafe extern "C" fn play_launch_e2e_verdict_of(
     if want < std::mem::size_of::<Verdict>() {
         return -2;
     }
-    let mut key_gid = [0u8; 24];
-    key_gid.copy_from_slice(unsafe { std::slice::from_raw_parts(gid, 24) });
+    let key_gid = padded(unsafe { std::slice::from_raw_parts(gid, GID_SIZE) });
     let key = (key_gid, source_timestamp_ns, publication_sequence_number);
     match by_info().lock().map.get(&key).copied() {
         None => -1,
