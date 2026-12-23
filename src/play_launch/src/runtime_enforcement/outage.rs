@@ -264,11 +264,18 @@ impl OutageMonitor {
         if down_ns > budget_ns {
             if !self.availability_reported {
                 self.availability_reported = true;
+                // The breach instant (#84): the budget ran out
+                // `down_ns - budget_ns` before the last down instant, which is
+                // `now_ns` while an interval is open, else the end of the last.
+                let last_down = match self.down_open {
+                    Some(_) => now_ns,
+                    None => self.down.back().map_or(now_ns, |&(_, b)| b.min(now_ns)),
+                };
                 return vec![OutageFinding::Availability {
                     down_ns,
                     budget_ns,
                     over_ns,
-                    at_ns: now_ns,
+                    at_ns: last_down.saturating_sub(down_ns - budget_ns),
                 }];
             }
         } else {
