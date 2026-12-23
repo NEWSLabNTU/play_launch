@@ -149,6 +149,36 @@ pub struct Responses {
     pub premises: BTreeSet<String>,
     /// Where the cost of the parameter services was stated, if it was.
     pub parameter_services: Option<String>,
+    /// The run whose premises back the proved bounds, and its window, from
+    /// [`Self::against_run`].
+    pub backed_by: Option<String>,
+}
+
+/// `premises.json` of a run (play_launch's `health::premises`, format 1).
+#[derive(Debug, serde::Deserialize)]
+struct RunPremises {
+    format: u32,
+    run: RunWindow,
+    premises: Vec<RunPremise>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct RunWindow {
+    start_unix_ms: i64,
+    end_unix_ms: i64,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct RunPremise {
+    premise: String,
+    status: String,
+    detail: String,
+}
+
+fn utc(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|t| t.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+        .unwrap_or_else(|| format!("{ms} ms"))
 }
 
 /// A reservation's runtime, deadline and period, in nanoseconds.
@@ -1511,6 +1541,71 @@ fn chains(
 }
 
 impl Responses {
+    /// Judge the proved bounds against the premises a recorded run read
+    /// (`premises.json`; realization map 5.3). Every premise must read held:
+    /// one that failed or was not shown lowers each proved bound to bounded,
+    /// naming it, and so does a run that recorded none. Where all held, the
+    /// bounds stay proved for that run's window only.
+    pub fn against_run(&mut self, run: &std::path::Path) {
+        let file = run.join("premises.json");
+        let read: Result<RunPremises, String> = std::fs::read_to_string(&file)
+            .map_err(|e| format!("{} could not be read ({e})", file.display()))
+            .and_then(|t| {
+                serde_json::from_str(&t)
+                    .map_err(|e| format!("{} is unreadable ({e})", file.display()))
+            })
+            .and_then(|p: RunPremises| {
+                if p.format == 1 {
+                    Ok(p)
+                } else {
+                    Err(format!("{} has format {}, not 1", file.display(), p.format))
+                }
+            });
+        let why = match &read {
+            Err(e) => Some(format!("the run's premises were not read: {e}")),
+            Ok(p) => {
+                let window = format!(
+                    "the run at {} ({} to {})",
+                    run.display(),
+                    utc(p.run.start_unix_ms),
+                    utc(p.run.end_unix_ms)
+                );
+                let not_held: Vec<String> = p
+                    .premises
+                    .iter()
+                    .filter(|q| q.status != "held")
+                    .map(|q| format!("{} {} ({})", q.premise, q.status, q.detail))
+                    .collect();
+                let missing: Vec<&str> = ["priorities", "throttling", "suspension"]
+                    .into_iter()
+                    .filter(|n| !p.premises.iter().any(|q| q.premise == *n))
+                    .collect();
+                if not_held.is_empty() && missing.is_empty() {
+                    self.backed_by = Some(format!(
+                        "every premise held on {window}; the proved bounds are backed for that \
+                         run only"
+                    ));
+                    None
+                } else {
+                    let mut parts = not_held;
+                    parts.extend(missing.iter().map(|m| format!("{m} not recorded")));
+                    Some(format!("on {window}: {}", parts.join("; ")))
+                }
+            }
+        };
+        let Some(why) = why else {
+            return;
+        };
+        for p in &mut self.paths {
+            if let Kind::Proved { row } = p.kind {
+                p.kind = Kind::Bounded {
+                    row,
+                    why: format!("a premise was not shown to hold {why}"),
+                };
+            }
+        }
+    }
+
     /// What the plan does not keep. A warning and never an error: a response
     /// time is an upper bound, so one past its limit shows that the limit is
     /// not proved, not that it will be missed.
@@ -1779,6 +1874,9 @@ impl Responses {
             .any(|p| matches!(p.kind, Kind::Proved { .. }))
         {
             out.push_str(PROVED_NOTE);
+        }
+        if let Some(b) = &self.backed_by {
+            out.push_str(&format!("  Against a run: {b}.\n"));
         }
         out
     }
@@ -2401,6 +2499,65 @@ overrides:
         ]);
         assert_eq!(row(&kind(&r, "/lidar")), "R10");
         assert!(matches!(kind(&r, "/lidar"), Kind::Bounded { .. }));
+    }
+
+    /// Realization map 5.3: a run's premises back a proved bound for that
+    /// run only, and any premise not shown held lowers it, as does a run that
+    /// recorded none.
+    #[test]
+    fn a_run_whose_premises_are_not_all_held_lowers_a_proved_bound() {
+        let apart = PLAN
+            .replace("priority: 20, core: 2,", "priority: 20, core: 3,")
+            .replace("priority: 25, core: 2,", "priority: 25, core: 3,");
+        let proved = || {
+            let r = on_quiet(CONTRACT, &apart);
+            assert_eq!(kind(&r, "/lidar"), Kind::Proved { row: "R1" });
+            r
+        };
+        let run = tempfile::tempdir().unwrap();
+        let write = |suspension: &str| {
+            std::fs::write(
+                run.path().join("premises.json"),
+                format!(
+                    r#"{{"format":1,"run":{{"start_unix_ms":1798000000000,"end_unix_ms":1798000600000}},
+                    "premises":[{{"premise":"priorities","status":"held","detail":"d"}},
+                    {{"premise":"throttling","status":"held","detail":"d"}},
+                    {{"premise":"suspension","status":"{suspension}","detail":"lidar timer blocked"}}]}}"#
+                ),
+            )
+            .unwrap();
+        };
+
+        // No premises.json: lowered.
+        let mut r = proved();
+        r.against_run(run.path());
+        match kind(&r, "/lidar") {
+            Kind::Bounded { row: "R1", why } => assert!(why.contains("were not read"), "{why}"),
+            k => panic!("{k:?}"),
+        }
+
+        // Every premise held: proved, for that run's window.
+        write("held");
+        let mut r = proved();
+        r.against_run(run.path());
+        assert_eq!(kind(&r, "/lidar"), Kind::Proved { row: "R1" });
+        let t = r.render();
+        assert!(t.contains("backed for that run only"), "{t}");
+        assert!(t.contains("2026-12-"), "{t}");
+
+        // Failed, and unknown, each lower it, naming the premise.
+        for status in ["failed", "unknown"] {
+            write(status);
+            let mut r = proved();
+            r.against_run(run.path());
+            match kind(&r, "/lidar") {
+                Kind::Bounded { row: "R1", why } => {
+                    assert!(why.contains(&format!("suspension {status}")), "{why}")
+                }
+                k => panic!("{status}: {k:?}"),
+            }
+            assert!(r.backed_by.is_none());
+        }
     }
 
     #[test]
