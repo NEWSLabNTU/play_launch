@@ -155,9 +155,18 @@ pub fn monitor_conditions(findings: &[monitor::Finding]) -> Vec<Condition> {
                 delay,
                 bound,
                 real_time,
+                worst,
+                late,
+                sweeps,
             } => condition(
                 "monitor_late",
-                if *real_time {
+                // play_launch #142: a material share of late sweeps means
+                // detection time is not bounded for much of the run, on an
+                // ordinary thread as much as on a real-time one.
+                if *real_time
+                    || f.late_share()
+                        .is_some_and(|s| s >= monitor::LATE_SHARE_MATERIAL)
+                {
                     Severity::Warning
                 } else {
                     Severity::Info
@@ -165,9 +174,13 @@ pub fn monitor_conditions(findings: &[monitor::Finding]) -> Vec<Condition> {
                 "a contract violation could have waited too long to be reported",
                 format!(
                     "Up to {} ms passed before an event was judged, over the {} ms of \
-                     `realtime.monitor_delay_ms`. {}",
+                     `realtime.monitor_delay_ms`; over the run, {late} of {sweeps} sweeps \
+                     ({:.0}%) were late, the longest {} ms, so detection time is not bounded. \
+                     {}",
                     delay.as_millis(),
                     bound.as_millis(),
+                    f.late_share().unwrap_or_default() * 100.0,
+                    worst.as_millis(),
                     if *real_time {
                         "The monitor runs above the real-time nodes, so it had more to read \
                          than its share of the CPU allows, or the kernel kept it waiting"

@@ -90,7 +90,10 @@ absent for one full cadence closes it (so a flapping condition does not open
 and close every tick: closing needs two consecutive absent reports). Closed
 issues stay in a ring of 500 so "what went wrong ten minutes ago" survives.
 Every open and close is appended to `health.jsonl`, a few lines a minute, so a
-bundle explains a run after the fact.
+bundle explains a run after the fact. So is a change of an open issue's
+severity (`update`), and at the end of the run every issue still open, in its
+last state (`open_at_end`): without them the journal held only what an issue
+was when it opened, which read as an issue that never refreshed (#142).
 
 Severity is fixed per kind, not tuned per run:
 

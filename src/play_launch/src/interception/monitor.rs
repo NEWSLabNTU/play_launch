@@ -77,9 +77,15 @@ static CURRENT: OnceLock<Arc<Shared>> = OnceLock::new();
 #[derive(Debug, Clone, PartialEq)]
 pub enum Finding {
     Late {
+        /// The latest late wait, or the one in progress.
         delay: Duration,
         bound: Duration,
         real_time: bool,
+        /// The longest wait over the run.
+        worst: Duration,
+        /// Sweeps over the bound, and all sweeps, over the run.
+        late: u64,
+        sweeps: u64,
     },
     /// It should run at real-time priority and does not.
     NotScheduled(String),
@@ -87,6 +93,63 @@ pub enum Finding {
 
 /// How long a late sweep stays reported.
 const SHOWN_NS: u64 = 60_000_000_000;
+
+/// A share of late sweeps at or past this is material (play_launch #142):
+/// detection time is then not bounded for a real part of the run, so the
+/// issue is a warning and stays open, however long ago the last late sweep.
+pub const LATE_SHARE_MATERIAL: f64 = 0.05;
+
+impl Finding {
+    /// The share of sweeps that were late, over the run.
+    pub fn late_share(&self) -> Option<f64> {
+        match self {
+            Finding::Late { late, sweeps, .. } if *sweeps > 0 => {
+                Some(*late as f64 / *sweeps as f64)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Whether the run's detection time was bounded: written to `run_info.json`
+/// and logged at the end of the run (play_launch #142).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Detection {
+    /// No sweep was over the bound.
+    pub bounded: bool,
+    /// The monitor ran at its planned real-time priority.
+    pub real_time: bool,
+    pub bound_ms: f64,
+    pub sweeps: u64,
+    pub late_sweeps: u64,
+    pub late_share: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_ms: Option<f64>,
+}
+
+impl Detection {
+    /// The run summary's line for an unbounded run.
+    pub fn summary(&self) -> Option<String> {
+        (!self.bounded).then(|| {
+            format!(
+                "detection not bounded: the contract monitor was late in {:.0}% of its \
+                 sweeps ({} of {}), at most {:.0} ms against `realtime.monitor_delay_ms` of \
+                 {:.0} ms{}",
+                self.late_share * 100.0,
+                self.late_sweeps,
+                self.sweeps,
+                self.max_ms.unwrap_or_default(),
+                self.bound_ms,
+                if self.real_time {
+                    ""
+                } else {
+                    "; it ran as an ordinary thread, so a violation's reported time can lag \
+                     by that much"
+                }
+            )
+        })
+    }
+}
 
 pub fn findings() -> Vec<Finding> {
     CURRENT
@@ -153,19 +216,38 @@ impl Shared {
             .last_late
             .filter(|&(at, _)| now_ns.saturating_sub(at) < SHOWN_NS)
             .map(|(_, delay)| delay);
-        let delay = (p.judged_to_ns > 0 && waiting > bound_ns)
-            .then_some(waiting)
-            .max(recent);
+        let current = (p.judged_to_ns > 0 && waiting > bound_ns).then_some(waiting);
+        let delay = current.max(recent);
+        let worst = current.unwrap_or(0).max(p.delay.max_ns());
+        let material = p.late > 0 && p.late as f64 >= LATE_SHARE_MATERIAL * p.sweeps as f64;
         let mut out = Vec::new();
-        if let Some(ns) = delay {
+        if delay.is_some() || material {
             out.push(Finding::Late {
-                delay: Duration::from_nanos(ns),
+                delay: Duration::from_nanos(delay.unwrap_or(worst)),
                 bound: self.delay_bound,
                 real_time: self.real_time.load(Ordering::Acquire),
+                worst: Duration::from_nanos(worst),
+                late: p.late,
+                sweeps: p.sweeps,
             });
         }
         out.extend(self.deviation().map(Finding::NotScheduled));
         out
+    }
+
+    /// Whether detection time was bounded over the run so far; `None` when
+    /// the monitor judges nothing or has not swept yet.
+    pub fn detection(&self) -> Option<Detection> {
+        let p = self.progress.lock().unwrap().clone();
+        (self.judges && p.sweeps > 0).then(|| Detection {
+            bounded: p.late == 0,
+            real_time: self.real_time.load(Ordering::Acquire),
+            bound_ms: self.delay_bound.as_secs_f64() * 1e3,
+            sweeps: p.sweeps,
+            late_sweeps: p.late,
+            late_share: p.late as f64 / p.sweeps as f64,
+            max_ms: p.delay.max_ms(),
+        })
     }
 
     /// Write what the monitor did to `interception/monitor.json`.
@@ -611,6 +693,61 @@ mod tests {
         assert_eq!(late(2_010 * ms), Some(80));
         s.progress.lock().unwrap().judged_to_ns = 70_000 * ms;
         assert_eq!(late(70_010 * ms), None, "shown for a minute");
+    }
+
+    /// play_launch #142: the finding carries the run's worst wait and late
+    /// share, and stays while the share is material, however long ago the
+    /// last late sweep; the run's detection says it was not bounded.
+    #[test]
+    fn a_run_of_late_sweeps_is_reported_by_its_share_and_worst() {
+        let ms = 1_000_000;
+        let s = Shared::new(true, Duration::from_millis(50));
+        {
+            let mut p = s.progress.lock().unwrap();
+            for i in 0..100u64 {
+                let delay = if i % 2 == 0 { 92 * ms } else { 10 * ms };
+                p.delay.add(delay);
+                p.sweeps += 1;
+                if delay > 50 * ms {
+                    p.late += 1;
+                    p.last_late = Some((1_000 * ms + i * 10 * ms, delay));
+                }
+            }
+            p.delay.add(767 * ms);
+            p.sweeps += 1;
+            p.late += 1;
+            p.judged_to_ns = 100_000 * ms;
+        }
+        // Long after the last late sweep: still reported, by its share.
+        let f = s.findings(100_010 * ms);
+        let [
+            Finding::Late {
+                worst,
+                late,
+                sweeps,
+                ..
+            },
+        ] = &f[..]
+        else {
+            panic!("{f:?}");
+        };
+        assert_eq!((worst.as_millis(), *late, *sweeps), (767, 51, 101));
+        assert!(f[0].late_share().unwrap() > LATE_SHARE_MATERIAL);
+        let d = s.detection().unwrap();
+        assert!(!d.bounded);
+        let line = d.summary().unwrap();
+        assert!(line.contains("50% of its sweeps (51 of 101)"), "{line}");
+        assert!(line.contains("at most 767 ms"), "{line}");
+
+        // One late sweep in a long run is not material: shown for a minute.
+        let s = Shared::new(true, Duration::from_millis(50));
+        {
+            let mut p = s.progress.lock().unwrap();
+            (p.sweeps, p.late, p.judged_to_ns) = (1_000, 1, 100_000 * ms);
+            p.last_late = Some((1_000 * ms, 63 * ms));
+        }
+        assert!(s.findings(100_010 * ms).is_empty());
+        assert!(s.detection().unwrap().summary().is_some());
     }
 
     #[test]

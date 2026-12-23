@@ -219,12 +219,20 @@ impl HealthBook {
             seen.insert(c.key.clone());
             match self.open.get_mut(&c.key) {
                 Some(issue) => {
+                    let escalated = issue.severity != c.severity;
                     issue.last_seen_ms = now_ms;
                     issue.absent = 0;
                     issue.title = c.title;
                     issue.detail = c.detail;
                     issue.severity = c.severity;
                     issue.link = c.link;
+                    // The journal records an issue's state at each change of
+                    // severity, not only at its opening (play_launch #142),
+                    // so a reader of health.jsonl sees what it became.
+                    if escalated {
+                        let issue = issue.clone();
+                        self.journal("update", &issue);
+                    }
                 }
                 None => {
                     let issue = Issue {
@@ -261,6 +269,19 @@ impl HealthBook {
                 self.closed.push_front(issue);
                 self.closed.truncate(CLOSED_KEPT);
             }
+        }
+    }
+
+    /// The end of the run: journal every issue still open in its last
+    /// state (`last_seen_ms`, detail), since the journal otherwise holds
+    /// only what it was when it opened (play_launch #142).
+    pub fn finish(&mut self) {
+        let open: Vec<Issue> = self.open.values().cloned().collect();
+        for issue in &open {
+            self.journal("open_at_end", issue);
+        }
+        if let Some(f) = self.journal.as_mut() {
+            let _ = f.flush();
         }
     }
 
@@ -1254,6 +1275,7 @@ pub async fn run_health_task(inputs: HealthInputs) {
         last_report = snap.dds_report.clone();
         let _ = tx.send(Arc::new(snap));
     }
+    book.finish();
     write_dds_report(&log_dir, &last_report);
 }
 
@@ -1369,6 +1391,35 @@ mod tests {
         let snap = book.snapshot_t(at(60), None);
         assert_eq!(snap.counts.error, 1);
         assert!(accepted_error_conditions(&[]).is_empty());
+    }
+
+    /// play_launch #142: the journal shows what an open issue became, not
+    /// only what it was when it opened: a change of severity, and every
+    /// issue still open at the end in its last state.
+    #[test]
+    fn the_journal_records_an_escalation_and_the_issues_open_at_the_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut book = HealthBook::with_journal(dir.path());
+        let mut c = cond("monitor_late", Severity::Info);
+        c.detail = "Up to 63 ms".into();
+        book.report(vec![c.clone()], at(0));
+        c.detail = "Up to 92 ms".into();
+        book.report(vec![c.clone()], at(5));
+        c.severity = Severity::Warning;
+        c.detail = "Up to 767 ms".into();
+        book.report(vec![c], at(10));
+        book.finish();
+        let text = std::fs::read_to_string(dir.path().join("health.jsonl")).unwrap();
+        let lines: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let events: Vec<&str> = lines.iter().map(|l| l["event"].as_str().unwrap()).collect();
+        assert_eq!(events, ["open", "update", "open_at_end"], "{text}");
+        let last = &lines[2];
+        assert_eq!(last["detail"], "Up to 767 ms");
+        assert_eq!(last["last_seen_ms"], unix_ms(at(10)));
+        assert_ne!(last["last_seen_ms"], last["opened_ms"]);
     }
 
     #[test]

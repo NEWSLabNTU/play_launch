@@ -207,6 +207,11 @@ pub struct RunInfo {
     /// whose contracts had no error.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accepted_errors: Option<Vec<String>>,
+    /// Whether the contract monitor judged every event within
+    /// `realtime.monitor_delay_ms`, written at the end of a run that judges
+    /// a contract (play_launch #142).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detection: Option<serde_json::Value>,
 }
 
 impl RunInfo {
@@ -230,6 +235,7 @@ impl RunInfo {
             selection: None,
             verdict: None,
             accepted_errors: None,
+            detection: None,
         }
     }
 
@@ -382,6 +388,11 @@ pub fn record_accepted_errors(errors: Vec<String>) {
     update_run_info(|info| info.accepted_errors = Some(errors));
 }
 
+/// Record whether the run's detection time was bounded (play_launch #142).
+pub fn record_detection(value: serde_json::Value) {
+    update_run_info(|info| info.detection = Some(value));
+}
+
 /// Record a bounded run's verdict in `run_info.json` (phase 106 W3).
 pub fn record_verdict(value: serde_json::Value) {
     update_run_info(|info| info.verdict = Some(value));
@@ -444,6 +455,7 @@ mod tests {
             selection: None,
             verdict: None,
             accepted_errors: None,
+            detection: None,
         };
         let path = attach(dir.path(), info).unwrap();
         assert_eq!(path, dir.path().join(LOG_FILE_NAME));

@@ -888,6 +888,15 @@ pub async fn run_interception_task(
     if let Err(e) = shared.write(&interception_dir) {
         warn!("Interception: {} not written: {e}", monitor::FILE_NAME);
     }
+    // play_launch #142: whether a verdict's timing can be taken for granted.
+    if let Some(d) = shared.detection() {
+        if let Some(line) = d.summary() {
+            warn!("Interception: {line}");
+        }
+        if let Ok(v) = serde_json::to_value(&d) {
+            crate::util::run_log::record_detection(v);
+        }
+    }
     let uncounted = shared.uncounted();
     if uncounted > 0 {
         warn!(
