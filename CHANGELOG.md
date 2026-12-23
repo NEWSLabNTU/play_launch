@@ -17,6 +17,15 @@ allowance heavily.
   severity and every issue still open at the end, in its last state; it
   used to hold only an issue's first state, which read as one that never
   refreshed.
+- **Added:** a subscriber's `max_publish_age` is judged at run time
+  (`publish-age-runtime`, #137). Each take is judged by its sample's
+  publish instant minus its `header.stamp`, on the wall clock, against the
+  subscriber's bound; the time from publish to take stays `max_latency`'s.
+  A take read before its publish waits for it up to 1 s. No stamp, a stamp
+  that is not wall-clock time, or a publish never observed is
+  `publish-age-unverified`, logged once per subscription, never passed.
+  The first 10 violations of a subscription are written one by one, the
+  rest summarised, as for outages.
 - **Added:** `measure` costs a timer-triggered path (#105). A run that
   records events from its start (`--record-events`) now records every
   process's timer callbacks too (the interceptor's `JobEnd`, `j` records in

@@ -37,6 +37,7 @@ mod creation;
 mod drop;
 mod levels;
 mod outage;
+mod publish_age;
 pub mod sink;
 mod timing;
 pub mod view;
@@ -503,6 +504,9 @@ pub struct RuleEngine {
     /// `availability` monitor (rlm v0.3.48, register K35), from the
     /// subscription's creation.
     outages: HashMap<(u64, u64), SubOutage>,
+    /// `publish-age-runtime`: takes waiting for their publish, and each
+    /// subscriber's violation cap.
+    publish_age: publish_age::PublishAgeBook,
     /// Event chain name -> (outputs seen, whether any output carried a
     /// stamp an input publish had). A chain whose output never carries an
     /// input's stamp cannot be judged, which is said once (register K23).
@@ -625,6 +629,7 @@ impl RuleEngine {
             chain_deadlines: HashMap::new(),
             chain_stamps: HashMap::new(),
             outages: HashMap::new(),
+            publish_age: publish_age::PublishAgeBook::default(),
             chain_miss: HashMap::new(),
             topic_name_chunks: HashMap::new(),
             discovered_names: HashMap::new(),
@@ -796,8 +801,14 @@ impl RuleEngine {
         self.observe_hazards(event);
 
         match event.kind {
-            EventKind::Publish => self.check_source_latency(event),
-            EventKind::Take => self.check_external_source_latency(event),
+            EventKind::Publish => {
+                self.check_source_latency(event);
+                self.settle_publish_age(event);
+            }
+            EventKind::Take => {
+                self.check_external_source_latency(event);
+                self.check_publish_age(event);
+            }
             _ => {}
         }
         let entry = self.state.entry(event.topic_hash).or_default();
@@ -2058,6 +2069,185 @@ impl RuleEngine {
                 ),
                 event.monotonic_ns,
                 Some(event.monotonic_ns),
+            );
+        }
+    }
+
+    /// `publish-age-runtime` (rlm v0.3.55, register K38) at a take: the
+    /// sample's publish age, from the instant its `header.stamp` names to
+    /// its publish, is at most the taking subscriber's `max_publish_age`.
+    /// The subscriber's own bound (register K15); with the owner unknown,
+    /// the weakest on the topic, and none if any candidate states none. A
+    /// take whose publish is not read yet is held for it
+    /// ([`publish_age`]); a message with no stamp is reported unverified,
+    /// once per subscriber, never judged.
+    fn check_publish_age(&mut self, event: &InterceptionEvent) {
+        if self.view.sub_publish_age_ms.is_empty() {
+            return;
+        }
+        let Some(fqn) = self.topic_hash_to_fqn.get(&event.topic_hash) else {
+            return;
+        };
+        let Some(topic) = self.view.topics.get(fqn) else {
+            return;
+        };
+        let refs = refs_of(
+            &self.handle_owner,
+            &topic.subscribers,
+            event.topic_hash,
+            event.handle,
+        );
+        let mut bound: Option<(f64, String)> = None;
+        for r in refs {
+            let Some(&ms) = self.view.sub_publish_age_ms.get(r) else {
+                return;
+            };
+            if bound.as_ref().is_none_or(|(b, _)| ms > *b) {
+                bound = Some((ms, r.clone()));
+            }
+        }
+        let Some((bound_ms, sub_ref)) = bound else {
+            return;
+        };
+        let fqn = fqn.clone();
+        if event.stamp_sec == 0 && event.stamp_nanosec == 0 {
+            self.publish_age_unverified(
+                &sub_ref,
+                &fqn,
+                "the topic's messages carry no header.stamp, so a sample names no instant",
+                event.monotonic_ns,
+            );
+            return;
+        }
+        let stamp_key = pack_stamp(event.stamp_sec, event.stamp_nanosec);
+        let held = publish_age::Held {
+            topic_hash: event.topic_hash,
+            stamp_key,
+            stamp_ns: event.stamp_sec as i128 * 1_000_000_000 + event.stamp_nanosec as i128,
+            sub_ref,
+            topic: fqn,
+            bound_ms,
+            take_ns: event.monotonic_ns,
+        };
+        let published = self
+            .state
+            .get(&event.topic_hash)
+            .and_then(|st| st.last_pub_for_stamp.get(&stamp_key).copied());
+        match published {
+            Some(pub_ns) => self.judge_publish_age(held, pub_ns, event.monotonic_ns),
+            None => self.publish_age.held.push_back(held),
+        }
+    }
+
+    /// A publish settles the takes of its stamp that were read before it.
+    fn settle_publish_age(&mut self, event: &InterceptionEvent) {
+        if self.publish_age.held.is_empty() || (event.stamp_sec == 0 && event.stamp_nanosec == 0) {
+            return;
+        }
+        let key = pack_stamp(event.stamp_sec, event.stamp_nanosec);
+        for h in self.publish_age.settle(event.topic_hash, key) {
+            self.judge_publish_age(h, event.monotonic_ns, event.monotonic_ns);
+        }
+    }
+
+    fn judge_publish_age(&mut self, h: publish_age::Held, pub_ns: u64, judged_ns: u64) {
+        let Some(age_ms) = publish_age::age_ms(h.stamp_ns, pub_ns, self.realtime_offset_ns) else {
+            self.publish_age_unverified(
+                &h.sub_ref,
+                &h.topic,
+                "the header.stamp is more than an hour from the wall clock, so it is not \
+                 wall-clock time (use_sim_time, or a stamp counted from boot)",
+                judged_ns,
+            );
+            return;
+        };
+        if age_ms <= h.bound_ms {
+            return;
+        }
+        let write = self
+            .publish_age
+            .caps
+            .entry(h.sub_ref.clone())
+            .or_default()
+            .report(age_ms);
+        if !write {
+            self.violation_count += 1;
+            return;
+        }
+        self.emit_breach_episode(
+            "publish-age-runtime".to_string(),
+            Severity::Error,
+            h.topic.clone(),
+            format!(
+                "topic '{}': subscriber '{}' took a sample published {age_ms:.2} ms after the \
+                 instant its header.stamp names, past its max_publish_age of {:.2} ms",
+                h.topic, h.sub_ref, h.bound_ms
+            ),
+            judged_ns.max(h.take_ns),
+            h.take_ns,
+        );
+    }
+
+    fn publish_age_unverified(&mut self, sub_ref: &str, topic: &str, why: &str, ts: u64) {
+        let key = ("publish-age-unverified".to_string(), sub_ref.to_string());
+        if self.seen.insert(key, ts).is_none() {
+            self.sink.note(Note::Warn(format!(
+                "[runtime] subscriber '{sub_ref}' on '{topic}' states `max_publish_age`, but \
+                 {why}: not judged (publish-age-unverified)"
+            )));
+        }
+    }
+
+    /// Held takes whose publish was never read are unverified, and each
+    /// subscriber's held-back violations are summarised once
+    /// [`publish_age::SUMMARY_NS`] has passed and at the end of the run.
+    fn tick_publish_age(&mut self, now_ns: u64) {
+        for h in self.publish_age.expire(now_ns, self.all_read) {
+            self.publish_age_unverified(
+                &h.sub_ref,
+                &h.topic,
+                "the publish of a sample it took was not observed (an external producer, or \
+                 a publish before the run began), so its publish age is not known",
+                now_ns,
+            );
+        }
+        let all_read = self.all_read;
+        let due: Vec<(String, usize, f64)> = self
+            .publish_age
+            .caps
+            .iter_mut()
+            .filter(|(_, c)| {
+                c.held > 0
+                    && (all_read
+                        || now_ns.saturating_sub(c.last_summary_ns) >= publish_age::SUMMARY_NS)
+            })
+            .map(|(r, c)| {
+                let out = (r.clone(), c.held, c.held_worst_ms);
+                c.held = 0;
+                c.held_worst_ms = 0.0;
+                c.last_summary_ns = now_ns;
+                out
+            })
+            .collect();
+        for (sub_ref, held, worst) in due {
+            let topic = self
+                .view
+                .topics
+                .iter()
+                .find(|(_, t)| t.subscribers.contains(&sub_ref))
+                .map_or_else(String::new, |(f, _)| f.clone());
+            self.note_violation(
+                "publish-age-runtime".to_string(),
+                Severity::Error,
+                topic.clone(),
+                format!(
+                    "topic '{topic}': subscriber '{sub_ref}' took {held} more sample(s) past its \
+                     max_publish_age after the first {} written one by one, the oldest \
+                     published {worst:.2} ms after its stamp",
+                    publish_age::WRITTEN_PER_SUBSCRIBER
+                ),
+                now_ns,
+                None,
             );
         }
     }
@@ -3602,6 +3792,7 @@ impl RuleEngine {
         // A subscriber that stopped taking still owes the settle and its
         // outage: without a take nothing else would call them.
         self.tick_outages(now_ns);
+        self.tick_publish_age(now_ns);
         let topics: Vec<u64> = self.state.keys().copied().collect();
         for topic_hash in topics {
             self.check_lossless(topic_hash, now_ns);
@@ -6073,6 +6264,93 @@ mod tests {
                 .keys()
                 .any(|(r, _)| r == "source-latency-unverified")
         );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// `publish-age-runtime` (rlm v0.3.55): a take is judged by its
+    /// sample's PUBLISH instant minus its stamp, never by the take's own
+    /// time, which also holds `max_latency`'s span. A take read before its
+    /// publish waits for it; one whose publish is never read, a message
+    /// with no stamp and a stamp that is not wall-clock time are
+    /// unverified, never passed and never a violation.
+    #[test]
+    fn a_take_is_judged_by_the_publish_age_of_its_sample() {
+        use crate::interception::EventKind::{Publish, Take};
+        let view_with = |ms: f64| {
+            let mut view = sub_view(view::SubTransmission::default(), false);
+            view.sub_publish_age_ms.insert("/s/in".into(), ms);
+            view
+        };
+        // Stamp k is 1 s + k ns. Publish at `at_ms` with age `age_ms`.
+        let set_age = |re: &mut RuleEngine, stamp: u32, at_ms: u64, age_ms: i128| {
+            re.realtime_offset_ns =
+                1_000_000_000 + stamp as i128 - at_ms as i128 * 1_000_000 + age_ms * 1_000_000;
+        };
+
+        // A fresh sample taken late: its publish age (3 ms) is within 4 ms,
+        // although the take is 50 ms after the publish.
+        let (mut re, tmp) = trace_engine(view_with(4.0), "pubage_fresh");
+        set_age(&mut re, 1, 100, 3);
+        re.observe(&ev(Publish, "/t", 1, 100, 1));
+        re.observe(&ev(Take, "/t", 2, 150, 1));
+        re.tick(150 * 1_000_000);
+        assert!(!violations(&mut re, &tmp).contains("publish-age-runtime"));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // A stale sample, its take read before its publish: held, then
+        // judged when the publish is read.
+        let (mut re, tmp) = trace_engine(view_with(4.0), "pubage_stale");
+        set_age(&mut re, 2, 110, 6);
+        re.observe(&ev(Take, "/t", 2, 111, 2));
+        assert!(!violations(&mut re, &tmp).contains("publish-age-runtime"));
+        re.observe(&ev(Publish, "/t", 1, 110, 2));
+        let out = violations(&mut re, &tmp);
+        assert!(out.contains("publish-age-runtime"), "{out}");
+        assert!(out.contains("6.00 ms") && out.contains("/s/in"), "{out}");
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // No stamp, and a publish never read: unverified.
+        for (tag, stamp, publish) in [("pubage_nostamp", 0, true), ("pubage_unseen", 3, false)] {
+            let (mut re, tmp) = trace_engine(view_with(4.0), tag);
+            if publish {
+                re.observe(&ev(Publish, "/t", 1, 100, stamp));
+            }
+            re.observe(&ev(Take, "/t", 2, 101, stamp));
+            re.finish(3_000 * 1_000_000);
+            assert!(
+                !violations(&mut re, &tmp).contains("publish-age-runtime"),
+                "{tag}"
+            );
+            assert!(
+                re.seen.keys().any(|(r, _)| r == "publish-age-unverified"),
+                "{tag}"
+            );
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
+
+        // A stamp that is not wall-clock time (sim time): unverified.
+        let (mut re, tmp) = trace_engine(view_with(4.0), "pubage_sim");
+        re.realtime_offset_ns = 1_800_000_000_000_000_000;
+        re.observe(&ev(Publish, "/t", 1, 100, 4));
+        re.observe(&ev(Take, "/t", 2, 101, 4));
+        assert!(!violations(&mut re, &tmp).contains("publish-age-runtime"));
+        assert!(re.seen.keys().any(|(r, _)| r == "publish-age-unverified"));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // Every stale take is a violation: the first ten written one by
+        // one, the rest counted and summarised at the end.
+        let (mut re, tmp) = trace_engine(view_with(4.0), "pubage_cap");
+        for k in 1..=15u32 {
+            let at = 100 + k as u64 * 10;
+            set_age(&mut re, k, at, 9);
+            re.observe(&ev(Publish, "/t", 1, at, k));
+            re.observe(&ev(Take, "/t", 2, at + 1, k));
+        }
+        re.finish(1_000 * 1_000_000);
+        let out = violations(&mut re, &tmp);
+        assert_eq!(out.matches("publish-age-runtime").count(), 11, "{out}");
+        assert!(out.contains("5 more sample(s)"), "{out}");
+        assert_eq!(re.violation_count, 15);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

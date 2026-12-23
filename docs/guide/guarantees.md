@@ -36,7 +36,7 @@ These are shared with nano-ros, whose own status on a microcontroller can differ
 | [P3](#p3) | Resource sufficiency: pools, tables and queues never overflow | not yet | partly | not yet | partly |
 | [P4a](#p4a) | Hop latency within max_latency | not yet | partly | not yet | partly |
 | [P4b](#p4b) | Event-chain latency, latest and earliest route | partly | partly | not yet | partly |
-| [P4c](#p4c) | Data age: publish age plus max_latency plus max_outage | not yet | yes | not yet | not yet |
+| [P4c](#p4c) | Data age: publish age plus max_latency plus max_outage | not yet | yes | not yet | partly |
 | [P4d](#p4d) | Rates and arrival curves of derived topics | not yet | partly | not yet | partly |
 | [P4e](#p4e) | Service max_response, with timeout and retry | not yet | partly | not yet | partly |
 | [P5a](#p5a) | max_outage along a chain | not yet | partly | not yet | partly |
@@ -169,7 +169,8 @@ Data age: publish age plus max_latency plus max_outage.
 
 - **Checked before it runs: yes.** Judged by `play_launch check`, not when a launch starts.
   Evidence: `publish-age-exceeds` (check), `publish-age-unbounded` (check).
-- **Monitored while it runs: not yet.** The age of each topic's data is recorded in `interception/chains.json` and not judged.
+- **Monitored while it runs: partly.** Each span is judged on its own. The publish age at each take (`publish-age-runtime`: the sample's publish minus its stamp, against the subscriber's `max_publish_age`), with no stamp, a stamp that is not wall-clock time, or a publish never observed reported unverified, never passed; `max_outage` (`outage-runtime`), which also counts a take past `max_latency` as not on time. The data age at the take, their sum, is recorded in `interception/chains.json` and not judged.
+  Evidence: `publish-age-runtime` (monitor), `outage-runtime` (monitor), `a_take_is_judged_by_the_publish_age_of_its_sample` (test).
 
 ### P4d
 

@@ -178,8 +178,13 @@ note = "Judged by `play_launch check`, not when a launch starts."
 [property.runtime]
 status = "planned"
 [property.monitor]
-status = "planned"
-note = "The age of each topic's data is recorded in `interception/chains.json` and not judged."
+status = "partial"
+note = "Each span is judged on its own. The publish age at each take (`publish-age-runtime`: the sample's publish minus its stamp, against the subscriber's `max_publish_age`), with no stamp, a stamp that is not wall-clock time, or a publish never observed reported unverified, never passed; `max_outage` (`outage-runtime`), which also counts a take past `max_latency` as not on time. The data age at the take, their sum, is recorded in `interception/chains.json` and not judged."
+evidence = [
+  { kind = "monitor-key", ref = "publish-age-runtime" },
+  { kind = "monitor-key", ref = "outage-runtime" },
+  { kind = "test", ref = "a_take_is_judged_by_the_publish_age_of_its_sample" },
+]
 
 [[property]]
 id = "P4d"
