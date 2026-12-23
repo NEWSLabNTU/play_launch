@@ -289,6 +289,19 @@ pub type FirstFinding = Arc<OnceLock<String>>;
 /// shared between the web UI's Apply and the rule engine.
 pub type AbsentTopics = Arc<std::sync::RwLock<std::collections::HashSet<String>>>;
 
+/// A chain output waiting for its input publish to be read (#82).
+#[derive(Debug, Clone)]
+struct HeldOutput {
+    chain: String,
+    input_hash: u64,
+    stamp: u64,
+    output_fqn: String,
+    ts: u64,
+}
+
+/// Held chain outputs kept at most; the oldest is dropped beyond it.
+const HELD_OUTPUTS_MAX: usize = 4096;
+
 pub struct RuleEngine {
     view: Arc<ContractView>,
     /// Phase 73 — live fault detection and reaction, one per hazard.
@@ -383,6 +396,11 @@ pub struct RuleEngine {
     /// by a slower route and is not the chain's. The last
     /// [`EARLIEST_STAMPS_KEPT`] stamps per chain.
     chain_first_out: HashMap<String, std::collections::VecDeque<u64>>,
+    /// Chain outputs read before the input publish carrying their stamp
+    /// (another process's ring, later in the same sweep): judged when that
+    /// publish is read, or dropped after [`drop::SETTLE_NS`] (#82). Which
+    /// ring is read first is not a fact of the trace.
+    held_chain_outputs: std::collections::VecDeque<HeldOutput>,
     /// Event chain name -> its deadline-miss window (register K13).
     chain_miss: HashMap<String, timing::MissMonitor>,
     /// (topic hash, subscription handle) -> its `max_outage` /
@@ -501,6 +519,7 @@ impl RuleEngine {
             realtime_offset_ns: realtime_minus_monotonic_ns(),
             chain_jitter: HashMap::new(),
             chain_first_out: HashMap::new(),
+            held_chain_outputs: std::collections::VecDeque::new(),
             chain_stamps: HashMap::new(),
             outages: HashMap::new(),
             chain_miss: HashMap::new(),
@@ -713,6 +732,17 @@ impl RuleEngine {
                 }
                 drop_borrow(&mut self.state);
                 self.check_max_rate(event.topic_hash, event.handle, true, event.monotonic_ns);
+                // A chain output read before this input publish waited for
+                // it (#82).
+                if (event.stamp_sec != 0 || event.stamp_nanosec != 0)
+                    && !self.held_chain_outputs.is_empty()
+                {
+                    self.release_held_outputs(
+                        event.topic_hash,
+                        pack_stamp(event.stamp_sec, event.stamp_nanosec),
+                        event.monotonic_ns,
+                    );
+                }
                 // max-latency-runtime: on every publish, check any
                 // scope path whose output is this topic.
                 drop_borrow(&mut self.state);
@@ -1911,8 +1941,6 @@ impl RuleEngine {
         // Collect candidate scope paths whose output matches this topic
         // before recursing into &mut self for emit.
         let scope_paths = self.view.scope_paths.clone();
-        let mut to_emit: Vec<(String, String)> = Vec::new();
-        let mut jitter_emit: Vec<(String, String)> = Vec::new();
         for sp in &scope_paths {
             if sp.is_loop() || !sp.output_topics.iter().any(|t| t == &output_fqn) {
                 continue;
@@ -1922,75 +1950,132 @@ impl RuleEngine {
             }
             for input_fqn in &sp.input_topics {
                 let input_hash = fnv1a(input_fqn.as_bytes());
-                let Some(st) = self.state.get(&input_hash) else {
-                    continue;
-                };
-                let Some(input_pub_ns) = st.last_pub_for_stamp.get(&stamp_key).copied() else {
-                    continue;
-                };
-                if ts <= input_pub_ns {
-                    continue;
-                }
-                // `route: earliest`: only the first output carrying this
-                // input's stamp is the chain's.
-                if sp.earliest {
-                    let judged = self.chain_first_out.entry(sp.name.clone()).or_default();
-                    if judged.contains(&stamp_key) {
-                        continue;
+                let input_pub = self
+                    .state
+                    .get(&input_hash)
+                    .and_then(|st| st.last_pub_for_stamp.get(&stamp_key).copied());
+                match input_pub {
+                    Some(input_pub_ns) => self.judge_chain_instance(
+                        sp,
+                        input_fqn,
+                        &output_fqn,
+                        stamp_key,
+                        input_pub_ns,
+                        ts,
+                    ),
+                    // The input publish may be in a ring not read yet: hold
+                    // the output until it is (#82).
+                    None => {
+                        if self.held_chain_outputs.len() >= HELD_OUTPUTS_MAX {
+                            self.held_chain_outputs.pop_front();
+                        }
+                        self.held_chain_outputs.push_back(HeldOutput {
+                            chain: sp.name.clone(),
+                            input_hash,
+                            stamp: stamp_key,
+                            output_fqn: output_fqn.clone(),
+                            ts,
+                        });
                     }
-                    judged.push_back(stamp_key);
-                    if judged.len() > EARLIEST_STAMPS_KEPT {
-                        judged.pop_front();
-                    }
-                }
-                let latency_ms = (ts - input_pub_ns) as f64 / 1_000_000.0;
-                // `max_jitter` (register K13): the spread of the chain's
-                // latencies over every instance seen.
-                if let Some(j) = sp.max_jitter_ms
-                    && let Some(spread) = self
-                        .chain_jitter
-                        .entry(sp.name.clone())
-                        .or_default()
-                        .record(ts - input_pub_ns, (j * 1e6) as u64)
-                {
-                    jitter_emit.push((
-                        format!(
-                            "event chain '{}': its latencies now span {:.2} ms, over the \
-                             declared max_jitter ({j} ms)",
-                            sp.name,
-                            spread as f64 / 1e6
-                        ),
-                        output_fqn.clone(),
-                    ));
-                }
-                if let Some(max) = sp.max_latency_ms
-                    && latency_ms > max
-                {
-                    to_emit.push((
-                        format!(
-                            "event chain '{}' (input '{}' → output '{}'): observed latency \
-                             {:.2} ms > declared max ({})",
-                            sp.name, input_fqn, output_fqn, latency_ms, max
-                        ),
-                        output_fqn.clone(),
-                    ));
                 }
             }
         }
-        for (message, fqn) in to_emit {
+    }
+
+    /// The input publish of `stamp` on `input_hash` was read at
+    /// `input_pub_ns`: judge the chain outputs that waited for it (#82), and
+    /// drop the ones held past [`drop::SETTLE_NS`], whose input was never
+    /// read.
+    fn release_held_outputs(&mut self, input_hash: u64, stamp: u64, input_pub_ns: u64) {
+        let now = input_pub_ns;
+        self.held_chain_outputs
+            .retain(|h| now.saturating_sub(h.ts) < drop::SETTLE_NS || h.ts > now);
+        let (ready, kept): (Vec<HeldOutput>, Vec<HeldOutput>) = self
+            .held_chain_outputs
+            .drain(..)
+            .partition(|h| h.input_hash == input_hash && h.stamp == stamp);
+        self.held_chain_outputs = kept.into();
+        if ready.is_empty() {
+            return;
+        }
+        let scope_paths = self.view.scope_paths.clone();
+        for h in ready {
+            let Some(sp) = scope_paths.iter().find(|sp| sp.name == h.chain) else {
+                continue;
+            };
+            let Some(input_fqn) = sp
+                .input_topics
+                .iter()
+                .find(|t| fnv1a(t.as_bytes()) == input_hash)
+            else {
+                continue;
+            };
+            self.judge_chain_instance(sp, input_fqn, &h.output_fqn, stamp, input_pub_ns, h.ts);
+        }
+    }
+
+    /// One chain instance: the input publish of `stamp` at `input_pub_ns`,
+    /// its output at `ts`.
+    fn judge_chain_instance(
+        &mut self,
+        sp: &view::ScopePathView,
+        input_fqn: &str,
+        output_fqn: &str,
+        stamp_key: u64,
+        input_pub_ns: u64,
+        ts: u64,
+    ) {
+        if ts <= input_pub_ns {
+            return;
+        }
+        // `route: earliest`: only the first output carrying this input's
+        // stamp is the chain's.
+        if sp.earliest {
+            let judged = self.chain_first_out.entry(sp.name.clone()).or_default();
+            if judged.contains(&stamp_key) {
+                return;
+            }
+            judged.push_back(stamp_key);
+            if judged.len() > EARLIEST_STAMPS_KEPT {
+                judged.pop_front();
+            }
+        }
+        let latency_ms = (ts - input_pub_ns) as f64 / 1_000_000.0;
+        // `max_jitter` (register K13): the spread of the chain's latencies
+        // over every instance seen.
+        if let Some(j) = sp.max_jitter_ms
+            && let Some(spread) = self
+                .chain_jitter
+                .entry(sp.name.clone())
+                .or_default()
+                .record(ts - input_pub_ns, (j * 1e6) as u64)
+        {
+            let message = format!(
+                "event chain '{}': its latencies now span {:.2} ms, over the declared \
+                 max_jitter ({j} ms)",
+                sp.name,
+                spread as f64 / 1e6
+            );
             self.emit(
-                "max-latency-runtime".to_string(),
+                "max-jitter-runtime".to_string(),
                 Severity::Error,
-                fqn,
+                output_fqn.to_string(),
                 message,
                 ts,
             );
         }
-        for (message, fqn) in jitter_emit {
+        if let Some(max) = sp.max_latency_ms
+            && latency_ms > max
+        {
+            let message = format!(
+                "event chain '{}' (input '{}' → output '{}'): observed latency {:.2} ms > \
+                 declared max ({})",
+                sp.name, input_fqn, output_fqn, latency_ms, max
+            );
             self.emit(
-                "max-jitter-runtime".to_string(),
+                "max-latency-runtime".to_string(),
                 Severity::Error,
-                fqn,
+                output_fqn.to_string(),
                 message,
                 ts,
             );
@@ -5968,6 +6053,70 @@ mod tests {
         re.observe(&ev(Publish, "/out", 2, 317, 3));
         assert!(violations(&mut re, &tmp).contains("max-jitter-runtime"));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// The order the rings are read is not a fact of the trace (#82): an
+    /// output read before the input publish carrying its stamp is judged
+    /// when the input is read. Late by 30 ms against 20 is a violation in
+    /// either order, and 10 ms is not; the miss monitor counts neither as a
+    /// miss when on time.
+    #[test]
+    fn a_chain_output_read_before_its_input_is_judged_when_the_input_is_read() {
+        use crate::interception::EventKind::Publish;
+        let view = || {
+            let mut view = ContractView::default();
+            for t in ["/in", "/out"] {
+                view.topics.insert(
+                    t.into(),
+                    view::TopicView {
+                        msg_type: "std_msgs/msg/Header".into(),
+                        ..Default::default()
+                    },
+                );
+            }
+            view.scope_paths.push(view::ScopePathView {
+                earliest: false,
+                name: "c".into(),
+                input_topics: vec!["/in".into()],
+                output_topics: vec!["/out".into()],
+                max_latency_ms: Some(20.0),
+                max_jitter_ms: None,
+                miss: Some(drop::DropBound {
+                    window: None,
+                    max_consecutive: Some(0),
+                }),
+            });
+            view
+        };
+        let run = |out_first: bool, latency: u64, tag: &str| {
+            let (mut re, tmp) = trace_engine(view(), tag);
+            for k in 1..=3u32 {
+                let t_in = u64::from(k) * 100;
+                let input = ev(Publish, "/in", 1, t_in, k);
+                let output = ev(Publish, "/out", 2, t_in + latency, k);
+                if out_first {
+                    re.observe(&output);
+                    re.observe(&input);
+                } else {
+                    re.observe(&input);
+                    re.observe(&output);
+                }
+            }
+            re.tick(1_000 * 1_000_000);
+            let out = violations(&mut re, &tmp);
+            let _ = std::fs::remove_dir_all(&tmp);
+            out
+        };
+        for out_first in [false, true] {
+            let late = run(out_first, 30, &format!("ro_late_{out_first}"));
+            assert!(late.contains("max-latency-runtime"), "{out_first}: {late}");
+            let on_time = run(out_first, 10, &format!("ro_ok_{out_first}"));
+            assert!(
+                !on_time.contains("max-latency-runtime"),
+                "{out_first}: {on_time}"
+            );
+            assert!(!on_time.contains("miss-"), "{out_first}: {on_time}");
+        }
     }
 
     /// `route: earliest` (rlm v0.3.54): an event chain judged on the first

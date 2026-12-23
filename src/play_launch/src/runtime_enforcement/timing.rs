@@ -97,6 +97,10 @@ impl ArrivalMonitor {
 pub struct MissMonitor {
     /// (stamp, activation time, output time), oldest first.
     pending: std::collections::VecDeque<(u64, u64, Option<u64>)>,
+    /// Outputs that matched no activation yet, (stamp, output time): their
+    /// input publish may be in a ring read later in the same sweep (#82).
+    /// Which ring is read first is not a fact of the trace.
+    early: std::collections::VecDeque<(u64, u64)>,
     armed: bool,
     window: super::drop::LossWindow,
 }
@@ -109,7 +113,18 @@ impl MissMonitor {
         if self.pending.iter().any(|(s, _, _)| *s == stamp) {
             return;
         }
-        self.pending.push_back((stamp, t_ns, None));
+        // An output of this stamp already read, after this publish: it is
+        // this activation's.
+        let early = self
+            .early
+            .iter()
+            .position(|&(s, out)| s == stamp && out > t_ns)
+            .and_then(|i| self.early.remove(i))
+            .map(|(_, out)| out);
+        if early.is_some() {
+            self.armed = true;
+        }
+        self.pending.push_back((stamp, t_ns, early));
     }
 
     pub fn output(&mut self, stamp: u64, t_ns: u64) {
@@ -120,6 +135,11 @@ impl MissMonitor {
         {
             p.2 = Some(t_ns);
             self.armed = true;
+        } else {
+            if self.early.len() >= MISS_MAX_PENDING {
+                self.early.pop_front();
+            }
+            self.early.push_back((stamp, t_ns));
         }
     }
 
@@ -131,6 +151,15 @@ impl MissMonitor {
         max_ns: u64,
         bound: &super::drop::DropBound,
     ) -> Vec<super::drop::DropViolation> {
+        // An early output whose input was not read within the settle window
+        // never will be.
+        while self
+            .early
+            .front()
+            .is_some_and(|&(_, out)| now_ns.saturating_sub(out) >= super::drop::SETTLE_NS)
+        {
+            self.early.pop_front();
+        }
         let mut out = Vec::new();
         while let Some(&(_, t_in, done)) = self.pending.front() {
             let missed = match done {
@@ -163,6 +192,27 @@ mod tests {
         assert_eq!(j.record(10 * MS, 5 * MS), None);
         assert_eq!(j.record(14 * MS, 5 * MS), None);
         assert_eq!(j.record(16 * MS, 5 * MS), Some(6 * MS));
+    }
+
+    /// An output read before its activation (another ring, later in the
+    /// sweep) is the activation's, not a miss (#82).
+    #[test]
+    fn an_output_read_before_its_input_is_not_a_miss() {
+        let bound = super::super::drop::DropBound {
+            window: None,
+            max_consecutive: Some(0),
+        };
+        let mut m = MissMonitor::default();
+        for k in 1..=3u64 {
+            let t_in = k * 100 * MS;
+            // Output first, then its input: the order the rings were read.
+            m.output(k, t_in + 5 * MS);
+            m.activate(k, t_in);
+        }
+        assert!(m.settle(1_000 * MS, 20 * MS, &bound).is_empty());
+        // In order, a missing output still misses.
+        m.activate(4, 1_100 * MS);
+        assert!(!m.settle(1_200 * MS, 20 * MS, &bound).is_empty());
     }
 
     /// rate 10 Hz, burst 2: three arrivals within 100 ms are allowed
