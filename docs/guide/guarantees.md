@@ -306,7 +306,7 @@ Partitioned multi-core.
 
 - **Checked before it runs: partly.** Each CPU is analysed with the work placed on it, and a message from another CPU releases a callback no sooner than its producer's response time allows. Reservations in a partition are analysed by earliest deadline. Threads free on one set of several CPUs are analysed together by global fixed priority, under its push-and-pull premise, when each runs one periodic callback. A cluster with an event-released callback, host work above it, a non-preemptible section, a pinned thread on one of its CPUs or a set that overlaps another is named and gets no bound.
   Evidence: `no_simulated_global_response_exceeds_its_bound` (test), `the_global_attack_notices_a_term_left_out` (test), `a_thread_free_on_several_cpus_is_bounded_by_global_fixed_priority` (test).
-  Open: [#98](https://github.com/nano-ros-project/play_launch/issues/98).
+  Open: [#134](https://github.com/nano-ros-project/play_launch/issues/134).
 - **Enforced while it runs: not yet.** A node is pinned to the CPUs its plan names (P19); that the partition is schedulable is not shown.
 
 ### P16
