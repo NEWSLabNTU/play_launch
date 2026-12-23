@@ -33,6 +33,7 @@ use crate::{
     interception::{EventKind, InterceptionEvent, TopicNameAssembly, decode_topic_name_chunk},
 };
 use sink::{Note, Sink};
+mod creation;
 mod drop;
 mod levels;
 mod outage;
@@ -359,6 +360,9 @@ pub struct RuleEngine {
     /// the endpoint's init, so a publish or take is judged by its own
     /// endpoint's declaration (register K15).
     handle_owner: HashMap<(u64, u64), u64>,
+    /// Creation counting (rlm register K36): what each contracted node
+    /// declares, how many of each it created, and which nodes have spun.
+    creations: creation::Creations,
     /// Service hash -> FQN, for the services some server's contract states
     /// a `min_interarrival` on (register K21).
     service_hash_to_fqn: HashMap<u64, String>,
@@ -495,6 +499,7 @@ impl RuleEngine {
             .map(|f| (f.clone(), true))
             .collect();
 
+        let creations = creation::Creations::new(&view);
         let contracted_node_hashes = view
             .contracted_nodes
             .iter()
@@ -523,6 +528,7 @@ impl RuleEngine {
             contracted_node_hashes,
             endpoint_owner: HashMap::new(),
             handle_owner: HashMap::new(),
+            creations,
             service_hash_to_fqn,
             server_owner: HashMap::new(),
             server_arrivals: HashMap::new(),
@@ -672,6 +678,16 @@ impl RuleEngine {
         {
             let fqn = fqn.clone();
             self.levels.note_publish(&fqn, event.monotonic_ns);
+        }
+        if matches!(event.kind, EventKind::FirstSpin) {
+            // `topic_hash` is the NODE's hash: no topic state.
+            for f in self
+                .creations
+                .first_spin(event.topic_hash, event.monotonic_ns)
+            {
+                self.emit_creation(f, event.monotonic_ns);
+            }
+            return;
         }
         if matches!(
             event.kind,
@@ -1004,9 +1020,28 @@ impl RuleEngine {
                     self.handle_owner
                         .insert((event.topic_hash, event.handle), o);
                 }
+                let mut instance = None;
+                if let Some(o) = owner {
+                    let (index, finding) = self.creations.instance(
+                        o,
+                        matches!(event.kind, EventKind::PublisherInit),
+                        event.topic_hash,
+                        event.monotonic_ns,
+                    );
+                    instance = index;
+                    if let Some(f) = finding {
+                        drop_borrow(&mut self.state);
+                        self.emit_creation(f, event.monotonic_ns);
+                    }
+                }
                 if matches!(event.kind, EventKind::SubscriptionInit) {
                     drop_borrow(&mut self.state);
-                    self.subscription_created(event.topic_hash, event.handle, event.monotonic_ns);
+                    self.subscription_created(
+                        event.topic_hash,
+                        event.handle,
+                        event.monotonic_ns,
+                        instance,
+                    );
                 }
                 if matches!(event.kind, EventKind::PublisherInit)
                     && let Some(o) = owner
@@ -1059,6 +1094,7 @@ impl RuleEngine {
             | EventKind::LifecycleTransition
             | EventKind::FieldValue
             | EventKind::JobEnd
+            | EventKind::FirstSpin
             | EventKind::ServiceClientInit
             | EventKind::ServiceServerInit
             | EventKind::ServiceRequestSent
@@ -1425,7 +1461,16 @@ impl RuleEngine {
     /// plus the target's discovery allowance. Its bounds are its own
     /// declaration's (register K15); with the owner unknown and several
     /// declared subscribers, the weakest (largest `max_outage`).
-    fn subscription_created(&mut self, topic_hash: u64, handle: u64, ts: u64) {
+    /// `instance`: the subscription's index among its endpoint's `count`
+    /// instances, where that is above 1 (register K36). Each instance is
+    /// judged from its own creation on its own takes, and named.
+    fn subscription_created(
+        &mut self,
+        topic_hash: u64,
+        handle: u64,
+        ts: u64,
+        instance: Option<u32>,
+    ) {
         let Some(fqn) = self.topic_hash_to_fqn.get(&topic_hash).cloned() else {
             return;
         };
@@ -1483,6 +1528,10 @@ impl RuleEngine {
             allowance_ns,
             availability: t.availability.map(|(min, over)| (min, ns(over))),
             outages,
+        };
+        let sub_ref = match instance {
+            Some(i) => format!("{sub_ref} (instance {i})"),
+            None => sub_ref,
         };
         self.outages.insert(
             (topic_hash, handle),
@@ -2177,6 +2226,33 @@ impl RuleEngine {
     /// sampled hop is attributed by estimate, so a loop with any such sample
     /// is logged once as `latency-unverified`, never a violation; a loop
     /// measured on carried stamps alone is judged (`loop-latency-runtime`).
+    fn emit_creation(&mut self, f: creation::Finding, ts: u64) {
+        match f {
+            creation::Finding::Violation { ep_ref, message } => self.emit(
+                "endpoint-count-runtime".to_string(),
+                Severity::Error,
+                ep_ref,
+                message,
+                ts,
+            ),
+            creation::Finding::Unverified { node, message } => {
+                let key = ("endpoint-count-unverified".to_string(), node);
+                if self.seen.insert(key, ts).is_none() {
+                    self.sink.note(Note::Warn(message));
+                }
+            }
+        }
+    }
+
+    /// At the end of a run: a node with `created: init` endpoints that never
+    /// put a handle of its own in a wait set was never seen to spin, so its
+    /// count at the first spin is unverified, never passed (register K36).
+    pub fn judge_unspun(&mut self, ts: u64) {
+        for f in self.creations.unspun() {
+            self.emit_creation(f, ts);
+        }
+    }
+
     pub fn judge_loops(&mut self, loops: &[crate::interception::chains::TopicLoop], ts: u64) {
         let chains: Vec<(String, String, f64)> = self
             .view
@@ -5657,6 +5733,111 @@ mod tests {
         let out = violations(&mut re, &tmp);
         let _ = std::fs::remove_dir_all(&tmp);
         out
+    }
+
+    // ── register K36: how often an endpoint is created ──────────────────
+
+    /// `/s/in` on `/t` with `count`/`created`, through the engine: the
+    /// node's creations (an `EndpointOwner` before each init), its first
+    /// spin, and what a run of takes on each instance gives.
+    fn k36_engine(count: u32, deferred: bool, tag: &str) -> (RuleEngine, std::path::PathBuf) {
+        let mut v = sub_view(transmission(None, Some(50.0)), false);
+        v.creation
+            .insert("/s/in".into(), view::Creation { count, deferred });
+        trace_engine(v, tag)
+    }
+
+    fn k36_create(re: &mut RuleEngine, handle: u64, t_ms: u64) {
+        use crate::interception::EventKind::{EndpointOwner, SubscriptionInit};
+        let mut owner = ev(EndpointOwner, "/s", handle, t_ms, 0);
+        owner.topic_hash = fnv1a(b"/s");
+        re.observe(&owner);
+        re.observe(&ev(SubscriptionInit, "/t", handle, t_ms, 0));
+    }
+
+    fn k36_spin(re: &mut RuleEngine, node: &str, t_ms: u64) {
+        let mut spin = ev(crate::interception::EventKind::FirstSpin, node, 0, t_ms, 0);
+        spin.topic_hash = fnv1a(node.as_bytes());
+        re.observe(&spin);
+    }
+
+    #[test]
+    fn k36_count_instances_before_the_first_spin_pass() {
+        let (mut re, tmp) = k36_engine(2, false, "k36a");
+        k36_create(&mut re, 9, 0);
+        k36_create(&mut re, 10, 1);
+        k36_spin(&mut re, "/s", 2);
+        re.judge_unspun(3_000_000);
+        let out = violations(&mut re, &tmp);
+        assert!(!out.contains("endpoint-count-runtime"), "{out}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn k36_an_over_count_and_an_init_under_count_are_refused() {
+        let (mut re, tmp) = k36_engine(1, false, "k36b");
+        k36_create(&mut re, 9, 0);
+        k36_create(&mut re, 10, 1);
+        let out = violations(&mut re, &tmp);
+        assert!(
+            out.contains("endpoint-count-runtime") && out.contains("2 times"),
+            "{out}"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let (mut re, tmp) = k36_engine(3, false, "k36c");
+        k36_create(&mut re, 9, 0);
+        k36_spin(&mut re, "/s", 1);
+        let out = violations(&mut re, &tmp);
+        assert!(out.contains("created 1 of `count: 3`"), "{out}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// A tf listener's node spinning on its own thread while `/s` is still
+    /// being built is no first spin of `/s`.
+    #[test]
+    fn k36_a_background_nodes_spin_is_not_the_nodes_own() {
+        let (mut re, tmp) = k36_engine(3, false, "k36d");
+        k36_spin(&mut re, "/s/transform_listener_impl_5f2a", 0);
+        for h in 9..12 {
+            k36_create(&mut re, h, 1);
+        }
+        k36_spin(&mut re, "/s", 2);
+        let out = violations(&mut re, &tmp);
+        assert!(!out.contains("endpoint-count-runtime"), "{out}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Each instance is judged on its own takes: a silent one is reported,
+    /// by its index, while the other takes on time.
+    #[test]
+    fn k36_a_silent_instance_is_not_hidden_by_a_live_one() {
+        use crate::interception::EventKind::{Publish, Take};
+        let (mut re, tmp) = k36_engine(2, false, "k36e");
+        k36_create(&mut re, 9, 0);
+        k36_create(&mut re, 10, 0);
+        k36_spin(&mut re, "/s", 1);
+        for k in 0..6u64 {
+            let stamp = k as u32 + 1;
+            re.observe(&ev(Publish, "/t", 1, k * 20, stamp));
+            re.observe(&ev(Take, "/t", 9, k * 20 + 1, stamp));
+        }
+        re.tick(120 * 1_000_000);
+        let out = violations(&mut re, &tmp);
+        assert!(out.contains("outage-runtime"), "{out}");
+        assert!(out.contains("/s/in (instance 1)"), "{out}");
+        assert!(!out.contains("/s/in (instance 0)"), "{out}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn k36_a_node_never_seen_to_spin_is_unverified_not_a_violation() {
+        let (mut re, tmp) = k36_engine(1, false, "k36f");
+        k36_create(&mut re, 9, 0);
+        re.judge_unspun(1_000_000);
+        let out = violations(&mut re, &tmp);
+        assert!(!out.contains("endpoint-count-runtime"), "{out}");
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// max_outage 50 ms: takes 40 ms apart hold; a 70 ms gap does not.
