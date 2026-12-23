@@ -1019,12 +1019,22 @@ Kernel-level notes:
 
 A schedule alone does not bound a delay. At launch play_launch reads what else
 real-time work depends on and names each weakness: a kernel that is not
-PREEMPT_RT, a CPU frequency that changes with load, a deep idle state, other
-work or device interrupts on the real-time CPUs, transparent huge pages, and
-memory that is not locked. The same list is in `play_launch verify` (for all
+PREEMPT_RT, a CPU frequency that changes with load, a deep idle state, a second
+online CPU on a real-time core, CPUs of different types where a node may run on
+any, device interrupts on the real-time CPUs, transparent huge pages, and memory
+that is not locked. The same list is in `play_launch verify` (for all
 CPUs), on the Health page (`rt_host`) and, with every value read, in
 `play_log/<run>/host_model.json`. It does not stop a launch, `strict` included.
 The values are not yet compared with the ones the plan was made for.
+
+Two of these are judged for each real-time node before a run, when you pass
+`check --host play_log/<run>/host_model.json`:
+
+- `core-types-mixed`: its CPUs are of different types (P-cores and E-cores), so
+  one `budget` does not hold on all of them. Give it CPUs of one type and measure
+  its budget there.
+- `core-shared`: its core has two CPUs online (hyperthreading), and a thread on
+  the other one slows it. Take one of them offline.
 
 `check --explain` prints what the guarantees assume for your plan, and whether
 each assumption is enforced, monitored or only assumed.

@@ -67,8 +67,8 @@ it, with its premises. "Standard" means sound by standard analysis only.
 | R8 | the ranked executor (W6), composables on one container thread | `answer_sound` with callback ranks inside a level; passes beside a timer counted (P1's note) | proved for the cases P1's note lists |
 | R9 | multi-threaded executors | nothing | NOT BOUNDED |
 | R10 | a callback that blocks (a lock, a synchronous call) | nothing (`suspends`) | NOT BOUNDED, unless a stated bounding protocol (`middleware_locks`) |
-| R11 | hybrid CPUs (P-cores and E-cores) | the analysis assumes one speed per thread; sound only if a thread's CPU set is all one core type and its costs were measured there | depends on the plan; not checked |
-| R12 | SMT siblings both running | interference from the sibling is not modelled | not covered; take siblings offline or keep them idle |
+| R11 | hybrid CPUs (P-cores and E-cores) | the analysis assumes one speed per thread; sound only if a thread's CPU set is all one core type and its costs were measured there | depends on the plan; `check --host` warns where a node's CPUs differ (`core-types-mixed`), not where the costs were measured |
+| R12 | SMT siblings both running | interference from the sibling is not modelled | not covered; take siblings offline or keep them idle. `check --host` warns where one is online (`core-shared`) |
 
 ## 5. What changes
 
@@ -89,7 +89,7 @@ it, with its premises. "Standard" means sound by standard analysis only.
    comparisons: distinct priorities in the read-back, throttling from the host
    model, suspension from `callbacks.json`. A failed premise is a Health issue
    and lowers the verdict in the run's report.
-4. **Hardware rows.** R11 and R12 become `check` warnings when the host model
+4. **Hardware rows** (#113, done). R11 and R12 are `check` warnings when the host model
    shows a hybrid CPU or online SMT siblings on a real-time CPU.
 5. **A review rule.** Every new encoding or analysis term names the theorem
    that covers it, or says "standard analysis, unproved". The question at
