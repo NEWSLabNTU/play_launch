@@ -37,6 +37,7 @@ pub mod graph;
 pub mod host;
 pub mod logs;
 pub mod params;
+pub mod premises;
 pub mod sched;
 pub mod startup;
 pub mod tf;
@@ -889,6 +890,7 @@ pub async fn run_health_task(inputs: HealthInputs) {
     } = inputs;
     let accepted_conds = accepted_error_conditions(&accepted_errors);
     let mut book = HealthBook::with_journal(&log_dir);
+    let started_ms = unix_ms(SystemTime::now());
     let dds_env = discovery::dds_env_splits(&model);
     let mut startup_drops = discovery::StartupDrops::default();
     let mut last_report = String::new();
@@ -968,7 +970,23 @@ pub async fn run_health_task(inputs: HealthInputs) {
         let mut conditions = accepted_conds.clone();
         ticks += 1;
         if ticks.is_multiple_of(sched_audit::AUDIT_PERIOD.as_secs()) {
-            sched_conds = sched::conditions(&sched_audit::sweep());
+            let findings = sched_audit::sweep();
+            sched_conds = sched::conditions(&findings);
+            // The proof's premises, on a run with a real-time plan (the host
+            // is read only then).
+            if let Some(host) = sched_audit::host_reads() {
+                let rows = jobs::latest();
+                let expected = jobs::expected_nodes();
+                let read = premises::judge(
+                    &findings,
+                    sched_audit::real_time_processes().len(),
+                    Some(&host),
+                    &rows,
+                    expected.as_deref(),
+                );
+                premises::write(&log_dir, started_ms, unix_ms(now), &read);
+                sched_conds.extend(premises::conditions(&read));
+            }
             sched_conds.extend(sched::memory_and_host_conditions(
                 &sched_audit::sweep_memory(),
                 &sched_audit::host_weaknesses(),

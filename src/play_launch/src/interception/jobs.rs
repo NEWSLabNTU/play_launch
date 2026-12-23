@@ -23,6 +23,14 @@ pub fn expect(nodes: HashMap<String, Option<u64>>) {
     let _ = EXPECTED.set(nodes);
 }
 
+/// The real-time nodes whose callbacks are reported; `None` when none are
+/// (interception off, or no real-time node).
+pub fn expected_nodes() -> Option<Vec<String>> {
+    let mut nodes: Vec<String> = EXPECTED.get()?.keys().cloned().collect();
+    nodes.sort();
+    Some(nodes)
+}
+
 pub fn latest() -> Vec<CallbackUse> {
     ROWS.lock().unwrap().clone()
 }

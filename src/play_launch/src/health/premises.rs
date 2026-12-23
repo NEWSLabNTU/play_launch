@@ -1,0 +1,359 @@
+//! The premises of the response-time proof, read on the run
+//! (`docs/design/linux-realization-map.md`, sections 3 and 5.3).
+//!
+//! `check --explain` calls a bound proved when its configuration's row names
+//! rlm's `answer_sound` and the plan meets every premise it can show. Three
+//! premises only a run can show: the kernel holds the planned priorities, no
+//! budget limits real-time work, and no callback suspends partway through.
+//! Each is held, failed or unknown, and unknown is not held: a premise
+//! nothing read lowers a proved bound just as a failed one does.
+//!
+//! The Health task writes them to `premises.json` with the window they were
+//! read over, and opens an issue for each one that is not held.
+//! `check --explain --against <run>` reads the file and lowers each proved
+//! bound to bounded, naming the premise, or says it is backed for that run's
+//! window only.
+
+use super::{Condition, Severity, Subject};
+use crate::{execution::sched_audit::Finding, interception::jobs::CallbackUse};
+use serde::Serialize;
+use std::path::Path;
+
+pub const FILE_NAME: &str = "premises.json";
+/// The version of the file's layout, which `check --against` reads.
+pub const FORMAT: u32 = 1;
+
+/// The host reads the throttling premise needs, from the host model.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostReads {
+    pub kernel_release: Option<String>,
+    pub rt_runtime_us: Option<i64>,
+    pub rt_period_us: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Held,
+    Failed,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Premise {
+    /// `priorities`, `throttling` or `suspension`.
+    pub premise: &'static str,
+    pub status: Status,
+    /// What was read, in a sentence.
+    pub detail: String,
+}
+
+#[derive(Debug, Serialize)]
+struct File<'a> {
+    format: u32,
+    /// The window the premises were read over, in ms since the epoch: from
+    /// the Health task's start to this write. A premise held in it says
+    /// nothing of another run.
+    run: Window,
+    premises: &'a [Premise],
+}
+
+#[derive(Debug, Serialize)]
+struct Window {
+    start_unix_ms: u64,
+    end_unix_ms: u64,
+}
+
+/// The three premises, from one audit.
+///
+/// `planned` counts the real-time processes the audit compares; `expected`
+/// is the real-time nodes whose callbacks the interceptor reports, `None`
+/// when it reports none (interception off).
+pub fn judge(
+    findings: &[Finding],
+    planned: usize,
+    host: Option<&HostReads>,
+    rows: &[CallbackUse],
+    expected: Option<&[String]>,
+) -> Vec<Premise> {
+    vec![
+        priorities(findings, planned),
+        throttling(host),
+        suspension(rows, expected),
+    ]
+}
+
+fn priorities(findings: &[Finding], planned: usize) -> Premise {
+    let (status, detail) = if !findings.is_empty() {
+        let members: Vec<&str> = findings.iter().map(|f| f.member.as_str()).collect();
+        (
+            Status::Failed,
+            format!(
+                "the kernel does not hold the planned schedule of {}",
+                members.join(", ")
+            ),
+        )
+    } else if planned == 0 {
+        (
+            Status::Unknown,
+            "no real-time process has been compared with the plan yet".to_string(),
+        )
+    } else {
+        (
+            Status::Held,
+            format!("all {planned} real-time process(es) hold their planned policy and priority"),
+        )
+    };
+    Premise {
+        premise: "priorities",
+        status,
+        detail,
+    }
+}
+
+/// The release as (major, minor).
+fn release(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text.split(|c: char| !c.is_ascii_digit());
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
+fn throttling(host: Option<&HostReads>) -> Premise {
+    let (status, detail) = match host {
+        None => (
+            Status::Unknown,
+            "the host model was not read, so whether a budget limits real-time work is not \
+             known"
+                .to_string(),
+        ),
+        Some(h) => match (
+            h.kernel_release.as_deref().and_then(release),
+            h.rt_runtime_us,
+            h.rt_period_us,
+        ) {
+            (Some(r), _, _) if r >= (6, 12) => (
+                Status::Failed,
+                format!(
+                    "kernel {}: its server for ordinary work is a budget on real-time work, and \
+                     it was not read as off",
+                    h.kernel_release.as_deref().unwrap_or("?")
+                ),
+            ),
+            (Some(_), Some(-1), _) => (
+                Status::Held,
+                "real-time throttling is off (sched_rt_runtime_us = -1)".to_string(),
+            ),
+            (Some(_), Some(rt), Some(p)) if rt >= p => (
+                Status::Held,
+                format!("real-time throttling never engages (sched_rt_runtime_us {rt} of {p})"),
+            ),
+            (Some(_), Some(rt), Some(p)) => (
+                Status::Failed,
+                format!(
+                    "real-time throttling is on (sched_rt_runtime_us {rt} of {p}); whether it \
+                     engaged is not read"
+                ),
+            ),
+            _ => (
+                Status::Unknown,
+                "the kernel release or sched_rt_runtime_us could not be read".to_string(),
+            ),
+        },
+    };
+    Premise {
+        premise: "throttling",
+        status,
+        detail,
+    }
+}
+
+fn suspension(rows: &[CallbackUse], expected: Option<&[String]>) -> Premise {
+    let make = |status, detail| Premise {
+        premise: "suspension",
+        status,
+        detail,
+    };
+    let Some(expected) = expected else {
+        return make(
+            Status::Unknown,
+            "the interceptor reports no callbacks (interception is off), so whether one \
+             suspended is not known"
+                .to_string(),
+        );
+    };
+    let blocked: Vec<String> = rows
+        .iter()
+        .filter(|r| r.blocked.is_some_and(|n| n > 0))
+        .map(|r| format!("{} {}", r.node, r.callback))
+        .collect();
+    if !blocked.is_empty() {
+        return make(
+            Status::Failed,
+            format!(
+                "callbacks gave up the CPU while they ran: {}",
+                blocked.join(", ")
+            ),
+        );
+    }
+    let mut unknown: Vec<String> = rows
+        .iter()
+        .filter(|r| r.blocked.is_none())
+        .map(|r| format!("{} (an executor with several threads)", r.node))
+        .collect();
+    unknown.extend(
+        expected
+            .iter()
+            .filter(|n| !rows.iter().any(|r| &r.node == *n && r.runs > 0))
+            .map(|n| format!("{n} (no callback ran)")),
+    );
+    unknown.dedup();
+    if !unknown.is_empty() {
+        return make(
+            Status::Unknown,
+            format!("not shown for {}", unknown.join(", ")),
+        );
+    }
+    let runs: u64 = rows.iter().map(|r| r.runs).sum();
+    make(
+        Status::Held,
+        format!("no callback of a real-time node gave up the CPU in {runs} runs"),
+    )
+}
+
+/// One Health issue per premise not held.
+pub fn conditions(premises: &[Premise]) -> Vec<Condition> {
+    premises
+        .iter()
+        .filter(|p| p.status != Status::Held)
+        .map(|p| {
+            let (kind, severity, verb) = match p.status {
+                Status::Failed => ("premise_failed", Severity::Warning, "does not hold"),
+                _ => ("premise_unknown", Severity::Info, "is not shown"),
+            };
+            Condition {
+                key: format!("{kind}:{}", p.premise),
+                kind,
+                severity,
+                subject: Subject {
+                    kind: "host",
+                    name: "host".to_string(),
+                },
+                title: format!(
+                    "a premise of the response-time proof {verb} on this run: {}",
+                    p.premise
+                ),
+                detail: format!(
+                    "{}. A bound `check --explain` calls proved is only bounded for this run \
+                     (`check --explain --against` names it)",
+                    p.detail
+                ),
+                link: None,
+            }
+        })
+        .collect()
+}
+
+/// Write `premises.json`: best effort, as the other files of a run.
+pub fn write(log_dir: &Path, start_unix_ms: u64, end_unix_ms: u64, premises: &[Premise]) {
+    let file = File {
+        format: FORMAT,
+        run: Window {
+            start_unix_ms,
+            end_unix_ms,
+        },
+        premises,
+    };
+    match serde_json::to_string_pretty(&file) {
+        Ok(text) => {
+            let path = log_dir.join(FILE_NAME);
+            let tmp = log_dir.join(format!("{FILE_NAME}.tmp"));
+            if std::fs::write(&tmp, text).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+        Err(e) => tracing::debug!("could not write {FILE_NAME}: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host(release: &str, runtime: i64) -> HostReads {
+        HostReads {
+            kernel_release: Some(release.into()),
+            rt_runtime_us: Some(runtime),
+            rt_period_us: Some(1_000_000),
+        }
+    }
+
+    fn row(node: &str, runs: u64, blocked: Option<u64>) -> CallbackUse {
+        CallbackUse {
+            node: node.into(),
+            callback: "timer".into(),
+            runs,
+            blocked,
+            ..Default::default()
+        }
+    }
+
+    fn status(p: &[Premise], name: &str) -> Status {
+        p.iter().find(|p| p.premise == name).unwrap().status
+    }
+
+    #[test]
+    fn each_premise_is_held_only_where_something_shows_it() {
+        let nodes = vec!["/lidar".to_string()];
+        let ok = judge(
+            &[],
+            1,
+            Some(&host("6.8.0-rt", -1)),
+            &[row("/lidar", 10, Some(0))],
+            Some(&nodes),
+        );
+        assert!(ok.iter().all(|p| p.status == Status::Held), "{ok:?}");
+        assert!(conditions(&ok).is_empty());
+
+        // Nothing read: every premise unknown, none held.
+        let none = judge(&[], 0, None, &[], None);
+        assert!(none.iter().all(|p| p.status == Status::Unknown), "{none:?}");
+        assert_eq!(conditions(&none).len(), 3);
+
+        // Throttling: on, the fair server, and a runtime of the whole period.
+        let on = |h: HostReads| status(&judge(&[], 1, Some(&h), &[], None), "throttling");
+        assert_eq!(on(host("6.8.0-rt", 950_000)), Status::Failed);
+        assert_eq!(on(host("6.12.3-rt", -1)), Status::Failed);
+        assert_eq!(on(host("6.8.0-rt", 1_000_000)), Status::Held);
+        assert_eq!(
+            on(HostReads {
+                kernel_release: Some("6.8.0".into()),
+                ..Default::default()
+            }),
+            Status::Unknown
+        );
+
+        // Suspension: a blocked run fails it; a node with no run, or several
+        // threads, leaves it unknown.
+        let s =
+            |rows: &[CallbackUse]| status(&judge(&[], 1, None, rows, Some(&nodes)), "suspension");
+        assert_eq!(s(&[row("/lidar", 10, Some(2))]), Status::Failed);
+        assert_eq!(s(&[row("/lidar", 10, None)]), Status::Unknown);
+        assert_eq!(s(&[]), Status::Unknown);
+        assert_eq!(s(&[row("/lidar", 0, Some(0))]), Status::Unknown);
+
+        // A process that lost its schedule.
+        let lost = Finding {
+            member: "lidar".into(),
+            pid: 7,
+            task_name: "lidar".into(),
+            was_held: true,
+            deviations: vec![],
+        };
+        let p = judge(&[lost], 1, None, &[], None);
+        assert_eq!(status(&p, "priorities"), Status::Failed);
+        assert!(
+            conditions(&p)
+                .iter()
+                .any(|c| c.key == "premise_failed:priorities")
+        );
+    }
+}
