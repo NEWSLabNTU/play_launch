@@ -596,6 +596,20 @@ impl EventLog {
         let dir = match event.kind {
             EventKind::Publish => measure::Dir::Publish,
             EventKind::Take => measure::Dir::Take,
+            // play_launch #105: a timer callback, so `measure` can cost a
+            // timer-triggered path. Only timers: a message callback is
+            // already measured from its take.
+            EventKind::JobEnd if event._pad[0] == measure::TIMER_TRIGGER => {
+                self.write_record(&measure::Record::Job(measure::JobRecord {
+                    n: node.to_string(),
+                    id: event.handle,
+                    t: event.monotonic_ns,
+                    e: event.topic_hash,
+                    c: event.cpu_ns,
+                    tid: event.tid,
+                }));
+                return;
+            }
             _ => return,
         };
         self.seen.insert(event.topic_hash);
