@@ -8,6 +8,15 @@ allowance heavily.
 
 ## Unreleased
 
+- **Fixed:** Health's `monitor_late` tracks the whole run (#142). It gives
+  the longest wait and the share of late sweeps, becomes a warning when 5%
+  or more of the sweeps were late, and stays open while that holds. At the
+  end of a run that judges a contract, `run_info.json` has a `detection`
+  block, and a run whose monitor was ever late logs `detection not
+  bounded: ...`. `health.jsonl` now journals a change of an open issue's
+  severity and every issue still open at the end, in its last state; it
+  used to hold only an issue's first state, which read as one that never
+  refreshed.
 - **Added:** `measure` costs a timer-triggered path (#105). A run that
   records events from its start (`--record-events`) now records every
   process's timer callbacks too (the interceptor's `JobEnd`, `j` records in

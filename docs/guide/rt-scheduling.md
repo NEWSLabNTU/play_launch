@@ -1119,7 +1119,15 @@ enforced, play_launch judges the contract on a thread of its own:
 
 The Health page reports `monitor_late` when an event or a silence could have
 waited longer than a bound to be judged, and `monitor_not_scheduled` when the
-thread lost its priority. Both settings are in the `--config` file:
+thread lost its priority. `monitor_late` gives the latest wait, the longest
+over the run and the share of sweeps that were late; it is a warning when the
+thread is real-time, or when 5% or more of the sweeps were late, and then stays
+open for the rest of the run. Without a real-time plan the thread is an
+ordinary one, so on a loaded machine detection time is not bounded: at the end
+of such a run play_launch logs `detection not bounded: ...` and writes the same
+figures to `run_info.json` under `detection` (`bounded`, `late_sweeps`,
+`sweeps`, `late_share`, `max_ms`). A violation's reported time can lag the
+event by up to that `max_ms`. Both settings are in the `--config` file:
 
 ```yaml
 realtime:

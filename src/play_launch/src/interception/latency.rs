@@ -114,6 +114,10 @@ impl Histogram {
         Some(self.max_ns as f64 / 1e6)
     }
 
+    pub(crate) fn max_ns(&self) -> u64 {
+        self.max_ns
+    }
+
     pub(crate) fn max_ms(&self) -> Option<f64> {
         (self.total > 0).then(|| self.max_ns as f64 / 1e6)
     }
