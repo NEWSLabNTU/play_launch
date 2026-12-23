@@ -1,5 +1,7 @@
 # Phase 58 — Deriving scheduling from contracts: cost, deadlines, reservations
 
+> **Tracked in GitHub:** [#46](https://github.com/nano-ros-project/play_launch/issues/46). Remaining work and its status live there, not in this doc.
+
 **Status:** 🚧 in progress — **W2 done** (2026-08-13); **W3.a done** (cost reaches
 `MapperPath`, branch vocabulary decided: infer, do not author); W3.b-d and W5
 outstanding

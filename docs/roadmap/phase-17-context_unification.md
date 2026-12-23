@@ -1,5 +1,7 @@
 # Phase 17: Context Unification
 
+> **Tracked in GitHub:** [#42](https://github.com/nano-ros-project/play_launch/issues/42). Remaining work and its status live there, not in this doc.
+
 **Status**: Phases 17.1–17.6 complete, 17.7 (remaining parity) next
 **Started**: 2026-02-06
 **Priority**: High (Affects parser correctness and maintainability)

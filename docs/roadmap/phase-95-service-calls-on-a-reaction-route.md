@@ -1,5 +1,7 @@
 # Phase 95 - service calls on a reaction route
 
+> **Tracked in GitHub:** [#52](https://github.com/nano-ros-project/play_launch/issues/52). Remaining work and its status live there, not in this doc.
+
 **Status: ✅ complete (2026-10-27): rlm v0.2.5 + v0.2.6, play_launch W1-W4; the open decisions below stay for evaluation.** Replaces phase 85's D2. Design of record:
 rlm `docs/design/service-contracts.md` (related work, the six failure modes,
 the coverage table, six simulated workflows).

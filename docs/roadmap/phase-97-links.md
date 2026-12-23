@@ -1,5 +1,7 @@
 # Phase 97 - links: transport measured, sourced and checked against runs
 
+> **Tracked in GitHub:** [#53](https://github.com/nano-ros-project/play_launch/issues/53). Remaining work and its status live there, not in this doc.
+
 **Status (2026-11-04): P1-P4 done (rlm v0.3.4, play_launch 0.24.0); P5 not adopted (user decision, below); P6 deferred. Follow-up in rlm v0.3.5 / play_launch 0.24.1: no message or doc says a monitor holds a link, and a reaction chain's budget is judged on its walked route.** Design of record: rlm
 `docs/design/links.md` (refines design issue 55). Spans rlm, play_launch and
 nano-ros (pull requests). First consumer: the safety island (RTSS demo phase

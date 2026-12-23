@@ -1,5 +1,7 @@
 # Phase 100 - safety functions: what Safe-ROS teaches the contract
 
+> **Tracked in GitHub:** [#54](https://github.com/nano-ros-project/play_launch/issues/54). Remaining work and its status live there, not in this doc.
+
 **Status (2026-11-09): built (phase 102 M0 to M4); evaluated in phase
 102 M5. F8 is the one unit not done.** Design of record: rlm `docs/design/safety-functions.md`
 (design issue 58). Held to the contract's primitives rule, the work is one

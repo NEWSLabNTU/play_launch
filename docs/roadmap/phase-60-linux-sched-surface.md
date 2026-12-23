@@ -1,5 +1,7 @@
 # Phase 60 — Completing the Linux scheduling realizer
 
+> **Tracked in GitHub:** [#47](https://github.com/nano-ros-project/play_launch/issues/47). Remaining work and its status live there, not in this doc.
+
 **Status:** ✅ complete (2026-08-12) — W1–W8 all landed. The measured result is
 the headline and it is not the flattering one: **reservations lose to fixed
 priority on vanilla `rclcpp`** (W8). Deliberately NOT done, each with its

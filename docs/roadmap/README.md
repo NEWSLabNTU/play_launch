@@ -1,10 +1,37 @@
 # play_launch Roadmap
 
-Started October 2025. 97 phases total (1–95, plus 14.5 and 30b); 76 complete, 15 in progress, 5 planned, 1 dropped — as of 2026-10-27.
+**Work is tracked in GitHub issues** (since 2026-12-23): each effort with work
+left has a tracking issue (label `kind/tracking`), with the remaining items as
+its task list. The current main effort is
+[#59, the Linux guarantee chain](https://github.com/nano-ros-project/play_launch/issues/59).
+Phase docs stay in this directory as design and history; do not add status to
+them or to this page. A new multi-week effort gets a tracking issue, and a
+design doc under `docs/design/` when it needs one.
 
-Phase docs through phase 28 are in `archive/`; from phase 29 on, a phase's doc
-stays in this directory whatever its status, and its status line (the first
-few lines of the doc) is what the table and entries below are kept in step with.
+Phases with work left, and their tracking issues:
+
+| Phase | Tracking issue |
+|---|---|
+| 17 | [#42](https://github.com/nano-ros-project/play_launch/issues/42) |
+| 22 | [#43](https://github.com/nano-ros-project/play_launch/issues/43) |
+| 31 | [#44](https://github.com/nano-ros-project/play_launch/issues/44) |
+| 37 | [#45](https://github.com/nano-ros-project/play_launch/issues/45) |
+| 58 | [#46](https://github.com/nano-ros-project/play_launch/issues/46) |
+| 60 | [#47](https://github.com/nano-ros-project/play_launch/issues/47) |
+| 61 | [#48](https://github.com/nano-ros-project/play_launch/issues/48) |
+| 65 | [#49](https://github.com/nano-ros-project/play_launch/issues/49) |
+| 66 | [#50](https://github.com/nano-ros-project/play_launch/issues/50) |
+| 85 | [#51](https://github.com/nano-ros-project/play_launch/issues/51) |
+| 95 | [#52](https://github.com/nano-ros-project/play_launch/issues/52) |
+| 97 | [#53](https://github.com/nano-ros-project/play_launch/issues/53) |
+| 100 | [#54](https://github.com/nano-ros-project/play_launch/issues/54) |
+| 102 | [#55](https://github.com/nano-ros-project/play_launch/issues/55) |
+| 104 | [#56](https://github.com/nano-ros-project/play_launch/issues/56) |
+| 105 | [#57](https://github.com/nano-ros-project/play_launch/issues/57) |
+| 108 | [#58](https://github.com/nano-ros-project/play_launch/issues/58) |
+
+The table and entries below are the roadmap as it stood when tracking moved,
+kept as history. Its status column is no longer maintained.
 
 ---
 

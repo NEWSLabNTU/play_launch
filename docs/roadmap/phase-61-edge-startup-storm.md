@@ -1,5 +1,7 @@
 # Phase 61 — the edge startup storm
 
+> **Tracked in GitHub:** [#48](https://github.com/nano-ros-project/play_launch/issues/48). Remaining work and its status live there, not in this doc.
+
 Status: **W1 done** (diagnosis + admission control + OOM bias + two defect
 fixes). **W2 done** (staged startup: start consumers before producers).
 W3 — per-node isolation granularity — not started, and it is the item that

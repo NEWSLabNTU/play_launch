@@ -1,5 +1,7 @@
 # Phase 102 - the contract safety model: build order and evaluation
 
+> **Tracked in GitHub:** [#55](https://github.com/nano-ros-project/play_launch/issues/55). Remaining work and its status live there, not in this doc.
+
 **Status (2026-11-09): M0 to M4 done, M5 evaluated** (`docs/reports/safety-model/`). M0a: F0's verdict is that F4 is needed (phase 100). M0b: the field reader. M1: rlm v0.3.13 and the static checks. M2: the runtime checks. Each below. Puts phases 100 and
 101 (the work) into one build order and adds the evaluation that decides
 whether the model is right. Design of record: rlm

@@ -1,5 +1,7 @@
 # Phase 105: Web UI hardening and modernization
 
+> **Tracked in GitHub:** [#57](https://github.com/nano-ros-project/play_launch/issues/57). Remaining work and its status live there, not in this doc.
+
 **Status:** Done (2026-11-23), with the exceptions each wave names.
 **Fixes:** issue #0111.
 **Prior work:** phase 20 (Preact + htm + SSE), phases 50 and 53 (issue
