@@ -822,3 +822,20 @@ pub fn host_can_apply_rt_sched() -> bool {
     }
     false
 }
+
+/// The CPUs this process may use, in order. A node pinned to any other is
+/// refused (`EINVAL`) or not reported: a host with SMT off has gaps in its
+/// numbers (0, 2, 4, ...), and `isolcpus` takes CPUs out of this set.
+pub fn usable_cpus() -> Vec<usize> {
+    // SAFETY: a zeroed set is valid, and the kernel fills it.
+    let set = unsafe {
+        let mut set: libc::cpu_set_t = std::mem::zeroed();
+        let size = std::mem::size_of::<libc::cpu_set_t>();
+        assert_eq!(libc::sched_getaffinity(0, size, &mut set), 0);
+        set
+    };
+    (0..libc::CPU_SETSIZE as usize)
+        // SAFETY: the index is below CPU_SETSIZE.
+        .filter(|&c| unsafe { libc::CPU_ISSET(c, &set) })
+        .collect()
+}
