@@ -421,6 +421,14 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
     // model, where a remap in another launch file binds its publisher.
     let model = crate::ros::sched_derive::pre_sched_model(&dump, Some(&index));
     crate::ros::publish_age::check_publish_ages(&mut index, &model);
+    // play_launch #110 (autoware-contract #143): the launch's parameter values
+    // against the contracts' `params:` declarations, the check `resolve` and
+    // `launch` refuse the model on. A `params:` section is the node's complete
+    // declaration (rlm: "Parameters this node declares"), so `check` reports
+    // what they would refuse, under the rule `param-declaration`.
+    index
+        .merge_diagnostics
+        .extend(param_declaration_diagnostics(&model));
 
     // Phase 85 D6: the declared endpoints against a recorded run's.
     if let Some(run) = &inputs.against {
@@ -584,6 +592,32 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
 /// infos can be acknowledged, and this counts errors. An entry naming an
 /// error is itself `error[deviation-error]`, which counts here like any other
 /// error, so a negative test cannot be passed by acknowledging its error.
+/// The parameter-declaration findings `resolve` refuses on (errors) and
+/// embeds (warnings), as diagnostics of the rule `param-declaration`.
+fn param_declaration_diagnostics(
+    model: &ros_launch_manifest_model::SystemModel,
+) -> Vec<Diagnostic> {
+    let found = crate::ros::param_check::check_declared_params(model);
+    let diag = |severity, message: String| Diagnostic {
+        rule_id: "param-declaration".to_string(),
+        severity,
+        message,
+        path: "params".to_string(),
+        span: None,
+    };
+    found
+        .errors
+        .into_iter()
+        .map(|m| diag(Severity::Error, m))
+        .chain(
+            found
+                .warnings
+                .into_iter()
+                .map(|m| diag(Severity::Warning, m)),
+        )
+        .collect()
+}
+
 pub fn expect_verdict(
     index: &manifest_loader::ManifestIndex,
     expect: &[String],
