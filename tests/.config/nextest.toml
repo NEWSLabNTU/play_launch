@@ -170,6 +170,16 @@ filter = "binary(sched_apply) & test(the_contract_is_judged_on_time)"
 threads-required = "num-test-threads"
 slow-timeout = { period = "60s", terminate-after = 3 }
 
+# These start real-time nodes on the few CPUs they pick, and judge what ran
+# there: one at a time, or one test's nodes hold up, and are counted by,
+# another's.
+[test-groups.real-time-cpus]
+max-threads = 1
+
+[[profile.default.overrides]]
+filter = "binary(sched_apply)"
+test-group = "real-time-cpus"
+
 # It times messages from an ordinary node, which other tests would hold up.
 [[profile.default.overrides]]
 filter = "binary(sched_apply) & test(real_time_composables_run_their_most_urgent_callback_first)"
