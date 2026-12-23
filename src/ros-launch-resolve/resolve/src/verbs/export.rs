@@ -206,12 +206,11 @@ pub async fn export(inputs: ExportInputs) -> Result<ExportReport> {
                 .iter()
                 .find(|(_, members)| members.contains(key))
                 .map(|(s, _)| s.clone())
+                && opened.insert(scope.clone())
             {
-                if opened.insert(scope.clone()) {
-                    report.opened.push(format!("{scope}: {diff}"));
-                    opened_one = true;
-                    break;
-                }
+                report.opened.push(format!("{scope}: {diff}"));
+                opened_one = true;
+                break;
             }
         }
         if !opened_one {

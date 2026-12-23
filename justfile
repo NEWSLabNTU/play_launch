@@ -1374,6 +1374,10 @@ check:
     step "ros-launch-resolve (rustfmt)" \
         bash -c 'cd src/ros-launch-resolve && cargo +nightly fmt --check'
 
+    # Nothing ran clippy on the resolver, and fourteen lints had piled up.
+    step "ros-launch-resolve (clippy)" \
+        bash -c 'cd src/ros-launch-resolve && cargo clippy -p ros-launch-resolve -p ros-launch-rt-engine --all-targets -- -D warnings'
+
     # `tests/` is excluded from the root workspace, so nothing here reached it
     # and 55 sites across 26 files had drifted from the root `rustfmt.toml`.
     # That is not cosmetic: the next person to run `cargo fmt` there gets a

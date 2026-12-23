@@ -2720,7 +2720,7 @@ mod between_ends_tests {
         let v = |n: &str| -> PathVertex { (n.to_string(), None) };
         // s -> a -> b -> e, with b -> a closing a cycle on the way, and
         // x <-> y a cycle off the route.
-        let vertices = vec![v("s"), v("a"), v("b"), v("e"), v("x"), v("y")];
+        let vertices = [v("s"), v("a"), v("b"), v("e"), v("x"), v("y")];
         let edges = vec![
             (0, 1, 0.0),
             (1, 2, 0.0),
