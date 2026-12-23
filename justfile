@@ -884,6 +884,26 @@ test-ir:
     cd src/ros-launch-resolve/parser
     cargo nextest run -p play_launch_parser --features ir --no-fail-fast --failure-output final
 
+# Each surviving mutant is a change to `rt-engine` no test notices. Needs
+# `cargo install cargo-mutants`. The copies go to a directory outside this
+# repository on purpose: a copy under `tmp/` reads the colcon-generated
+# `.cargo/config.toml`, whose shared `target-dir` makes the parallel jobs
+# overwrite each other's binaries and the result meaningless.
+#
+# Mutation testing of the response-time arithmetic (issue #0127).
+mutants-engine jobs="6":
+    #!/usr/bin/env bash
+    set -e
+    command -v cargo-mutants >/dev/null || { echo "cargo-mutants is not installed: cargo install cargo-mutants"; exit 1; }
+    out="$PWD/tmp/mutants"
+    scratch=$(mktemp -d)
+    trap 'rm -rf "$scratch"' EXIT
+    cd src/ros-launch-resolve
+    TMPDIR="$scratch" cargo mutants -p ros-launch-rt-engine \
+        -f rt-engine/src/lib.rs -f rt-engine/src/cluster.rs \
+        -j {{jobs}} -o "$out"
+    echo "missed mutants: $out/mutants.out/missed.txt"
+
 # Bump the pinned `ros-launch-manifest` tag everywhere it is named.
 #
 #     just bump-manifest v0.1.7

@@ -983,6 +983,67 @@ mod tests {
         assert_eq!(bounds(&core), [Some(3), Some(17), Some(11)]);
     }
 
+    /// The same with a kernel section of 1: charged once, and once more for
+    /// each message on its way, since the CPU may go idle while it is (#0127,
+    /// a mutant that dropped the second charge survived). mid: 17 + 1 + 2.
+    #[test]
+    fn blocking_is_charged_again_for_each_message_on_its_way() {
+        let core = Core {
+            threads: vec![
+                thread("first", 3, vec![cb("first", 3, 20, 0)]),
+                thread("mid", 1, vec![after("mid", 8, "first", 1)]),
+                thread("last", 2, vec![after("last", 4, "mid", 1)]),
+            ],
+            blocking: vec![Blocking {
+                name: "kernel".into(),
+                longest: Fact::Known(MS),
+            }],
+            ..Default::default()
+        };
+        assert_eq!(bounds(&core)[1], Some(20));
+    }
+
+    /// What makes a window, for a reader: the textbook set's lowest thread is
+    /// a three times, b twice and itself once.
+    #[test]
+    fn a_window_names_what_makes_it() {
+        let core = Core {
+            threads: vec![
+                thread("a", 3, vec![cb("a", 3, 7, 0)]),
+                thread("b", 2, vec![cb("b", 3, 12, 0)]),
+                thread("c", 1, vec![cb("c", 5, 20, 0)]),
+            ],
+            ..Default::default()
+        };
+        let shares: Vec<(String, u64, Ns)> = one(&core)[2]
+            .shares
+            .iter()
+            .map(|s| (s.name.clone(), s.times, s.total / MS))
+            .collect();
+        assert_eq!(
+            shares,
+            [("a".into(), 3, 9), ("b".into(), 2, 6), ("c".into(), 1, 5)]
+        );
+    }
+
+    /// The most work in a window: two 4 ms callbacks every 10 ms, the CPU busy
+    /// for up to 8 ms before the window. A window of 10 ms that starts 1 ns
+    /// after a release meets both runs of the next one: 16 ms, less the 1 ns
+    /// already done.
+    #[test]
+    fn the_most_work_in_a_window() {
+        let core = Core {
+            threads: vec![
+                thread("a", 2, vec![cb("a", 4, 10, 0)]),
+                thread("b", 1, vec![cb("b", 4, 10, 0)]),
+            ],
+            ..Default::default()
+        };
+        let found = analyse(std::slice::from_ref(&core));
+        assert_eq!(found.most_work(0, 10 * MS), Some(16 * MS - 1));
+        assert_eq!(found.most_work(0, 12 * MS), Some(16 * MS));
+    }
+
     /// A message almost a period on its way meets the next, prompt one.
     #[test]
     fn a_late_message_and_the_next_are_both_counted() {

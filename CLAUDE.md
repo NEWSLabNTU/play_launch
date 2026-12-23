@@ -770,6 +770,31 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
 
 ## Key Recent Changes
 
+- **2026-12-23**: **Best cases, reservations and clusters in the
+  response-time analysis** (#0128, #0129, #0134, #0138; #0127 and #0130
+  progress). `ros-launch-rt-engine` carries a best case beside the worst
+  (`Callback::best`, `Verdict::best`; 0 where nothing states one), and
+  `response-jitter` / `chain-response-jitter` judge `max_jitter` on the
+  spread. `cluster::global_fp` (Bertogna-Cirinei) and `cluster::global_edf`
+  (GFB density test) analyse several CPUs; `sched_rta` gives reserved nodes
+  a response time in their partition (probe fact
+  `reservation_partition_cpus`, or `terms.reservation_partition`) and
+  charges each reservation to the fixed-priority threads. `global_fp` waits
+  for #0137 to be reached from a plan. `terms.parameter_services` counts
+  each node's parameter services. `read-wait-unknown` is a warning naming
+  the total a lower bound where a chain fits. A reserved node's later
+  threads are given their `SCHED_FIFO` for 15 s after the apply
+  (`settle_reservation`). Four things a later change must keep: a missing
+  best case is 0, which only loosens a jitter verdict; `window()` refuses a
+  load of the whole CPU with anything more at once (else it stepped a
+  nanosecond at a time towards the horizon) and treats its step backstop as
+  no bound; `tests/bounded.rs` pins the single-callback bound to the
+  textbook busy period on 1944 systems, so a change to the window
+  arithmetic is checked against a second computation; and `just
+  mutants-engine` must run its copies outside the repository, since one
+  under `tmp/` shares colcon's target directory and gives meaningless
+  results (the first run did).
+
 - **2026-12-22**: **rlm v0.3.65: a reaction no fault starts, and the
   earliest route's two short bounds** (rlm #71, #79, K46; issue 0140).
   `reaction-unreachable` refuses a reaction path released by the input it

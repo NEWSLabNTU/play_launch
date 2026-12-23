@@ -31,3 +31,13 @@ CPUs and client callbacks have no bound and say so; the parameter services every
 rclcpp node has are not counted; the lock table of note §11 is one stated term;
 the host terms are a file given to `check`, since rlm's platform file has no
 place for them; and nothing was measured on a PREEMPT_RT kernel.
+
+**2026-12-23.** `SCHED_DEADLINE` nodes are analysed in their partition by
+earliest deadline (#0129), and each reservation is charged to the
+fixed-priority threads. The parameter services are counted where
+`terms.parameter_services` states their cost, as one more callback on each
+node's thread; without it they stay a named assumption. Still open:
+several-threaded executors, nodes free to use several CPUs (waits for
+#0137, the library's `cluster::global_fp` is ready), client callbacks, the
+lock table as one term, host terms in rlm's platform file, and a PREEMPT_RT
+measurement.

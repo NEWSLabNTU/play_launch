@@ -50,5 +50,26 @@ with either is still a defect in one of them until shown otherwise.
   million steps as a backstop, both as "no bound".
 - **Global analysis** (#0129) has its own attack by simulation.
 
+- **Mutation score**, `just mutants-engine` (cargo-mutants 27.1 over
+  `rt-engine/src/lib.rs` and `cluster.rs`): first valid run 140 caught, 60
+  missed, 4 timeouts. The survivors that could hide a wrong bound got tests:
+  the second blocking charge for a message on its way (no test met it), the
+  window's shares, `most_work`'s step points, a response exactly at the
+  period and a search that passes it in `global_fp`, no bound above leaving
+  none below, the density test on three CPUs (two CPUs made `m - 1` equal 1,
+  hiding a `*` turned `+`), and reservations out of order. A block of
+  `global_fp` that re-checked what `solve` already guarantees was dead and
+  is gone. Now: 162 caught, 34 missed, 4 timeouts, 14 unviable.
+  Of the 34: 14 are in `window`'s early refusal and step backstop, where a
+  mutant only makes the same "no bound" slower; 9 move a boundary that
+  cannot change a verdict (64 streams, a tie, a zero-cost source, a
+  zero-total share, the density tolerance); 1 makes the window prefer the
+  more conservative of its two countings; 10 are in the round limit for
+  response times that keep raising each other, which no test reaches: that
+  path is open.
+  (An earlier run reported 53 missed and was wrong: its copies under `tmp/`
+  shared colcon's target directory, so jobs ran each other's binaries.)
+
 Open: the differential against the executable Lean model (rlm#22) and
-against MAST or POET, none of which is available here; the mutation score.
+against MAST or POET, none of which is available here; a system that
+reaches the round limit.

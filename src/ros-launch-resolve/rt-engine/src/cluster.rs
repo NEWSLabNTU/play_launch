@@ -202,44 +202,23 @@ pub fn global_fp(cpus: u32, tasks: &[Task]) -> Vec<Verdict> {
             o => Err(o.clone()),
         });
     }
-    // An equal-priority thread taken at its period must have kept to it.
-    let mut out: Vec<Verdict> = tasks
+    // An equal-priority thread not yet analysed was taken to end within its
+    // period less its jitter; `solve` bounds none past that, so each one that
+    // got a bound did.
+    tasks
         .iter()
-        .zip(&response)
+        .zip(response)
         .map(|(t, r)| {
             verdict(
                 t,
                 match r {
-                    Some(Ok(r)) => Outcome::Bounded(*r),
-                    Some(Err(o)) => o.clone(),
+                    Some(Ok(r)) => Outcome::Bounded(r),
+                    Some(Err(o)) => o,
                     None => unreachable!("every task is analysed"),
                 },
             )
         })
-        .collect();
-    let broken = tasks
-        .iter()
-        .zip(&out)
-        .any(|(t, v)| match (&v.outcome, &t.arrival) {
-            (Outcome::Bounded(r), Fact::Known(a)) => r.saturating_add(a.jitter) > a.period,
-            _ => false,
-        });
-    if broken {
-        for v in &mut out {
-            if let Outcome::Bounded(r) = v.outcome {
-                v.outcome = Outcome::Unbounded {
-                    missing: vec![
-                        "a response time within every thread's period less its jitter: one \
-                         thread's next run may come before its last one ends, which global \
-                         analysis does not cover"
-                            .into(),
-                    ],
-                    known: Some(r),
-                };
-            }
-        }
-    }
-    out
+        .collect()
 }
 
 /// The least fixed point for one thread, or none within its period.
@@ -415,6 +394,56 @@ mod tests {
         assert_eq!(bounds(&v)[2], None);
     }
 
+    /// A response time exactly at the period still bounds: b is 2, then 3,
+    /// then 4 = its period, where a's second run no longer fits.
+    #[test]
+    fn a_response_at_the_period_is_a_bound() {
+        let v = global_fp(1, &[task("a", 2, 2, 4), task("b", 1, 2, 4)]);
+        assert_eq!(bounds(&v), [Some(2), Some(4)]);
+    }
+
+    /// One step can carry the search past the period (b: 5, 7, then 11): no
+    /// bound, though a later fixed point exists past it.
+    #[test]
+    fn a_search_that_passes_the_period_has_no_bound() {
+        let v = global_fp(
+            1,
+            &[
+                task("a1", 3, 4, 10),
+                task("a2", 2, 4, 10),
+                task("b", 1, 5, 10),
+            ],
+        );
+        assert_eq!(bounds(&v), [Some(4), Some(8), None]);
+    }
+
+    /// A more urgent thread without a bound leaves none below it, and a
+    /// period of 0 is named, not divided by.
+    #[test]
+    fn no_bound_above_is_no_bound_below() {
+        let v = global_fp(
+            1,
+            &[
+                task("a", 3, 9, 10),
+                task("b", 2, 5, 10),
+                task("c", 1, 1, 1_000),
+            ],
+        );
+        assert_eq!(bounds(&v), [Some(9), None, None]);
+        let Outcome::Unbounded { missing, .. } = &v[2].outcome else {
+            panic!()
+        };
+        assert!(
+            missing[0].contains("every thread at or above c's priority"),
+            "{missing:?}"
+        );
+        let v = global_fp(1, &[task("z", 1, 1, 0)]);
+        let Outcome::Unbounded { missing, .. } = &v[0].outcome else {
+            panic!()
+        };
+        assert_eq!(missing, &["a period for z"]);
+    }
+
     fn res(name: &str, runtime: Ns, deadline: Ns, period: Ns) -> Reservation {
         Reservation {
             name: name.into(),
@@ -435,6 +464,28 @@ mod tests {
         let mut more = set.to_vec();
         more.push(res("d", 3, 10, 10));
         assert!(bounds(&global_edf(2, &more)).iter().all(Option::is_none));
+    }
+
+    /// On three CPUs the test is 3 - 2 x the largest density: four servers at
+    /// 0.45 add up to 1.8, below 2.1, so they fit.
+    #[test]
+    fn the_density_test_weighs_the_largest_by_the_cpus_less_one() {
+        let set: Vec<Reservation> = (0..4).map(|i| res(&format!("r{i}"), 9, 20, 20)).collect();
+        assert!(bounds(&global_edf(3, &set)).iter().all(|b| *b == Some(20)));
+        // A fifth makes 2.25: none.
+        let mut more = set.clone();
+        more.push(res("r4", 9, 20, 20));
+        assert!(bounds(&global_edf(3, &more)).iter().all(Option::is_none));
+    }
+
+    /// A reservation must have runtime <= deadline <= period; equal is one.
+    #[test]
+    fn a_reservation_out_of_order_has_no_bound() {
+        assert_eq!(bounds(&global_edf(1, &[res("a", 5, 5, 5)])), [Some(5)]);
+        assert_eq!(bounds(&global_edf(4, &[res("a", 2, 11, 10)])), [None]);
+        let mut r = res("a", 6, 5, 10);
+        r.cost = Fact::Known(5);
+        assert_eq!(bounds(&global_edf(4, &[r])), [None]);
     }
 
     #[test]

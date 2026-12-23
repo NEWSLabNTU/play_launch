@@ -50,6 +50,9 @@ struct Terms {
     /// The CPUs of the partition `SCHED_DEADLINE` threads run in, where the
     /// host model does not say (#0129).
     reservation_partition: Option<Partition>,
+    /// What answering its parameter services costs each rclcpp node, on its
+    /// own executor (#0130).
+    parameter_services: Option<Work>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -100,6 +103,7 @@ impl Host {
                 for (key, d) in [
                     ("interrupts", &t.interrupts),
                     ("middleware_threads", &t.middleware_threads),
+                    ("parameter_services", &t.parameter_services),
                 ] {
                     if d.as_ref().is_some_and(|w| w.period.as_nanos() <= 0) {
                         eyre::bail!(
@@ -115,6 +119,7 @@ impl Host {
                 o.middleware_locks = t.middleware_locks.or(o.middleware_locks.take());
                 o.reservation_partition =
                     t.reservation_partition.or(o.reservation_partition.take());
+                o.parameter_services = t.parameter_services.or(o.parameter_services.take());
             }
         }
         Ok(out)
@@ -171,6 +176,22 @@ impl Host {
                     .into(),
             ),
         }
+    }
+
+    /// The parameter services of one node as one more callback on its
+    /// thread, `(cost, arrival, source)`, where a term states them. The cost
+    /// can fall at the end of one period and the start of the next.
+    pub fn parameter_services(&self) -> Option<(Ns, Arrival, String)> {
+        let t = self.terms.parameter_services.as_ref()?;
+        let (cost, period) = (nanos(&t.cost), nanos(&t.period));
+        Some((
+            cost,
+            Arrival {
+                period,
+                jitter: period.saturating_sub(cost),
+            },
+            t.source.clone(),
+        ))
     }
 
     /// The share of time the kernel allows real-time work, `(runtime, period)`,

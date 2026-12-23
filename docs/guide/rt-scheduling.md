@@ -1191,6 +1191,8 @@ terms:
   interrupts:         { cost: 60us, period: 10ms, source: "rtla osnoise" }
   middleware_threads: { cost: 200us, period: 10ms, source: "measured on the target" }
   middleware_locks:   { longest: 30us, source: "measured on the target" }
+  # Each node's parameter services, on its own executor thread:
+  parameter_services: { cost: 100us, period: 100ms, source: "measured on the target" }
   # Only where the host model does not say (a run started outside the partition):
   reservation_partition: { cpus: 2, source: "provision_rt_cpuset.sh" }
 ```
@@ -1224,6 +1226,8 @@ Taken as given, and printed below the table: callbacks do not block, a node has
 one executor thread, publishes once per run, and has no callback the contract
 does not state. The last is never quite true: every rclcpp node also answers its
 parameter services and `/parameter_events` (about 0.1 ms each on a Neoverse-N1).
+State `terms.parameter_services` and they are counted as one more callback on
+each node's thread, and the note says so.
 `interception/callbacks.json` of a run lists every callback, and each one that
 blocked. Writing a line to a file can block: in one run of the demo a `printf`
 held a callback for 692 ms.

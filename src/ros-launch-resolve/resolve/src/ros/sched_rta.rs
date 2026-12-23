@@ -100,6 +100,8 @@ pub struct Responses {
     /// What the bounds rest on besides the facts given, beyond what every
     /// one does (the closing note of `render`).
     pub premises: BTreeSet<String>,
+    /// Where the cost of the parameter services was stated, if it was.
+    pub parameter_services: Option<String>,
 }
 
 /// A reservation's runtime, deadline and period, in nanoseconds.
@@ -408,6 +410,17 @@ impl<'a> Builder<'a> {
                 })
                 .collect();
 
+            // Every rclcpp node answers its parameter services on its own
+            // executor; counted where a term states what that costs.
+            if let Some((cost, arrival, _)) = self.host.parameter_services() {
+                mine.push(Callback {
+                    name: format!("{node}/parameter services"),
+                    cost: Fact::Known(cost),
+                    best: None,
+                    rank: UNRANKED,
+                    releases: vec![Release::Every(Fact::Known(arrival))],
+                });
+            }
             mine.extend(servers.into_iter().flatten().map(|(ep, s)| Callback {
                 name: format!("{node}/{ep}"),
                 cost: cost.clone(),
@@ -859,6 +872,7 @@ pub fn responses(
         }
     }
     out.chains = chains(index, &graph, &out.paths);
+    out.parameter_services = host.parameter_services().map(|(_, _, from)| from);
     if !builder.reserved().is_empty() {
         out.premises.insert(cluster::GLOBAL_EDF_PREMISE.to_string());
         if let Fact::Known((m, from)) = host.reservation_cpus() {
@@ -1215,12 +1229,21 @@ impl Responses {
                 out.push_str(&format!("  {:>4}. {n}\n", i + 1));
             }
         }
-        out.push_str(
+        out.push_str(&format!(
             "  Taken as given: callbacks do not block, a node runs one executor thread and publishes \
-             once per run, and it has no callback the contract does not state. Not counted: the \
-             parameter services and /parameter_events, which every rclcpp node also answers. \
+             once per run, and it has no callback the contract does not state. {} \
              `callbacks.json` of a run lists every callback and each one that blocked.\n",
-        );
+            match &self.parameter_services {
+                Some(from) => format!(
+                    "Counted: each node's parameter services ({from}). Not counted: \
+                     /parameter_events, where a node subscribes to it."
+                ),
+                None => "Not counted: the parameter services and /parameter_events, which \
+                         every rclcpp node also answers (state `terms.parameter_services` to \
+                         count them)."
+                    .to_string(),
+            }
+        ));
         for p in &self.premises {
             out.push_str(&format!("  Taken as given too: {p}.\n"));
         }
@@ -1517,6 +1540,30 @@ overrides:
                 .any(|m| m.contains("as an `arrival_curve` on the subscription")),
             "{:?}",
             missing(&r, "/brake")
+        );
+    }
+
+    /// #0130: a stated cost of the parameter services is one more callback on
+    /// each node's thread. Its cost can fall at the end of one period and the
+    /// start of the next, so lidar takes 2 + 2 x 1 = 4, and the note says it is
+    /// counted.
+    #[test]
+    fn stated_parameter_services_are_counted_on_each_node() {
+        let terms = format!(
+            "{QUIET}  parameter_services: {{ cost: 1ms, period: 100ms, source: measured }}\n"
+        );
+        let host = [hosts::model("6.8.0-rt", true, -1), terms];
+        let host: Vec<&str> = host.iter().map(String::as_str).collect();
+        let r = run(LAUNCH, CONTRACT, PLAN, &host, false);
+        assert_eq!(ms(&r, "/lidar"), Some(4.0));
+        assert!(
+            r.render()
+                .contains("Counted: each node's parameter services (measured)")
+        );
+        assert!(
+            on_quiet(CONTRACT, PLAN)
+                .render()
+                .contains("state `terms.parameter_services`")
         );
     }
 
