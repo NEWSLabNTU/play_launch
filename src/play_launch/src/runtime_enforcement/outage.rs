@@ -99,6 +99,9 @@ pub struct OutageMonitor {
     /// Episode starts, oldest first, pruned to the window.
     episodes: VecDeque<u64>,
     outages_reported: bool,
+    /// How long each reported outage lasted (expected time with no on-time
+    /// take), once an on-time take has ended it; read by [`Self::take_closed`].
+    closed: Vec<u64>,
 }
 
 impl OutageMonitor {
@@ -117,6 +120,7 @@ impl OutageMonitor {
             episode_open: false,
             episodes: VecDeque::new(),
             outages_reported: false,
+            closed: Vec::new(),
         }
     }
 
@@ -166,12 +170,21 @@ impl OutageMonitor {
     /// An on-time take at `at_ns` ends the current interval.
     pub fn on_time_take(&mut self, at_ns: u64) -> Vec<OutageFinding> {
         let out = self.advance(at_ns);
+        if self.outage_reported {
+            self.closed.push(self.accrued_ns);
+        }
         self.close_down(at_ns.max(self.last_ns));
         self.accrued_ns = 0;
         self.first = false;
         self.outage_reported = false;
         self.episode_open = false;
         out
+    }
+
+    /// The lengths of the reported outages ended since the last call, in
+    /// order (play_launch #119).
+    pub fn take_closed(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.closed)
     }
 
     /// The next `len` of expected time, from `last_ns`: does it start an
