@@ -1,8 +1,9 @@
 # What the proof covers on Linux: the realization map
 
 Status: draft, 2026-12-23. Owner: play 142 manager. Rows R2 to R6 follow nros
-241's reading of `answer_sound` (2026-12-23); rlm will collect the model's
-premises in `proofs/docs/premises.md`, which this note will cite when it lands.
+241's reading of `answer_sound` (2026-12-23). The model's premises are collected
+in ros-contract's `proofs/docs/premises.md` (main 31c2b06); the Lean docstrings
+stay the authority.
 
 ## 1. Why this exists
 
@@ -74,13 +75,16 @@ it, with its premises. "Standard" means sound by standard analysis only.
 1. **Verdict kinds.** `sched_rta` gives each verdict its kind from its row and
    from the premise checks; `check --explain` prints it, and `--format json`
    carries it. The ledger's P1 note names rows, not "one core".
-2. **Plans that land in proved rows.** The mapper breaks ties into distinct
-   `SCHED_FIFO` priorities where the band has room (R1), and otherwise keeps
-   the tie at one priority under `SCHED_FIFO` (R2), never `SCHED_RR` (R3). RR
-   buys only fairness inside the group, and a group whose jobs each finish
-   within their period loses nothing to FIFO. The mapper is rlm's, so this is
-   an rlm change, requested 2026-12-23. A user who states `SCHED_RR` in an
-   override still gets it, with the verdict shown as bounded.
+2. **Plans that land in proved rows.** The mapper never derives `SCHED_RR`:
+   every tie runs under `SCHED_FIFO` (R2, proved with encoding (a)) and is
+   reported as an unmitigated priority tie (ros-contract draft PR #114, for the
+   tag after the cut). Ties are NOT broken into distinct priorities: that would
+   reverse rlm design issue #53, since an exact tie has no order but the node
+   name, which would make renaming a node change who preempts whom. A tie is
+   not unsound under FIFO, so nothing needs breaking. Breaking ties by a real
+   ordering fact (criticality, deadline, chain position) would be a new design
+   issue in rlm. An explicit `SCHED_RR` override is still honoured, and shown
+   as bounded.
 3. **Premise checks.** The three "no" or "partly" rows of section 3 become
    comparisons: distinct priorities in the read-back, throttling from the host
    model, suspension from `callbacks.json`. A failed premise is a Health issue
@@ -93,7 +97,7 @@ it, with its premises. "Standard" means sound by standard analysis only.
 
 ## 6. Order
 
-1. nros 241's answer on R3: given, standard only. The mapper change (5.2) is with rlm.
+1. nros 241's answer on R3: given, standard only. The mapper change (5.2) is ros-contract PR #114.
 2. Verdict kinds and the ledger rows (play 142 manager).
 3. Premise checks, then the mapper's tie-breaking if R3 is standard only
    (play 118, after #98).
