@@ -1,7 +1,8 @@
 # What the proof covers on Linux: the realization map
 
-Status: draft, 2026-12-23. Owner: play 142 manager. Open question with nros 241
-(section 4, row R3).
+Status: draft, 2026-12-23. Owner: play 142 manager. Rows R2 to R6 follow nros
+241's reading of `answer_sound` (2026-12-23); rlm will collect the model's
+premises in `proofs/docs/premises.md`, which this note will cite when it lands.
 
 ## 1. Why this exists
 
@@ -55,11 +56,12 @@ it, with its premises. "Standard" means sound by standard analysis only.
 | # | Configuration | Covered by | Kind today |
 |---|---|---|---|
 | R1 | `SCHED_FIFO`, distinct priorities, one CPU per thread, single-threaded executor, throttling off | `answer_sound`, encoding with one task per level | proved, once #102's certificates run |
-| R2 | `SCHED_FIFO`, equal priorities on one CPU (FIFO among equals) | `answer_sound`, encoding (a): one level, distinct slots, rank 0 | proved, once #102's certificates run |
-| R3 | `SCHED_RR`, equal priorities (the mapper's `rr_policy_for_ties`) | **open: does encoding (a) model slice expiry, where an equal can preempt mid-job?** Asked nros 241. If not: standard only | bounded until answered |
+| R2 | `SCHED_FIFO`, equal priorities on one CPU (FIFO among equals) | `answer_sound`, encoding (a): one level, distinct slots, rank 0. `Obeys.hold` with `threshold ≤ level`: inside a level a started job runs to completion, which Linux gives a FIFO thread (one preempted by a higher priority stays at the head of its list). Premise: no job suspends or calls `sched_yield` mid-job (either sends it to the tail) | proved, once #102's certificates run |
+| R3 | `SCHED_RR`, equal priorities (the mapper's `rr_policy_for_ties`) | standard only. A slice expiry requeues a running thread behind its equals, which breaks `hold`. The textbook fix (count equals as interference) is sound for any work-conserving tie-break, but the run then does not obey the modified core's `start`/`preempt`, so `answer_sound` still does not apply. A theorem with `hold` relaxed for equal levels would cover it; nros 241 offered to write one if needed | bounded |
 | R4 | any of R1 to R3 with RT throttling on (kernels before 6.12, as `sched_rt_runtime_us` = 950000) | not `answer_sound`: throttling is a budget (`budgeted`) | bounded (the throttle is charged) |
-| R5 | 6.12+ with the fair server | the server as a load above all threads | bounded; whether the server is a budget in the model is to confirm |
-| R6 | `SCHED_DEADLINE` reservations in a partition | `cluster::global_edf` (GFB density test) | standard |
+| R5 | 6.12+ with the fair server, not ruled out by the host reads | the server is a budget (`budgeted`), so not `answer_sound` | bounded (charged as a load above all threads) |
+| R6 | `SCHED_DEADLINE` reservations in a partition | `cluster::global_edf` (GFB density test); a reservation is a budget, so not `answer_sound` | bounded |
+| R6b | `SCHED_OTHER` (`Priority::Default`, nice-only) | nothing | not analysed (no response time) |
 | R7 | several CPUs per thread (from #39, #98) | `cluster::global_fp` (Bertogna-Cirinei) | standard |
 | R8 | the ranked executor (W6), composables on one container thread | `answer_sound` with callback ranks inside a level; passes beside a timer counted (P1's note) | proved for the cases P1's note lists |
 | R9 | multi-threaded executors | nothing | NOT BOUNDED |
@@ -72,10 +74,13 @@ it, with its premises. "Standard" means sound by standard analysis only.
 1. **Verdict kinds.** `sched_rta` gives each verdict its kind from its row and
    from the premise checks; `check --explain` prints it, and `--format json`
    carries it. The ledger's P1 note names rows, not "one core".
-2. **Plans that land in proved rows.** Where the priority band has room, the
-   mapper breaks ties into distinct `SCHED_FIFO` priorities (R1), and falls
-   back to `SCHED_RR` (R3) only when it runs out. This is an rlm change (the
-   mapper is rlm's); play_launch asks for it if R3 stays standard only.
+2. **Plans that land in proved rows.** The mapper breaks ties into distinct
+   `SCHED_FIFO` priorities where the band has room (R1), and otherwise keeps
+   the tie at one priority under `SCHED_FIFO` (R2), never `SCHED_RR` (R3). RR
+   buys only fairness inside the group, and a group whose jobs each finish
+   within their period loses nothing to FIFO. The mapper is rlm's, so this is
+   an rlm change, requested 2026-12-23. A user who states `SCHED_RR` in an
+   override still gets it, with the verdict shown as bounded.
 3. **Premise checks.** The three "no" or "partly" rows of section 3 become
    comparisons: distinct priorities in the read-back, throttling from the host
    model, suspension from `callbacks.json`. A failed premise is a Health issue
@@ -88,7 +93,7 @@ it, with its premises. "Standard" means sound by standard analysis only.
 
 ## 6. Order
 
-1. nros 241's answer on R3.
+1. nros 241's answer on R3: given, standard only. The mapper change (5.2) is with rlm.
 2. Verdict kinds and the ledger rows (play 142 manager).
 3. Premise checks, then the mapper's tie-breaking if R3 is standard only
    (play 118, after #98).
