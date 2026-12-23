@@ -881,8 +881,8 @@ fn resolve_emits_joined_system_model() {
 
     // meta: schema version + provenance hashes present
     assert_eq!(
-        model["meta"]["version"], 6,
-        "SystemModel schema 6 (phase 104 S3)"
+        model["meta"]["version"], 7,
+        "SystemModel schema 7 (rlm v0.3.66, ParamSource::Global)"
     );
     assert!(
         model["meta"]["inputs"]
