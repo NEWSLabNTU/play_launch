@@ -59,6 +59,7 @@
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+pub mod cluster;
 pub mod simulate;
 
 /// Nanoseconds.
@@ -69,6 +70,9 @@ pub const HORIZON: Ns = 60_000_000_000;
 
 /// Streams that may release one callback.
 pub const STREAMS: usize = 64;
+
+/// Steps of one window search before it is taken as one that never closes.
+const STEPS: u32 = 1_000_000;
 
 /// Rounds in which response times may still raise each other.
 const ROUNDS: usize = 200;
@@ -226,14 +230,35 @@ fn demand(sources: &[Source], window: Ns) -> Option<Ns> {
 
 /// The least window its sources fit in, `None` past [`HORIZON`].
 fn window(sources: &[Source]) -> Option<Ns> {
+    // A load of the whole CPU or more never leaves it free once anything comes
+    // early or holds it once: then the demand is always above the window. The
+    // search would only find that out at the horizon, by steps as small as a
+    // nanosecond (#0127). The comparison errs towards no bound.
+    let load: f64 = sources
+        .iter()
+        .filter_map(|s| s.arrival.map(|a| s.cost as f64 / a.period.max(1) as f64))
+        .sum();
+    let extra = sources
+        .iter()
+        .any(|s| s.once > 0 || s.arrival.is_some_and(|a| a.jitter > 0 && s.cost > 0));
+    if load > 1.0 + 1e-12 || (extra && load >= 1.0 - 1e-12) {
+        return None;
+    }
     // One release of everything: below any window with work in it.
     let mut x = demand(sources, 1)?;
+    let mut steps = 0u32;
     while x <= HORIZON {
         let next = demand(sources, x)?;
         if next <= x {
             return Some(x);
         }
         x = next;
+        // A backstop, and never a bound: a window not found by then is taken
+        // as one that does not close.
+        steps += 1;
+        if steps > STEPS {
+            return None;
+        }
     }
     None
 }

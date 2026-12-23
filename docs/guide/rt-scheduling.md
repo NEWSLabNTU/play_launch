@@ -1191,17 +1191,30 @@ terms:
   interrupts:         { cost: 60us, period: 10ms, source: "rtla osnoise" }
   middleware_threads: { cost: 200us, period: 10ms, source: "measured on the target" }
   middleware_locks:   { longest: 30us, source: "measured on the target" }
+  # Only where the host model does not say (a run started outside the partition):
+  reservation_partition: { cpus: 2, source: "provision_rt_cpuset.sh" }
 ```
 
 A `cost` is the most CPU time in any window of `period`, on one CPU.
+
+**Reservations** (`reservations: required`) are analysed together, by earliest
+deadline across their partition: a node's callback ends within its
+reservation's deadline when the partition's reservations pass a density test
+(their densities, runtime over the shorter of deadline and period, add up to at
+most `m - (m - 1) x` the largest, on `m` CPUs), a run fits the runtime, and
+the callback comes at most once a period. So the analysis needs the partition's
+CPUs (the host model of a run started inside it, or the term above), and a
+subscription's stream as an `arrival_curve`; a node with several callbacks under
+one reservation has no bound, since their runs share its runtime. Each
+reservation delays the fixed-priority threads by its runtime in every period.
 
 **Without a PREEMPT_RT kernel nothing is bounded**, whatever you measured: such a
 kernel can hold a CPU for as long as it likes. The time the known facts give is
 still worth reading there.
 
 What is not analysed, and says so: a node with `concurrency:` or a container
-with several threads, `SCHED_DEADLINE`, a node that may run on several CPUs, and
-the callbacks of service clients. A composable is analysed on its container's
+with several threads, a node that may run on several CPUs, and the callbacks of
+service clients. A composable is analysed on its container's
 thread, or on one of its own with `--container-mode isolated`. In play_launch's
 container each of its callbacks has a time of its own
 ([2.11](#211-the-most-urgent-callback-first)); a node with its own `main()` has

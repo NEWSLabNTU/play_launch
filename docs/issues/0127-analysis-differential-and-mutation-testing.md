@@ -33,3 +33,22 @@ library emits (#0124, format in rlm#30), so this suite need not aim at
 proof. POET joins MAST as an untrusted cross-check: the plan runs it on
 the same plans as the Lean RTA port (milestone M4, rlm#31). A disagreement
 with either is still a defect in one of them until shown otherwise.
+
+## Progress (2026-12-23)
+
+- **Bounded checks**, `rt-engine/tests/bounded.rs`, on every system of a
+  small domain (1944 systems of two or three single-callback threads, with
+  and without blocking): more work (a cost, a jitter) never shortens a bound;
+  a fact made missing never leaves a bound (P18); costs near the horizon give
+  no bound and no overflow.
+- **Differential**, same file: one callback per thread is plain fixed
+  priority, and the bound equals the level-i busy period computed from its
+  definition by trying every length, sharing no code with the crate.
+- Found by them: a CPU loaded exactly full plus anything held once made the
+  window search step towards the horizon a nanosecond at a time (60 billion
+  steps). `window` now refuses such a load at once, and gives up after a
+  million steps as a backstop, both as "no bound".
+- **Global analysis** (#0129) has its own attack by simulation.
+
+Open: the differential against the executable Lean model (rlm#22) and
+against MAST or POET, none of which is available here; the mutation score.

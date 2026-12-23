@@ -1,0 +1,453 @@
+//! Response times on a cluster of CPUs that one scheduler shares (#0129).
+//!
+//! The rest of the crate analyses one CPU. A thread free to run on several, or
+//! a reservation in a partition of several, needs an analysis of its own. Two
+//! are here, each for the case the shared timing note (rlm
+//! `docs/design/shared-timing-analysis.md` section 11.2) admits; anything else
+//! is left without a bound, by name.
+//!
+//! **Global fixed priority** ([`global_fp`]): Linux `SCHED_FIFO` threads whose
+//! CPU set is the whole cluster. Bertogna and Cirinei's response-time analysis
+//! (RTSS 2007): a thread `k` is delayed only while all `m` CPUs run more
+//! urgent work, so
+//!
+//! ```text
+//! R_k = C_k + floor( (1/m) * sum over more urgent i of min(W_i(R_k), R_k - C_k + 1) )
+//! W_i(L) = N_i(L) * C_i + min(C_i, L + R_i + J_i - C_i - N_i(L) * T_i)
+//! N_i(L) = floor((L + R_i + J_i - C_i) / T_i)
+//! ```
+//!
+//! `W_i(L)` is the most work `i` can do in a window of length `L`: as many whole
+//! jobs as fit, the first as late as its response time allows (and its release
+//! jitter, which lets the next ones come sooner). It holds only while one job of
+//! a thread ends before the next is released, so a thread with
+//! `R + J > T` leaves the whole cluster without a bound. Linux balances
+//! `SCHED_FIFO` threads across CPUs by pushing and pulling, which only
+//! approximates global scheduling: every bound carries that premise
+//! ([`GLOBAL_FP_PREMISE`]).
+//!
+//! **Global EDF reservations** ([`global_edf`]): `SCHED_DEADLINE` threads in a
+//! root-domain partition of `m` CPUs. Each reservation (runtime `Q`, deadline
+//! `D`, period `P`) is a server that the kernel schedules by earliest deadline
+//! across the partition. Goossens, Funk and Baruah's test, in its density form,
+//! says every server meets its deadlines when
+//!
+//! ```text
+//! sum of densities <= m - (m - 1) * the largest density      density = Q / min(D, P)
+//! ```
+//!
+//! A server that meets its deadlines serves a thread whose run needs at most
+//! `Q` and comes at most once every `P` within `D` of its release (the
+//! constant-bandwidth server's isolation, Abeni and Buttazzo 1998): a fresh run
+//! finds the server idle, since the last one's deadline has passed, and gets a
+//! new deadline `D` away with a full budget. So the response time is `D`.
+//!
+//! Missing is not zero here either: a fact left out gives
+//! [`Outcome::Unbounded`] naming it.
+
+use crate::{Arrival, Fact, HORIZON, Ns, Outcome};
+use serde::Serialize;
+
+/// What every bound of [`global_fp`] rests on.
+pub const GLOBAL_FP_PREMISE: &str = "Linux places SCHED_FIFO threads on the CPUs of their set as \
+     global fixed-priority scheduling would; its push and pull balancing only approximates that";
+
+/// What every bound of [`global_edf`] rests on.
+pub const GLOBAL_EDF_PREMISE: &str = "the kernel schedules SCHED_DEADLINE threads of a root domain \
+     by earliest deadline across its CPUs, each throttled to its runtime per period";
+
+/// A thread scheduled by fixed priority on any CPU of the cluster.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Task {
+    pub name: String,
+    /// Larger is more urgent. Equal ones delay each other.
+    pub priority: i32,
+    /// The most CPU time one run takes.
+    pub cost: Fact<Ns>,
+    pub arrival: Fact<Arrival>,
+}
+
+/// A `SCHED_DEADLINE` reservation and the thread it serves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Reservation {
+    pub name: String,
+    pub runtime: Ns,
+    pub deadline: Ns,
+    pub period: Ns,
+    /// The most CPU time one run of the thread takes.
+    pub cost: Fact<Ns>,
+    /// How often the thread is released.
+    pub arrival: Fact<Arrival>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Verdict {
+    pub name: String,
+    pub outcome: Outcome,
+    /// What the bound rests on besides the facts given.
+    pub premises: Vec<String>,
+}
+
+/// The facts of `task`, or what is missing.
+fn facts(task: &Task) -> Result<(Ns, Arrival), Vec<String>> {
+    let mut missing = Vec::new();
+    let cost = match &task.cost {
+        Fact::Known(c) => Some(*c),
+        Fact::Missing(m) => {
+            missing.push(m.clone());
+            None
+        }
+    };
+    let arrival = match &task.arrival {
+        Fact::Known(a) if a.period > 0 => Some(*a),
+        Fact::Known(_) => {
+            missing.push(format!("a period for {}", task.name));
+            None
+        }
+        Fact::Missing(m) => {
+            missing.push(m.clone());
+            None
+        }
+    };
+    match (cost, arrival) {
+        (Some(c), Some(a)) => Ok((c, a)),
+        _ => Err(missing),
+    }
+}
+
+/// The most work `(cost, arrival)` with response time `response` does in a
+/// window of length `window`.
+fn workload(cost: Ns, a: Arrival, response: Ns, window: Ns) -> Option<Ns> {
+    let reach = window
+        .checked_add(response)?
+        .checked_add(a.jitter)?
+        .saturating_sub(cost);
+    let jobs = reach / a.period;
+    let rest = reach - jobs * a.period;
+    jobs.checked_mul(cost)?.checked_add(cost.min(rest))
+}
+
+/// Response times of threads scheduled by fixed priority on `cpus` CPUs.
+pub fn global_fp(cpus: u32, tasks: &[Task]) -> Vec<Verdict> {
+    let verdict = |t: &Task, outcome| Verdict {
+        name: t.name.clone(),
+        outcome,
+        premises: vec![GLOBAL_FP_PREMISE.into()],
+    };
+    if cpus == 0 {
+        return tasks
+            .iter()
+            .map(|t| {
+                verdict(
+                    t,
+                    Outcome::Unbounded {
+                        missing: vec!["the CPUs of the cluster".into()],
+                        known: None,
+                    },
+                )
+            })
+            .collect();
+    }
+    let m = u64::from(cpus);
+    // Most urgent first: a thread's bound needs those of the threads above it.
+    let mut order: Vec<usize> = (0..tasks.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(tasks[i].priority));
+    let mut response: Vec<Option<Result<Ns, Outcome>>> = vec![None; tasks.len()];
+    for &k in &order {
+        let t = &tasks[k];
+        let mut missing = Vec::new();
+        let own = facts(t);
+        if let Err(m) = &own {
+            missing.extend(m.iter().cloned());
+        }
+        // Every other thread at this priority or above.
+        let mut above: Vec<(Ns, Arrival, Ns)> = Vec::new();
+        let mut unbounded_above = false;
+        for (i, other) in tasks.iter().enumerate() {
+            if i == k || other.priority < t.priority {
+                continue;
+            }
+            match facts(other) {
+                Err(m) => missing.extend(m),
+                Ok((c, a)) => match &response[i] {
+                    Some(Ok(r)) => above.push((c, a, *r)),
+                    // Equal priority: not yet analysed; its run is no longer
+                    // than its deadline, which is its period, else nothing is
+                    // bounded.
+                    None => above.push((c, a, a.period.saturating_sub(a.jitter))),
+                    Some(Err(_)) => unbounded_above = true,
+                },
+            }
+        }
+        let outcome = match own {
+            _ if unbounded_above => Outcome::Unbounded {
+                missing: vec![format!(
+                    "a response time for every thread at or above {}'s priority",
+                    t.name
+                )],
+                known: None,
+            },
+            Err(_) => Outcome::Unbounded {
+                missing: dedup(missing),
+                known: None,
+            },
+            Ok(_) if !missing.is_empty() => Outcome::Unbounded {
+                missing: dedup(missing),
+                known: None,
+            },
+            Ok((c, a)) => solve(m, c, a, &above),
+        };
+        response[k] = Some(match &outcome {
+            Outcome::Bounded(r) => Ok(*r),
+            o => Err(o.clone()),
+        });
+    }
+    // An equal-priority thread taken at its period must have kept to it.
+    let mut out: Vec<Verdict> = tasks
+        .iter()
+        .zip(&response)
+        .map(|(t, r)| {
+            verdict(
+                t,
+                match r {
+                    Some(Ok(r)) => Outcome::Bounded(*r),
+                    Some(Err(o)) => o.clone(),
+                    None => unreachable!("every task is analysed"),
+                },
+            )
+        })
+        .collect();
+    let broken = tasks
+        .iter()
+        .zip(&out)
+        .any(|(t, v)| match (&v.outcome, &t.arrival) {
+            (Outcome::Bounded(r), Fact::Known(a)) => r.saturating_add(a.jitter) > a.period,
+            _ => false,
+        });
+    if broken {
+        for v in &mut out {
+            if let Outcome::Bounded(r) = v.outcome {
+                v.outcome = Outcome::Unbounded {
+                    missing: vec![
+                        "a response time within every thread's period less its jitter: one \
+                         thread's next run may come before its last one ends, which global \
+                         analysis does not cover"
+                            .into(),
+                    ],
+                    known: Some(r),
+                };
+            }
+        }
+    }
+    out
+}
+
+/// The least fixed point for one thread, or none within its period.
+fn solve(m: u64, cost: Ns, a: Arrival, above: &[(Ns, Arrival, Ns)]) -> Outcome {
+    let limit = a.period.saturating_sub(a.jitter).min(HORIZON);
+    let mut r = cost;
+    loop {
+        if r > limit {
+            return Outcome::Unbounded {
+                missing: vec![
+                    "a response time within the period less the jitter, which global analysis \
+                     needs"
+                        .into(),
+                ],
+                known: Some(r),
+            };
+        }
+        let mut sum: Ns = 0;
+        for &(c, ai, ri) in above {
+            let Some(w) = workload(c, ai, ri, r) else {
+                return Outcome::Overloaded;
+            };
+            sum = sum.saturating_add(w.min(r - cost + 1));
+        }
+        let next = cost + sum / m;
+        if next == r {
+            return Outcome::Bounded(r);
+        }
+        r = next;
+    }
+}
+
+fn dedup(mut v: Vec<String>) -> Vec<String> {
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// Response times of `SCHED_DEADLINE` threads in a partition of `cpus` CPUs.
+pub fn global_edf(cpus: u32, reservations: &[Reservation]) -> Vec<Verdict> {
+    let m = cpus as f64;
+    let density = |r: &Reservation| r.runtime as f64 / r.deadline.min(r.period).max(1) as f64;
+    let total: f64 = reservations.iter().map(density).sum();
+    let largest = reservations.iter().map(density).fold(0.0, f64::max);
+    let schedulable = cpus > 0 && total <= m - (m - 1.0) * largest + 1e-12;
+    reservations
+        .iter()
+        .map(|r| {
+            let mut missing = Vec::new();
+            if cpus == 0 {
+                missing.push("the CPUs of the reservation partition".to_string());
+            } else if !schedulable {
+                missing.push(format!(
+                    "reservations the partition can serve: their densities add up to {total:.3} \
+                     on {cpus} CPU(s), above {:.3}, so a server may miss its deadline",
+                    m - (m - 1.0) * largest
+                ));
+            }
+            if r.deadline > r.period || r.runtime > r.deadline {
+                missing.push(format!(
+                    "a reservation for {} with runtime <= deadline <= period",
+                    r.name
+                ));
+            }
+            match &r.cost {
+                Fact::Known(c) if *c > r.runtime => missing.push(format!(
+                    "a runtime for {} of at least one run's {c} ns, else a run is throttled",
+                    r.name
+                )),
+                Fact::Known(_) => {}
+                Fact::Missing(m) => missing.push(m.clone()),
+            }
+            match &r.arrival {
+                Fact::Known(a) if a.period.saturating_sub(a.jitter) < r.period => {
+                    missing.push(format!(
+                        "runs of {} at least a reservation period apart: they come every {} ns \
+                         with {} ns of jitter",
+                        r.name, a.period, a.jitter
+                    ))
+                }
+                Fact::Known(_) => {}
+                Fact::Missing(m) => missing.push(m.clone()),
+            }
+            Verdict {
+                name: r.name.clone(),
+                outcome: if missing.is_empty() {
+                    Outcome::Bounded(r.deadline)
+                } else {
+                    Outcome::Unbounded {
+                        missing,
+                        known: None,
+                    }
+                },
+                premises: vec![GLOBAL_EDF_PREMISE.into()],
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task(name: &str, priority: i32, cost: Ns, period: Ns) -> Task {
+        Task {
+            name: name.into(),
+            priority,
+            cost: Fact::Known(cost),
+            arrival: Fact::Known(Arrival { period, jitter: 0 }),
+        }
+    }
+
+    fn bounds(v: &[Verdict]) -> Vec<Option<Ns>> {
+        v.iter()
+            .map(|v| match v.outcome {
+                Outcome::Bounded(r) => Some(r),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// On one CPU the analysis is plain fixed priority, if pessimistic by one
+    /// unit per interferer (`R - C + 1`): 1, then 2 + 1, then 3 + 1 + 2.
+    #[test]
+    fn one_cpu() {
+        let v = global_fp(
+            1,
+            &[task("a", 3, 1, 4), task("b", 2, 2, 6), task("c", 1, 3, 12)],
+        );
+        assert_eq!(bounds(&v), [Some(1), Some(3), Some(10)]);
+    }
+
+    /// Two CPUs serve the two most urgent at once; the third waits only while
+    /// both are busy. a, b: their own cost. c: 3 + floor((1 + 2) / 2) = 4,
+    /// then 3 + floor((min(2,2) + min(4,2)) / 2) = 5, then 3 + floor((2+3)/2) = 5.
+    #[test]
+    fn two_cpus() {
+        let v = global_fp(
+            2,
+            &[task("a", 3, 1, 4), task("b", 2, 2, 6), task("c", 1, 3, 12)],
+        );
+        assert_eq!(bounds(&v)[..2], [Some(1), Some(2)]);
+        let c = bounds(&v)[2].unwrap();
+        assert!((3..=6).contains(&c), "{c}");
+        assert!(v.iter().all(|v| v.premises == [GLOBAL_FP_PREMISE]));
+    }
+
+    #[test]
+    fn a_missing_fact_is_named_above_and_below() {
+        let mut t = vec![task("a", 3, 1, 4), task("b", 1, 2, 6)];
+        t[0].cost = Fact::Missing("a's cost".into());
+        let v = global_fp(2, &t);
+        for v in &v {
+            let Outcome::Unbounded { missing, .. } = &v.outcome else {
+                panic!("{v:?}")
+            };
+            assert!(missing.iter().any(|m| m == "a's cost"), "{missing:?}");
+        }
+    }
+
+    /// More work than the cluster has: no bound for the least urgent.
+    #[test]
+    fn an_overloaded_cluster_leaves_no_bound() {
+        let v = global_fp(
+            2,
+            &[
+                task("a", 3, 9, 10),
+                task("b", 2, 9, 10),
+                task("c", 1, 5, 10),
+            ],
+        );
+        assert_eq!(bounds(&v)[..2], [Some(9), Some(9)]);
+        assert_eq!(bounds(&v)[2], None);
+    }
+
+    fn res(name: &str, runtime: Ns, deadline: Ns, period: Ns) -> Reservation {
+        Reservation {
+            name: name.into(),
+            runtime,
+            deadline,
+            period,
+            cost: Fact::Known(runtime),
+            arrival: Fact::Known(Arrival { period, jitter: 0 }),
+        }
+    }
+
+    /// GFB on two CPUs: densities 0.5 + 0.5 + 0.4 = 1.4 <= 2 - 0.5 = 1.5, so
+    /// every run ends within its deadline. A fourth at 0.3 makes 1.7: no bound.
+    #[test]
+    fn reservations_that_fit_end_by_their_deadline() {
+        let set = [res("a", 5, 10, 10), res("b", 4, 8, 20), res("c", 4, 10, 10)];
+        assert_eq!(bounds(&global_edf(2, &set)), [Some(10), Some(8), Some(10)]);
+        let mut more = set.to_vec();
+        more.push(res("d", 3, 10, 10));
+        assert!(bounds(&global_edf(2, &more)).iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn a_run_longer_than_its_runtime_or_too_frequent_has_no_bound() {
+        let mut r = res("a", 5, 10, 10);
+        r.cost = Fact::Known(6);
+        assert_eq!(bounds(&global_edf(1, &[r])), [None]);
+        let mut r = res("a", 5, 10, 10);
+        r.arrival = Fact::Known(Arrival {
+            period: 10,
+            jitter: 1,
+        });
+        assert_eq!(bounds(&global_edf(1, &[r])), [None]);
+        assert_eq!(bounds(&global_edf(0, &[res("a", 1, 10, 10)])), [None]);
+    }
+}

@@ -47,6 +47,16 @@ struct Terms {
     interrupts: Option<Work>,
     middleware_threads: Option<Work>,
     middleware_locks: Option<Longest>,
+    /// The CPUs of the partition `SCHED_DEADLINE` threads run in, where the
+    /// host model does not say (#0129).
+    reservation_partition: Option<Partition>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Partition {
+    cpus: u32,
+    source: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -103,6 +113,8 @@ impl Host {
                 o.interrupts = t.interrupts.or(o.interrupts.take());
                 o.middleware_threads = t.middleware_threads.or(o.middleware_threads.take());
                 o.middleware_locks = t.middleware_locks.or(o.middleware_locks.take());
+                o.reservation_partition =
+                    t.reservation_partition.or(o.reservation_partition.take());
             }
         }
         Ok(out)
@@ -135,6 +147,30 @@ impl Host {
             out.extend(a.trim().parse::<u32>().ok()?..=b.trim().parse().ok()?);
         }
         Some(out)
+    }
+
+    /// How many CPUs the partition of the `SCHED_DEADLINE` threads has, and
+    /// where that was read: a stated term, else the run's probe, else what is
+    /// missing.
+    pub fn reservation_cpus(&self) -> Fact<(u32, String)> {
+        if let Some(p) = &self.terms.reservation_partition {
+            return Fact::Known((p.cpus, p.source.clone()));
+        }
+        match self.value("reservation_partition_cpus").and_then(|v| {
+            v.split(',')
+                .map(str::parse::<u32>)
+                .collect::<Result<Vec<_>, _>>()
+                .ok()
+        }) {
+            Some(cpus) if !cpus.is_empty() => {
+                Fact::Known((cpus.len() as u32, "the run's host model".into()))
+            }
+            _ => Fact::Missing(
+                "the CPUs of the partition SCHED_DEADLINE threads run in: the host_model.json \
+                 of a run started inside one (`--host`), or `terms.reservation_partition`"
+                    .into(),
+            ),
+        }
     }
 
     /// The share of time the kernel allows real-time work, `(runtime, period)`,

@@ -35,7 +35,7 @@ use ros_launch_manifest_types::{
 };
 use ros_launch_rt_engine::{
     Arrival, Callback, Core, Dispatch, Fact, Load, Ns, Outcome, Release, Share, Thread, Verdict,
-    analyse,
+    analyse, cluster,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -97,7 +97,13 @@ pub struct ChainResponse {
 pub struct Responses {
     pub paths: Vec<PathResponse>,
     pub chains: Vec<ChainResponse>,
+    /// What the bounds rest on besides the facts given, beyond what every
+    /// one does (the closing note of `render`).
+    pub premises: BTreeSet<String>,
 }
+
+/// A reservation's runtime, deadline and period, in nanoseconds.
+type Server = (Ns, Ns, Ns);
 
 struct Placed<'a> {
     task: &'a ResolvedTask,
@@ -327,6 +333,11 @@ impl<'a> Builder<'a> {
             let Some(place) = self.place(node) else {
                 continue;
             };
+            // A reserved node is analysed with its partition (`reserved`), and
+            // delays the others by its reservation (below).
+            if place.reserved && !shared {
+                continue;
+            }
             let cost = match budget_for(self.budgets, node) {
                 Some(us) => Fact::Known(us * 1_000),
                 None => Fact::Missing(format!(
@@ -352,8 +363,8 @@ impl<'a> Builder<'a> {
             }
             if place.reserved {
                 missing.insert(format!(
-                    "a response time under SCHED_DEADLINE, which this analysis does not have \
-                     ({node})"
+                    "a response time for {node} under SCHED_DEADLINE in a shared container: \
+                     only a reservation of its own process is analysed"
                 ));
             }
             if self
@@ -442,10 +453,12 @@ impl<'a> Builder<'a> {
         // A thread confined to no CPU may run on every one.
         let roaming = out.get(&None).map(|c| c.threads.clone());
         let monitor = self.monitor(&out.keys().copied().collect::<Vec<_>>());
+        let reservations = self.reservation_loads();
         for (cpu, core) in &mut out {
             core.blocking = self.host.blocking();
             core.loads = self.host.loads();
             core.loads.extend(monitor.clone());
+            core.loads.extend(reservations.iter().cloned());
             if cpu.is_some() {
                 core.loads.extend(roaming.iter().flatten().map(|t| Load {
                     name: t.name.clone(),
@@ -472,6 +485,167 @@ impl<'a> Builder<'a> {
             })
             .try_fold(Ns::MAX, |least, b| Some(least.min(b?)))
             .filter(|&b| b != Ns::MAX)
+    }
+
+    /// Reserved nodes that own their process, with their reservation
+    /// `(runtime, deadline, period)` in nanoseconds where the plan has one.
+    fn reserved(&self) -> Vec<(&'a str, Option<Server>)> {
+        self.callbacks
+            .keys()
+            .copied()
+            .filter(|&n| self.executor(n) == n)
+            .filter_map(|n| {
+                let place = self.placed.get(n)?;
+                place.reserved.then(|| {
+                    let t = place.task;
+                    let r = match (t.budget_us, t.period_us) {
+                        (Some(q), Some(p)) if q > 0 && p > 0 => {
+                            Some((q * 1_000, t.deadline_us.unwrap_or(p) * 1_000, p * 1_000))
+                        }
+                        _ => None,
+                    };
+                    (n, r)
+                })
+            })
+            .collect()
+    }
+
+    /// What reserved nodes take from every thread below them: their runtime in
+    /// each period, as late in one and as early in the next as the kernel
+    /// allows. A reservation is above every fixed priority.
+    fn reservation_loads(&self) -> Vec<Load> {
+        self.reserved()
+            .into_iter()
+            .map(|(node, r)| Load {
+                name: format!("{node}'s reservation"),
+                above: None,
+                work: match r {
+                    Some((q, _, p)) => Fact::Known((
+                        q,
+                        Arrival {
+                            period: p,
+                            jitter: p - q.min(p),
+                        },
+                    )),
+                    None => {
+                        Fact::Missing(format!("the runtime and period of {node}'s reservation"))
+                    }
+                },
+            })
+            .collect()
+    }
+
+    /// Response times of the reserved nodes, by earliest deadline in their
+    /// partition (#0129): a node's one callback ends within its reservation's
+    /// deadline when every server of the partition keeps its deadlines and a
+    /// run fits the runtime and comes at most once a period.
+    fn solve_reserved(&self) -> Vec<(String, Verdict)> {
+        let reserved = self.reserved();
+        if reserved.is_empty() {
+            return vec![];
+        }
+        let mut servers = Vec::new();
+        // Per server: its callbacks, and what keeps it from a bound beside the
+        // partition's verdict.
+        let mut of: Vec<(Vec<String>, Vec<String>)> = Vec::new();
+        for (node, r) in &reserved {
+            let callbacks = &self.callbacks[node];
+            let names: Vec<String> = callbacks
+                .iter()
+                .map(|c| format!("{node}/{}", c.name))
+                .collect();
+            let mut missing = Vec::new();
+            if callbacks.len() != 1 {
+                missing.push(format!(
+                    "one callback per reservation: {node} runs {} under one, so their runs \
+                     share its runtime",
+                    callbacks.len()
+                ));
+            }
+            if self
+                .graph
+                .nodes
+                .get(*node)
+                .is_some_and(|n| !n.servers.is_empty())
+            {
+                missing.push(format!(
+                    "how often {node}'s services are called under its reservation"
+                ));
+            }
+            let arrival = match callbacks.first().map(|c| &c.by) {
+                Some(By::Timer(a)) => Fact::Known(*a),
+                Some(By::Topic(e)) => match self.releases(node, e).as_slice() {
+                    [Release::Every(a)] => a.clone(),
+                    _ => Fact::Missing(format!(
+                        "how often {node}/{e} is released, as an `arrival_curve` on the \
+                         subscription: a reservation is analysed for a stream it is told"
+                    )),
+                },
+                Some(By::Unknown(why)) => Fact::Missing(why.clone()),
+                None => Fact::Missing(format!("the callbacks of {node}")),
+            };
+            let (runtime, deadline, period) = r.unwrap_or((0, 0, 0));
+            if r.is_none() {
+                missing.push(format!("the runtime and period of {node}'s reservation"));
+            }
+            servers.push(cluster::Reservation {
+                name: node.to_string(),
+                runtime,
+                deadline,
+                period,
+                cost: match budget_for(self.budgets, node) {
+                    Some(us) => Fact::Known(us * 1_000),
+                    None => Fact::Missing(format!(
+                        "the execution time of {node}'s callbacks: `overrides.{node}.budget`"
+                    )),
+                },
+                arrival,
+            });
+            of.push((names, missing));
+        }
+        let verdicts = match self.host.reservation_cpus() {
+            Fact::Known((m, _)) => cluster::global_edf(m, &servers),
+            Fact::Missing(what) => servers
+                .iter()
+                .map(|s| cluster::Verdict {
+                    name: s.name.clone(),
+                    outcome: Outcome::Unbounded {
+                        missing: vec![what.clone()],
+                        known: None,
+                    },
+                    premises: vec![cluster::GLOBAL_EDF_PREMISE.into()],
+                })
+                .collect(),
+        };
+        let mut out = Vec::new();
+        for (v, (names, extra)) in verdicts.into_iter().zip(of) {
+            let outcome = match (v.outcome, extra.is_empty()) {
+                (o, true) => o,
+                (Outcome::Unbounded { mut missing, known }, false) => {
+                    missing.extend(extra);
+                    Outcome::Unbounded { missing, known }
+                }
+                (o, false) => Outcome::Unbounded {
+                    missing: extra,
+                    known: match o {
+                        Outcome::Bounded(x) => Some(x),
+                        _ => None,
+                    },
+                },
+            };
+            for (name, c) in names.iter().zip(&self.callbacks[v.name.as_str()]) {
+                out.push((
+                    name.clone(),
+                    Verdict {
+                        callback: name.clone(),
+                        outcome: outcome.clone(),
+                        best: self.best(&v.name, c).unwrap_or(0),
+                        shares: vec![],
+                    },
+                ));
+            }
+        }
+        out
     }
 
     /// play_launch's monitor thread, where the nodes leave it no CPU.
@@ -524,10 +698,17 @@ impl<'a> Builder<'a> {
                 });
             }
         };
-        cpus.iter()
+        let mut out: BTreeMap<String, (Option<u32>, Verdict)> = cpus
+            .iter()
             .zip(found.verdicts)
             .flat_map(|(cpu, v)| v.into_iter().map(|v| (v.callback.clone(), (*cpu, v))))
-            .collect()
+            .collect();
+        out.extend(
+            self.solve_reserved()
+                .into_iter()
+                .map(|(name, v)| (name, (None, v))),
+        );
+        out
     }
 }
 
@@ -678,6 +859,13 @@ pub fn responses(
         }
     }
     out.chains = chains(index, &graph, &out.paths);
+    if !builder.reserved().is_empty() {
+        out.premises.insert(cluster::GLOBAL_EDF_PREMISE.to_string());
+        if let Fact::Known((m, from)) = host.reservation_cpus() {
+            out.premises
+                .insert(format!("the reservation partition has {m} CPU(s) ({from})"));
+        }
+    }
     out
 }
 
@@ -1033,6 +1221,9 @@ impl Responses {
              parameter services and /parameter_events, which every rclcpp node also answers. \
              `callbacks.json` of a run lists every callback and each one that blocked.\n",
         );
+        for p in &self.premises {
+            out.push_str(&format!("  Taken as given too: {p}.\n"));
+        }
         out
     }
 }
@@ -1264,6 +1455,68 @@ overrides:
                     .contains("with no min_latency its best case is taken as 0"),
             "{}",
             d[0].message
+        );
+    }
+
+    /// #0129: reserved nodes, by earliest deadline in their partition. The
+    /// densities are 2/5 + 8/12 + 3/15 = 1.27: on one CPU no bound, on two
+    /// (below 2 - 0.67) each path ends within its reservation's deadline,
+    /// which is its declared max_latency. A subscription's stream must be
+    /// stated, since a reservation is analysed for what it is told.
+    #[test]
+    fn reserved_nodes_end_by_their_deadline_when_the_partition_serves_them() {
+        const RESERVED: &str = "target: posix
+priority_assignment: deadline_monotonic
+reservations: required
+resources: { rt_priority_band: { min: 10, max: 40 } }
+overrides:
+  lidar: { budget: 2ms }
+  detect: { budget: 8ms }
+  brake: { budget: 3ms }
+";
+        let stated = CONTRACT
+            .replace(
+                "sub: { scan: { link: local } }",
+                "sub: { scan: { link: local, arrival_curve: { rate: 50Hz, burst: 1 } } }",
+            )
+            .replace(
+                "sub: { obstacles: { link: local } }",
+                "sub: { obstacles: { link: local, arrival_curve: { rate: 50Hz, burst: 1 } } }",
+            );
+        let on = |contract: &str, cpus: u32| {
+            let partition =
+                format!("{QUIET}  reservation_partition: {{ cpus: {cpus}, source: test }}\n");
+            let host = [hosts::model("6.8.0-rt", true, -1), partition];
+            let host: Vec<&str> = host.iter().map(String::as_str).collect();
+            run(LAUNCH, contract, RESERVED, &host, false)
+        };
+        let r = on(&stated, 2);
+        assert_eq!(ms(&r, "/lidar"), Some(5.0));
+        assert_eq!(ms(&r, "/detect"), Some(12.0));
+        assert_eq!(ms(&r, "/brake"), Some(15.0));
+        assert!(r.premises.iter().any(|p| p.contains("earliest deadline")));
+        assert!(
+            r.render()
+                .contains("the reservation partition has 2 CPU(s) (test)")
+        );
+
+        let r = on(&stated, 1);
+        assert!(
+            missing(&r, "/detect")
+                .iter()
+                .any(|m| m.contains("densities add up to 1.267 on 1 CPU(s)")),
+            "{:?}",
+            missing(&r, "/detect")
+        );
+        // Released by another node's message, with no stream stated.
+        let r = on(CONTRACT, 2);
+        assert_eq!(ms(&r, "/lidar"), Some(5.0));
+        assert!(
+            missing(&r, "/brake")
+                .iter()
+                .any(|m| m.contains("as an `arrival_curve` on the subscription")),
+            "{:?}",
+            missing(&r, "/brake")
         );
     }
 

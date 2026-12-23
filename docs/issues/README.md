@@ -32,9 +32,6 @@ suite. See `0132-launch-selection-hangs-under-load.md`.
 **#0130** -- the Linux task-set builder and its terms. See
 `0130-linux-task-set-builder.md`.
 
-**#0129** -- a sound analysis for multi-core clusters. See
-`0129-multi-core-cluster-analysis.md`.
-
 **#0127** -- differential, mutation and bounded testing of the analysis arithmetic. See
 `0127-analysis-differential-and-mutation-testing.md`.
 
@@ -61,6 +58,10 @@ time out under the full suite's load and pass alone. See
 frontmatter disagree.
 
 ## Resolved
+
+**#0129** -- multi-core clusters: global fixed priority (Bertogna-Cirinei)
+and global EDF reservations (GFB) in the engine; reserved nodes are analysed
+in their partition. See `archived/0129-multi-core-cluster-analysis.md`.
 
 **#0138** -- a reserved node's later threads ran as ordinary threads: they
 are looked at again for 15 s after the apply and given their `SCHED_FIFO`.

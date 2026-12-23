@@ -52,10 +52,10 @@ These are shared with nano-ros, whose own status on a microcontroller can differ
 | [P12](#p12) | Startup and discovery transients | not yet | not yet | not yet | partly |
 | [P13](#p13) | Liveness: best-effort levels are not starved | not yet | not yet | not yet | not yet |
 | [P14](#p14) | Composition across images: assume-guarantee over links | not yet | partly | not yet | not yet |
-| [P15](#p15) | Partitioned multi-core | not yet | not yet | not yet | not yet |
+| [P15](#p15) | Partitioned multi-core | not yet | partly | not yet | not yet |
 | [P16](#p16) | Plan conformance: the image realises the plan | not yet | partly | partly | partly |
 | [P17](#p17) | Determinism of the analysis | not yet | partly | n/a | n/a |
-| [P18](#p18) | Fact monotonicity: a weaker fact never yields a stronger verdict | not yet | not yet | n/a | n/a |
+| [P18](#p18) | Fact monotonicity: a weaker fact never yields a stronger verdict | not yet | partly | n/a | n/a |
 | [P19](#p19) | Applied scheduling: every thread or task runs with its planned policy, priority and CPU set | n/a | partly | partly | partly |
 | [P20](#p20) | Host premises: the platform meets what the timing results assume (preemption model, real-time throttling, interrupts, CPU frequency, memory residency) | n/a | not yet | partly | partly |
 | [P21](#p21) | E2E receive: a receiver detects a corrupted, lost, repeated or misrouted message on a protected topic | n/a | partly | not yet | partly |
@@ -79,8 +79,8 @@ Per-core schedulability: every job of a path completes within its deadline.
 
 - **Proved: partly.** Proved for one core under fixed priority with preemption thresholds, release jitter and blocking: numbers that pass the check bound every response. On a level where a callback can wait one more pass, as beside a timer, the check counts passes instead of assuming rank order: each callback behind may start once more than the competing jobs released in the busy period. That count is larger than nano-ros's own, so a bound nano-ros reports for such a level can fail the check without being wrong. The check gives no answer for a core with a budget, a mid-run wait, a lock inside the RMW library or work after a pass. A level where a callback can take several messages in one dispatch is answered only by the check that reads every task's numbers at once, when each such callback responds within strictly less than its period; where a callback of that level can also wait one more pass, the same holds with the pass count. A run in which a callback takes two messages in one dispatch, ahead of a more urgent one, meets these premises (`Rta.BurstExample`), so they are not vacuous. That the executor follows the scheduling rules, and on such a level the rules of passes, is assumed. No tool runs the check yet.
   Evidence: `RlmProofs.Check.answer_sound` (theorem), `RlmProofs.Rta.order_of_passes` (theorem), `RlmProofs.Check.answerAll_sound` (theorem), `RlmProofs.Rta.BurstExample.unless_burst` (theorem), `RlmProofs.Rta.BurstExample.passes` (theorem).
-- **Checked before it runs: partly.** `check --explain` computes each callback's response time on its CPU and compares it with its `max_latency`. It gives no bound unless every fact is stated, and none on a kernel without PREEMPT_RT. Not analysed: executors with several threads, `SCHED_DEADLINE`, nodes free to use several CPUs, and callbacks the contract does not state. The arithmetic is tested against a simulator, not proved.
-  Evidence: `response-time` (check), `no_simulated_response_exceeds_its_bound` (test).
+- **Checked before it runs: partly.** `check --explain` computes each callback's response time on its CPU and compares it with its `max_latency`. It gives no bound unless every fact is stated, and none on a kernel without PREEMPT_RT. A `SCHED_DEADLINE` node is bounded by its reservation's deadline where its partition passes a density test and its one callback's stream is stated. Not analysed: executors with several threads, nodes free to use several CPUs (the library has a global fixed-priority analysis, which no plan reaches until a CPU set of several does, #0137), and callbacks the contract does not state. The arithmetic is tested against simulators, against the textbook busy period on every system of a small domain, and for monotonicity there, not proved.
+  Evidence: `response-time` (check), `no_simulated_response_exceeds_its_bound` (test), `no_simulated_global_response_exceeds_its_bound` (test), `one_callback_per_thread_is_the_textbook_busy_period` (test), `more_work_never_shortens_a_bound` (test), `reserved_nodes_end_by_their_deadline_when_the_partition_serves_them` (test).
   Open: [#0124](../issues/0124-timing-analysis-library.md), [#0130](../issues/0130-linux-task-set-builder.md).
 - **Monitored while it runs: not yet.** A job's response is not judged. `play_launch measure` records it for input-triggered paths, after the run.
 
@@ -237,8 +237,8 @@ Safety outside the fault hypothesis: detection plus reaction within the fault-to
 
 Overload and budget enforcement: temporal isolation between criticalities.
 
-- **Checked before it runs: partly.** With `reservations: required`, a node in the real-time band with no stated budget is refused. Total interference is not analysed.
-  Evidence: `sched_loader::derive_reservations` (code).
+- **Checked before it runs: partly.** With `reservations: required`, a node in the real-time band with no stated budget is refused. The partition's reservations are checked by a density test (Goossens, Funk and Baruah), and each one's interference on fixed-priority threads is charged as its runtime per period.
+  Evidence: `sched_loader::derive_reservations` (code), `reservations_that_fit_end_by_their_deadline` (test).
   Open: [#0130](../issues/0130-linux-task-set-builder.md).
 - **Enforced while it runs: partly.** `SCHED_DEADLINE` throttles a node at its budget, only with `reservations: required` (off by default) and a cpuset partition. It covers one thread per process, so a multi-threaded executor is not contained.
   Evidence: `sched::apply_reservation` (code).
@@ -304,8 +304,9 @@ Composition across images: assume-guarantee over links.
 
 Partitioned multi-core.
 
-- **Checked before it runs: not yet.**
-  Open: [#0129](../issues/0129-multi-core-cluster-analysis.md).
+- **Checked before it runs: partly.** Each CPU is analysed with the work placed on it, and a message from another CPU releases a callback no sooner than its producer's response time allows. Reservations in a partition are analysed by earliest deadline. A thread free on several CPUs gets no bound from a plan: the library's global fixed-priority analysis waits for a CPU set of several to reach a launch (#0137).
+  Evidence: `no_simulated_global_response_exceeds_its_bound` (test), `the_global_attack_notices_a_term_left_out` (test).
+  Open: [#0137](../issues/0137-nice-cpus-and-uclamp-overrides-never-reach-a-launch.md).
 - **Enforced while it runs: not yet.** A node is pinned to the CPUs its plan names (P19); that the partition is schedulable is not shown.
 
 ### P16
@@ -330,7 +331,8 @@ Determinism of the analysis.
 
 Fact monotonicity: a weaker fact never yields a stronger verdict.
 
-- **Checked before it runs: not yet.**
+- **Checked before it runs: partly.** For the response-time arithmetic, checked on every system of a small domain: a fact made missing never leaves a bound, and more work never shortens one. The contract rules are not checked for it.
+  Evidence: `a_weaker_fact_never_gives_a_stronger_verdict` (test).
   Open: [#0127](../issues/0127-analysis-differential-and-mutation-testing.md).
 
 ### P19

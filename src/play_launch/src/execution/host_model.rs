@@ -56,7 +56,30 @@ pub struct Weakness {
 
 /// Read this host.
 pub fn probe() -> HostModel {
-    read(Path::new("/"))
+    let mut m = read(Path::new("/"));
+    // The CPUs a SCHED_DEADLINE thread started here may use: its partition's
+    // (#0129). The analysis of reservations needs their number.
+    m.facts.insert(
+        "reservation_partition_cpus",
+        match super::cpuset::reservation_readiness() {
+            super::cpuset::ReservationReadiness::Ready { cgroup, cpus } => Fact {
+                value: Some(
+                    cpus.iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(","),
+                ),
+                unreadable: None,
+                from: format!("{}/cpuset.cpus.effective", cgroup.display()),
+            },
+            super::cpuset::ReservationReadiness::NotReady { reason } => Fact {
+                value: None,
+                unreadable: Some(reason),
+                from: "cpuset.cpus.partition of this process's cgroups".into(),
+            },
+        },
+    );
+    m
 }
 
 fn read(root: &Path) -> HostModel {
