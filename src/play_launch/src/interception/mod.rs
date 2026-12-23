@@ -208,44 +208,25 @@ pub struct ChildConsumer {
 // .so resolution
 // ---------------------------------------------------------------------------
 
-/// Try to find `libplay_launch_interception.so`.
-///
-/// Search order:
-/// 1. `PLAY_LAUNCH_INTERCEPTION_SO` env var
-/// 2. Relative to the current executable: `../lib/libplay_launch_interception.so`
-/// 3. In `src/play_launch_interception/target/release/`
-/// 4. In `src/play_launch_interception/target/debug/`
+/// What to say when [`find_interception_so`] finds nothing.
+pub fn so_not_found() -> String {
+    format!(
+        "libplay_launch_interception.so was not found ({})",
+        crate::util::preload_library::not_found(
+            "PLAY_LAUNCH_INTERCEPTION_SO",
+            "just build-interception"
+        )
+    )
+}
+
+/// Try to find `libplay_launch_interception.so`; `PLAY_LAUNCH_INTERCEPTION_SO`
+/// names it. Search order: [`crate::util::preload_library::find`].
 pub fn find_interception_so() -> Option<PathBuf> {
-    // 1. Explicit env var
-    if let Ok(path) = std::env::var("PLAY_LAUNCH_INTERCEPTION_SO") {
-        let p = PathBuf::from(path);
-        if p.exists() {
-            return Some(p);
-        }
-    }
-
-    // 2. Relative to binary
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        let candidate = dir.join("../lib/libplay_launch_interception.so");
-        if candidate.exists() {
-            return Some(candidate);
-        }
-    }
-
-    // 3. Development paths (relative to repo root)
-    for suffix in &[
-        "src/play_launch_interception/target/release/libplay_launch_interception.so",
-        "src/play_launch_interception/target/debug/libplay_launch_interception.so",
-    ] {
-        let candidate = PathBuf::from(suffix);
-        if candidate.exists() {
-            return Some(candidate);
-        }
-    }
-
-    None
+    crate::util::preload_library::find(
+        "PLAY_LAUNCH_INTERCEPTION_SO",
+        "libplay_launch_interception.so",
+        "play_launch_interception",
+    )
 }
 
 // ---------------------------------------------------------------------------
