@@ -55,8 +55,13 @@ issues = [31, 35]
 [property.runtime]
 status = "planned"
 [property.monitor]
-status = "planned"
-note = "A job's response is not judged. `play_launch measure` records it for input-triggered paths, after the run."
+status = "partial"
+note = "Each job of a node path that states `max_latency` is judged while the run goes (`path-latency-runtime`): an input-triggered path's job from the take of an input to the publish, on the same thread, of an output carrying its stamp; a timer path's job is one callback of a timer that published its output, from the interceptor's callback boundaries, which are recorded for real-time processes and under `--record-events`. A path whose outputs no job explains (no stamp, a node that restamps, work that crosses threads, callbacks not recorded) is logged unverified, never passed. The response is measured, not bounded: a job that never published is not seen, and an input path's job starts at its take, not at the message's arrival."
+evidence = [
+  { kind = "monitor-key", ref = "path-latency-runtime" },
+  { kind = "test", ref = "each_job_of_a_path_is_judged_against_its_max_latency" },
+  { kind = "test", ref = "a_path_no_job_explains_is_unverified" },
+]
 
 [[property]]
 id = "P1a"
