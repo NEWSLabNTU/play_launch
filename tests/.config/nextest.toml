@@ -130,10 +130,11 @@ filter = "binary(graph_endpoints)"
 slow-timeout = { period = "60s", terminate-after = 2 }
 
 # E2E protection: three verifier runs per launch, each waiting for discovery
-# and five 1 Hz frames.
+# and five 1 Hz frames; the first also waits up to 90 s for the launch to come
+# up under load.
 [[profile.default.overrides]]
 filter = "binary(e2e_protection)"
-slow-timeout = { period = "60s", terminate-after = 2 }
+slow-timeout = { period = "60s", terminate-after = 3 }
 
 # A runtime-enforcement test waits up to 15 s for its nodes and then polls
 # up to 30 s for a violation DDS reports after discovery.

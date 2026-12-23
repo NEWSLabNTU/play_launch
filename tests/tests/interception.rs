@@ -1256,8 +1256,19 @@ fn test_delivery_latency_separates_a_slow_subscriber_from_a_fast_one() {
             .as_array()
             .cloned()
             .unwrap_or_default();
+        // Wait for everything asserted below, not the first of it: the
+        // Health issue and the Entities row's flag come from different
+        // snapshots, and the flag needs 20 samples of its own, so under load
+        // the issue can open while the row still has 17 (#136's gate).
         let reported = issues.iter().any(|i| i["kind"] == "delivery_latency");
-        if reported || std::time::Instant::now() > deadline {
+        let flagged = sub_row(&rows, "/latency_slow").is_some_and(|r| {
+            r["flags"]
+                .as_array()
+                .is_some_and(|f| f.iter().any(|f| f["code"] == "delivery_latency"))
+        });
+        let fast_timed = sub_row(&rows, "/latency_fast")
+            .is_some_and(|r| r["latency"]["p50_ms"].as_f64().is_some());
+        if (reported && flagged && fast_timed) || std::time::Instant::now() > deadline {
             break (rows, issues);
         }
     };
