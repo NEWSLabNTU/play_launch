@@ -1232,8 +1232,16 @@ reservation delays the fixed-priority threads by its runtime in every period.
 kernel can hold a CPU for as long as it likes. The time the known facts give is
 still worth reading there.
 
+**Several CPUs.** Nodes whose plan gives them one set of several CPUs
+(`cpus: [2, 3]`) are analysed together by global fixed priority. A node there
+needs one periodic callback, and the set must hold no node pinned to one of its
+CPUs, overlap no other set, and carry no host term above the nodes or lock in
+the middleware; otherwise it says which. The bound assumes the kernel moves a
+waiting thread to any CPU of the set running a lower priority (Linux's push and
+pull), which the table prints.
+
 What is not analysed, and says so: a node with `concurrency:` or a container
-with several threads, and a node that may run on several CPUs. A service
+with several threads. A service
 client's response callback runs on its node's thread, released by each run of
 a server of its service and the client's link's `max_transport` after it, so
 a server outside the launch tree or a client with no link leaves it without a
@@ -1255,9 +1263,41 @@ each node's thread, and the note says so.
 blocked. Writing a line to a file can block: in one run of the demo a `printf`
 held a callback for 692 ms.
 
-A result here is *analysed*: nothing has checked the analysis itself. The way to
-a checked one is in
-[`docs/design/linux-guarantee-chain.md`](../design/linux-guarantee-chain.md).
+**Proved or bounded.** Under each bound the table says what backs it:
+
+- *proved*: the configuration is one rlm's response-time theorem covers
+  (`SCHED_FIFO`, one CPU per node, one periodic callback per node, nothing on
+  the CPU the theorem leaves out), with tied priorities run first-come. It is
+  proved once the theorem's checker accepts the bound's certificate, which
+  `check` does not run, and once a run keeps the premises the plan cannot
+  show.
+- *bounded, not proved*: sound by standard response-time analysis, with the
+  reason it is not proved: `SCHED_RR` among equals, real-time throttling that
+  can engage, the fair server of 6.12 and later, a reservation, several CPUs,
+  a lock charged as blocking, or a node with several callbacks or one released
+  by a message.
+- `NOT BOUNDED`: a fact is missing, as above.
+
+With `--format json` each kind is an info finding, `response-kind`.
+
+A run with a real-time plan reads the premises only a run can show and writes
+them to `play_log/<run>/premises.json`, with the time window they were read
+over: the kernel holds the planned priorities, no budget limits real-time work
+(`sched_rt_runtime_us = -1` before 6.12), and no real-time callback gave up the
+CPU partway through. Each is held, failed or unknown, and the Health page opens
+`premise_failed` or `premise_unknown` for each one that is not held. Unknown is
+not held: a run without interception cannot show that no callback suspended.
+
+```sh
+play_launch check my_robot bringup.launch.xml --explain \
+    --host play_log/latest/host_model.json --host terms.yaml \
+    --against play_log/latest
+```
+
+`--against` keeps a bound proved only where every premise of that run reads
+held, and then says it is backed for that run's window only. Otherwise it
+lowers the bound to bounded, naming the premise. The design is in
+[`docs/design/linux-realization-map.md`](../design/linux-realization-map.md).
 
 ### 2.11 The most urgent callback first
 
