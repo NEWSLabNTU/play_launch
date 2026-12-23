@@ -406,6 +406,9 @@ pub struct RuleEngine {
     /// The run has ended and every ring is drained ([`Self::finish`]): no
     /// event is still on its way, so nothing waits for one (#81).
     all_read: bool,
+    /// Every ring has been read up to this instant: the start of the last
+    /// complete sweep, which [`Self::tick`] is called with (#33).
+    read_to_ns: u64,
     /// Event chain -> the spread of its observed latencies (`max_jitter`).
     chain_jitter: HashMap<String, timing::JitterSpread>,
     /// `route: earliest` event chain -> the input stamps whose first output
@@ -535,6 +538,7 @@ impl RuleEngine {
             seen: HashMap::new(),
             realtime_offset_ns: realtime_minus_monotonic_ns(),
             all_read: false,
+            read_to_ns: 0,
             chain_jitter: HashMap::new(),
             chain_first_out: HashMap::new(),
             held_chain_outputs: std::collections::VecDeque::new(),
@@ -1908,9 +1912,9 @@ impl RuleEngine {
             return;
         };
         let unstamped = st.loss.unstamped;
-        let found = st
-            .loss
-            .settle(ts, self.all_read, |sub| bounds.get(&sub).copied().flatten());
+        let found = st.loss.settle(ts, self.read_to_ns, self.all_read, |sub| {
+            bounds.get(&sub).copied().flatten()
+        });
         // Not a violation: the bound is unverified, which strict mode must
         // not treat as broken. Said once per topic.
         if unstamped
@@ -3148,6 +3152,7 @@ impl RuleEngine {
         if matches!(self.mode, EnforceMode::Off) {
             return;
         }
+        self.read_to_ns = self.read_to_ns.max(now_ns);
         self.renew_absent();
         self.tick_levels(now_ns);
         self.tick_rate_gaps(now_ns);
@@ -5730,20 +5735,28 @@ mod tests {
         assert!(finished.contains("outage-runtime"), "{finished}");
         // Stamp 4 at 98 ms: its 5 ms run past the end, so it is not lost.
         assert!(!finished.contains("lossless-runtime"), "{finished}");
+    }
 
-        // Never taken, 95 ms before the end: lost, without waiting 1 s.
+    /// A lost sample is reported one sweep after its breach, not after the
+    /// 1 s ring-drain allowance (#33): a tick says every ring was read up to
+    /// its instant, so a take that has not been seen by publish plus
+    /// `max_latency` is late at best, which counts as lost.
+    #[test]
+    fn a_lossless_loss_is_reported_one_sweep_after_its_breach() {
+        use crate::interception::EventKind::{Publish, SubscriptionInit, Take};
         let v = sub_view(transmission(Some(5.0), None), true);
-        let (mut re, tmp) = trace_engine(v, "end_loss");
+        let (mut re, tmp) = trace_engine(v, "loss_one_sweep");
         re.observe(&ev(SubscriptionInit, "/t", 9, 0, 0));
         re.observe(&ev(Publish, "/t", 1, 0, 1));
         re.observe(&ev(Take, "/t", 9, 1, 1));
-        re.observe(&ev(Publish, "/t", 1, 5, 2));
-        re.tick(100 * 1_000_000);
+        re.observe(&ev(Publish, "/t", 1, 5, 2)); // never taken; breach at 10 ms
+        re.tick(9 * 1_000_000);
         assert!(!violations(&mut re, &tmp).contains("lossless-runtime"));
-        re.finish(100 * 1_000_000);
+        re.tick(20 * 1_000_000);
         let out = violations(&mut re, &tmp);
         let _ = std::fs::remove_dir_all(&tmp);
         assert!(out.contains("lossless-runtime"), "{out}");
+        assert!(out.contains("\"breach_ns\":10000000"), "{out}");
     }
 
     /// A take whose publish was never read by the end counts as on time, and
