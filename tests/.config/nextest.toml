@@ -135,6 +135,20 @@ slow-timeout = { period = "60s", terminate-after = 2 }
 filter = "binary(e2e_protection)"
 slow-timeout = { period = "60s", terminate-after = 2 }
 
+# A runtime-enforcement test waits up to 15 s for its nodes and then polls
+# up to 30 s for a violation DDS reports after discovery.
+[[profile.default.overrides]]
+filter = "binary(runtime_enforcement)"
+slow-timeout = { period = "60s", terminate-after = 2 }
+
+# E2E receivers: each run polls up to 60 s for every receiver's verdicts, then
+# allows 30 s for a graceful exit; the zenoh case starts a router first. The
+# bound is above those waits so the test's own assertion fires and names the
+# receiver that fell short, rather than nextest killing it at 60 s.
+[[profile.default.overrides]]
+filter = "binary(e2e_receiver)"
+slow-timeout = { period = "60s", terminate-after = 2 }
+
 # Two launches in which real-time nodes hold two CPUs for most of the time. On a
 # small machine that is every CPU, so it runs with no other test beside it, and
 # each launch takes up to 60 s to be judged often enough.
