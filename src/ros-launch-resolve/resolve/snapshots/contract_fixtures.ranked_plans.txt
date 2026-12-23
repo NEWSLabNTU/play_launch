@@ -1706,6 +1706,11 @@ RankedPlan {
     ],
     warnings: [],
 }
+== contract_condition_undeclared/launch/bringup.launch.xml
+RankedPlan {
+    items: [],
+    warnings: [],
+}
 == contract_criticality_written/launch/bringup.launch.xml
 RankedPlan {
     items: [

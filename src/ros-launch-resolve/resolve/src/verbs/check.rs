@@ -120,9 +120,15 @@ fn deny(index: &mut manifest_loader::ManifestIndex, rules: &[String]) {
     if rules.is_empty() {
         return;
     }
+    // A chain the checker could not route was not judged by `chain-latency`
+    // at all, so denying `chain-latency` denies `chain-unrouted` with it:
+    // otherwise a chain that lost its route (its contract rows dropped, #114)
+    // passes a gate whose whole point is that it holds.
     let denied = |id: &str| {
         let bare = id.rsplit_once(':').map_or(id, |(_, r)| r);
-        rules.iter().any(|r| r == id || r == bare)
+        rules
+            .iter()
+            .any(|r| r == id || r == bare || (r == "chain-latency" && bare == "chain-unrouted"))
     };
     let raise = |d: &mut Diagnostic| {
         if denied(&d.rule_id) {
