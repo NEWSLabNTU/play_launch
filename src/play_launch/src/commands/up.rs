@@ -1382,6 +1382,12 @@ pub(crate) async fn play(
                 );
             }
             sched_audit::set_host_weaknesses(weak);
+            let read = |name: &str| host.facts.get(name).and_then(|f| f.value.clone());
+            sched_audit::set_host_reads(crate::health::premises::HostReads {
+                kernel_release: read("kernel_release"),
+                rt_runtime_us: read("rt_runtime_us").and_then(|v| v.trim().parse().ok()),
+                rt_period_us: read("rt_period_us").and_then(|v| v.trim().parse().ok()),
+            });
             // Without a CPU list the nodes may run anywhere, so no thread is
             // foreign to a CPU of theirs.
             if runtime_config.realtime.watch_cpus != cpu_watch::WatchCpus::Off
