@@ -13,39 +13,44 @@ mod common;
 use common::domain;
 use ros_launch_rt_engine::{
     analyse,
-    certificate::{Producer, Unfit, case},
+    certificate::{Premises, Producer, case},
 };
 use std::io::Write;
 
 #[test]
 fn every_bounded_verdict_is_a_case_the_lean_checker_accepts() {
     let mut lines = Vec::new();
-    let (mut claims, mut shared, mut other) = (0, 0, 0);
+    let (mut claims, mut other) = (0, 0);
     for (n, core) in domain().iter().enumerate() {
         let verdicts = analyse(std::slice::from_ref(core)).verdicts.remove(0);
         let producer = Producer {
             name: "ros-launch-rt-engine".into(),
             version: env!("CARGO_PKG_VERSION").into(),
         };
-        match case(core, &verdicts, &format!("bounded-{n:04}"), producer) {
+        // The domain is synthetic: nothing throttles it, and its callbacks
+        // wait for nothing but their next release.
+        let premises = Premises {
+            budgeted: false,
+            suspends: false,
+        };
+        match case(
+            core,
+            &verdicts,
+            &format!("bounded-{n:04}"),
+            producer,
+            premises,
+        ) {
             Ok(c) => {
                 claims += c.claims.len();
                 lines.push(serde_json::to_string(&c).unwrap());
             }
-            // A third thread beside the second: the checker's model has no
-            // FIFO among equal priorities.
-            Err(Unfit::SharedPriority(_)) => shared += 1,
             Err(e) => {
                 other += 1;
                 eprintln!("bounded-{n:04}: {e:?}");
             }
         }
     }
-    eprintln!(
-        "{} cases, {claims} claims; {shared} systems with two threads at one priority \
-         not stated",
-        lines.len()
-    );
+    eprintln!("{} cases, {claims} claims", lines.len());
     assert_eq!(other, 0, "every other system of the domain fits the model");
     assert!(claims > 0);
     let input = lines.join("\n") + "\n";

@@ -99,28 +99,43 @@ pub enum Unfit {
     SeveralCallbacks(String),
     /// Released by another callback's message, or by several streams.
     NotPeriodic(String),
-    /// Two threads at one priority: FIFO among them is not a level.
-    SharedPriority(i32),
     /// A fact is missing, so there is nothing to claim.
     Missing(String),
 }
 
+/// What the realizer states of the core that the engine's model does not
+/// carry: every task gets these premises.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Premises {
+    /// A budget can hold a thread back during a busy period. On Linux that is
+    /// real-time throttling (`sched_rt_runtime_us` below its period, 950 ms of
+    /// 1 s by default) or a fair-server reservation; `false` only where it is
+    /// off or shown not to engage. `true` makes every claim unanalysable.
+    pub budgeted: bool,
+    /// A job can wait mid-run (I/O, a lock, a sleep), not only for its next
+    /// release. `true` makes every claim unanalysable.
+    pub suspends: bool,
+}
+
 /// The case for one core and its verdicts (in [`crate::analyse`]'s order).
 /// Only [`Outcome::Bounded`] verdicts become claims.
+///
+/// Threads at one priority share a level, each with a slot of its own and
+/// rank 0: `SCHED_FIFO` runs a started thread until it blocks and passes the
+/// CPU among equals in FIFO order, and rlm's proof holds for any order among
+/// tasks of equal rank (`ahead`, `Rta/Levels.lean`) with no preemption inside
+/// a level.
 pub fn case(
     core: &Core,
     verdicts: &[Verdict],
     id: &str,
     producer: Producer,
+    premises: Premises,
 ) -> Result<Case, Unfit> {
     // (urgency, cost, arrival): a thread's urgency is 2 * priority, a load's
     // just above the threads it delays.
     let mut work: Vec<(i64, Ns, Arrival, Option<String>)> = Vec::new();
-    let mut priorities = std::collections::BTreeSet::new();
     for t in &core.threads {
-        if !priorities.insert(t.priority) {
-            return Err(Unfit::SharedPriority(t.priority));
-        }
         if let Some(m) = t.missing.first() {
             return Err(Unfit::Missing(m.clone()));
         }
@@ -153,8 +168,7 @@ pub fn case(
             Fact::Known(n) => Ok(sum.saturating_add(*n)),
             Fact::Missing(m) => Err(Unfit::Missing(m.clone())),
         })?;
-    // Level 0 is the most urgent; equal urgency is one level (loads only,
-    // since threads were refused that).
+    // Level 0 is the most urgent; equal urgency is one level.
     let mut urgencies: Vec<i64> = work.iter().map(|w| w.0).collect();
     urgencies.sort_unstable_by(|a, b| b.cmp(a));
     urgencies.dedup();
@@ -168,8 +182,8 @@ pub fn case(
             cost,
             period: a.period,
             jitter: a.jitter,
-            budgeted: false,
-            suspends: false,
+            budgeted: premises.budgeted,
+            suspends: premises.suspends,
             waits: false,
             bursts: false,
         })
@@ -221,9 +235,16 @@ fn demand(t: &Task, window: Ns) -> Ns {
 /// start and end of each of its jobs that meet `Rta.Solves`.
 fn found(tasks: &[Task], i: usize, blocking: Ns, length: Ns) -> Found {
     let me = &tasks[i];
-    // Separate threads: every more urgent task both runs before a job of `i`
-    // and preempts it (threshold = level).
-    let ahead: Vec<&Task> = tasks
+    // `before`: a more urgent task, or one of this level (rank 0 each), runs
+    // ahead of a job that has not started. `preempts`: only a more urgent one
+    // runs once it has (threshold = level).
+    let before: Vec<&Task> = tasks
+        .iter()
+        .enumerate()
+        .filter(|&(m, t)| m != i && t.level <= me.level)
+        .map(|(_, t)| t)
+        .collect();
+    let preempts: Vec<&Task> = tasks
         .iter()
         .enumerate()
         .filter(|&(m, t)| m != i && t.level < me.level)
@@ -251,11 +272,11 @@ fn found(tasks: &[Task], i: usize, blocking: Ns, length: Ns) -> Found {
     for q in 0..jobs {
         let base = blocking.saturating_add(q.saturating_mul(me.cost));
         let s = least(base, &|s| {
-            base.saturating_add(ahead.iter().map(|t| demand(t, s + 1)).sum::<Ns>())
+            base.saturating_add(before.iter().map(|t| demand(t, s + 1)).sum::<Ns>())
         });
         let f = least(s.saturating_add(me.cost), &|f| {
             s.saturating_add(me.cost).saturating_add(
-                ahead
+                preempts
                     .iter()
                     .map(|t| demand(t, f).saturating_sub(demand(t, s + 1)))
                     .sum::<Ns>(),
@@ -293,6 +314,12 @@ mod tests {
         }
     }
 
+    /// The engine's own premises, for these synthetic cores.
+    const NONE: Premises = Premises {
+        budgeted: false,
+        suspends: false,
+    };
+
     fn producer() -> Producer {
         Producer {
             name: "ros-launch-rt-engine".into(),
@@ -306,8 +333,9 @@ mod tests {
     /// `lake exe rta-check` is.
     fn solves(tasks: &[Task], i: usize, w: &Found, r: Ns) -> bool {
         let me = &tasks[i];
-        let ahead = |m: usize| m != i && tasks[m].level < me.level;
-        let competes = |m: usize| m == i || ahead(m);
+        let before = |m: usize| m != i && tasks[m].level <= me.level;
+        let preempts = |m: usize| m != i && tasks[m].level < me.level;
+        let competes = |m: usize| m == i || before(m);
         let sum = |k: &dyn Fn(usize) -> bool, g: &dyn Fn(&Task) -> Ns| -> Ns {
             (0..tasks.len())
                 .filter(|&m| k(m))
@@ -320,8 +348,11 @@ mod tests {
         (0..eta(me, w.length) as usize).all(|q| {
             let s = w.starts.get(q).copied().unwrap_or(0);
             let f = w.ends.get(q).copied().unwrap_or(0);
-            w.blocking + q as Ns * me.cost + sum(&ahead, &|t| demand(t, s + 1)) <= s
-                && s + me.cost + sum(&ahead, &|t| demand(t, f).saturating_sub(demand(t, s + 1)))
+            w.blocking + q as Ns * me.cost + sum(&before, &|t| demand(t, s + 1)) <= s
+                && s + me.cost
+                    + sum(&preempts, &|t| {
+                        demand(t, f).saturating_sub(demand(t, s + 1))
+                    })
                     <= f
                 && f <= r + (q as Ns * me.period).saturating_sub(me.jitter)
         })
@@ -338,7 +369,7 @@ mod tests {
             }],
         };
         let verdicts = analyse(std::slice::from_ref(&core)).verdicts.remove(0);
-        let case = case(&core, &verdicts, "two", producer()).expect("fits");
+        let case = case(&core, &verdicts, "two", producer(), NONE).expect("fits");
         assert_eq!(case.claims.len(), 2);
         assert_eq!(case.facts.tasks[0].level, 0, "the more urgent thread");
         assert_eq!(case.facts.tasks[1].level, 1);
@@ -360,7 +391,7 @@ mod tests {
             ..Default::default()
         };
         let verdicts = analyse(std::slice::from_ref(&core)).verdicts.remove(0);
-        let case = case(&core, &verdicts, "two", producer()).unwrap();
+        let case = case(&core, &verdicts, "two", producer(), NONE).unwrap();
         let lo = case.claims.iter().find(|c| c.task == 1).unwrap();
         assert!(solves(&case.facts.tasks, 1, &lo.found, lo.r));
         assert!(!solves(&case.facts.tasks, 1, &lo.found, lo.r - 1));
@@ -383,7 +414,7 @@ mod tests {
                         ..Default::default()
                     };
                     let verdicts = analyse(std::slice::from_ref(&core)).verdicts.remove(0);
-                    let case = case(&core, &verdicts, "d", producer()).unwrap();
+                    let case = case(&core, &verdicts, "d", producer(), NONE).unwrap();
                     for c in &case.claims {
                         assert!(
                             solves(&case.facts.tasks, c.task, &c.found, c.r),
@@ -405,7 +436,7 @@ mod tests {
         };
         let verdicts = analyse(std::slice::from_ref(&core)).verdicts.remove(0);
         let json =
-            serde_json::to_value(case(&core, &verdicts, "one", producer()).unwrap()).unwrap();
+            serde_json::to_value(case(&core, &verdicts, "one", producer(), NONE).unwrap()).unwrap();
         assert_eq!(json["format"], 1);
         assert_eq!(json["origin"], "actual");
         assert_eq!(json["check"], "answer");
@@ -434,16 +465,46 @@ mod tests {
             ..Default::default()
         };
         assert!(matches!(
-            case(&core, &[], "x", producer()),
+            case(&core, &[], "x", producer(), NONE),
             Err(Unfit::SeveralCallbacks(_))
         ));
+    }
+
+    /// Two threads at one priority are one level, each its own slot: the
+    /// claims meet the inequalities, with the other thread counted ahead of a
+    /// job that has not started and never preempting one that has.
+    #[test]
+    fn threads_at_one_priority_share_a_level() {
         let core = Core {
-            threads: vec![thread("a", 5, 1, 4, 0), thread("b", 5, 1, 4, 0)],
+            threads: vec![
+                thread("a", 5, 1, 4, 0),
+                thread("b", 5, 2, 6, 1),
+                thread("c", 9, 1, 10, 0),
+            ],
             ..Default::default()
         };
-        assert_eq!(
-            case(&core, &[], "x", producer()),
-            Err(Unfit::SharedPriority(5))
-        );
+        let verdicts = analyse(std::slice::from_ref(&core)).verdicts.remove(0);
+        let case = case(&core, &verdicts, "tie", producer(), NONE).unwrap();
+        let levels: Vec<u32> = case.facts.tasks.iter().map(|t| t.level).collect();
+        assert_eq!(levels, [1, 1, 0]);
+        assert_eq!(case.facts.slot, [0, 1, 2]);
+        assert_eq!(case.claims.len(), 3);
+        for c in &case.claims {
+            assert!(solves(&case.facts.tasks, c.task, &c.found, c.r), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn the_premises_are_stated_on_every_task() {
+        let core = Core {
+            threads: vec![thread("a", 5, 1, 4, 0), thread("b", 3, 1, 8, 0)],
+            ..Default::default()
+        };
+        let p = Premises {
+            budgeted: true,
+            suspends: false,
+        };
+        let case = case(&core, &[], "p", producer(), p).unwrap();
+        assert!(case.facts.tasks.iter().all(|t| t.budgeted && !t.suspends));
     }
 }
