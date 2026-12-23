@@ -15,6 +15,9 @@ const MS: Ns = 1_000_000;
 /// work 50 ms of each second, unless root changed it.
 const FAIR_SERVER: (Ns, Ns) = (50 * MS, 1_000 * MS);
 
+/// The name of the fair server's load, which `sched_rta` looks for.
+pub const FAIR_SERVER_NAME: &str = "the kernel's server for ordinary work";
+
 #[derive(Debug, Clone, Default)]
 pub struct Host {
     model: Option<Model>,
@@ -344,7 +347,7 @@ impl Host {
         if self.release().is_some_and(|r| r >= (6, 12)) {
             let (cost, period) = FAIR_SERVER;
             out.push(Load {
-                name: "the kernel's server for ordinary work".into(),
+                name: FAIR_SERVER_NAME.into(),
                 above: None,
                 // It can run at the end of one period and the start of the next.
                 work: Fact::Known((
