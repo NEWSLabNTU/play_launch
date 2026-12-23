@@ -1190,7 +1190,8 @@ terms:
   kernel_release_latency: { longest: 80us, source: "rtla timerlat, 24 h" }
   interrupts:         { cost: 60us, period: 10ms, source: "rtla osnoise" }
   middleware_threads: { cost: 200us, period: 10ms, source: "measured on the target" }
-  middleware_locks:   { longest: 30us, source: "measured on the target" }
+  # Charged once per job only under `protocol: ceiling` or `stack`:
+  middleware_locks:   { longest: 30us, source: "measured on the target", protocol: ceiling }
   # Each node's parameter services, on its own executor thread:
   parameter_services: { cost: 100us, period: 100ms, source: "measured on the target" }
   # Only where the host model does not say (a run started outside the partition):
@@ -1205,6 +1206,16 @@ callback waits that long for its own thread, and every callback above it may
 come that much closer together. Files that state it as `kernel_blocking`, its
 name before, are read the same way. (Charged once as blocking, as it was until
 2026-12-23, it missed the second part, so a bound could come out too low.)
+
+`middleware_locks` is charged once per job, its `longest` hold, only when
+its `protocol` is `ceiling` or `stack`: those protocols let a job wait for at
+most one critical section. Under `inherit` (priority inheritance) a job can
+wait once per lock and per lower-priority thread, and under `none` (a plain
+mutex, which is what most middleware uses) a thread holding the lock can be
+preempted by any other, so its wait has no bound. Both, and a lock with no
+`protocol`, leave the response time NOT BOUNDED, naming why. (Until 2026-12-23
+`longest` was charged once whatever the lock, which is sound only for the
+first two.)
 
 **Reservations** (`reservations: required`) are analysed together, by earliest
 deadline across their partition: a node's callback ends within its

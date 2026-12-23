@@ -1375,7 +1375,7 @@ overrides:
          kernel_blocking: { longest: 0us, source: test }\n  \
          interrupts: { cost: 0us, period: 10ms, source: test }\n  \
          middleware_threads: { cost: 0us, period: 10ms, source: test }\n  \
-         middleware_locks: { longest: 0us, source: test }\n";
+         middleware_locks: { longest: 0us, source: test, protocol: ceiling }\n";
 
     fn run(launch: &str, contract: &str, plan: &str, host: &[&str], isolated: bool) -> Responses {
         run_in(launch, contract, plan, host, isolated, false)
