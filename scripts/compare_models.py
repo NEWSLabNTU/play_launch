@@ -154,7 +154,9 @@ def canonical_param_repr(v: Any) -> str:
     return str(v)
 
 
-def extract_params_from_yaml_content(yaml_content: str) -> List[Tuple[str, Any]]:
+def extract_params_from_yaml_content(
+    yaml_content: str, fqn: Optional[str] = None
+) -> List[Tuple[str, Any]]:
     """Flatten an externally-referenced param YAML file's content
     (`NodeInstance::params_files`, verbatim ROS 2 YAML with `/**`/
     `ros__parameters` wrappers) into (key, value) pairs, matching the
@@ -169,10 +171,21 @@ def extract_params_from_yaml_content(yaml_content: str) -> List[Tuple[str, Any]]
 
     params: List[Tuple[str, Any]] = []
 
-    def extract(prefix: str, obj: Any) -> None:
+    # A top-level key other than `/**` is a node name, and rcl applies that
+    # section only to the node it names. The Python dumper writes a node's
+    # inline `<param>` values as a file keyed by the node's fully qualified
+    # name (`/ns/node: {ros__parameters: ...}`, #107), so a section keyed by
+    # THIS node (`fqn`) is unwrapped like `/**`. A section keyed by any other
+    # node keeps its name in each key, so a file aimed at the wrong node (the
+    # #0021 namespace class) still shows as a difference.
+    own = {'/**'}
+    if fqn:
+        own |= {fqn, fqn.lstrip('/')}
+
+    def extract(prefix: str, obj: Any, top: bool = False) -> None:
         if isinstance(obj, dict):
             for k, v in obj.items():
-                if k in ('/**', 'ros__parameters'):
+                if (top and k in own) or k in ('/**', 'ros__parameters'):
                     extract(prefix, v)
                 else:
                     new_key = f"{prefix}.{k}" if prefix else k
@@ -180,11 +193,11 @@ def extract_params_from_yaml_content(yaml_content: str) -> List[Tuple[str, Any]]
         elif prefix:
             params.append((prefix, param_value_norm(obj)))
 
-    extract('', data)
+    extract('', data, top=True)
     return params
 
 
-def effective_params(node: Dict) -> Tuple[Dict[str, Any], set]:
+def effective_params(node: Dict, fqn: Optional[str] = None) -> Tuple[Dict[str, Any], set]:
     """Merge `params_files` (lower precedence — file-derived defaults)
     with inline `params` (higher precedence), matching the model's own
     node-specific-over-global fold order. Returns `(merged, inline_keys)`
@@ -194,7 +207,7 @@ def effective_params(node: Dict) -> Tuple[Dict[str, Any], set]:
     `rust_inline_only` split)."""
     merged: Dict[str, Any] = {}
     for pf_content in node.get('params_files', []) or []:
-        for k, v in extract_params_from_yaml_content(pf_content):
+        for k, v in extract_params_from_yaml_content(pf_content, fqn):
             merged[k] = v
     inline = node.get('params', {}) or {}
     for k, v in inline.items():
@@ -280,7 +293,7 @@ def scope_note(rust: Dict, python: Dict) -> Optional[str]:
     return None
 
 
-def spawn_input_diffs(rust: Dict, python: Dict) -> List[str]:
+def spawn_input_diffs(rust: Dict, python: Dict, fqn: Optional[str] = None) -> List[str]:
     """Deep spawn-input comparison (remaps/env/ros_args/respawn/args/
     raw_cmd/extra_args/params) — the same rigor `compare_records.py`'s
     `nodes_equivalent` already applies to regular `<node>` entries (proven
@@ -336,8 +349,8 @@ def spawn_input_diffs(rust: Dict, python: Dict) -> List[str]:
     # it was in Rust's ORIGINAL inline `params` (not file-expanded); a
     # python-only key is only a real problem when Rust has NO params_files
     # to plausibly cover it.
-    r_params, r_inline_keys = effective_params(rust)
-    p_params, _ = effective_params(python)
+    r_params, r_inline_keys = effective_params(rust, fqn)
+    p_params, _ = effective_params(python, fqn)
     common = set(r_params) & set(p_params)
     for k in sorted(common):
         if canonical_param_repr(r_params[k]) != canonical_param_repr(p_params[k]):
@@ -372,7 +385,7 @@ def process_diffs(rust: Dict, python: Dict) -> List[str]:
     return diffs
 
 
-def node_diffs(rust: Dict, python: Dict) -> List[str]:
+def node_diffs(rust: Dict, python: Dict, fqn: Optional[str] = None) -> List[str]:
     """Check if two NodeInstance dicts (same FQN key) are functionally
     equivalent. Returns list of difference descriptions (empty = equivalent).
 
@@ -383,7 +396,7 @@ def node_diffs(rust: Dict, python: Dict) -> List[str]:
     """
     diffs = structural_diffs(rust, python)
     if node_kind(rust) == 'node':
-        diffs.extend(spawn_input_diffs(rust, python))
+        diffs.extend(spawn_input_diffs(rust, python, fqn))
     diffs.extend(process_diffs(rust, python))
     return diffs
 
@@ -531,7 +544,7 @@ def compare_models(rust_path: str, python_path: str, verbose: bool = True) -> bo
     non_equiv: List[Tuple[str, List[str]]] = []
     scope_notes: List[Tuple[str, str]] = []
     for key in common_keys:
-        diffs = node_diffs(rust_nodes[key], python_nodes[key])
+        diffs = node_diffs(rust_nodes[key], python_nodes[key], key)
         if not diffs:
             equiv_match += 1
         else:
@@ -627,7 +640,26 @@ def compare_models(rust_path: str, python_path: str, verbose: bool = True) -> bo
     return success
 
 
+def self_test() -> None:
+    """#107: a section keyed by the node itself is that node's; one keyed by
+    another node is not."""
+    own = "/sim/pub:\n  ros__parameters:\n    rate: 0.999\n"
+    other = "/sim/other:\n  ros__parameters:\n    rate: 0.999\n"
+    glob = "/**:\n  ros__parameters:\n    rate: 0.8\n"
+    assert extract_params_from_yaml_content(own, "/sim/pub") == [("rate", 0.999)]
+    assert extract_params_from_yaml_content(other, "/sim/pub") == [("/sim/other.rate", 0.999)]
+    assert extract_params_from_yaml_content(glob, "/sim/pub") == [("rate", 0.8)]
+    merged, _ = effective_params({"params_files": [glob, own]}, "/sim/pub")
+    assert merged == {"rate": 0.999}, merged
+    merged, _ = effective_params({"params_files": [glob, other]}, "/sim/pub")
+    assert merged == {"rate": 0.8, "/sim/other.rate": 0.999}, merged
+    print("compare_models self-test: ok")
+
+
 def main():
+    if sys.argv[1:] == ["--self-test"]:
+        self_test()
+        return
     if len(sys.argv) < 3:
         print("Usage: compare_models.py <rust_model.yaml> <python_model.yaml>")
         print()

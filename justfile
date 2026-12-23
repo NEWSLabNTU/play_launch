@@ -1374,6 +1374,10 @@ check:
     step "ros-launch-resolve (rustfmt)" \
         bash -c 'cd src/ros-launch-resolve && cargo +nightly fmt --check'
 
+    # Nothing ran clippy on the resolver, and fourteen lints had piled up.
+    step "ros-launch-resolve (clippy)" \
+        bash -c 'cd src/ros-launch-resolve && cargo clippy -p ros-launch-resolve -p ros-launch-rt-engine --all-targets -- -D warnings'
+
     # `tests/` is excluded from the root workspace, so nothing here reached it
     # and 55 sites across 26 files had drifted from the root `rustfmt.toml`.
     # That is not cosmetic: the next person to run `cargo fmt` there gets a
@@ -1401,6 +1405,9 @@ check:
         bash -c 'cd src/play_launch_memlock && cargo +nightly fmt --check && cargo clippy --all-targets -- -D warnings && cargo test -q'
 
     step "Python (ruff)" python3 -m ruff check python/
+    # #107: the parity comparator reads a node-keyed param section as that
+    # node's only, so a file aimed at the wrong node still fails parity.
+    step "Parity comparator self-test" python3 -I scripts/compare_models.py --self-test
 
     step_tool "C++ (cpplint)" ament_cpplint ament_cpplint {{cpp_packages}}
 

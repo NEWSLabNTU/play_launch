@@ -337,7 +337,7 @@ fn stable_selectors_evaluate_to_their_own_inclusion() {
     for key in m.structure.scopes.keys() {
         let sel = tree.stable_selector(key);
         let got = match_scope(&tree, &m, &sel).unwrap_or_else(|e| panic!("{key}: {sel}: {e}"));
-        assert_eq!(got, [key.clone()], "{sel}");
+        assert_eq!(got, std::slice::from_ref(key), "{sel}");
     }
 }
 
