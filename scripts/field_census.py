@@ -84,7 +84,7 @@ MANIFEST_LOCKFILES = [
 ]
 MANIFEST_SOURCE_RE = re.compile(
     # Any owner: the repository moves to the nano-ros-project org (nano-ros #7334).
-    r'source = "git\+https://github\.com/[^/"]+/ros-launch-manifest'
+    r'source = "git\+https://github\.com/[^/"]+/(?:ros-contract|ros-launch-manifest)'
     r'(?:\.git)?\?(?:tag|rev)=([^#"]+)#([0-9a-f]{40})"'
 )
 # The layer-2 workspace: it resolves with no ROS installed, so `cargo fetch`
@@ -387,7 +387,7 @@ def cargo_checkout(rev: str) -> Path | None:
     """
     cargo_home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
     for candidate in sorted(
-        (cargo_home / "git/checkouts").glob(f"ros-launch-manifest-*/{rev[:7]}")
+        (cargo_home / "git/checkouts").glob(f"ros-contract-*/{rev[:7]}")
     ):
         if not (candidate / ".cargo-ok").exists():
             continue
@@ -428,7 +428,7 @@ def locate_manifest_repo(explicit: Path | None) -> Path:
     # editing the manifest there may still expect their edits to be graded.
     # They are not: the census grades the tag the build compiled. Say so when
     # the sibling would have given a different answer, and only then.
-    sibling = REPO.parent / "ros-launch-manifest"
+    sibling = REPO.parent / "ros-contract"
     if all(s.exists() for s in manifest_sources(sibling)):
         where = describe_checkout(sibling)
         if git(sibling, "rev-parse", "HEAD") != rev or "uncommitted" in where:
