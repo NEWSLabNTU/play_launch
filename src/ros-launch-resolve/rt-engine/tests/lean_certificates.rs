@@ -69,13 +69,12 @@ fn every_bounded_verdict_is_a_case_the_lean_checker_accepts() {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap_or_else(|e| panic!("{exe}: {e}"));
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
+    // Written from a thread: the checker answers as it reads, and a pipe
+    // left unread would stop both sides.
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
     let out = child.wait_with_output().unwrap();
+    writer.join().unwrap().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     let answers: Vec<serde_json::Value> = text
         .lines()
