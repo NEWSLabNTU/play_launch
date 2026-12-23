@@ -6,6 +6,14 @@ on:
   pull_request:
     branches: [ main ]
 
+# A pull request's newer push (or an `update-branch`) cancels its run in
+# progress: only the newest commit can merge, and the old run held runners
+# for nothing. A push to main is its own group (its run id), so nothing on
+# main is ever cancelled.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # RFC-0060 layer-2 isolation. Deliberately NOT in the builder container: this
   # runs on a bare runner with no ROS installed anywhere, so it proves the
@@ -34,7 +42,16 @@ jobs:
     - name: Layer-2 isolation gate
       run: ./src/ros-launch-resolve/scripts/check-layer2-isolation.sh
 
-  build-and-test:
+  # build-and-test was one job of ~26 minutes, everything in series: 6.5 to
+  # build, 4 to compile the tests, 6.3 for the integration suite on the
+  # runner's 4 CPUs, 1.8 for the layer-2 unit tests, 5 for `just check`
+  # (run 51280275265, 2026-12-23). It is now three kinds of job in parallel,
+  # each building the workspace through sccache: the unit suites and the
+  # parity gates, the integration suite in three shards (nextest
+  # `--partition`, which together run exactly the set `just test` runs), and
+  # `just check`. `gate` needs every one of them; no test is skipped and
+  # there are no path filters.
+  unit:
     runs-on: ubuntu-22.04
     container:
       # Built by builder-image.yml, which pushes under the repository's owner.
@@ -44,50 +61,30 @@ jobs:
       # longer pulls. PLAY_LAUNCH_IMAGE_OWNER overrides it (lower case: a GHCR
       # name).
       image: ghcr.io/${{ vars.PLAY_LAUNCH_IMAGE_OWNER || 'nano-ros-project' }}/play-launch-builder:humble
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
+      # sccache does not cache incremental builds.
+      CARGO_INCREMENTAL: "0"
     defaults:
       run:
         shell: bash
-
     steps:
     - name: Checkout code
       uses: actions/checkout@v5
       with:
         submodules: recursive
 
-    - name: Ensure build tools
-      run: |
-        pip3 install 'colcon-cargo-ros2==0.5.1' 'cargo-ament-build>=0.1.11'
-        python3 -c "import importlib.metadata as m; print('colcon-cargo-ros2', m.version('colcon-cargo-ros2'), 'cargo-ament-build', m.version('cargo-ament-build'))"
+    - name: Build
+      uses: ./.github/actions/workspace
 
-    # Compiles play_launch_bpf_helper's kernel program. The builder image has
-    # it from its next rebuild on.
-    - name: Ensure clang
-      run: command -v clang || (apt-get update && apt-get install -y --no-install-recommends clang)
-
-    - name: Build workspace
-      run: |
-        source /opt/ros/humble/setup.bash
-        just build
-        pip3 install --no-deps dist/*.whl
-
-    # Demo packages the tests launch that the builder image does not ship
-    # (it has demo_nodes_cpp and composition): `lifecycle` for the
-    # lifecycle gate (phase 86) and the startup-timeline test
-    # (interception.rs), `demo_nodes_py` for e2e_protection.rs and
-    # `action_tutorials_cpp` for graph_endpoints.rs. Without one, the launch
-    # fails to resolve, and the test reports what it waited for (no frames,
-    # no /api/graph), not the missing package.
-    - name: Install the demo packages the tests launch
-      run: |
-        apt-get update
-        apt-get install -y --no-install-recommends \
-          ros-humble-lifecycle ros-humble-demo-nodes-py ros-humble-action-tutorials-cpp
-
-    - name: Run tests
+    - name: Unit tests
       run: |
         source /opt/ros/humble/setup.bash
         source install/setup.bash
-        just test
+        just test-suites unit
 
     # What DDS left in /dev/shm, whatever the tests did: Docker's default
     # /dev/shm is 64 MB, Fast DDS puts a segment and port files there per
@@ -101,22 +98,85 @@ jobs:
         du -sh /dev/shm 2>/dev/null || true
 
     # The cross-parser parity gates. `just test-all` runs them, but CI runs
-    # `just test` (the fast suite), so until now nothing ran them
-    # automatically — they only ever ran when someone remembered. In that
-    # state one of them found #0021: the Rust parser gave a composable node
-    # the CONTAINER's namespace where ROS 2 gives it the launch context's,
-    # which had changed the RUNNING topology of a 144-node stack and survived
-    # every automated check in this repo.
-    #
-    # Run separately from `just test` rather than by switching CI to
-    # `test-all`, because the parity gates cost seconds while the full
-    # integration suite costs minutes, and the Autoware gate self-skips here
-    # (no Autoware install on the runner) with a visible SKIP line.
+    # the fast suite, so until they were added here nothing ran them
+    # automatically. In that state one of them found #0021: the Rust parser
+    # gave a composable node the CONTAINER's namespace where ROS 2 gives it
+    # the launch context's, which had changed the RUNNING topology of a
+    # 144-node stack and survived every automated check in this repo. The
+    # Autoware gate self-skips here (no Autoware on the runner) with a
+    # visible SKIP line.
     - name: Cross-parser parity gates
       run: |
         source /opt/ros/humble/setup.bash
         source install/setup.bash
         just test-parity
+
+  integration:
+    runs-on: ubuntu-22.04
+    container:
+      # Built by builder-image.yml, which pushes under the repository's owner.
+      # The PULL names a fixed owner, not the running repository's, or a
+      # fork's CI would pull an image nobody built. The default is the org the
+      # repository moved to (nano-ros #7334): ghcr.io/newslabntu's copy no
+      # longer pulls. PLAY_LAUNCH_IMAGE_OWNER overrides it (lower case: a GHCR
+      # name).
+      image: ghcr.io/${{ vars.PLAY_LAUNCH_IMAGE_OWNER || 'nano-ros-project' }}/play-launch-builder:humble
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
+      CARGO_INCREMENTAL: "0"
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      # Every shard reports, so one failure does not hide another's.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v5
+      with:
+        submodules: recursive
+
+    - name: Build
+      uses: ./.github/actions/workspace
+
+    - name: Integration tests, shard ${{ matrix.shard }} of 3
+      run: |
+        source /opt/ros/humble/setup.bash
+        source install/setup.bash
+        just test-suites integration count:${{ matrix.shard }}/3
+
+  check:
+    runs-on: ubuntu-22.04
+    container:
+      # Built by builder-image.yml, which pushes under the repository's owner.
+      # The PULL names a fixed owner, not the running repository's, or a
+      # fork's CI would pull an image nobody built. The default is the org the
+      # repository moved to (nano-ros #7334): ghcr.io/newslabntu's copy no
+      # longer pulls. PLAY_LAUNCH_IMAGE_OWNER overrides it (lower case: a GHCR
+      # name).
+      image: ghcr.io/${{ vars.PLAY_LAUNCH_IMAGE_OWNER || 'nano-ros-project' }}/play-launch-builder:humble
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
+      CARGO_INCREMENTAL: "0"
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v5
+      with:
+        submodules: recursive
+
+    - name: Build
+      uses: ./.github/actions/workspace
 
     - name: Set up Node.js
       # `just check` runs the web UI lint + typecheck. Pinned via setup-node
@@ -188,11 +248,13 @@ jobs:
   # a required check that does not run blocks a PR forever.
   gate:
     if: always()
-    needs: [layer2-isolation, build-and-test]
+    needs: [layer2-isolation, unit, integration, check]
     runs-on: ubuntu-latest
     steps:
     - name: Every needed job passed
       run: |
         echo '${{ toJSON(needs) }}'
         test "${{ needs.layer2-isolation.result }}" = success
-        test "${{ needs.build-and-test.result }}" = success
+        test "${{ needs.unit.result }}" = success
+        test "${{ needs.integration.result }}" = success
+        test "${{ needs.check.result }}" = success
