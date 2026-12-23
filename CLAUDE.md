@@ -689,9 +689,12 @@ shows up as harmless `[[patch.unused]]` churn in
 
 ### Submodules
 
-Five submodules, all owned by us (`nano-ros-project/play_launch_container`,
-`nano-ros-project/play_launch_msgs`, and three `jerry73204/` vendored forks). Two
-rules, in order.
+Five submodules, all owned by us: `nano-ros-project/play_launch_container`,
+`nano-ros-project/play_launch_msgs` and `nano-ros-project/rcl_interception_sys`
+(our own), and `jerry73204/ros2_rust` and `jerry73204/rosidl_runtime_rs`
+(forks of `ros2-rust/*` carrying our patches on branch `play_launch`). Every
+one forbids merge commits, force-pushes and deleting its tracking branch.
+Two rules, in order.
 
 **1. Push the submodule commit BEFORE the superproject pins it, on the
 submodule's tracking branch.** Each submodule names its tracking branch in
