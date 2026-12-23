@@ -6397,6 +6397,48 @@ fn an_unrouted_chain_is_reported() {
     );
 }
 
+/// #114: a contract condition naming an argument the contract does not
+/// declare is refused, naming it, where it used to read as false and drop
+/// the node in silence. Declared, the same condition keeps the node.
+#[test]
+fn a_condition_on_an_undeclared_argument_is_refused() {
+    let (code, out) = check_fixture_out("contract_condition_undeclared");
+    assert_ne!(code, 0, "{out}");
+    assert!(
+        out.contains("`nodes.sensor.if: $(var main)` reads launch argument `main`, which the contract does not declare under `args:`"),
+        "{out}"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let launch = dir.path().join("launch");
+    std::fs::create_dir_all(&launch).unwrap();
+    let src = fixtures::repo_root().join("tests/fixtures/contract_condition_undeclared/launch");
+    std::fs::copy(
+        src.join("bringup.launch.xml"),
+        launch.join("bringup.launch.xml"),
+    )
+    .unwrap();
+    let contract = std::fs::read_to_string(src.join("bringup.contract.yaml"))
+        .unwrap()
+        .replace("nodes:", "args:\n  main: {}\nnodes:");
+    std::fs::write(launch.join("bringup.contract.yaml"), contract).unwrap();
+    let (code, out) = check_launch(&launch.join("bringup.launch.xml"), &[]);
+    assert_eq!(code, 0, "declared, it evaluates:\n{out}");
+    assert!(out.contains("1 clean"), "{out}");
+}
+
+/// #114: `--deny chain-latency` denies a chain it could not route, which
+/// otherwise passed the gate it was meant to hold.
+#[test]
+fn denying_chain_latency_denies_an_unrouted_chain() {
+    let (code, out) = check_launch(
+        &fixtures::repo_root()
+            .join("tests/fixtures/contract_chain_unrouted/launch/bringup.launch.xml"),
+        &["--deny", "chain-latency"],
+    );
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("error[chain-unrouted]"), "{out}");
+}
+
 /// autoware-contract #86: a chain starts at the publication of its input,
 /// so the path publishing it is charged nothing even inside the chain's
 /// scope. `s.e2e` used to be charged the 10 Hz publisher's period and budget

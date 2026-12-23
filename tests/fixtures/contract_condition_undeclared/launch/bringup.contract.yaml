@@ -1,0 +1,18 @@
+# #114: `if: $(var main)` names an argument this contract does not declare
+# under `args:`. It used to read as false and drop the node with no word;
+# now the contract is refused, naming the argument.
+nodes:
+  sensor:
+    if: $(var main)
+    pub:
+      raw: {}
+    paths:
+      sample:
+        trigger: { timer: { rate: 10Hz } }
+        output: [raw]
+        max_latency: 2ms
+topics:
+  /s/raw:
+    type: std_msgs/msg/String
+    pub: [sensor/raw]
+    external: sub
