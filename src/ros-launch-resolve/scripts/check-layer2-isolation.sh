@@ -93,6 +93,10 @@ STRIP=(
     -u ROS_VERSION
     -u ROS_PYTHON_VERSION
     -u ROS_LOCALHOST_ONLY
+    # Jazzy's setup.bash exports the first; the others are a user's.
+    -u ROS_AUTOMATIC_DISCOVERY_RANGE
+    -u ROS_STATIC_PEERS
+    -u ROS_DOMAIN_ID
     -u ROS_PACKAGE_PATH
     -u AMENT_PREFIX_PATH
     -u CMAKE_PREFIX_PATH
