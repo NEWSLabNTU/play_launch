@@ -517,8 +517,12 @@ evidence = [
 ]
 [property.monitor]
 status = "partial"
-note = "Events dropped from a full ring buffer are counted, as a lower bound, and reported at the end of the run; the monitors do not take the loss into account. Intra-process delivery and nodes play_launch did not start are not seen."
-evidence = [{ kind = "symbol", ref = "drop_counter::dropped_count" }]
+note = "Events dropped from a full ring buffer are counted, as a lower bound, and reported at the end of the run; the monitors do not take the loss into account. Nodes play_launch did not start are not seen. Intra-process delivery is not seen either: a subscription whose topic has an intra-process publisher in its own container is logged as unverified and judged by no subscriber rule, rather than read as silence or loss."
+evidence = [
+  { kind = "symbol", ref = "drop_counter::dropped_count" },
+  { kind = "monitor-key", ref = "intra-process-unverified" },
+  { kind = "test", ref = "an_intra_process_subscription_is_unverified_not_an_outage" },
+]
 
 # ---------------------------------------------------------------------------
 # Host properties: Linux mechanisms rlm has no row for. H1, H3, H6 and H7

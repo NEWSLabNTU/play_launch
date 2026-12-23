@@ -120,6 +120,24 @@ fn spawn_with_manifest(overlay_root: &Path, enforce: &str, extra_args: &[&str]) 
 /// contract tree. `config_yaml`, if given, is written to a file and passed
 /// as `--config`; `args` follow the fixed flags.
 fn spawn_launch(overlay_root: &Path, config_yaml: Option<&str>, args: &[&str]) -> StrictRun {
+    spawn_launch_file(
+        overlay_root,
+        config_yaml,
+        args,
+        "pure_nodes.launch.xml",
+        "stock",
+    )
+}
+
+/// As [`spawn_launch`], for another launch file of the simple_test fixture
+/// and a container mode.
+fn spawn_launch_file(
+    overlay_root: &Path,
+    config_yaml: Option<&str>,
+    args: &[&str],
+    launch_file: &str,
+    container_mode: &str,
+) -> StrictRun {
     let env = fixtures::install_env();
     let work_dir = tempfile::TempDir::new().expect("tempdir");
     let so_path = interception_so_path();
@@ -132,7 +150,7 @@ fn spawn_launch(overlay_root: &Path, config_yaml: Option<&str>, args: &[&str]) -
         "--disable-monitoring",
         "--disable-diagnostics",
         "--container-mode",
-        "stock",
+        container_mode,
         "--contracts",
         overlay_root.to_str().unwrap(),
     ]);
@@ -150,7 +168,9 @@ fn spawn_launch(overlay_root: &Path, config_yaml: Option<&str>, args: &[&str]) -
     }
     // Use the simple_test fixture launch — pure_nodes.launch.xml runs
     // two demo_nodes_cpp nodes under namespace /pure_test.
-    let launch = fixtures::test_workspace_path("simple_test").join("launch/pure_nodes.launch.xml");
+    let launch = fixtures::test_workspace_path("simple_test")
+        .join("launch")
+        .join(launch_file);
     cmd.arg(launch.to_str().unwrap());
     cmd.env("PLAY_LAUNCH_INTERCEPTION_SO", &so_path);
     cmd.env("RUST_LOG", "play_launch=warn");
@@ -985,4 +1005,52 @@ fn strict_without_the_interception_library_fails_before_spawn() {
         !work_dir.path().join("play_log").exists(),
         "a missing interception library must be refused before any spawn (no play_log bundle)"
     );
+}
+
+/// Two composables in one `observable` container with intra-process on
+/// (#95): the listener takes every message, but over rclcpp's intra-process
+/// transport, which interception cannot see. Its `max_outage` is therefore
+/// unverified, logged once, never a violation; it used to be reported as an
+/// outage from the subscription's creation.
+#[test]
+fn an_intra_process_subscription_is_unverified_not_an_outage() {
+    let work = tempfile::TempDir::new().expect("tempdir");
+    let overlay_root = work.path().join("contracts");
+    let launch_dir = overlay_root.join("_/launch");
+    std::fs::create_dir_all(&launch_dir).expect("create overlay launch dir");
+    std::fs::write(
+        launch_dir.join("intra_process.contract.yaml"),
+        "nodes:\n  talker:\n    pub:\n      chatter: {}\n  listener:\n    sub:\n      \
+         chatter: { max_outage: 3s }\ntopics:\n  /ipc/chatter:\n    type: std_msgs/msg/String\n    \
+         pub: [talker/chatter]\n    sub: [listener/chatter]\n",
+    )
+    .expect("write contract");
+    let run = spawn_launch_file(
+        &overlay_root,
+        None,
+        &["--enforce-rules", "warn"],
+        "intra_process.launch.xml",
+        "observable",
+    );
+    fixtures::wait_for_processes(&run.play_log(), 1, Duration::from_secs(15));
+    // The talker publishes once a second: 8 s is past the 3 s bound from
+    // the listener's creation, so a monitor blind to the takes reports an
+    // outage by then.
+    std::thread::sleep(Duration::from_secs(8));
+    let StrictRun { work_dir, proc } = run;
+    drop(proc);
+    std::thread::sleep(Duration::from_millis(800));
+    let log = work_dir.path().join("play_log/latest");
+    let violations =
+        std::fs::read_to_string(log.join("runtime_violations.jsonl")).unwrap_or_default();
+    let listener_out = std::fs::read_to_string(log.join("node/ipc_container/out"))
+        .unwrap_or_default()
+        + &std::fs::read_to_string(log.join("node/ipc_container/err")).unwrap_or_default();
+    assert!(
+        listener_out.contains("I heard"),
+        "the listener never heard the talker, so the run shows nothing: {listener_out}"
+    );
+    assert!(!violations.contains("outage-runtime"), "{violations}");
+    let output = std::fs::read_to_string(log.join("play_launch.log")).unwrap_or_default();
+    assert!(output.contains("intra-process-unverified"), "{output}");
 }

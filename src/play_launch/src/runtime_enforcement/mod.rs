@@ -370,6 +370,14 @@ pub struct RuleEngine {
     /// the endpoint's init, so a publish or take is judged by its own
     /// endpoint's declaration (register K15).
     handle_owner: HashMap<(u64, u64), u64>,
+    /// Node hash -> its container, for each composable that runs with
+    /// rclcpp's intra-process transport in a process it shares
+    /// ([`Self::with_intra_process`], #95).
+    intra_process: HashMap<u64, String>,
+    /// (topic hash, subscription handle) whose takes interception cannot
+    /// all see: an intra-process publisher of its topic is in its process.
+    /// No subscriber rule judges it (#95).
+    blind_subs: HashSet<(u64, u64)>,
     /// Creation counting (rlm register K36): what each contracted node
     /// declares, how many of each it created, and which nodes have spun.
     creations: creation::Creations,
@@ -541,6 +549,8 @@ impl RuleEngine {
             contracted_node_hashes,
             endpoint_owner: HashMap::new(),
             handle_owner: HashMap::new(),
+            intra_process: HashMap::new(),
+            blind_subs: HashSet::new(),
             creations,
             service_hash_to_fqn,
             server_owner: HashMap::new(),
@@ -620,6 +630,19 @@ impl RuleEngine {
     }
 
     /// Share the set of topics the selection silenced (phase 106).
+    /// The composables that run with rclcpp's intra-process transport in a
+    /// process they share (#95), as node FQN -> container, from the model's
+    /// `extra_args` (`intra_process_composables`). Empty under `isolated`,
+    /// where each composable is a process of its own and the transport
+    /// finds no peer.
+    pub fn with_intra_process(mut self, nodes: HashMap<String, String>) -> Self {
+        self.intra_process = nodes
+            .into_iter()
+            .map(|(node, container)| (fnv1a(node.as_bytes()), container))
+            .collect();
+        self
+    }
+
     pub fn with_absent_topics(mut self, topics: AbsentTopics) -> Self {
         self.absent_topics = topics;
         self.renew_absent();
@@ -825,6 +848,9 @@ impl RuleEngine {
                     );
                 }
             }
+            // A subscription fed partly over intra-process: what it takes
+            // through rcl is not all it takes, so nothing is judged (#95).
+            EventKind::Take if self.blind_subs.contains(&(event.topic_hash, event.handle)) => {}
             EventKind::Take => {
                 // arrival_curve / min_interarrival at this subscription
                 // (register K13).
@@ -1484,6 +1510,50 @@ impl RuleEngine {
     /// plus the target's discovery allowance. Its bounds are its own
     /// declaration's (register K15); with the owner unknown and several
     /// declared subscribers, the weakest (largest `max_outage`).
+    /// Whether this subscription takes over rclcpp's intra-process
+    /// transport (#95): its node runs with it, and so does a publisher of
+    /// its topic in the same container. Such a delivery goes around rcl, so
+    /// interception sees neither the publish nor the take, and every
+    /// subscriber rule would read silence or loss that did not happen. Where
+    /// the topic also has publishers outside the process, the takes come
+    /// over both paths, which is no better. The subscription is marked and
+    /// said once to be unverified; it is never a violation.
+    fn fed_in_process(&mut self, topic_hash: u64, handle: u64, fqn: &str) -> bool {
+        let Some(owner) = self.handle_owner.get(&(topic_hash, handle)) else {
+            return false;
+        };
+        let Some(container) = self.intra_process.get(owner).cloned() else {
+            return false;
+        };
+        let Some(topic) = self.view.topics.get(fqn) else {
+            return false;
+        };
+        let publisher = topic.publishers.iter().find(|r| {
+            split_endpoint_ref(r).is_some_and(|(n, _)| {
+                self.intra_process.get(&fnv1a(n.as_bytes())) == Some(&container)
+            })
+        });
+        let Some(publisher) = publisher.cloned() else {
+            return false;
+        };
+        let sub = refs_of(&self.handle_owner, &topic.subscribers, topic_hash, handle)
+            .first()
+            .map_or_else(|| fqn.to_string(), |r| (*r).clone());
+        self.blind_subs.insert((topic_hash, handle));
+        let key = ("intra-process-unverified".to_string(), sub.clone());
+        if self.seen.insert(key, 0).is_none() {
+            self.sink.note(Note::Warn(format!(
+                "[runtime] subscriber '{sub}' on '{fqn}' takes from '{publisher}' over rclcpp's \
+                 intra-process transport in container '{container}', which bypasses rcl, so \
+                 interception sees neither the publish nor the take (and with publishers \
+                 outside the process too, sees only some of its takes): its outage, \
+                 availability, lossless, rate and latency bounds are not judged at run time \
+                 (intra-process-unverified)"
+            )));
+        }
+        true
+    }
+
     /// `instance`: the subscription's index among its endpoint's `count`
     /// instances, where that is above 1 (register K36). Each instance is
     /// judged from its own creation on its own takes, and named.
@@ -1497,6 +1567,9 @@ impl RuleEngine {
         let Some(fqn) = self.topic_hash_to_fqn.get(&topic_hash).cloned() else {
             return;
         };
+        if self.fed_in_process(topic_hash, handle, &fqn) {
+            return;
+        }
         let Some(topic) = self.view.topics.get(&fqn) else {
             return;
         };
@@ -3944,6 +4017,27 @@ fn refs_of<'a>(
     }
 }
 
+/// The composables of `model` that run with rclcpp's intra-process
+/// transport, as node FQN -> their container (#95): `use_intra_process_comms`
+/// in the LoadNode request's extra arguments (#0022), as launch_ros reads it.
+pub fn intra_process_composables(
+    model: &ros_launch_manifest_model::SystemModel,
+) -> HashMap<String, String> {
+    model
+        .structure
+        .nodes
+        .iter()
+        .filter_map(|(fqn, node)| {
+            let container = node.container.clone()?;
+            let on = node
+                .extra_args
+                .get("use_intra_process_comms")
+                .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+            on.then(|| (fqn.clone(), container))
+        })
+        .collect()
+}
+
 /// `CLOCK_REALTIME - CLOCK_MONOTONIC`, ns.
 fn realtime_minus_monotonic_ns() -> i128 {
     let read = |clock| {
@@ -5717,6 +5811,32 @@ mod tests {
             synced: true,
             ..Default::default()
         }
+    }
+
+    /// A subscription whose topic has an intra-process publisher in its
+    /// own container is unverified, never an outage (#95); one whose
+    /// intra-process publisher is in another container is still judged.
+    #[test]
+    fn an_intra_process_subscription_in_the_publishers_container_is_not_judged() {
+        use crate::interception::EventKind::{EndpointOwner, SubscriptionInit};
+        let run = |pub_container: &str, tag: &str| {
+            let v = sub_view(transmission(None, Some(50.0)), false);
+            let (re, tmp) = trace_engine(v, tag);
+            let mut re = re.with_intra_process(HashMap::from([
+                ("/p".to_string(), pub_container.to_string()),
+                ("/s".to_string(), "/c".to_string()),
+            ]));
+            re.observe(&ev(EndpointOwner, "/s", 9, 0, 0));
+            re.observe(&ev(SubscriptionInit, "/t", 9, 0, 0));
+            re.tick(200 * 1_000_000);
+            let out = violations(&mut re, &tmp);
+            let _ = std::fs::remove_dir_all(&tmp);
+            out
+        };
+        let same = run("/c", "ipc_same");
+        assert!(!same.contains("outage-runtime"), "{same}");
+        let other = run("/d", "ipc_other");
+        assert!(other.contains("outage-runtime"), "{other}");
     }
 
     /// `source-latency-runtime` (rlm v0.3.55): a publish's age from its

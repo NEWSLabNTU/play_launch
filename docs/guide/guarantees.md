@@ -374,8 +374,8 @@ Monitor coverage: a monitor sees every event it judges, or reports that it did n
 
 - **Enforced while it runs: partly.** `--enforce-rules strict` refuses to start without the interceptor. Under `warn` the run goes on unmonitored, with a warning.
   Evidence: `strict_refuses_to_start_without_an_event_source` (test), `strict_without_the_interception_library_fails_before_spawn` (test).
-- **Monitored while it runs: partly.** Events dropped from a full ring buffer are counted, as a lower bound, and reported at the end of the run; the monitors do not take the loss into account. Intra-process delivery and nodes play_launch did not start are not seen.
-  Evidence: `drop_counter::dropped_count` (code).
+- **Monitored while it runs: partly.** Events dropped from a full ring buffer are counted, as a lower bound, and reported at the end of the run; the monitors do not take the loss into account. Nodes play_launch did not start are not seen. Intra-process delivery is not seen either: a subscription whose topic has an intra-process publisher in its own container is logged as unverified and judged by no subscriber rule, rather than read as silence or loss.
+  Evidence: `drop_counter::dropped_count` (code), `intra-process-unverified` (monitor), `an_intra_process_subscription_is_unverified_not_an_outage` (test).
 
 ### H2
 
