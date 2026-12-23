@@ -43,6 +43,10 @@ pub struct HostModel {
     pub idle_exit_us: BTreeMap<u64, Vec<u32>>,
     /// CPUs that share a core, where more than one does.
     pub core_siblings: Vec<Vec<u32>>,
+    /// The CPUs of each core type, where the host has more than one: a thread
+    /// that may run on both has no single speed (#113).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub core_types: BTreeMap<String, Vec<u32>>,
     /// Interrupts that have fired since boot.
     pub interrupts: Vec<Interrupt>,
 }
@@ -151,6 +155,7 @@ fn read(root: &Path) -> HostModel {
         }
     }
     m.core_siblings = siblings.into_iter().collect();
+    m.core_types = core_types(&cpus, get);
     m.interrupts = get("proc/interrupts")
         .map(|t| fired_interrupts(&t))
         .unwrap_or_default()
@@ -171,6 +176,38 @@ fn read(root: &Path) -> HostModel {
         })
         .collect();
     m
+}
+
+/// The CPUs of each core type; empty where they are all alike or nothing says.
+/// Intel names its two types; elsewhere (Arm) each CPU states its capacity,
+/// 1024 for the fastest.
+fn core_types(
+    cpus: &[u32],
+    get: impl Fn(&str) -> std::io::Result<String>,
+) -> BTreeMap<String, Vec<u32>> {
+    let mut out: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+    for (name, dir) in [("performance", "cpu_core"), ("efficiency", "cpu_atom")] {
+        let of_type = get(&format!("sys/devices/{dir}/cpus"))
+            .ok()
+            .and_then(|s| parse_cpu_list(&s))
+            .filter(|l| !l.is_empty());
+        if let Some(list) = of_type {
+            out.insert(name.into(), list);
+        }
+    }
+    if out.is_empty() {
+        for &c in cpus {
+            if let Ok(v) = get(&format!("sys/devices/system/cpu/cpu{c}/cpu_capacity")) {
+                out.entry(format!("capacity {}", v.trim()))
+                    .or_default()
+                    .push(c);
+            }
+        }
+    }
+    if out.len() < 2 {
+        out.clear();
+    }
+    out
 }
 
 /// (number, name) of the numbered lines in `/proc/interrupts` with a count.
@@ -252,22 +289,42 @@ impl HostModel {
                 format!("a CPU can take {us} us to leave its deepest idle state"),
             );
         }
+        // Two real-time CPUs of one core slow each other as other work does, so
+        // a core used only by real-time work is named too.
+        let shared: Vec<String> = self
+            .core_siblings
+            .iter()
+            .filter(|s| s.iter().any(uses))
+            .map(|s| format!("CPU {}", list(s.iter())))
+            .collect();
+        if !shared.is_empty() {
+            add(
+                "core sharing",
+                format!(
+                    "another thread can run on the same core as a real-time one and slow it, \
+                     which no execution time accounts for ({}); take one CPU of each offline",
+                    shared.join("; ")
+                ),
+            );
+        }
+        // Nodes confined to CPUs of different types can each keep to one, so
+        // only work that may run anywhere is named here. `check` judges each
+        // node.
+        if cpus.is_none() && !self.core_types.is_empty() {
+            add(
+                "core types",
+                format!(
+                    "the CPUs are not all alike ({}), so work that may run on any of them has no \
+                     single execution time",
+                    self.core_types
+                        .iter()
+                        .map(|(t, c)| format!("{t}: CPU {}", list(c.iter())))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ),
+            );
+        }
         if let Some(cpus) = cpus {
-            let shared: Vec<String> = self
-                .core_siblings
-                .iter()
-                .filter(|s| s.iter().any(uses) && !s.iter().all(uses))
-                .map(|s| format!("CPU {}", list(s.iter())))
-                .collect();
-            if !shared.is_empty() {
-                add(
-                    "core sharing",
-                    format!(
-                        "other work can run on the same core as a real-time CPU ({})",
-                        shared.join("; ")
-                    ),
-                );
-            }
             let hits: Vec<&Interrupt> = self
                 .interrupts
                 .iter()
@@ -423,8 +480,43 @@ mod tests {
             names(&stock.weaknesses(Some(&[0].into()), true)),
             ["kernel", "huge pages"]
         );
-        // A core used only by real-time work is not shared with other work.
-        assert!(!names(&stock.weaknesses(Some(&[1, 3].into()), true)).contains(&"core sharing"));
+        // A core used only by real-time work is shared all the same.
+        assert!(names(&stock.weaknesses(Some(&[1, 3].into()), true)).contains(&"core sharing"));
+    }
+
+    #[test]
+    fn core_types_are_read_and_named_for_work_that_may_run_anywhere() {
+        let rt = ("sys/kernel/realtime", "1\n");
+        let intel = host(&[
+            rt,
+            (&format!("{CPU}/online"), "0,2,4-5\n"),
+            // An offline sibling: the kernel lists the online CPU alone.
+            (&format!("{CPU}/cpu0/topology/thread_siblings_list"), "0\n"),
+            ("sys/devices/cpu_core/cpus", "0,2\n"),
+            ("sys/devices/cpu_atom/cpus", "4-5\n"),
+        ]);
+        assert_eq!(intel.core_types["performance"], [0, 2]);
+        assert_eq!(intel.core_types["efficiency"], [4, 5]);
+        let anywhere = intel.weaknesses(None, true);
+        assert_eq!(names(&anywhere), ["core types"]);
+        assert!(anywhere[0].text.contains("efficiency: CPU 4-5"));
+        assert_eq!(intel.weaknesses(Some(&[0, 4].into()), true), []);
+
+        let arm = host(&[
+            rt,
+            (&format!("{CPU}/online"), "0-1\n"),
+            (&format!("{CPU}/cpu0/cpu_capacity"), "446\n"),
+            (&format!("{CPU}/cpu1/cpu_capacity"), "1024\n"),
+        ]);
+        assert_eq!(arm.core_types["capacity 446"], [0]);
+        // All alike: not a type worth naming.
+        let alike = host(&[
+            rt,
+            (&format!("{CPU}/online"), "0-1\n"),
+            (&format!("{CPU}/cpu0/cpu_capacity"), "1024\n"),
+            (&format!("{CPU}/cpu1/cpu_capacity"), "1024\n"),
+        ]);
+        assert!(alike.core_types.is_empty());
     }
 
     #[test]
