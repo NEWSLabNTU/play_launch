@@ -43,6 +43,10 @@ struct Reading {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Terms {
+    /// How late the kernel can wake a real-time thread (`rtla timerlat`).
+    kernel_release_latency: Option<Longest>,
+    /// The same, under the name every file used before it was charged as
+    /// release jitter: what those files recorded is timerlat's maximum.
     kernel_blocking: Option<Longest>,
     interrupts: Option<Work>,
     middleware_threads: Option<Work>,
@@ -114,6 +118,8 @@ impl Host {
                 }
                 let o = &mut out.terms;
                 o.kernel_blocking = t.kernel_blocking.or(o.kernel_blocking.take());
+                o.kernel_release_latency =
+                    t.kernel_release_latency.or(o.kernel_release_latency.take());
                 o.interrupts = t.interrupts.or(o.interrupts.take());
                 o.middleware_threads = t.middleware_threads.or(o.middleware_threads.take());
                 o.middleware_locks = t.middleware_locks.or(o.middleware_locks.take());
@@ -206,36 +212,62 @@ impl Host {
         (runtime < period).then_some((runtime * 1_000, period * 1_000))
     }
 
-    /// What delays a thread once, each.
-    pub fn blocking(&self) -> Vec<Blocking> {
-        let kernel = match (self.model.is_some(), self.preempt_rt()) {
+    /// The kernel's release latency term: the new name, else the old one.
+    fn latency_term(&self) -> &Option<Longest> {
+        match &self.terms.kernel_release_latency {
+            Some(_) => &self.terms.kernel_release_latency,
+            None => &self.terms.kernel_blocking,
+        }
+    }
+
+    /// How late the kernel can wake a released thread: what `rtla timerlat`
+    /// measures. It is release jitter, not blocking (nros 241's review of the
+    /// host-facts note): a job's release is late by up to this, which delays
+    /// the job itself and lets every thread above it come that much closer
+    /// together. Charged once per job as blocking it missed the second part,
+    /// so a bound could be too low.
+    pub fn release_latency(&self) -> Fact<Ns> {
+        match (self.model.is_some(), self.preempt_rt()) {
             (false, _) => Fact::Missing(
                 "the target host: pass the host_model.json of a run there (`--host`)".into(),
             ),
             (true, false) => Fact::Missing(format!(
-                "how long the kernel can hold a CPU: {} is not PREEMPT_RT, so nothing bounds it",
+                "how late the kernel wakes a real-time thread: {} is not PREEMPT_RT, so \
+                 nothing bounds it",
                 self.value("kernel_release").unwrap_or("this kernel")
             )),
             (true, true) => longest(
-                &self.terms.kernel_blocking,
-                "how long the kernel can hold a CPU: measure it with `rtla timerlat` and state \
-                 `terms.kernel_blocking` (`--host`)",
+                self.latency_term(),
+                "how late the kernel wakes a real-time thread: measure it with `rtla timerlat` \
+                 and state `terms.kernel_release_latency` (`--host`)",
             ),
-        };
-        vec![
-            Blocking {
-                name: name("the kernel, not preemptible", &self.terms.kernel_blocking),
-                longest: kernel,
-            },
-            Blocking {
-                name: name("a lock in the middleware", &self.terms.middleware_locks),
-                longest: longest(
-                    &self.terms.middleware_locks,
-                    "how long the middleware holds a lock a real-time thread needs: \
+        }
+    }
+
+    /// Where the release latency was stated, for the reader.
+    pub fn release_latency_name(&self) -> String {
+        name("waking the thread (the kernel)", self.latency_term())
+    }
+
+    /// What delays a thread once, each. A kernel without a known release
+    /// latency is listed here, so that what is missing is named.
+    pub fn blocking(&self) -> Vec<Blocking> {
+        let mut out = Vec::new();
+        if let Fact::Missing(m) = self.release_latency() {
+            out.push(Blocking {
+                name: self.release_latency_name(),
+                longest: Fact::Missing(m),
+            });
+        }
+        out.push(Blocking {
+            name: name("a lock in the middleware", &self.terms.middleware_locks),
+            longest: longest(
+                &self.terms.middleware_locks,
+                "how long the middleware holds a lock a real-time thread needs: \
                      `terms.middleware_locks`",
-                ),
-            },
-        ]
+            ),
+        });
+        out
     }
 
     /// What delays every thread again and again, except the throttle.

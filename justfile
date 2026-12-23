@@ -884,6 +884,10 @@ test-ir:
     cd src/ros-launch-resolve/parser
     cargo nextest run -p play_launch_parser --features ir --no-fail-fast --failure-output final
 
+# Every submodule pin is on its tracking branch on the remote (CI runs it).
+check-submodule-pins:
+    scripts/check_submodule_pins.sh
+
 # Each surviving mutant is a change to `rt-engine` no test notices. Needs
 # `cargo install cargo-mutants`. The copies go to a directory outside this
 # repository on purpose: a copy under `tmp/` reads the colcon-generated

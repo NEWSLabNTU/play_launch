@@ -454,6 +454,9 @@ impl<'a> Builder<'a> {
                     },
                 )
             });
+            for c in &mut mine {
+                self.woken_late(&mut c.releases);
+            }
             entry.1.callbacks.extend(mine);
             entry.1.missing.extend(missing);
         }
@@ -498,6 +501,34 @@ impl<'a> Builder<'a> {
             })
             .try_fold(Ns::MAX, |least, b| Some(least.min(b?)))
             .filter(|&b| b != Ns::MAX)
+    }
+
+    /// The kernel's release latency, where it is known.
+    fn latency(&self) -> Option<Ns> {
+        match self.host.release_latency() {
+            Fact::Known(l) if l > 0 => Some(l),
+            _ => None,
+        }
+    }
+
+    /// A thread is woken up to the kernel's release latency after what
+    /// releases it, so each release may be that much later (and so closer to
+    /// the next): release jitter for a stream, more time on the way for a
+    /// message.
+    fn woken_late(&self, releases: &mut [Release]) {
+        let Some(l) = self.latency() else {
+            return;
+        };
+        for r in releases {
+            match r {
+                Release::Every(Fact::Known(a)) => a.jitter = a.jitter.saturating_add(l),
+                Release::After {
+                    transit: Fact::Known(t),
+                    ..
+                } => *t = t.saturating_add(l),
+                _ => {}
+            }
+        }
     }
 
     /// Reserved nodes that own their process, with their reservation
@@ -586,9 +617,22 @@ impl<'a> Builder<'a> {
                 ));
             }
             let arrival = match callbacks.first().map(|c| &c.by) {
-                Some(By::Timer(a)) => Fact::Known(*a),
-                Some(By::Topic(e)) => match self.releases(node, e).as_slice() {
-                    [Release::Every(a)] => a.clone(),
+                Some(By::Timer(a)) => {
+                    let mut r = [Release::Every(Fact::Known(*a))];
+                    self.woken_late(&mut r);
+                    match r {
+                        [Release::Every(a)] => a,
+                        _ => unreachable!(),
+                    }
+                }
+                Some(By::Topic(e)) => match self.releases(node, e).as_mut_slice() {
+                    [r @ Release::Every(_)] => {
+                        self.woken_late(std::slice::from_mut(r));
+                        match r {
+                            Release::Every(a) => a.clone(),
+                            _ => unreachable!(),
+                        }
+                    }
                     _ => Fact::Missing(format!(
                         "how often {node}/{e} is released, as an `arrival_curve` on the \
                          subscription: a reservation is analysed for a stream it is told"
@@ -721,6 +765,24 @@ impl<'a> Builder<'a> {
                 .into_iter()
                 .map(|(name, v)| (name, (None, v))),
         );
+        // Each job also waits for its own thread to be woken.
+        if let Some(l) = self.latency() {
+            for (_, v) in out.values_mut() {
+                v.outcome = match std::mem::replace(&mut v.outcome, Outcome::Overloaded) {
+                    Outcome::Bounded(x) => Outcome::Bounded(x.saturating_add(l)),
+                    Outcome::Unbounded { missing, known } => Outcome::Unbounded {
+                        missing,
+                        known: known.map(|x| x.saturating_add(l)),
+                    },
+                    Outcome::Overloaded => Outcome::Overloaded,
+                };
+                v.shares.push(Share {
+                    name: self.host.release_latency_name(),
+                    times: 1,
+                    total: l,
+                });
+            }
+        }
         out
     }
 }
@@ -1540,6 +1602,47 @@ overrides:
                 .any(|m| m.contains("as an `arrival_curve` on the subscription")),
             "{:?}",
             missing(&r, "/brake")
+        );
+    }
+
+    /// The kernel's release latency (timerlat) is release jitter, not blocking:
+    /// each job waits for its own thread to be woken, and every thread above it
+    /// may come that much closer together. Before, it was charged once as
+    /// blocking, which missed the second part.
+    #[test]
+    fn the_kernel_release_latency_is_release_jitter() {
+        let with = |name: &str, us: u32| {
+            let terms = QUIET.replace(
+                "kernel_blocking: { longest: 0us, source: test }",
+                &format!("{name}: {{ longest: {us}us, source: test }}"),
+            );
+            let host = [hosts::model("6.8.0-rt", true, -1), terms];
+            let host: Vec<&str> = host.iter().map(String::as_str).collect();
+            run(LAUNCH, CONTRACT, PLAN, &host, false)
+        };
+        // lidar: 2 + its own wake-up 1. brake: 8 + 1. detect: 15 + 1, and each
+        // message on its way may come 1 later, so 2 more.
+        let r = with("kernel_release_latency", 1000);
+        let got = ["/lidar", "/brake", "/detect"].map(|n| ms(&r, n));
+        assert_eq!(got, [Some(3.0), Some(9.0), Some(18.0)]);
+        assert!(
+            r.render()
+                .contains("waking the thread (the kernel) (test) 1.00 ms")
+        );
+        // Files written before say `kernel_blocking`, and recorded timerlat.
+        let old = with("kernel_blocking", 1000);
+        assert_eq!(["/lidar", "/brake", "/detect"].map(|n| ms(&old, n)), got);
+        // Nothing stated on a PREEMPT_RT host: named, never 0.
+        let terms = QUIET.replace("  kernel_blocking: { longest: 0us, source: test }\n", "");
+        let host = [hosts::model("6.8.0-rt", true, -1), terms];
+        let host: Vec<&str> = host.iter().map(String::as_str).collect();
+        let r = run(LAUNCH, CONTRACT, PLAN, &host, false);
+        assert!(
+            missing(&r, "/lidar")
+                .iter()
+                .any(|m| m.contains("how late the kernel wakes a real-time thread")),
+            "{:?}",
+            missing(&r, "/lidar")
         );
     }
 

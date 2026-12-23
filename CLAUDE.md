@@ -673,7 +673,12 @@ Five submodules, all owned by us (`nano-ros-project/play_launch_container`,
 `nano-ros-project/play_launch_msgs`, and three `jerry73204/` vendored forks). Two
 rules, in order.
 
-**1. Push the submodule commit BEFORE the superproject pins it.** A pin naming
+**1. Push the submodule commit BEFORE the superproject pins it, on the
+submodule's tracking branch.** Each submodule names its tracking branch in
+`.gitmodules` (`branch =`), and `just check-submodule-pins` (a CI step)
+fails when a pin is not on it: a commit on a pull-request branch disappears
+when that PR is squashed or rebased and its branch deleted. So the order is
+merge in the submodule, then pin the merged commit. A pin naming
 an unpushed commit is a repository that only builds on the machine that made
 it: every clone and every CI run fails at
 `git submodule update` with `reference is not a tree`, and the superproject

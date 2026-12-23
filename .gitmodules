@@ -1,15 +1,20 @@
 [submodule "src/vendor/ros2_rust"]
 	path = src/vendor/ros2_rust
 	url = https://github.com/jerry73204/ros2_rust.git
+	branch = play_launch
 [submodule "src/vendor/rosidl_runtime_rs"]
 	path = src/vendor/rosidl_runtime_rs
 	url = https://github.com/jerry73204/rosidl_runtime_rs.git
+	branch = play_launch
 [submodule "src/vendor/rcl_interception_sys"]
 	path = src/vendor/rcl_interception_sys
 	url = https://github.com/jerry73204/rcl_interception_sys.git
+	branch = main
 [submodule "src/play_launch_container"]
 	path = src/play_launch_container
 	url = https://github.com/nano-ros-project/play_launch_container.git
+	branch = main
 [submodule "src/play_launch_msgs"]
 	path = src/play_launch_msgs
 	url = https://github.com/nano-ros-project/play_launch_msgs.git
+	branch = main

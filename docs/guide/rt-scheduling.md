@@ -1187,7 +1187,7 @@ work (6.12 and later). The second holds what has to be measured there:
 
 ```yaml
 terms:
-  kernel_blocking:    { longest: 80us, source: "rtla timerlat, 24 h" }
+  kernel_release_latency: { longest: 80us, source: "rtla timerlat, 24 h" }
   interrupts:         { cost: 60us, period: 10ms, source: "rtla osnoise" }
   middleware_threads: { cost: 200us, period: 10ms, source: "measured on the target" }
   middleware_locks:   { longest: 30us, source: "measured on the target" }
@@ -1198,6 +1198,13 @@ terms:
 ```
 
 A `cost` is the most CPU time in any window of `period`, on one CPU.
+
+`kernel_release_latency` is what `rtla timerlat` measures: how late the kernel
+wakes a thread after what released it. It is charged as release jitter: each
+callback waits that long for its own thread, and every callback above it may
+come that much closer together. Files that state it as `kernel_blocking`, its
+name before, are read the same way. (Charged once as blocking, as it was until
+2026-12-23, it missed the second part, so a bound could come out too low.)
 
 **Reservations** (`reservations: required`) are analysed together, by earliest
 deadline across their partition: a node's callback ends within its

@@ -20,6 +20,9 @@ jobs:
       with:
         submodules: recursive
 
+    - name: Submodule pins are on their tracking branches
+      run: scripts/check_submodule_pins.sh
+
     - name: Confirm the runner really has no ROS
       run: |
         if command -v ros2 >/dev/null 2>&1 || [ -d /opt/ros ]; then
