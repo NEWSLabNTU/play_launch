@@ -141,6 +141,18 @@ slow-timeout = { period = "60s", terminate-after = 2 }
 filter = "binary(runtime_enforcement)"
 slow-timeout = { period = "60s", terminate-after = 2 }
 
+# Echoes /chatter from outside the isolated container, retrying for up to
+# 45 s after the composables load, which can take up to 60 s.
+[[profile.default.overrides]]
+filter = "binary(container_events) & test(test_isolated_external_subscriber)"
+slow-timeout = { period = "60s", terminate-after = 3 }
+
+# The unplanned thread may take up to 60 s to run real-time under load, and
+# its report then up to 30 s more.
+[[profile.default.overrides]]
+filter = "binary(sched_apply) & test(an_unplanned_real_time_thread_on_a_planned_cpu_is_reported)"
+slow-timeout = { period = "60s", terminate-after = 3 }
+
 # E2E receivers: each run polls up to 60 s for every receiver's verdicts, then
 # allows 30 s for a graceful exit; the zenoh case starts a router first. The
 # bound is above those waits so the test's own assertion fires and names the

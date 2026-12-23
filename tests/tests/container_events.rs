@@ -775,8 +775,20 @@ fn test_isolated_external_subscriber() {
         c.output().expect("failed to run ros2")
     };
 
-    let echo_output =
-        run_ros2("timeout 15 ros2 topic echo /chatter std_msgs/msg/String --once --no-daemon");
+    // Under the suite's load the CLI's own start and its discovery can use up
+    // one 15 s attempt before the talker's next 1 Hz message, with the topic
+    // already listed (`timeout` exited 124 with no output). Try again until
+    // a message arrives or 45 s pass.
+    let deadline = std::time::Instant::now() + Duration::from_secs(45);
+    let echo_output = loop {
+        let out =
+            run_ros2("timeout 15 ros2 topic echo /chatter std_msgs/msg/String --once --no-daemon");
+        if String::from_utf8_lossy(&out.stdout).contains("Hello World")
+            || std::time::Instant::now() > deadline
+        {
+            break out;
+        }
+    };
     let echo_stdout = String::from_utf8_lossy(&echo_output.stdout);
     let echo_stderr = String::from_utf8_lossy(&echo_output.stderr);
 
