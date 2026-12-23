@@ -798,6 +798,26 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
 
 ## Key Recent Changes
 
+- **2026-12-23**: **How often an endpoint is created, judged at run time**
+  (rlm register K36, #66). A contract's `count` (absent: 1) and `created`
+  (`init`, the default: exactly `count` by the node's first spin;
+  `deferred`: at most `count` in all) are counted from the interceptor's
+  publisher and subscription inits, keyed by the creating node
+  (`runtime_enforcement/creation.rs`): `endpoint-count-runtime` (error) for
+  an over-count, an `init` under-count at the first spin, and an `init`
+  instance created after it. Each subscription instance keeps its own
+  outage and loss monitors, named `(instance i)` where `count > 1`. Two
+  things a later change must keep: a node's first spin is the interceptor's
+  `FirstSpin`, sent the first time a wait set holds one of THAT node's
+  subscriptions, clients or services (`play_launch_interception/src/spin.rs`),
+  never any wait in the process, since a tf listener or a container's
+  executor waits while the node is still being built
+  (`endpoint_count.rs`'s tf case fails when it is any wait); and a node
+  never seen to spin that way is `endpoint-count-unverified` (log only),
+  never passed. Found on the way: `model_builder::fqn` joined a contract's
+  absolute node key to its scope's namespace (`//k36_gate`), so the model
+  path's endpoint bounds for such a key matched no endpoint ref.
+
 - **2026-12-23**: **Best cases, reservations and clusters in the
   response-time analysis** (#0128, #0129, #0134, #0138; #0127 and #0130
   progress). `ros-launch-rt-engine` carries a best case beside the worst

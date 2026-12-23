@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<!-- rlm register K36: a node that creates one subscription several times.
+     The arguments go to scripts/k36_gate.py (see its docstring), one token
+     each: a substitution in an executable's cmd is one argument.
+     tests/tests/endpoint_count.rs writes the contract per case. -->
+<launch>
+  <arg name="subs" default="1"/>
+  <arg name="late" default="0"/>
+  <arg name="tf" default="no"/>
+  <executable cmd="python3 $(dirname)/../scripts/k36_gate.py --subs $(var subs) --late $(var late) --tf $(var tf)" output="screen"/>
+</launch>
