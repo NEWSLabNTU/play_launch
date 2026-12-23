@@ -299,6 +299,16 @@ struct HeldOutput {
     ts: u64,
 }
 
+/// An event chain's inputs waiting for an output carrying their stamp
+/// (#83): (stamp, input publish time), oldest first. Judged only once the
+/// chain is armed, by its first matched instance, since a chain that does
+/// not carry stamps would otherwise miss every time.
+#[derive(Debug, Default)]
+struct ChainDeadlines {
+    armed: bool,
+    pending: std::collections::VecDeque<(u64, u64)>,
+}
+
 /// Held chain outputs kept at most; the oldest is dropped beyond it.
 const HELD_OUTPUTS_MAX: usize = 4096;
 
@@ -401,6 +411,9 @@ pub struct RuleEngine {
     /// publish is read, or dropped after [`drop::SETTLE_NS`] (#82). Which
     /// ring is read first is not a fact of the trace.
     held_chain_outputs: std::collections::VecDeque<HeldOutput>,
+    /// Each event chain's stamped inputs still waiting for an output, so a
+    /// missing output is a violation at its deadline (#83).
+    chain_deadlines: HashMap<String, ChainDeadlines>,
     /// Event chain name -> its deadline-miss window (register K13).
     chain_miss: HashMap<String, timing::MissMonitor>,
     /// (topic hash, subscription handle) -> its `max_outage` /
@@ -520,6 +533,7 @@ impl RuleEngine {
             chain_jitter: HashMap::new(),
             chain_first_out: HashMap::new(),
             held_chain_outputs: std::collections::VecDeque::new(),
+            chain_deadlines: HashMap::new(),
             chain_stamps: HashMap::new(),
             outages: HashMap::new(),
             chain_miss: HashMap::new(),
@@ -732,6 +746,15 @@ impl RuleEngine {
                 }
                 drop_borrow(&mut self.state);
                 self.check_max_rate(event.topic_hash, event.handle, true, event.monotonic_ns);
+                // This publish may start an event chain's instance, whose
+                // output is then due by its deadline (#83).
+                if event.stamp_sec != 0 || event.stamp_nanosec != 0 {
+                    self.note_chain_input(
+                        event.topic_hash,
+                        pack_stamp(event.stamp_sec, event.stamp_nanosec),
+                        event.monotonic_ns,
+                    );
+                }
                 // A chain output read before this input publish waited for
                 // it (#82).
                 if (event.stamp_sec != 0 || event.stamp_nanosec != 0)
@@ -1982,6 +2005,85 @@ impl RuleEngine {
         }
     }
 
+    /// A stamped publish on `topic_hash`: an input of every event chain with
+    /// a `max_latency` that names it, due an output by `t + max_latency`.
+    fn note_chain_input(&mut self, topic_hash: u64, stamp: u64, t: u64) {
+        let Some(fqn) = self.topic_hash_to_fqn.get(&topic_hash) else {
+            return;
+        };
+        for sp in &self.view.scope_paths {
+            // One input topic only: a fan-in's output carries the stamp of
+            // one of its inputs (with `sync:`, one per matched set), so the
+            // other inputs' stamps would read as missing outputs.
+            if sp.is_loop()
+                || sp.max_latency_ms.is_none()
+                || sp.input_topics.len() != 1
+                || sp.input_topics[0] != *fqn
+            {
+                continue;
+            }
+            let d = self.chain_deadlines.entry(sp.name.clone()).or_default();
+            if d.pending.iter().any(|&(s, _)| s == stamp) {
+                continue;
+            }
+            if d.pending.len() >= HELD_OUTPUTS_MAX {
+                d.pending.pop_front();
+            }
+            d.pending.push_back((stamp, t));
+        }
+    }
+
+    /// Inputs whose deadline passed by `now_ns` with no output carrying
+    /// their stamp: `max-latency-runtime` (#83). rlm's formula
+    /// `□ (pub_in → ◇_[0, max_latency] pub_out)` is broken at the deadline
+    /// whether an output ever comes or not; it used to be judged only when a
+    /// late output arrived.
+    fn tick_chain_deadlines(&mut self, now_ns: u64) {
+        let chains: Vec<(String, u64, String)> = self
+            .view
+            .scope_paths
+            .iter()
+            .filter(|sp| !sp.is_loop())
+            .filter_map(|sp| {
+                Some((
+                    sp.name.clone(),
+                    (sp.max_latency_ms? * 1e6) as u64,
+                    sp.output_topics.first()?.clone(),
+                ))
+            })
+            .collect();
+        for (name, max_ns, output_fqn) in chains {
+            let Some(d) = self.chain_deadlines.get_mut(&name) else {
+                continue;
+            };
+            let mut missed = None;
+            while let Some(&(_, t_in)) = d.pending.front() {
+                if t_in.saturating_add(max_ns) >= now_ns {
+                    break;
+                }
+                d.pending.pop_front();
+                if d.armed && missed.is_none() {
+                    missed = Some(t_in);
+                }
+            }
+            if let Some(t_in) = missed {
+                let message = format!(
+                    "event chain '{name}': no output carried the stamp of the input published \
+                     at {:.3} s within the declared max ({} ms)",
+                    t_in as f64 / 1e9,
+                    max_ns as f64 / 1e6
+                );
+                self.emit(
+                    "max-latency-runtime".to_string(),
+                    Severity::Error,
+                    output_fqn,
+                    message,
+                    t_in + max_ns,
+                );
+            }
+        }
+    }
+
     /// The input publish of `stamp` on `input_hash` was read at
     /// `input_pub_ns`: judge the chain outputs that waited for it (#82), and
     /// drop the ones held past [`drop::SETTLE_NS`], whose input was never
@@ -2028,6 +2130,10 @@ impl RuleEngine {
         if ts <= input_pub_ns {
             return;
         }
+        // The input has its output: no deadline to judge (#83).
+        let d = self.chain_deadlines.entry(sp.name.clone()).or_default();
+        d.armed = true;
+        d.pending.retain(|&(s, _)| s != stamp_key);
         // `route: earliest`: only the first output carrying this input's
         // stamp is the chain's.
         if sp.earliest {
@@ -3027,6 +3133,7 @@ impl RuleEngine {
         self.tick_rate_gaps(now_ns);
         self.tick_sub_rate_gaps(now_ns);
         self.tick_chain_misses(now_ns);
+        self.tick_chain_deadlines(now_ns);
         // A subscriber that stopped taking still owes the settle and its
         // outage: without a take nothing else would call them.
         self.tick_outages(now_ns);
@@ -6117,6 +6224,55 @@ mod tests {
             );
             assert!(!on_time.contains("miss-"), "{out_first}: {on_time}");
         }
+    }
+
+    /// A missing output is a violation at the input's deadline, once the
+    /// chain has carried a stamp at all (#83). Before the first matched
+    /// instance nothing is judged, since a chain that does not carry stamps
+    /// would read as missing every time.
+    #[test]
+    fn a_missing_chain_output_is_reported_at_its_deadline() {
+        use crate::interception::EventKind::Publish;
+        let mut view = ContractView::default();
+        for t in ["/in", "/out"] {
+            view.topics.insert(
+                t.into(),
+                view::TopicView {
+                    msg_type: "std_msgs/msg/Header".into(),
+                    ..Default::default()
+                },
+            );
+        }
+        view.scope_paths.push(view::ScopePathView {
+            earliest: false,
+            name: "c".into(),
+            input_topics: vec!["/in".into()],
+            output_topics: vec!["/out".into()],
+            max_latency_ms: Some(20.0),
+            max_jitter_ms: None,
+            miss: None,
+        });
+        let ms = 1_000_000;
+        let (mut re, tmp) = trace_engine(view.clone(), "missing_unarmed");
+        // Not armed: inputs with no output at all are not judged.
+        re.observe(&ev(Publish, "/in", 1, 100, 1));
+        re.tick(500 * ms);
+        assert!(!violations(&mut re, &tmp).contains("max-latency-runtime"));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let (mut re, tmp) = trace_engine(view, "missing_armed");
+        re.observe(&ev(Publish, "/in", 1, 100, 1));
+        re.observe(&ev(Publish, "/out", 2, 110, 1));
+        re.observe(&ev(Publish, "/in", 1, 200, 2));
+        // Before the deadline (220 ms): nothing yet.
+        re.tick(215 * ms);
+        assert!(!violations(&mut re, &tmp).contains("max-latency-runtime"));
+        // After it, with no output: a violation, though none ever comes.
+        re.tick(225 * ms);
+        let out = violations(&mut re, &tmp);
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(out.contains("max-latency-runtime"), "{out}");
+        assert!(out.contains("no output carried the stamp"), "{out}");
     }
 
     /// `route: earliest` (rlm v0.3.54): an event chain judged on the first
