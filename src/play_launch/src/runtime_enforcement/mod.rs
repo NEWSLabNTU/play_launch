@@ -650,8 +650,10 @@ impl RuleEngine {
         }
         self.observe_hazards(event);
 
-        if matches!(event.kind, EventKind::Publish) {
-            self.check_source_latency(event);
+        match event.kind {
+            EventKind::Publish => self.check_source_latency(event),
+            EventKind::Take => self.check_external_source_latency(event),
+            _ => {}
         }
         let entry = self.state.entry(event.topic_hash).or_default();
         match event.kind {
@@ -1719,6 +1721,56 @@ impl RuleEngine {
                 event.monotonic_ns,
             );
         }
+    }
+
+    /// An external producer's `source_latency` (rlm v0.3.55, issue #36).
+    /// Its own span has no in-tree publish to time, and rlm defines no check
+    /// at the take yet (ros-launch-manifest#108), so a take of such a topic
+    /// is reported unverified, once per subscription, with the first reason
+    /// that applies, and never judged. When rlm defines the check, the
+    /// reasons here are its preconditions.
+    fn check_external_source_latency(&mut self, event: &InterceptionEvent) {
+        if self.view.external_source_latency_ms.is_empty() {
+            return;
+        }
+        let Some(fqn) = self.topic_hash_to_fqn.get(&event.topic_hash) else {
+            return;
+        };
+        let Some(&bound_ms) = self.view.external_source_latency_ms.get(fqn) else {
+            return;
+        };
+        let Some(topic) = self.view.topics.get(fqn) else {
+            return;
+        };
+        let refs = refs_of(
+            &self.handle_owner,
+            &topic.subscribers,
+            event.topic_hash,
+            event.handle,
+        );
+        // An undeclared subscription is judged by nothing (register K15).
+        let Some(sub_ref) = refs.first().map(|r| (*r).clone()) else {
+            return;
+        };
+        let key = ("source-latency-unverified".to_string(), sub_ref.clone());
+        if self.seen.contains_key(&key) {
+            return;
+        }
+        let fqn = fqn.clone();
+        let max_latency = refs.iter().all(|r| {
+            self.view
+                .sub_transmission
+                .get(*r)
+                .is_some_and(|t| t.max_latency_ms.is_some())
+        });
+        let wall_ns = event.monotonic_ns as i128 + self.realtime_offset_ns;
+        let why = external_unverified(event.stamp_sec, event.stamp_nanosec, wall_ns, max_latency);
+        self.seen.insert(key, event.monotonic_ns);
+        self.sink.note(Note::Warn(format!(
+            "[runtime] topic '{fqn}' has an external producer stating source_latency \
+             {bound_ms:.2} ms; it has no in-tree publish to time, and at subscriber \
+             '{sub_ref}' {why}: not judged (source-latency-unverified)"
+        )));
     }
 
     /// `lossless-runtime` (rlm v0.3.48): on a `lossless` topic any sample
@@ -3573,6 +3625,37 @@ fn split_endpoint_ref(ep_ref: &str) -> Option<(String, String)> {
 /// and that's `#[allow(dead_code)]`-kept for tests only — see its doc
 /// comment.
 #[allow(dead_code)]
+/// Why a take of an external producer's topic is not judged against its
+/// `source_latency` (issue #36), the first reason that applies. The last is
+/// always reached for now: rlm defines the check from the tag after v0.3.65
+/// (`source-latency-external`, ros-launch-manifest#108), with the link's
+/// clock offset bound as its last precondition.
+fn external_unverified(
+    stamp_sec: i32,
+    stamp_nanosec: u32,
+    wall_ns: i128,
+    max_latency: bool,
+) -> String {
+    const HOUR_NS: i128 = 3_600 * 1_000_000_000;
+    let stamp_ns = stamp_sec as i128 * 1_000_000_000 + stamp_nanosec as i128;
+    if stamp_sec == 0 && stamp_nanosec == 0 {
+        "its messages carry no header.stamp, so their age cannot be observed".to_string()
+    } else if (wall_ns - stamp_ns).abs() > HOUR_NS {
+        format!(
+            "its header.stamp is {:.0} s from the wall clock, so it is not wall-clock time \
+             (use_sim_time, or a stamp counted from boot)",
+            (wall_ns - stamp_ns) as f64 / 1e9
+        )
+    } else if !max_latency {
+        "the subscriber states no max_latency, the hop's share of the age".to_string()
+    } else {
+        "nothing bounds the offset between the producer's clock and the subscriber's, and \
+         the check at the take is not defined in the rlm play_launch pins \
+         (ros-launch-manifest#108)"
+            .to_string()
+    }
+}
+
 pub(crate) fn qualify(ns: &str, name: &str) -> String {
     if name.starts_with('/') {
         return name.to_string();
@@ -5339,6 +5422,52 @@ mod tests {
                 .any(|(r, _)| r == "source-latency-unverified")
         );
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// An external producer's `source_latency` (issue #36): reported
+    /// unverified once per subscription, never judged, until rlm defines the
+    /// check at the take (ros-launch-manifest#108).
+    #[test]
+    fn an_external_producers_source_latency_is_unverified_and_never_judged() {
+        use crate::interception::EventKind::Take;
+        let mut view = sub_view(transmission(Some(10.0), None), false);
+        view.topics.get_mut("/t").unwrap().publishers.clear();
+        view.external_source_latency_ms.insert("/t".into(), 5.0);
+        let (mut re, tmp) = trace_engine(view, "extsrclat");
+        // A wall-clock stamp, 60 s old: far past 5 ms + 10 ms, still not a
+        // violation.
+        re.realtime_offset_ns = 1_000_000_000 + 60_000_000_000 - 100_000_000;
+        re.observe(&ev(Take, "/t", 9, 100, 1));
+        re.observe(&ev(Take, "/t", 9, 200, 2));
+        assert!(!violations(&mut re, &tmp).contains("source-latency"));
+        let notes: Vec<_> = re
+            .seen
+            .keys()
+            .filter(|(r, _)| r == "source-latency-unverified")
+            .collect();
+        assert_eq!(notes.len(), 1, "once per subscription: {notes:?}");
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // A topic whose producer is in the tree is not this check's.
+        let view = sub_view(transmission(Some(10.0), None), false);
+        let (mut re, tmp) = trace_engine(view, "extsrclat_none");
+        re.observe(&ev(Take, "/t", 9, 100, 1));
+        assert!(
+            !re.seen
+                .keys()
+                .any(|(r, _)| r == "source-latency-unverified")
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn an_external_take_names_the_first_reason_it_is_not_judged() {
+        let now = 100_000 * 1_000_000_000i128;
+        let why = |sec, nsec, ml| external_unverified(sec, nsec, now, ml);
+        assert!(why(0, 0, true).contains("no header.stamp"));
+        assert!(why(1, 0, true).contains("not wall-clock time"), "sim time");
+        assert!(why(99_999, 0, false).contains("no max_latency"));
+        assert!(why(99_999, 0, true).contains("ros-launch-manifest#108"));
     }
 
     /// Feed one subscription (handle 9, created at 0) a publish each

@@ -187,6 +187,12 @@ pub struct ContractView {
     /// v0.3.55, register K38): how old its samples may be when published,
     /// from the instant their stamp names.
     pub pub_source_latency_ms: HashMap<String, f64>,
+    /// Topic FQN -> its external producer's `source_latency`, ms (rlm
+    /// v0.3.55, `topics.<t>.external: { side: pub, source_latency }`). No
+    /// in-tree publish times it and rlm defines no check at the take yet
+    /// (ros-launch-manifest#108, play_launch#36), so it is only reported as
+    /// unverified.
+    pub external_source_latency_ms: HashMap<String, f64>,
     /// The target's `discovery.allowance`, ms (rlm v0.3.48): added to the
     /// first interval of every `max_outage`.
     pub discovery_allowance_ms: Option<f64>,
@@ -518,6 +524,16 @@ impl ContractView {
         }
         view.externals = index.externals.keys().cloned().collect();
         view.discovery_allowance_ms = index.discovery_allowance_ms;
+        for resolved in index.manifests.values() {
+            for (name, decl) in &resolved.manifest.topics {
+                let fqn = super::qualify(&resolved.ns, name);
+                if let Some(ms) = decl.source_latency.ms()
+                    && external_pub(index.externals.get(&fqn).copied())
+                {
+                    view.external_source_latency_ms.entry(fqn).or_insert(ms);
+                }
+            }
+        }
 
         for resolved in index.manifests.values() {
             for (node_name, node) in &resolved.manifest.nodes {
@@ -847,6 +863,16 @@ impl ContractView {
             );
         }
         view.externals = m.contracts.externals.keys().cloned().collect();
+        for (fqn, tc) in &m.contracts.topics {
+            if let Some(ms) = tc.source_latency_ms
+                && matches!(
+                    m.contracts.externals.get(fqn),
+                    Some(model::ExternalSide::Pub | model::ExternalSide::Both)
+                )
+            {
+                view.external_source_latency_ms.insert(fqn.clone(), ms);
+            }
+        }
         let c = &m.contracts;
         let endpoint_keys = c
             .pub_endpoints
@@ -1217,6 +1243,17 @@ pub(crate) fn unresolved_constants(
     out
 }
 
+/// The side an external system provides includes the publisher.
+fn external_pub(side: Option<ros_launch_manifest_types::ExternalSide>) -> bool {
+    matches!(
+        side,
+        Some(
+            ros_launch_manifest_types::ExternalSide::Pub
+                | ros_launch_manifest_types::ExternalSide::Both
+        )
+    )
+}
+
 #[cfg(test)]
 mod tests {
     /// Phase 103 D4: a hazard that enters mode M reacts by M's fallback
@@ -1259,6 +1296,63 @@ mod tests {
 
     /// The two constructors must agree: a model carrying the same facts as
     /// a manifest index yields the same view the engine rules read.
+    /// An external producer's `source_latency` reaches the view from both
+    /// sources, and only where the external side publishes (issue #36).
+    #[test]
+    fn an_external_producers_source_latency_reaches_the_view() {
+        let manifest = ros_launch_manifest_types::parse::parse_manifest_str(
+            "topics:\n  \
+               cam: { type: sensor_msgs/msg/Image, external: { side: pub, source_latency: 7ms } }\n  \
+               out: { type: std_msgs/msg/Empty, external: { side: sub } }\n",
+        )
+        .unwrap();
+        let mut index = ManifestIndex::default();
+        index.externals.insert(
+            "/a/cam".into(),
+            ros_launch_manifest_types::ExternalSide::Pub,
+        );
+        index.externals.insert(
+            "/a/out".into(),
+            ros_launch_manifest_types::ExternalSide::Sub,
+        );
+        index.manifests.insert(
+            0,
+            ros_launch_resolve::ros::manifest_loader::ResolvedManifest {
+                scope_id: 0,
+                pkg: None,
+                file: "x.yaml".to_string(),
+                ns: "/a".to_string(),
+                channel: ros_launch_resolve::ros::manifest_loader::ContractChannel::Provider,
+                contract_path: std::path::PathBuf::from("x.yaml"),
+                manifest,
+                source: String::new(),
+                diagnostics: vec![],
+            },
+        );
+        let vi = ContractView::from_manifest_index(&index);
+
+        let mut model = ros_launch_manifest_model::SystemModel::default();
+        for (t, ms, side) in [
+            ("/a/cam", 7.0, model::ExternalSide::Pub),
+            ("/a/out", 3.0, model::ExternalSide::Sub),
+        ] {
+            model.contracts.topics.insert(
+                t.into(),
+                ros_launch_manifest_model::TopicContract {
+                    source_latency_ms: Some(ms),
+                    ..Default::default()
+                },
+            );
+            model.contracts.externals.insert(t.into(), side);
+        }
+        let vm = ContractView::from_model(&model);
+
+        for v in [&vi, &vm] {
+            assert_eq!(v.external_source_latency_ms.get("/a/cam"), Some(&7.0));
+            assert!(!v.external_source_latency_ms.contains_key("/a/out"));
+        }
+    }
+
     #[test]
     fn from_model_matches_from_manifest_index() {
         // Manifest-index side.
