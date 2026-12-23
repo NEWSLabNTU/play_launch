@@ -1,5 +1,7 @@
 # Phase 66 — cgroup-per-container: the properties, without the container
 
+> **Tracked in GitHub:** [#50](https://github.com/nano-ros-project/play_launch/issues/50). Remaining work and its status live there, not in this doc.
+
 Status: **complete.** W1, W2 and W4 shipped; W3 was closed by measurement — its
 primitive shipped and its staging gate was deliberately not built. Two loose
 ends are named rather than hidden: `oom.group=1` is verified as a mechanism and

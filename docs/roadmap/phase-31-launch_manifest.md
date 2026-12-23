@@ -1,5 +1,7 @@
 # Phase 31: Launch Manifest
 
+> **Tracked in GitHub:** [#44](https://github.com/nano-ros-project/play_launch/issues/44). Remaining work and its status live there, not in this doc.
+
 **Status**: In progress (31.1–31.5 complete: types, checker, fixtures, executor loading, integration tests, source spans, static check CLI — 110 tests)
 **Priority**: High
 **Dependencies**: Phase 30 (scope table), Phase 29 (RCL interception)

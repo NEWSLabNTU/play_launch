@@ -1,5 +1,7 @@
 # Phase 37 — Crate Split by Dependency Class
 
+> **Tracked in GitHub:** [#45](https://github.com/nano-ros-project/play_launch/issues/45). Remaining work and its status live there, not in this doc.
+
 **Status:** 📋 planned, redesigned 2026-10-10. The original plan (2026-05-13,
 seven sub-phases, none started) is in git history at `61074ca3`; §Review
 below says what happened to each of its parts.

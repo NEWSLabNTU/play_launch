@@ -1,5 +1,7 @@
 # Phase 85 - what the island's board runs left open
 
+> **Tracked in GitHub:** [#51](https://github.com/nano-ros-project/play_launch/issues/51). Remaining work and its status live there, not in this doc.
+
 Status: **in progress** (2026-10-01; cheap items in 0.13.1, structural
 items on branch `phase85-rest` with rlm **v0.1.49**, 2026-10-06). Follows
 phase 84. Records the open work

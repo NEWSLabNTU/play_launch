@@ -1,5 +1,7 @@
 # Phase 108: The graph view, rewritten
 
+> **Tracked in GitHub:** [#58](https://github.com/nano-ros-project/play_launch/issues/58). Remaining work and its status live there, not in this doc.
+
 **Status:** W1 and W2 done (2026-12-19); W3 partly.
 **Prior work:** phase 25 (topic introspection, the current graph view),
 phase 24 (node FQN map), phase 105 (web UI hardening), the Entities page

@@ -1,5 +1,7 @@
 # Phase 104 - the contract grammar revision
 
+> **Tracked in GitHub:** [#56](https://github.com/nano-ros-project/play_launch/issues/56). Remaining work and its status live there, not in this doc.
+
 **Status (2026-11-14): S1 done** (rlm v0.3.15 to v0.3.17). `tolerance` is
 removed (v0.3.16; `migrate` folds it into an existing `sync:` only, and
 reports a path without one, because adding `sync:` turns the derived rate

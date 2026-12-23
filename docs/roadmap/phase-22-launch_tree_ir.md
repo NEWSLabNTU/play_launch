@@ -1,5 +1,7 @@
 # Phase 22: Launch Tree IR (Intermediate Representation)
 
+> **Tracked in GitHub:** [#43](https://github.com/nano-ros-project/play_launch/issues/43). Remaining work and its status live there, not in this doc.
+
 > **Status 2026-09-23: dormant, no consumer.** The WASM codegen/runtime crates
 > this IR was built for were deleted (they had been out of the workspace since
 > February with an unresolvable dependency path, and were breaking every

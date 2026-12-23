@@ -1,5 +1,7 @@
 # Phase 65 — mixed isolation granularity, per composable
 
+> **Tracked in GitHub:** [#49](https://github.com/nano-ros-project/play_launch/issues/49). Remaining work and its status live there, not in this doc.
+
 Status: **proposed**. This is phase 61's W3 ("per-node isolation granularity
 ... the single most valuable follow-up"), given a concrete design after a
 second vehicle hit the cost.
