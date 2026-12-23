@@ -127,16 +127,25 @@ which already holds the predicates as code.
 
 ### 3.2 Each realizer states its detection delay
 
-The **detection delay** `D = t_report − t_b` is the realizer's, and it is a
-target fact, not a contract one. Each realizer states a bound on it per
-trigger class, as a host-fact term (`host-facts.md`), so the analysis can
-charge it in an FDTI:
+The **detection delay** `D = t_report − t_b` is the realizer's. Most of it is
+a property of the realizer's code, not of the host: play_launch's sweep
+period and `CPU_LIMIT`, nano-ros's report deferral, "within one pass" and park
+granule. `host-facts.md` §5 keeps such facts (pass facts, probed from the
+binary) out of the platform file, so `D` is split (nros 241, early review):
 
-| Trigger class | play_launch (Linux) | nano-ros |
-|---|---|---|
-| silence: decided by the clock | `sweep_period + sweep_max` (needs fix 5 to be a bound) | `park_granule + spin_max`, plus the report deferral |
-| event: decided by an arrival | `sweep_period + sweep_max` (ring wait) | the next spin, plus the report deferral |
-| completion: decided when a callback ends (a stuck callback) | not applicable | the overrun, unbounded under `mechanism: executor` |
+- **The formula and its code-side terms** are stated by the realizer, per rule
+  id, beside the list of term ids its analysis charges. They change with the
+  realizer's code, not with the board.
+- **The host-dependent terms** (the tick, a timer's jitter, the clock offset ε
+  across a link) come from `measured.<target>`, as any charged term does.
+
+Per trigger class, as the realizers stand today:
+
+| Trigger class | play_launch (Linux): code terms | nano-ros: code terms | host terms |
+|---|---|---|---|
+| silence: decided by the clock | `sweep_period + sweep_max` (needs fix 5 to be a bound) | `park_granule + spin_max`, plus the report deferral | the tick, where the park rides on it |
+| event: decided by an arrival | `sweep_period + sweep_max` (ring wait) | the next spin, plus the report deferral | ε, for a late take across a link |
+| completion: decided when a callback ends (a stuck callback) | not applicable | the overrun, unbounded under `mechanism: executor` | none |
 
 The report deferral (nano-ros's 1 s) is the time from the decision to the
 report leaving the realizer. Whether it is part of `D` or a separate term is
@@ -183,7 +192,8 @@ play_launch's library. Since then, rlm's conformance suite has grown a
 reference judge (`check::conformance::judge_trace`) that holds the predicates
 as code, and both realizers already link it. This proposal puts `t_b` there,
 in rlm, as a consequence of the contract, and keeps in play_launch's library
-only what is analysis: how the stated delays enter an FDTI. That amends Q12,
+only what is analysis: how the stated delays enter an FDTI. Each realizer
+states its own `D` formula in its own code (3.2). That amends Q12,
 and is the decision this draft asks for (6.1).
 
 ## 6. Open questions
