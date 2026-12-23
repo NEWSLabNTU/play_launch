@@ -669,8 +669,8 @@ shows up as harmless `[[patch.unused]]` churn in
 
 ### Submodules
 
-Five submodules, all owned by us (`NEWSLabNTU/play_launch_container`,
-`NEWSLabNTU/play_launch_msgs`, and three `jerry73204/` vendored forks). Two
+Five submodules, all owned by us (`nano-ros-project/play_launch_container`,
+`nano-ros-project/play_launch_msgs`, and three `jerry73204/` vendored forks). Two
 rules, in order.
 
 **1. Push the submodule commit BEFORE the superproject pins it.** A pin naming
