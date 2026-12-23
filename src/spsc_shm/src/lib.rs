@@ -425,6 +425,19 @@ impl<T: Copy> Consumer<T> {
         })
     }
 
+    /// Items in the ring now: every item pushed before this call is among
+    /// them. The producer may push more right after.
+    pub fn len(&mut self) -> usize {
+        self.cached_write = self.write_idx().load(Ordering::Acquire);
+        let r = self.read_idx().load(Ordering::Relaxed);
+        self.cached_write.wrapping_sub(r) as usize
+    }
+
+    /// Whether the ring holds no item now.
+    pub fn is_empty(&mut self) -> bool {
+        self.len() == 0
+    }
+
     /// Pop an item from the ring buffer, or `None` if empty.
     pub fn pop(&mut self) -> Option<T> {
         let r = self.read_idx().load(Ordering::Relaxed);
@@ -496,6 +509,25 @@ mod tests {
         _pad: [u8; 3],
         value: u32,
         extra: u64,
+    }
+
+    #[test]
+    fn len_counts_what_was_pushed_and_not_popped() {
+        let (shm_fd, _event_fd) = create::<u64>(8).unwrap();
+        // SAFETY: one producer and one consumer of a ring just made.
+        let (mut c, mut p) = unsafe {
+            (
+                Consumer::<u64>::from_raw_fd(shm_fd).unwrap(),
+                Producer::<u64>::from_raw_fd(shm_fd).unwrap(),
+            )
+        };
+        assert!(c.is_empty());
+        for i in 0..5 {
+            p.push(&i).unwrap();
+        }
+        assert_eq!(c.len(), 5);
+        c.pop();
+        assert_eq!(c.len(), 4);
     }
 
     #[test]

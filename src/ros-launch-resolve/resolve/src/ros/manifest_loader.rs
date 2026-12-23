@@ -1312,6 +1312,7 @@ fn fold_realization(
 ///   and reports if declared latency is less than the critical path.
 /// - Rate hierarchy on merged topics (Phase 35.5): publisher
 ///   `min_rate_hz` from one scope vs subscriber `min_rate_hz` in another.
+///
 /// `depends-on-unknown` and `depends-on-cycle` (rlm v0.3.48) on the merged
 /// index: a topic's `depends_on` must name a topic some contract of the tree
 /// declares, and following `depends_on` must not lead back to the topic.
@@ -3715,13 +3716,8 @@ pub(crate) fn judge_calls(
     let mut notes: Vec<String> = Vec::new();
     let mut worst_failure: Option<(f64, Vec<TermKey>, String)> = None;
     for c in &calls {
-        if c.on_route {
-            match c.transport_from {
-                "cli" => {
-                    charged.insert(format!("cli:{}", c.client_ref()));
-                }
-                _ => {}
-            }
+        if c.on_route && c.transport_from == "cli" {
+            charged.insert(format!("cli:{}", c.client_ref()));
         }
         let cnode = super::value_rules::contract_node(index, &c.node);
         let (key, site_) = match cnode {
@@ -5939,22 +5935,16 @@ fn apply_mode_overrides(
                 };
                 if let Some(m) = index.manifests.get_mut(&scope_id)
                     && let Some(t) = m.manifest.topics.get_mut(middle)
+                    && field == "rate"
+                    && let Some(v) = num()
                 {
-                    match field {
-                        "rate" => {
-                            if let Some(v) = num() {
-                                t.rate_hz = Some(v);
-                                applied += 1;
-                            }
-                        }
-                        _ => {}
-                    }
+                    t.rate_hz = Some(v);
+                    applied += 1;
                 }
-                if let Some(t) = index.topics.get_mut(&fqn) {
-                    match field {
-                        "rate" => t.rate_hz = num(),
-                        _ => {}
-                    }
+                if let Some(t) = index.topics.get_mut(&fqn)
+                    && field == "rate"
+                {
+                    t.rate_hz = num()
                 }
             }
             "nodes" => {

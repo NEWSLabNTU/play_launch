@@ -1216,18 +1216,45 @@ fn the_contract_is_judged_on_time_while_real_time_nodes_hold_the_cpus() {
                 .and_then(|text| serde_json::from_slice(&text).ok())
                 .unwrap_or_default()
         };
-        // Long enough that the start of the nodes, before the schedule holds,
-        // does not decide the 99th percentile.
-        // Counted from the monitor's first sweep, not from the spawn: under
-        // the full suite's load the launch can take most of a minute to get
-        // there, and a clock started at the spawn then saw 16 sweeps (#62).
+        // Counted from when both busy nodes are burning their CPUs, not from
+        // the spawn or the monitor's first sweep: under the full suite's load
+        // the launch can take most of a minute to get there (#62), and a
+        // Python node takes seconds more to start its loop, so 400 sweeps
+        // from the first one could all fall before it, and the ordinary
+        // monitor then waited 12 ms at most for nodes that were not yet
+        // running (#74).
+        let busy = |name: &str| -> bool {
+            let pid = std::fs::read_to_string(log.join("node").join(name).join("pid"))
+                .unwrap_or_default();
+            let stat =
+                std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).unwrap_or_default();
+            // utime and stime, fields 14 and 15, after the command's `)`.
+            let ticks: u64 = stat
+                .rsplit_once(')')
+                .map(|(_, rest)| {
+                    rest.split_whitespace()
+                        .skip(11)
+                        .take(2)
+                        .filter_map(|f| f.parse::<u64>().ok())
+                        .sum()
+                })
+                .unwrap_or(0);
+            ticks >= 50
+        };
         let spawned = std::time::Instant::now();
-        while report()["sweeps"].as_u64().unwrap_or(0) == 0 {
-            assert!(spawned.elapsed().as_secs() < 60, "the monitor never swept");
+        while !(busy("a") && busy("b")) {
+            assert!(
+                spawned.elapsed().as_secs() < 90,
+                "the busy nodes never ran (play_launch.log: {})",
+                log.join("play_launch.log").display()
+            );
             std::thread::sleep(Duration::from_millis(500));
         }
+        // Long enough that the start of the nodes, before the schedule holds,
+        // does not decide the 99th percentile.
+        let from = report()["sweeps"].as_u64().unwrap_or(0);
         let start = std::time::Instant::now();
-        while report()["sweeps"].as_u64().unwrap_or(0) < 400 {
+        while report()["sweeps"].as_u64().unwrap_or(0) < from + 400 {
             assert!(start.elapsed().as_secs() < 60, "{:#}", report());
             std::thread::sleep(Duration::from_millis(500));
         }
@@ -1344,7 +1371,7 @@ fn real_time_composables_run_their_most_urgent_callback_first() {
                     "host.yaml",
                     "terms:\n  interrupts: { cost: 100us, period: 10ms, source: assumed }\n  \
                      middleware_threads: { cost: 300us, period: 10ms, source: assumed }\n  \
-                     middleware_locks: { longest: 50us, source: assumed }\n"
+                     middleware_locks: { longest: 50us, source: assumed, protocol: ceiling }\n"
                         .into(),
                 );
                 let mode = if setting == "stock" {

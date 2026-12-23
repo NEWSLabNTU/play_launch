@@ -41,6 +41,7 @@ mod plugin;
 mod plugin_dispatch;
 mod plugins;
 mod registry;
+mod spin;
 mod tf;
 
 use std::{
@@ -502,6 +503,14 @@ fn dispatch_owner(rt: &Runtime, node: *const rcl_node_t, handle: usize) {
     }
 }
 
+/// Note a waitable handle (subscription, client, service) for its node's
+/// first spin (`spin`).
+fn note_waitable(rt: &Runtime, node: *const rcl_node_t, handle: usize) {
+    if let Some(fqn) = node_fqn(&rt.originals, node) {
+        spin::handle_created(registry::fnv1a(fqn.as_bytes()), handle);
+    }
+}
+
 /// Serialize one message to learn its size on the wire, through the same
 /// `rmw_serialize` rosbag2 uses, so the answer holds for any middleware.
 /// Returns 0 (not measured) when the functions are missing or it fails.
@@ -933,6 +942,7 @@ fn try_open_producer() -> Option<Arc<Mutex<Producer<InterceptionEvent>>>> {
     drop_counter::install_atexit_report();
     let producer = Arc::new(Mutex::new(producer));
     jobs::enable(&producer);
+    spin::enable(&producer);
     Some(producer)
 }
 
@@ -1214,6 +1224,7 @@ pub unsafe extern "C" fn rcl_subscription_init(
             type_support as usize,
         );
         dispatch_owner(rt, node, rcl_id(subscription));
+        note_waitable(rt, node, rcl_id(subscription));
 
         let topic_hash = registry::fnv1a(topic.as_bytes());
         if let Some(get) = rt.originals.subscription_get_actual_qos {
@@ -1832,6 +1843,7 @@ unsafe fn after_call_endpoint_init(
         .as_deref()
         .map(|f| registry::fnv1a(f.as_bytes()))
         .unwrap_or(0);
+    spin::handle_created(node_hash, id);
     for p in &rt.plugins {
         p.on_call_endpoint_init(
             id,
@@ -2106,6 +2118,8 @@ pub unsafe extern "C" fn rcl_wait(wait_set: *mut c_void, timeout: i64) -> rcl_re
         return RCL_RET_ERROR;
     };
     jobs::before_wait(wait_set as usize);
+    // SAFETY: rcl_wait's own wait set.
+    unsafe { spin::before_wait(wait_set) };
     unsafe { original(wait_set, timeout) }
 }
 

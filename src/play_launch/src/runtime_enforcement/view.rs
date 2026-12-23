@@ -26,6 +26,26 @@ pub struct TopicView {
 }
 
 /// A subscriber's transmission bounds (rlm v0.3.48, contract-semantics.md
+/// How often and when a node's code creates one endpoint (rlm v0.3.48,
+/// register K36).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Creation {
+    /// The same (kind, type, name), this many times.
+    pub count: u32,
+    /// `created: deferred`: at most `count`, any of them after the first
+    /// spin. Otherwise exactly `count` by the node's first spin.
+    pub deferred: bool,
+}
+
+impl Default for Creation {
+    fn default() -> Self {
+        Creation {
+            count: 1,
+            deferred: false,
+        }
+    }
+}
+
 /// 4.3).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SubTransmission {
@@ -190,6 +210,10 @@ pub struct ContractView {
     /// for every subscriber that states `max_latency`, `max_outage` or
     /// `availability` (rlm v0.3.48; `max_age` before).
     pub sub_transmission: HashMap<String, SubTransmission>,
+    /// `"<node FQN>/<endpoint>"` -> how often and when its node creates it,
+    /// for an endpoint whose contract states `count` or `created` (rlm
+    /// v0.3.48, register K36). Absent: once, before the first spin.
+    pub creation: HashMap<String, Creation>,
     /// `"<node FQN>/<endpoint>"` -> a publisher's `source_latency`, ms (rlm
     /// v0.3.55, register K38): how old its samples may be when published,
     /// from the instant their stamp names.
@@ -547,6 +571,18 @@ impl ContractView {
                 let node_fqn = super::qualify(&resolved.ns, node_name);
                 if node.lifecycle.unwrap_or(false) {
                     view.lifecycle_nodes.insert(node_fqn.clone());
+                }
+                for (ep, props) in node.publishers.iter().chain(&node.subscribers) {
+                    if props.count.is_some() || props.created.is_some() {
+                        view.creation.insert(
+                            format!("{node_fqn}/{ep}"),
+                            Creation {
+                                count: props.count.unwrap_or(1),
+                                deferred: props.created
+                                    == Some(ros_launch_manifest_types::Created::Deferred),
+                            },
+                        );
+                    }
                 }
                 for (ep, props) in &node.publishers {
                     if let Some(min) = props.min_rate_hz.hz() {
@@ -909,6 +945,22 @@ impl ContractView {
             )
             .collect();
 
+        let created = |count: Option<u32>, created: Option<model::CreatedContract>| {
+            (count.is_some() || created.is_some()).then(|| Creation {
+                count: count.unwrap_or(1),
+                deferred: created == Some(model::CreatedContract::Deferred),
+            })
+        };
+        for (ep_ref, c) in &m.contracts.pub_endpoints {
+            if let Some(k) = created(c.count, c.created) {
+                view.creation.insert(ep_ref.clone(), k);
+            }
+        }
+        for (ep_ref, c) in &m.contracts.sub_endpoints {
+            if let Some(k) = created(c.count, c.created) {
+                view.creation.insert(ep_ref.clone(), k);
+            }
+        }
         for (ep_ref, c) in &m.contracts.pub_endpoints {
             if let Some(min) = c.min_rate_hz {
                 view.pub_min_rate.insert(ep_ref.clone(), min);

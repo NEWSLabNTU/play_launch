@@ -146,6 +146,10 @@ pub enum EventKind {
     /// `topic_hash` = elapsed ns, `cpu_ns` = CPU ns, `stamp_sec` = times its
     /// thread left the CPU by itself, `stamp_nanosec` = times preempted.
     JobEnd = 30,
+    /// A node's first spin (rlm register K36): a wait set held one of the
+    /// node's own handles for the first time. `topic_hash` = the node's
+    /// hash, as `EndpointOwner` carries it.
+    FirstSpin = 31,
 }
 
 /// Interception event (56 bytes, matches play_launch_interception::event::InterceptionEvent).
@@ -592,6 +596,20 @@ impl EventLog {
         let dir = match event.kind {
             EventKind::Publish => measure::Dir::Publish,
             EventKind::Take => measure::Dir::Take,
+            // play_launch #105: a timer callback, so `measure` can cost a
+            // timer-triggered path. Only timers: a message callback is
+            // already measured from its take.
+            EventKind::JobEnd if event._pad[0] == measure::TIMER_TRIGGER => {
+                self.write_record(&measure::Record::Job(measure::JobRecord {
+                    n: node.to_string(),
+                    id: event.handle,
+                    t: event.monotonic_ns,
+                    e: event.topic_hash,
+                    c: event.cpu_ns,
+                    tid: event.tid,
+                }));
+                return;
+            }
             _ => return,
         };
         self.seen.insert(event.topic_hash);
@@ -887,6 +905,9 @@ pub async fn run_interception_task(
             let now = crate::runtime_enforcement::monotonic_now_ns();
             re.judge_loops(&endpoints.chains_snapshot(now, &names.names).loops, now);
         }
+        // A node never seen to spin leaves its creation counts unverified
+        // (register K36).
+        re.judge_unspun(crate::runtime_enforcement::monotonic_now_ns());
         re.flush();
     }
     write_notes(&mut notes);
@@ -1084,6 +1105,9 @@ fn process_event(
         }
         EventKind::JobEnd => {
             // Totalled by `jobs::JobBook`.
+        }
+        EventKind::FirstSpin => {
+            // Judged by the contract monitor (`runtime_enforcement::creation`).
         }
         EventKind::RingOverflowReport => {
             // Phase 42.0: handled directly in `run_interception_task`'s

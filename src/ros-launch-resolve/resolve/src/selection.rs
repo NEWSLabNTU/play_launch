@@ -489,7 +489,7 @@ impl<'m> TreeIndex<'m> {
             let parent_args = self
                 .info(key)
                 .and_then(|i| i.parent.as_deref())
-                .and_then(|p| args(p));
+                .and_then(&args);
             let mut candidates: Vec<(&String, &String)> = mine
                 .iter()
                 .filter(|(k, v)| {
@@ -520,10 +520,10 @@ impl<'m> TreeIndex<'m> {
             if same_parent.len() == 1 && self.file_unique(p) {
                 return vec![under];
             }
-            if let Some(pos) = same_parent.iter().position(|g| g.as_str() == key) {
-                if self.file_unique(p) {
-                    return vec![under, Pred::Nth(pos + 1)];
-                }
+            if let Some(pos) = same_parent.iter().position(|g| g.as_str() == key)
+                && self.file_unique(p)
+            {
+                return vec![under, Pred::Nth(pos + 1)];
             }
         }
         let pos = group.iter().position(|g| g == key).unwrap_or(0);

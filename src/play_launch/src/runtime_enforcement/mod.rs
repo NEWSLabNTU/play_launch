@@ -33,6 +33,7 @@ use crate::{
     interception::{EventKind, InterceptionEvent, TopicNameAssembly, decode_topic_name_chunk},
 };
 use sink::{Note, Sink};
+mod creation;
 mod drop;
 mod levels;
 mod outage;
@@ -313,6 +314,16 @@ struct HeldOutput {
     ts: u64,
 }
 
+/// An event chain's inputs waiting for an output carrying their stamp
+/// (#83): (stamp, input publish time), oldest first. Judged only once the
+/// chain is armed, by its first matched instance, since a chain that does
+/// not carry stamps would otherwise miss every time.
+#[derive(Debug, Default)]
+struct ChainDeadlines {
+    armed: bool,
+    pending: std::collections::VecDeque<(u64, u64)>,
+}
+
 /// Held chain outputs kept at most; the oldest is dropped beyond it.
 const HELD_OUTPUTS_MAX: usize = 4096;
 
@@ -359,6 +370,17 @@ pub struct RuleEngine {
     /// the endpoint's init, so a publish or take is judged by its own
     /// endpoint's declaration (register K15).
     handle_owner: HashMap<(u64, u64), u64>,
+    /// Node hash -> its container, for each composable that runs with
+    /// rclcpp's intra-process transport in a process it shares
+    /// ([`Self::with_intra_process`], #95).
+    intra_process: HashMap<u64, String>,
+    /// (topic hash, subscription handle) whose takes interception cannot
+    /// all see: an intra-process publisher of its topic is in its process.
+    /// No subscriber rule judges it (#95).
+    blind_subs: HashSet<(u64, u64)>,
+    /// Creation counting (rlm register K36): what each contracted node
+    /// declares, how many of each it created, and which nodes have spun.
+    creations: creation::Creations,
     /// Service hash -> FQN, for the services some server's contract states
     /// a `min_interarrival` on (register K21).
     service_hash_to_fqn: HashMap<u64, String>,
@@ -421,6 +443,9 @@ pub struct RuleEngine {
     /// publish is read, or dropped after [`drop::SETTLE_NS`] (#82). Which
     /// ring is read first is not a fact of the trace.
     held_chain_outputs: std::collections::VecDeque<HeldOutput>,
+    /// Each event chain's stamped inputs still waiting for an output, so a
+    /// missing output is a violation at its deadline (#83).
+    chain_deadlines: HashMap<String, ChainDeadlines>,
     /// Event chain name -> its deadline-miss window (register K13).
     chain_miss: HashMap<String, timing::MissMonitor>,
     /// (topic hash, subscription handle) -> its `max_outage` /
@@ -495,6 +520,7 @@ impl RuleEngine {
             .map(|f| (f.clone(), true))
             .collect();
 
+        let creations = creation::Creations::new(&view);
         let contracted_node_hashes = view
             .contracted_nodes
             .iter()
@@ -523,6 +549,9 @@ impl RuleEngine {
             contracted_node_hashes,
             endpoint_owner: HashMap::new(),
             handle_owner: HashMap::new(),
+            intra_process: HashMap::new(),
+            blind_subs: HashSet::new(),
+            creations,
             service_hash_to_fqn,
             server_owner: HashMap::new(),
             server_arrivals: HashMap::new(),
@@ -542,6 +571,7 @@ impl RuleEngine {
             chain_jitter: HashMap::new(),
             chain_first_out: HashMap::new(),
             held_chain_outputs: std::collections::VecDeque::new(),
+            chain_deadlines: HashMap::new(),
             chain_stamps: HashMap::new(),
             outages: HashMap::new(),
             chain_miss: HashMap::new(),
@@ -600,6 +630,19 @@ impl RuleEngine {
     }
 
     /// Share the set of topics the selection silenced (phase 106).
+    /// The composables that run with rclcpp's intra-process transport in a
+    /// process they share (#95), as node FQN -> container, from the model's
+    /// `extra_args` (`intra_process_composables`). Empty under `isolated`,
+    /// where each composable is a process of its own and the transport
+    /// finds no peer.
+    pub fn with_intra_process(mut self, nodes: HashMap<String, String>) -> Self {
+        self.intra_process = nodes
+            .into_iter()
+            .map(|(node, container)| (fnv1a(node.as_bytes()), container))
+            .collect();
+        self
+    }
+
     pub fn with_absent_topics(mut self, topics: AbsentTopics) -> Self {
         self.absent_topics = topics;
         self.renew_absent();
@@ -672,6 +715,16 @@ impl RuleEngine {
         {
             let fqn = fqn.clone();
             self.levels.note_publish(&fqn, event.monotonic_ns);
+        }
+        if matches!(event.kind, EventKind::FirstSpin) {
+            // `topic_hash` is the NODE's hash: no topic state.
+            for f in self
+                .creations
+                .first_spin(event.topic_hash, event.monotonic_ns)
+            {
+                self.emit_creation(f, event.monotonic_ns);
+            }
+            return;
         }
         if matches!(
             event.kind,
@@ -756,6 +809,15 @@ impl RuleEngine {
                 }
                 drop_borrow(&mut self.state);
                 self.check_max_rate(event.topic_hash, event.handle, true, event.monotonic_ns);
+                // This publish may start an event chain's instance, whose
+                // output is then due by its deadline (#83).
+                if event.stamp_sec != 0 || event.stamp_nanosec != 0 {
+                    self.note_chain_input(
+                        event.topic_hash,
+                        pack_stamp(event.stamp_sec, event.stamp_nanosec),
+                        event.monotonic_ns,
+                    );
+                }
                 // A chain output read before this input publish waited for
                 // it (#82).
                 if (event.stamp_sec != 0 || event.stamp_nanosec != 0)
@@ -786,6 +848,9 @@ impl RuleEngine {
                     );
                 }
             }
+            // A subscription fed partly over intra-process: what it takes
+            // through rcl is not all it takes, so nothing is judged (#95).
+            EventKind::Take if self.blind_subs.contains(&(event.topic_hash, event.handle)) => {}
             EventKind::Take => {
                 // arrival_curve / min_interarrival at this subscription
                 // (register K13).
@@ -1004,9 +1069,28 @@ impl RuleEngine {
                     self.handle_owner
                         .insert((event.topic_hash, event.handle), o);
                 }
+                let mut instance = None;
+                if let Some(o) = owner {
+                    let (index, finding) = self.creations.instance(
+                        o,
+                        matches!(event.kind, EventKind::PublisherInit),
+                        event.topic_hash,
+                        event.monotonic_ns,
+                    );
+                    instance = index;
+                    if let Some(f) = finding {
+                        drop_borrow(&mut self.state);
+                        self.emit_creation(f, event.monotonic_ns);
+                    }
+                }
                 if matches!(event.kind, EventKind::SubscriptionInit) {
                     drop_borrow(&mut self.state);
-                    self.subscription_created(event.topic_hash, event.handle, event.monotonic_ns);
+                    self.subscription_created(
+                        event.topic_hash,
+                        event.handle,
+                        event.monotonic_ns,
+                        instance,
+                    );
                 }
                 if matches!(event.kind, EventKind::PublisherInit)
                     && let Some(o) = owner
@@ -1059,6 +1143,7 @@ impl RuleEngine {
             | EventKind::LifecycleTransition
             | EventKind::FieldValue
             | EventKind::JobEnd
+            | EventKind::FirstSpin
             | EventKind::ServiceClientInit
             | EventKind::ServiceServerInit
             | EventKind::ServiceRequestSent
@@ -1425,10 +1510,66 @@ impl RuleEngine {
     /// plus the target's discovery allowance. Its bounds are its own
     /// declaration's (register K15); with the owner unknown and several
     /// declared subscribers, the weakest (largest `max_outage`).
-    fn subscription_created(&mut self, topic_hash: u64, handle: u64, ts: u64) {
+    /// Whether this subscription takes over rclcpp's intra-process
+    /// transport (#95): its node runs with it, and so does a publisher of
+    /// its topic in the same container. Such a delivery goes around rcl, so
+    /// interception sees neither the publish nor the take, and every
+    /// subscriber rule would read silence or loss that did not happen. Where
+    /// the topic also has publishers outside the process, the takes come
+    /// over both paths, which is no better. The subscription is marked and
+    /// said once to be unverified; it is never a violation.
+    fn fed_in_process(&mut self, topic_hash: u64, handle: u64, fqn: &str) -> bool {
+        let Some(owner) = self.handle_owner.get(&(topic_hash, handle)) else {
+            return false;
+        };
+        let Some(container) = self.intra_process.get(owner).cloned() else {
+            return false;
+        };
+        let Some(topic) = self.view.topics.get(fqn) else {
+            return false;
+        };
+        let publisher = topic.publishers.iter().find(|r| {
+            split_endpoint_ref(r).is_some_and(|(n, _)| {
+                self.intra_process.get(&fnv1a(n.as_bytes())) == Some(&container)
+            })
+        });
+        let Some(publisher) = publisher.cloned() else {
+            return false;
+        };
+        let sub = refs_of(&self.handle_owner, &topic.subscribers, topic_hash, handle)
+            .first()
+            .map_or_else(|| fqn.to_string(), |r| (*r).clone());
+        self.blind_subs.insert((topic_hash, handle));
+        let key = ("intra-process-unverified".to_string(), sub.clone());
+        if self.seen.insert(key, 0).is_none() {
+            self.sink.note(Note::Warn(format!(
+                "[runtime] subscriber '{sub}' on '{fqn}' takes from '{publisher}' over rclcpp's \
+                 intra-process transport in container '{container}', which bypasses rcl, so \
+                 interception sees neither the publish nor the take (and with publishers \
+                 outside the process too, sees only some of its takes): its outage, \
+                 availability, lossless, rate and latency bounds are not judged at run time \
+                 (intra-process-unverified)"
+            )));
+        }
+        true
+    }
+
+    /// `instance`: the subscription's index among its endpoint's `count`
+    /// instances, where that is above 1 (register K36). Each instance is
+    /// judged from its own creation on its own takes, and named.
+    fn subscription_created(
+        &mut self,
+        topic_hash: u64,
+        handle: u64,
+        ts: u64,
+        instance: Option<u32>,
+    ) {
         let Some(fqn) = self.topic_hash_to_fqn.get(&topic_hash).cloned() else {
             return;
         };
+        if self.fed_in_process(topic_hash, handle, &fqn) {
+            return;
+        }
         let Some(topic) = self.view.topics.get(&fqn) else {
             return;
         };
@@ -1483,6 +1624,10 @@ impl RuleEngine {
             allowance_ns,
             availability: t.availability.map(|(min, over)| (min, ns(over))),
             outages,
+        };
+        let sub_ref = match instance {
+            Some(i) => format!("{sub_ref} (instance {i})"),
+            None => sub_ref,
         };
         self.outages.insert(
             (topic_hash, handle),
@@ -2089,6 +2234,85 @@ impl RuleEngine {
         }
     }
 
+    /// A stamped publish on `topic_hash`: an input of every event chain with
+    /// a `max_latency` that names it, due an output by `t + max_latency`.
+    fn note_chain_input(&mut self, topic_hash: u64, stamp: u64, t: u64) {
+        let Some(fqn) = self.topic_hash_to_fqn.get(&topic_hash) else {
+            return;
+        };
+        for sp in &self.view.scope_paths {
+            // One input topic only: a fan-in's output carries the stamp of
+            // one of its inputs (with `sync:`, one per matched set), so the
+            // other inputs' stamps would read as missing outputs.
+            if sp.is_loop()
+                || sp.max_latency_ms.is_none()
+                || sp.input_topics.len() != 1
+                || sp.input_topics[0] != *fqn
+            {
+                continue;
+            }
+            let d = self.chain_deadlines.entry(sp.name.clone()).or_default();
+            if d.pending.iter().any(|&(s, _)| s == stamp) {
+                continue;
+            }
+            if d.pending.len() >= HELD_OUTPUTS_MAX {
+                d.pending.pop_front();
+            }
+            d.pending.push_back((stamp, t));
+        }
+    }
+
+    /// Inputs whose deadline passed by `now_ns` with no output carrying
+    /// their stamp: `max-latency-runtime` (#83). rlm's formula
+    /// `□ (pub_in → ◇_[0, max_latency] pub_out)` is broken at the deadline
+    /// whether an output ever comes or not; it used to be judged only when a
+    /// late output arrived.
+    fn tick_chain_deadlines(&mut self, now_ns: u64) {
+        let chains: Vec<(String, u64, String)> = self
+            .view
+            .scope_paths
+            .iter()
+            .filter(|sp| !sp.is_loop())
+            .filter_map(|sp| {
+                Some((
+                    sp.name.clone(),
+                    (sp.max_latency_ms? * 1e6) as u64,
+                    sp.output_topics.first()?.clone(),
+                ))
+            })
+            .collect();
+        for (name, max_ns, output_fqn) in chains {
+            let Some(d) = self.chain_deadlines.get_mut(&name) else {
+                continue;
+            };
+            let mut missed = None;
+            while let Some(&(_, t_in)) = d.pending.front() {
+                if t_in.saturating_add(max_ns) >= now_ns {
+                    break;
+                }
+                d.pending.pop_front();
+                if d.armed && missed.is_none() {
+                    missed = Some(t_in);
+                }
+            }
+            if let Some(t_in) = missed {
+                let message = format!(
+                    "event chain '{name}': no output carried the stamp of the input published \
+                     at {:.3} s within the declared max ({} ms)",
+                    t_in as f64 / 1e9,
+                    max_ns as f64 / 1e6
+                );
+                self.emit(
+                    "max-latency-runtime".to_string(),
+                    Severity::Error,
+                    output_fqn,
+                    message,
+                    t_in + max_ns,
+                );
+            }
+        }
+    }
+
     /// The input publish of `stamp` on `input_hash` was read at
     /// `input_pub_ns`: judge the chain outputs that waited for it (#82), and
     /// drop the ones held past [`drop::SETTLE_NS`], whose input was never
@@ -2135,6 +2359,10 @@ impl RuleEngine {
         if ts <= input_pub_ns {
             return;
         }
+        // The input has its output: no deadline to judge (#83).
+        let d = self.chain_deadlines.entry(sp.name.clone()).or_default();
+        d.armed = true;
+        d.pending.retain(|&(s, _)| s != stamp_key);
         // `route: earliest`: only the first output carrying this input's
         // stamp is the chain's.
         if sp.earliest {
@@ -2196,6 +2424,33 @@ impl RuleEngine {
     /// sampled hop is attributed by estimate, so a loop with any such sample
     /// is logged once as `latency-unverified`, never a violation; a loop
     /// measured on carried stamps alone is judged (`loop-latency-runtime`).
+    fn emit_creation(&mut self, f: creation::Finding, ts: u64) {
+        match f {
+            creation::Finding::Violation { ep_ref, message } => self.emit(
+                "endpoint-count-runtime".to_string(),
+                Severity::Error,
+                ep_ref,
+                message,
+                ts,
+            ),
+            creation::Finding::Unverified { node, message } => {
+                let key = ("endpoint-count-unverified".to_string(), node);
+                if self.seen.insert(key, ts).is_none() {
+                    self.sink.note(Note::Warn(message));
+                }
+            }
+        }
+    }
+
+    /// At the end of a run: a node with `created: init` endpoints that never
+    /// put a handle of its own in a wait set was never seen to spin, so its
+    /// count at the first spin is unverified, never passed (register K36).
+    pub fn judge_unspun(&mut self, ts: u64) {
+        for f in self.creations.unspun() {
+            self.emit_creation(f, ts);
+        }
+    }
+
     pub fn judge_loops(&mut self, loops: &[crate::interception::chains::TopicLoop], ts: u64) {
         let chains: Vec<(String, String, f64)> = self
             .view
@@ -3178,6 +3433,7 @@ impl RuleEngine {
         self.tick_rate_gaps(now_ns);
         self.tick_sub_rate_gaps(now_ns);
         self.tick_chain_misses(now_ns);
+        self.tick_chain_deadlines(now_ns);
         // A subscriber that stopped taking still owes the settle and its
         // outage: without a take nothing else would call them.
         self.tick_outages(now_ns);
@@ -3779,6 +4035,27 @@ fn refs_of<'a>(
             .collect(),
         None => refs.iter().collect(),
     }
+}
+
+/// The composables of `model` that run with rclcpp's intra-process
+/// transport, as node FQN -> their container (#95): `use_intra_process_comms`
+/// in the LoadNode request's extra arguments (#0022), as launch_ros reads it.
+pub fn intra_process_composables(
+    model: &ros_launch_manifest_model::SystemModel,
+) -> HashMap<String, String> {
+    model
+        .structure
+        .nodes
+        .iter()
+        .filter_map(|(fqn, node)| {
+            let container = node.container.clone()?;
+            let on = node
+                .extra_args
+                .get("use_intra_process_comms")
+                .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+            on.then(|| (fqn.clone(), container))
+        })
+        .collect()
 }
 
 /// `CLOCK_REALTIME - CLOCK_MONOTONIC`, ns.
@@ -5575,6 +5852,32 @@ mod tests {
         }
     }
 
+    /// A subscription whose topic has an intra-process publisher in its
+    /// own container is unverified, never an outage (#95); one whose
+    /// intra-process publisher is in another container is still judged.
+    #[test]
+    fn an_intra_process_subscription_in_the_publishers_container_is_not_judged() {
+        use crate::interception::EventKind::{EndpointOwner, SubscriptionInit};
+        let run = |pub_container: &str, tag: &str| {
+            let v = sub_view(transmission(None, Some(50.0)), false);
+            let (re, tmp) = trace_engine(v, tag);
+            let mut re = re.with_intra_process(HashMap::from([
+                ("/p".to_string(), pub_container.to_string()),
+                ("/s".to_string(), "/c".to_string()),
+            ]));
+            re.observe(&ev(EndpointOwner, "/s", 9, 0, 0));
+            re.observe(&ev(SubscriptionInit, "/t", 9, 0, 0));
+            re.tick(200 * 1_000_000);
+            let out = violations(&mut re, &tmp);
+            let _ = std::fs::remove_dir_all(&tmp);
+            out
+        };
+        let same = run("/c", "ipc_same");
+        assert!(!same.contains("outage-runtime"), "{same}");
+        let other = run("/d", "ipc_other");
+        assert!(other.contains("outage-runtime"), "{other}");
+    }
+
     /// `source-latency-runtime` (rlm v0.3.55): a publish's age from its
     /// stamp, on the wall clock, against the publisher's `source_latency`.
     #[test]
@@ -5696,6 +5999,111 @@ mod tests {
         let out = violations(&mut re, &tmp);
         let _ = std::fs::remove_dir_all(&tmp);
         out
+    }
+
+    // ── register K36: how often an endpoint is created ──────────────────
+
+    /// `/s/in` on `/t` with `count`/`created`, through the engine: the
+    /// node's creations (an `EndpointOwner` before each init), its first
+    /// spin, and what a run of takes on each instance gives.
+    fn k36_engine(count: u32, deferred: bool, tag: &str) -> (RuleEngine, std::path::PathBuf) {
+        let mut v = sub_view(transmission(None, Some(50.0)), false);
+        v.creation
+            .insert("/s/in".into(), view::Creation { count, deferred });
+        trace_engine(v, tag)
+    }
+
+    fn k36_create(re: &mut RuleEngine, handle: u64, t_ms: u64) {
+        use crate::interception::EventKind::{EndpointOwner, SubscriptionInit};
+        let mut owner = ev(EndpointOwner, "/s", handle, t_ms, 0);
+        owner.topic_hash = fnv1a(b"/s");
+        re.observe(&owner);
+        re.observe(&ev(SubscriptionInit, "/t", handle, t_ms, 0));
+    }
+
+    fn k36_spin(re: &mut RuleEngine, node: &str, t_ms: u64) {
+        let mut spin = ev(crate::interception::EventKind::FirstSpin, node, 0, t_ms, 0);
+        spin.topic_hash = fnv1a(node.as_bytes());
+        re.observe(&spin);
+    }
+
+    #[test]
+    fn k36_count_instances_before_the_first_spin_pass() {
+        let (mut re, tmp) = k36_engine(2, false, "k36a");
+        k36_create(&mut re, 9, 0);
+        k36_create(&mut re, 10, 1);
+        k36_spin(&mut re, "/s", 2);
+        re.judge_unspun(3_000_000);
+        let out = violations(&mut re, &tmp);
+        assert!(!out.contains("endpoint-count-runtime"), "{out}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn k36_an_over_count_and_an_init_under_count_are_refused() {
+        let (mut re, tmp) = k36_engine(1, false, "k36b");
+        k36_create(&mut re, 9, 0);
+        k36_create(&mut re, 10, 1);
+        let out = violations(&mut re, &tmp);
+        assert!(
+            out.contains("endpoint-count-runtime") && out.contains("2 times"),
+            "{out}"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let (mut re, tmp) = k36_engine(3, false, "k36c");
+        k36_create(&mut re, 9, 0);
+        k36_spin(&mut re, "/s", 1);
+        let out = violations(&mut re, &tmp);
+        assert!(out.contains("created 1 of `count: 3`"), "{out}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// A tf listener's node spinning on its own thread while `/s` is still
+    /// being built is no first spin of `/s`.
+    #[test]
+    fn k36_a_background_nodes_spin_is_not_the_nodes_own() {
+        let (mut re, tmp) = k36_engine(3, false, "k36d");
+        k36_spin(&mut re, "/s/transform_listener_impl_5f2a", 0);
+        for h in 9..12 {
+            k36_create(&mut re, h, 1);
+        }
+        k36_spin(&mut re, "/s", 2);
+        let out = violations(&mut re, &tmp);
+        assert!(!out.contains("endpoint-count-runtime"), "{out}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Each instance is judged on its own takes: a silent one is reported,
+    /// by its index, while the other takes on time.
+    #[test]
+    fn k36_a_silent_instance_is_not_hidden_by_a_live_one() {
+        use crate::interception::EventKind::{Publish, Take};
+        let (mut re, tmp) = k36_engine(2, false, "k36e");
+        k36_create(&mut re, 9, 0);
+        k36_create(&mut re, 10, 0);
+        k36_spin(&mut re, "/s", 1);
+        for k in 0..6u64 {
+            let stamp = k as u32 + 1;
+            re.observe(&ev(Publish, "/t", 1, k * 20, stamp));
+            re.observe(&ev(Take, "/t", 9, k * 20 + 1, stamp));
+        }
+        re.tick(120 * 1_000_000);
+        let out = violations(&mut re, &tmp);
+        assert!(out.contains("outage-runtime"), "{out}");
+        assert!(out.contains("/s/in (instance 1)"), "{out}");
+        assert!(!out.contains("/s/in (instance 0)"), "{out}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn k36_a_node_never_seen_to_spin_is_unverified_not_a_violation() {
+        let (mut re, tmp) = k36_engine(1, false, "k36f");
+        k36_create(&mut re, 9, 0);
+        re.judge_unspun(1_000_000);
+        let out = violations(&mut re, &tmp);
+        assert!(!out.contains("endpoint-count-runtime"), "{out}");
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// max_outage 50 ms: takes 40 ms apart hold; a 70 ms gap does not.
@@ -6538,6 +6946,55 @@ mod tests {
             );
             assert!(!on_time.contains("miss-"), "{out_first}: {on_time}");
         }
+    }
+
+    /// A missing output is a violation at the input's deadline, once the
+    /// chain has carried a stamp at all (#83). Before the first matched
+    /// instance nothing is judged, since a chain that does not carry stamps
+    /// would read as missing every time.
+    #[test]
+    fn a_missing_chain_output_is_reported_at_its_deadline() {
+        use crate::interception::EventKind::Publish;
+        let mut view = ContractView::default();
+        for t in ["/in", "/out"] {
+            view.topics.insert(
+                t.into(),
+                view::TopicView {
+                    msg_type: "std_msgs/msg/Header".into(),
+                    ..Default::default()
+                },
+            );
+        }
+        view.scope_paths.push(view::ScopePathView {
+            earliest: false,
+            name: "c".into(),
+            input_topics: vec!["/in".into()],
+            output_topics: vec!["/out".into()],
+            max_latency_ms: Some(20.0),
+            max_jitter_ms: None,
+            miss: None,
+        });
+        let ms = 1_000_000;
+        let (mut re, tmp) = trace_engine(view.clone(), "missing_unarmed");
+        // Not armed: inputs with no output at all are not judged.
+        re.observe(&ev(Publish, "/in", 1, 100, 1));
+        re.tick(500 * ms);
+        assert!(!violations(&mut re, &tmp).contains("max-latency-runtime"));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let (mut re, tmp) = trace_engine(view, "missing_armed");
+        re.observe(&ev(Publish, "/in", 1, 100, 1));
+        re.observe(&ev(Publish, "/out", 2, 110, 1));
+        re.observe(&ev(Publish, "/in", 1, 200, 2));
+        // Before the deadline (220 ms): nothing yet.
+        re.tick(215 * ms);
+        assert!(!violations(&mut re, &tmp).contains("max-latency-runtime"));
+        // After it, with no output: a violation, though none ever comes.
+        re.tick(225 * ms);
+        let out = violations(&mut re, &tmp);
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(out.contains("max-latency-runtime"), "{out}");
+        assert!(out.contains("no output carried the stamp"), "{out}");
     }
 
     /// `route: earliest` (rlm v0.3.54): an event chain judged on the first

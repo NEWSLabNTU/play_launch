@@ -932,7 +932,8 @@ mutants-engine jobs="6":
         -j {{jobs}} -o "$out"
     echo "missed mutants: $out/mutants.out/missed.txt"
 
-# Bump the pinned `ros-launch-manifest` tag everywhere it is named.
+# Bump the pinned `ros-contract` tag (the repository was ros-launch-manifest;
+# its crates keep the ros-launch-manifest-* names) everywhere it is named.
 #
 #     just bump-manifest v0.1.7
 #
@@ -958,7 +959,7 @@ bump-manifest tag:
     set -euo pipefail
     # The URL the manifests already name, so a move of the repository
     # (nano-ros #7334) needs one edit there, not one here too.
-    REPO="$(grep -m1 -oE 'https://github\.com/[^/"]+/ros-launch-manifest\.git' src/play_launch/Cargo.toml)"
+    REPO="$(grep -m1 -oE 'https://github\.com/[^/"]+/ros-contract\.git' src/play_launch/Cargo.toml)"
     NEW="{{ tag }}"
 
     # Validate BEFORE editing anything. A bad tag caught here is a no-op; caught
@@ -976,7 +977,7 @@ bump-manifest tag:
     # `|| true`: with `set -e` a non-matching grep would abort here, before
     # anything is printed — which is exactly how the first version of this
     # recipe failed, silently and with no output at all.
-    old=$( (grep -h 'ros-launch-manifest\.git' "${manifests[@]}" || true) \
+    old=$( (grep -h 'ros-contract\.git' "${manifests[@]}" || true) \
           | grep -o 'tag = "[^"]*"' | sed 's/tag = "//; s/"//' \
           | sort -u | paste -sd, - || true)
     echo "ros-launch-manifest: ${old:-<none>} -> $NEW"
@@ -987,7 +988,7 @@ bump-manifest tag:
     for m in "${manifests[@]}"; do
         # Only rewrite the tag on lines that name THIS repo, so an unrelated
         # git dependency pinned to a same-named tag is left alone.
-        sed -i -E '/ros-launch-manifest\.git/ s/tag = "[^"]*"/tag = "'"$NEW"'"/g' "$m"
+        sed -i -E '/ros-contract\.git/ s/tag = "[^"]*"/tag = "'"$NEW"'"/g' "$m"
         echo "  manifest: $m"
     done
 
@@ -1024,7 +1025,7 @@ bump-manifest tag:
     echo ""
     bad=0
     for lock in Cargo.lock src/ros-launch-resolve/Cargo.lock tests/Cargo.lock; do
-        revs=$(grep -o 'ros-launch-manifest\.git?tag=[^#"]*' "$lock" | sed 's/.*tag=//' | sort -u)
+        revs=$(grep -o 'ros-contract\.git?tag=[^#"]*' "$lock" | sed 's/.*tag=//' | sort -u)
         count=$(printf '%s\n' "$revs" | grep -c . || true)
         if [ "$revs" = "$NEW" ]; then
             echo "  ok   $lock -> $NEW"
@@ -1374,6 +1375,10 @@ check:
     step "ros-launch-resolve (rustfmt)" \
         bash -c 'cd src/ros-launch-resolve && cargo +nightly fmt --check'
 
+    # Nothing ran clippy on the resolver, and fourteen lints had piled up.
+    step "ros-launch-resolve (clippy)" \
+        bash -c 'cd src/ros-launch-resolve && cargo clippy -p ros-launch-resolve -p ros-launch-rt-engine --all-targets -- -D warnings'
+
     # `tests/` is excluded from the root workspace, so nothing here reached it
     # and 55 sites across 26 files had drifted from the root `rustfmt.toml`.
     # That is not cosmetic: the next person to run `cargo fmt` there gets a
@@ -1401,6 +1406,9 @@ check:
         bash -c 'cd src/play_launch_memlock && cargo +nightly fmt --check && cargo clippy --all-targets -- -D warnings && cargo test -q'
 
     step "Python (ruff)" python3 -m ruff check python/
+    # #107: the parity comparator reads a node-keyed param section as that
+    # node's only, so a file aimed at the wrong node still fails parity.
+    step "Parity comparator self-test" python3 -I scripts/compare_models.py --self-test
 
     step_tool "C++ (cpplint)" ament_cpplint ament_cpplint {{cpp_packages}}
 

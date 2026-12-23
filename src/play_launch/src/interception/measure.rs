@@ -42,6 +42,30 @@ pub enum Record {
     /// `topic_hash` → topic FQN, as resolved by the name catalog.
     #[serde(rename = "t")]
     TopicName { h: u64, n: String },
+    /// play_launch #105: one timer callback.
+    #[serde(rename = "j")]
+    Job(JobRecord),
+}
+
+/// `jobs::Trigger::Timer` in a `JobEnd` event's `_pad[0]`.
+pub const TIMER_TRIGGER: u8 = 2;
+
+/// One timer callback, from the interceptor's `JobEnd` (play_launch #105):
+/// from its `rcl_timer_call` to the thread's next callback boundary.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobRecord {
+    /// Node that owns the ring, as [`RunEvent::n`].
+    pub n: String,
+    /// The rcl timer's id: every callback of one timer carries the same.
+    pub id: u64,
+    /// `CLOCK_MONOTONIC` nanoseconds at its end.
+    pub t: u64,
+    /// Elapsed nanoseconds.
+    pub e: u64,
+    /// The thread's CPU nanoseconds over it.
+    pub c: u64,
+    /// The thread it ran on.
+    pub tid: u32,
 }
 
 /// Which side of the wire an event is.
@@ -149,10 +173,14 @@ pub struct PathStats {
 /// than omitted, because an omission reads as "costs nothing".
 #[derive(Debug, Clone, PartialEq)]
 pub enum NotMeasured {
-    /// No input endpoints: nothing to anchor the start of an invocation to.
-    /// A timer-triggered path's cost is real but starts inside the callback,
-    /// where interception cannot see it.
+    /// No input endpoints and no timer callbacks recorded: nothing to anchor
+    /// the start of an invocation to. A run records timer callbacks when it
+    /// records events from its start (play_launch #105); an older run, or
+    /// one whose recording was switched on later, has none.
     NoInputTrigger,
+    /// Timer callbacks were recorded in the path's process, but none
+    /// published one of its outputs, so none can be told to be its timer.
+    NoTimerPublished { jobs: usize },
     /// Messages were seen but carried no `header.stamp`, so a publish cannot
     /// be tied to the take that caused it.
     Unstamped { messages: usize },
@@ -191,6 +219,8 @@ pub struct Run {
     /// topic_hash → FQN. Incomplete for topics whose name chunks never
     /// arrived; such events simply never match a declared path.
     pub topics: HashMap<u64, String>,
+    /// play_launch #105: the timer callbacks.
+    pub jobs: Vec<JobRecord>,
     /// Lines that failed to parse. A truncated final line is normal — the
     /// file is written streaming and a killed run leaves one — so this is
     /// surfaced as a count, not an error.
@@ -209,6 +239,7 @@ pub fn parse_run(body: &str) -> Run {
             Ok(Record::TopicName { h, n }) => {
                 run.topics.insert(h, n);
             }
+            Ok(Record::Job(j)) => run.jobs.push(j),
             Err(_) => run.malformed_lines += 1,
         }
     }
@@ -262,7 +293,7 @@ pub fn measure(run: &Run, paths: &[PathSpec]) -> Vec<PathResult> {
 
 fn measure_one(run: &Run, spec: &PathSpec, by_name: &HashMap<&str, u64>) -> Outcome {
     if spec.inputs.is_empty() {
-        return Outcome::NotMeasured(NotMeasured::NoInputTrigger);
+        return measure_timer(run, spec, by_name);
     }
 
     let hashes = |topics: &[String]| -> Vec<u64> {
@@ -392,6 +423,77 @@ fn measure_one(run: &Run, spec: &PathSpec, by_name: &HashMap<&str, u64>) -> Outc
         cost: dist(&costs),
         response: dist(&resps),
         cross_thread_rejected: cross_thread,
+        impossible_rejected: impossible,
+    })
+}
+
+/// play_launch #105: a path with no input is costed from its timer's
+/// callbacks. Its timers are those with a callback that published one of the
+/// path's outputs, on the callback's thread and inside it; every callback of
+/// those timers is a sample (cost: CPU time; response: elapsed time), the
+/// ones that published nothing included, since the timer ran them too.
+fn measure_timer(run: &Run, spec: &PathSpec, by_name: &HashMap<&str, u64>) -> Outcome {
+    let out: Vec<u64> = spec
+        .outputs
+        .iter()
+        .filter_map(|t| by_name.get(t.as_str()).copied())
+        .collect();
+    // As for input paths: a composable's events are its container's.
+    let node_matches = run.jobs.iter().any(|j| j.n == spec.node);
+    let relevant = |n: &str| !node_matches || n == spec.node;
+    let jobs: Vec<&JobRecord> = run.jobs.iter().filter(|j| relevant(&j.n)).collect();
+    if jobs.is_empty() {
+        return Outcome::NotMeasured(NotMeasured::NoInputTrigger);
+    }
+    // Publishes on the outputs, by thread, in time order.
+    let mut pubs: HashMap<u32, Vec<u64>> = HashMap::new();
+    for e in &run.events {
+        if e.d == Dir::Publish && relevant(&e.n) && out.contains(&e.h) && e.tid != 0 {
+            pubs.entry(e.tid).or_default().push(e.t);
+        }
+    }
+    for v in pubs.values_mut() {
+        v.sort_unstable();
+    }
+    let published_in = |j: &JobRecord| {
+        let start = j.t.saturating_sub(j.e);
+        pubs.get(&j.tid).is_some_and(|ts| {
+            let i = ts.partition_point(|&t| t < start);
+            ts.get(i).is_some_and(|&t| t <= j.t)
+        })
+    };
+    let timers: std::collections::HashSet<(&str, u64)> = jobs
+        .iter()
+        .filter(|j| published_in(j))
+        .map(|j| (j.n.as_str(), j.id))
+        .collect();
+    if timers.is_empty() {
+        return Outcome::NotMeasured(NotMeasured::NoTimerPublished { jobs: jobs.len() });
+    }
+    let mut impossible = 0usize;
+    let mut costs = Vec::new();
+    let mut resps = Vec::new();
+    for j in jobs
+        .iter()
+        .filter(|j| timers.contains(&(j.n.as_str(), j.id)))
+    {
+        if j.c > j.e && j.c - j.e > CLOCK_SKEW_TOLERANCE_NS {
+            impossible += 1;
+            continue;
+        }
+        costs.push(j.c.min(j.e));
+        resps.push(j.e);
+    }
+    if costs.is_empty() {
+        return Outcome::NotMeasured(NotMeasured::NoTimerPublished { jobs: jobs.len() });
+    }
+    costs.sort_unstable();
+    resps.sort_unstable();
+    Outcome::Measured(PathStats {
+        samples: costs.len(),
+        cost: dist(&costs),
+        response: dist(&resps),
+        cross_thread_rejected: 0,
         impossible_rejected: impossible,
     })
 }
@@ -657,6 +759,7 @@ mod tests {
         Run {
             events,
             topics,
+            jobs: Vec::new(),
             malformed_lines: 0,
         }
     }
@@ -761,6 +864,72 @@ mod tests {
         // Clamped to the wall time rather than reported above it: cost can
         // equal response, never exceed it.
         assert_eq!(s.cost.max, 8_000_000);
+    }
+
+    fn job(n: &str, id: u64, end: u64, elapsed: u64, cpu: u64, tid: u32) -> JobRecord {
+        JobRecord {
+            n: n.to_string(),
+            id,
+            t: end,
+            e: elapsed,
+            c: cpu,
+            tid,
+        }
+    }
+
+    fn timer_spec() -> PathSpec {
+        let mut s = spec();
+        s.inputs.clear();
+        s
+    }
+
+    /// play_launch #105: a timer path is costed from the callbacks of the
+    /// timer that published its output, inside the callback on its thread.
+    /// That timer's callbacks that published nothing count too; another
+    /// timer's, and a publish on another thread, do not.
+    #[test]
+    fn a_timer_path_is_costed_from_its_timers_callbacks() {
+        let mut run = run_with(vec![
+            // Inside timer 9's first callback (10..20 us), thread 7.
+            ev("/detector", Dir::Publish, 2, 100, 15_000, 0, 7),
+            // On another thread, inside timer 5's callback: not its timer.
+            ev("/detector", Dir::Publish, 2, 101, 45_000, 0, 8),
+        ]);
+        run.jobs = vec![
+            job("/detector", 9, 20_000, 10_000, 6_000, 7),
+            job("/detector", 9, 120_000, 10_000, 2_000, 7),
+            job("/detector", 5, 50_000, 10_000, 9_000, 7),
+        ];
+        let r = measure(&run, &[timer_spec()]);
+        let Outcome::Measured(s) = &r[0].outcome else {
+            panic!("expected a measurement, got {:?}", r[0].outcome);
+        };
+        assert_eq!(s.samples, 2);
+        assert_eq!(s.cost.max, 6_000);
+        assert_eq!(s.cost.min, 2_000);
+        assert_eq!(s.response.max, 10_000);
+    }
+
+    /// Timer callbacks were recorded, but none published the path's output.
+    #[test]
+    fn a_timer_path_whose_callbacks_never_publish_is_named() {
+        let mut run = run_with(vec![ev("/detector", Dir::Publish, 2, 100, 90_000, 0, 7)]);
+        run.jobs = vec![job("/detector", 9, 20_000, 10_000, 6_000, 7)];
+        let r = measure(&run, &[timer_spec()]);
+        assert_eq!(
+            r[0].outcome,
+            Outcome::NotMeasured(NotMeasured::NoTimerPublished { jobs: 1 })
+        );
+    }
+
+    /// A job record survives the file: written by the recorder, read by
+    /// `parse_run`.
+    #[test]
+    fn a_job_record_round_trips() {
+        let line = serde_json::to_string(&Record::Job(job("/n", 3, 9, 4, 2, 1))).unwrap();
+        let run = parse_run(&line);
+        assert_eq!(run.jobs.len(), 1, "{line}");
+        assert_eq!((run.jobs[0].id, run.jobs[0].e), (3, 4));
     }
 
     #[test]

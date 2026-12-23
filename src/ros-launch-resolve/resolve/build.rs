@@ -11,7 +11,7 @@ fn main() {
         .ok()
         .and_then(|toml| {
             toml.lines()
-                .filter(|l| l.contains("ros-launch-manifest.git"))
+                .filter(|l| l.contains("ros-contract.git"))
                 .find_map(|l| {
                     let rest = &l[l.find("tag = \"")? + "tag = \"".len()..];
                     Some(rest[..rest.find('"')?].to_string())

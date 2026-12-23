@@ -582,7 +582,7 @@ mapper design](../superpowers/specs/2026-07-17-chain-aware-mapper-design.md).
 
 1. **Declare node paths with explicit triggers.** Every node path the
    route will run through needs a `trigger:` — `timer`, `input`, `once`,
-   or `aperiodic` (§[Path triggers](https://github.com/nano-ros-project/ros-launch-manifest/blob/v0.3.6/docs/launch-manifest.md#path-triggers-trigger)
+   or `aperiodic` (§[Path triggers](https://github.com/nano-ros-project/ros-contract/blob/v0.3.6/docs/launch-manifest.md#path-triggers-trigger)
    in the manifest format reference) — and an `output:`. A path with a
    budget of its own declares `max_latency:` (units on the value: `5ms`,
    never a `_ms` suffix in the name). This is `rt_workspace`'s contract,
@@ -617,7 +617,7 @@ mapper design](../superpowers/specs/2026-07-17-chain-aware-mapper-design.md).
    `event_chains:` entry in the root contract (or your overlay) names the topic
    where the requirement starts, the topic where it ends, and the budget.
    Topic names are absolute, because the nodes usually sit in different
-   namespaces (§[Cross-scope end-to-end budgets](https://github.com/nano-ros-project/ros-launch-manifest/blob/v0.3.6/docs/launch-manifest.md#cross-scope-event-chains)):
+   namespaces (§[Cross-scope end-to-end budgets](https://github.com/nano-ros-project/ros-contract/blob/v0.3.6/docs/launch-manifest.md#cross-scope-event-chains)):
 
    ```yaml
    paths:
@@ -634,7 +634,7 @@ mapper design](../superpowers/specs/2026-07-17-chain-aware-mapper-design.md).
    do about it). The best case `max_jitter` is checked against is measured,
    not written: `play_launch measure` prints it as `measured.paths.<p>.min`
    for the target's platform file. The full key list is the manifest crate's generated
-   [format reference](https://github.com/nano-ros-project/ros-launch-manifest/blob/v0.3.6/docs/format-reference.md).
+   [format reference](https://github.com/nano-ros-project/ros-contract/blob/v0.3.6/docs/format-reference.md).
 
 3. **`check`.** The same command validates the event chain alongside
    everything else — no path-specific flag:
@@ -680,7 +680,7 @@ mapper design](../superpowers/specs/2026-07-17-chain-aware-mapper-design.md).
 
    The rules that grade an event chain, all cross-scope, all reported under
    `── Cross-scope diagnostics ──` (severities in the [manifest format
-   reference](https://github.com/nano-ros-project/ros-launch-manifest/blob/v0.3.6/docs/launch-manifest.md#static-validation)):
+   reference](https://github.com/nano-ros-project/ros-contract/blob/v0.3.6/docs/launch-manifest.md#static-validation)):
 
    | rule | severity | fires when |
    |---|---|---|
@@ -1190,7 +1190,8 @@ terms:
   kernel_release_latency: { longest: 80us, source: "rtla timerlat, 24 h" }
   interrupts:         { cost: 60us, period: 10ms, source: "rtla osnoise" }
   middleware_threads: { cost: 200us, period: 10ms, source: "measured on the target" }
-  middleware_locks:   { longest: 30us, source: "measured on the target" }
+  # Charged once per job only under `protocol: ceiling` or `stack`:
+  middleware_locks:   { longest: 30us, source: "measured on the target", protocol: ceiling }
   # Each node's parameter services, on its own executor thread:
   parameter_services: { cost: 100us, period: 100ms, source: "measured on the target" }
   # Only where the host model does not say (a run started outside the partition):
@@ -1205,6 +1206,16 @@ callback waits that long for its own thread, and every callback above it may
 come that much closer together. Files that state it as `kernel_blocking`, its
 name before, are read the same way. (Charged once as blocking, as it was until
 2026-12-23, it missed the second part, so a bound could come out too low.)
+
+`middleware_locks` is charged once per job, its `longest` hold, only when
+its `protocol` is `ceiling` or `stack`: those protocols let a job wait for at
+most one critical section. Under `inherit` (priority inheritance) a job can
+wait once per lock and per lower-priority thread, and under `none` (a plain
+mutex, which is what most middleware uses) a thread holding the lock can be
+preempted by any other, so its wait has no bound. Both, and a lock with no
+`protocol`, leave the response time NOT BOUNDED, naming why. (Until 2026-12-23
+`longest` was charged once whatever the lock, which is sound only for the
+first two.)
 
 **Reservations** (`reservations: required`) are analysed together, by earliest
 deadline across their partition: a node's callback ends within its
@@ -1222,8 +1233,13 @@ kernel can hold a CPU for as long as it likes. The time the known facts give is
 still worth reading there.
 
 What is not analysed, and says so: a node with `concurrency:` or a container
-with several threads, a node that may run on several CPUs, and the callbacks of
-service clients. A composable is analysed on its container's
+with several threads, and a node that may run on several CPUs. A service
+client's response callback runs on its node's thread, released by each run of
+a server of its service and the client's link's `max_transport` after it, so
+a server outside the launch tree or a client with no link leaves it without a
+bound. With several clients of one server each client counts every answer,
+which makes its bound loose but never wrong; a callback that waits for a
+response on its own executor blocks, and that wait is not counted. A composable is analysed on its container's
 thread, or on one of its own with `--container-mode isolated`. In play_launch's
 container each of its callbacks has a time of its own
 ([2.11](#211-the-most-urgent-callback-first)); a node with its own `main()` has
@@ -1363,7 +1379,7 @@ never `budget_us: 8000`.
 ## 6. Related documents
 
 - Design of record (v2, derived scheduling): [`docs/superpowers/specs/2026-07-16-rt-config-v2-design.md`](../superpowers/specs/2026-07-16-rt-config-v2-design.md)
-- Spec schema in depth (v1 + v2): [`ros-launch-manifest/docs/scheduling.md`](https://github.com/nano-ros-project/ros-launch-manifest/blob/v0.3.6/docs/scheduling.md)
+- Spec schema in depth (v1 + v2): [`ros-launch-manifest/docs/scheduling.md`](https://github.com/nano-ros-project/ros-contract/blob/v0.3.6/docs/scheduling.md)
 - Design of record (apply layer, current — the full Linux policy surface:
   `sched_setattr(2)`, `SCHED_DEADLINE`, uclamp, typed placement):
   [`docs/superpowers/specs/2026-08-10-linux-sched-feature-surface-design.md`](../superpowers/specs/2026-08-10-linux-sched-feature-surface-design.md) ·
@@ -1374,5 +1390,5 @@ never `budget_us: 8000`.
   reversed it): [`docs/superpowers/specs/2026-07-06-linux-sched-apply-layer-design.md`](../superpowers/specs/2026-07-06-linux-sched-apply-layer-design.md)
 - Design of record (RT helper, per-TID, capabilities): [`docs/superpowers/specs/2026-07-14-rt-helper-design.md`](../superpowers/specs/2026-07-14-rt-helper-design.md)
 - Design of record (event chains and derived routes, §1.7): [contract primitives — facts and requirements, never consequences](../design/contract-primitives.md) · [chain-aware mapper](../superpowers/specs/2026-07-17-chain-aware-mapper-design.md) (the clock-segmented ranking; its authored-`chains:` input was superseded by the derived route) · Roadmap: [phase 67](../roadmap/phase-67-contract-primitives.md), [phase 68 §W4](../roadmap/phase-68-contract-consequences.md)
-- Manifest format reference (triggers, event chains, rule severities): [`ros-launch-manifest/docs/launch-manifest.md`](https://github.com/nano-ros-project/ros-launch-manifest/blob/v0.3.6/docs/launch-manifest.md#cross-scope-event-chains) · every accepted key, generated from the parser's own table: [`docs/format-reference.md`](https://github.com/nano-ros-project/ros-launch-manifest/blob/v0.3.6/docs/format-reference.md)
+- Manifest format reference (triggers, event chains, rule severities): [`ros-launch-manifest/docs/launch-manifest.md`](https://github.com/nano-ros-project/ros-contract/blob/v0.3.6/docs/launch-manifest.md#cross-scope-event-chains) · every accepted key, generated from the parser's own table: [`docs/format-reference.md`](https://github.com/nano-ros-project/ros-contract/blob/v0.3.6/docs/format-reference.md)
 - Roadmap and implementation history: [`docs/roadmap/phase-38-linux_rt_scheduling.md`](../roadmap/phase-38-linux_rt_scheduling.md), [`docs/roadmap/phase-41-rt_config_v2.md`](../roadmap/phase-41-rt_config_v2.md), [`docs/roadmap/phase-44-vocab_v2_chain_mapper.md`](../roadmap/phase-44-vocab_v2_chain_mapper.md)

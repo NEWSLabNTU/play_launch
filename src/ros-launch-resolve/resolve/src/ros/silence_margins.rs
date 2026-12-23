@@ -109,6 +109,8 @@ fn percentile(v: &[f64], p: f64) -> Option<f64> {
     Some(s[rank.clamp(1, s.len()) - 1])
 }
 
+/// One take: topic hash, recording segment, take time (ns), stamp.
+type Take = (u64, u32, u64, u64);
 /// Each watched subscriber's arrivals in `events` (the `events.jsonl` text),
 /// keyed by `(topic, node)`. A subscriber with no take is present and empty.
 pub fn observe(events: &str, watched: &[Watched]) -> BTreeMap<(String, String), Arrivals> {
@@ -130,7 +132,7 @@ pub fn observe(events: &str, watched: &[Watched]) -> BTreeMap<(String, String), 
     // Takes are judged once the whole file is read: rings drain in turn, so
     // a publish is often recorded after its take.
     // key -> (topic hash, segment, take ns, stamp), in file order
-    let mut takes: BTreeMap<(String, String), Vec<(u64, u32, u64, u64)>> = BTreeMap::new();
+    let mut takes: BTreeMap<(String, String), Vec<Take>> = BTreeMap::new();
     for line in events.lines() {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;

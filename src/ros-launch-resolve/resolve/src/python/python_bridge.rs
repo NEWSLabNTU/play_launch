@@ -74,31 +74,18 @@ fn wheel_package_root(exe: &Path) -> Option<std::path::PathBuf> {
     .flatten()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::wheel_package_root;
-
-    #[test]
-    fn a_wheel_binary_finds_its_own_package() {
-        let dir = tempfile::tempdir().unwrap();
-        let site = dir.path().join("site-packages");
-        let bin = site.join("play_launch/dist/humble/bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        std::fs::write(site.join("play_launch/__init__.py"), "").unwrap();
-        assert_eq!(wheel_package_root(&bin.join("play_launch")), Some(site));
-    }
-
-    #[test]
-    fn any_other_layout_finds_none() {
-        let dir = tempfile::tempdir().unwrap();
-        let bin = dir.path().join("install/play_launch/lib/play_launch");
-        std::fs::create_dir_all(&bin).unwrap();
-        assert_eq!(wheel_package_root(&bin.join("play_launch")), None);
-        // The right shape without the package beside it is not a wheel.
-        let fake = dir.path().join("x/play_launch/dist/humble/bin");
-        std::fs::create_dir_all(&fake).unwrap();
-        assert_eq!(wheel_package_root(&fake.join("play_launch")), None);
-    }
+/// Pre-initialize the linked interpreter with the `python3` executable's
+/// preconfig before its first use, so a launch file is read as `ros2 launch`
+/// reads it under a C locale (#71).
+///
+/// Call it on the thread that then runs Python: pre-initializing starts the
+/// runtime, which takes the calling thread as Python's main thread, and
+/// asyncio's `set_wakeup_fd` refuses any other.
+fn preinitialize() {
+    // SAFETY: this binary links CPython (pyo3 `auto-initialize`); the call
+    // precedes every `Python::attach` here and is a no-op once initialized.
+    let pre = unsafe { play_launch_parser_pyload::preinitialize_this_process() };
+    debug!("libpython pre-initialization: {pre:?}");
 }
 
 /// Run dump_launch to record a launch file execution
@@ -126,6 +113,7 @@ pub fn run_dump_launch(
     let output_for_check = output.clone();
 
     std::thread::spawn(move || -> Result<()> {
+        preinitialize();
         Python::attach(|py| {
             // Setup Python path to include ROS2 packages
             setup_python_path(py).wrap_err("Failed to setup Python path")?;
@@ -222,6 +210,7 @@ pub fn run_plot(
     let metrics = metrics.to_vec();
 
     std::thread::spawn(move || -> Result<()> {
+        preinitialize();
         Python::attach(|py| {
             // Setup Python path to include ROS2 packages
             setup_python_path(py).wrap_err("Failed to setup Python path")?;
@@ -276,4 +265,31 @@ pub fn run_plot(
     .map_err(|e| eyre::eyre!("play_launch_analyzer thread panicked: {:?}", e))??;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wheel_package_root;
+
+    #[test]
+    fn a_wheel_binary_finds_its_own_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let site = dir.path().join("site-packages");
+        let bin = site.join("play_launch/dist/humble/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(site.join("play_launch/__init__.py"), "").unwrap();
+        assert_eq!(wheel_package_root(&bin.join("play_launch")), Some(site));
+    }
+
+    #[test]
+    fn any_other_layout_finds_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("install/play_launch/lib/play_launch");
+        std::fs::create_dir_all(&bin).unwrap();
+        assert_eq!(wheel_package_root(&bin.join("play_launch")), None);
+        // The right shape without the package beside it is not a wheel.
+        let fake = dir.path().join("x/play_launch/dist/humble/bin");
+        std::fs::create_dir_all(&fake).unwrap();
+        assert_eq!(wheel_package_root(&fake.join("play_launch")), None);
+    }
 }

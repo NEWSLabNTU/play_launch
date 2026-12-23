@@ -185,7 +185,8 @@ measure:
     "{{ play_launch }}" measure play_log/latest --model model.yaml | tee fragment.yaml
     echo
 
-    # Ground truth. detect burns 8 ms, brake burns 3 ms (bringup.launch.xml).
+    # Ground truth. detect burns 8 ms, brake burns 3 ms (bringup.launch.xml),
+    # and the lidar's timer callback burns 2 ms (lidar_driver.cpp's default).
     # The windows are wide on the upper side because the callback does more
     # than burn — brake_controller also formats and flushes a line of stdout —
     # and tight on the lower side because measuring LESS than the declared burn
@@ -193,7 +194,7 @@ measure:
     python3 - <<'PY' fragment.yaml
     import re, sys
     text = open(sys.argv[1]).read()
-    expect = {"detect": (7.5, 11.0), "brake": (2.7, 6.0)}
+    expect = {"detect": (7.5, 11.0), "brake": (2.7, 6.0), "sample": (1.8, 5.0)}
     seen, bad = {}, []
     for name, (lo, hi) in expect.items():
         m = re.search(rf"#\s+{name}: cost p50 [\d.]+ p99 [\d.]+ max ([\d.]+) ms", text)
@@ -204,10 +205,8 @@ measure:
         seen[name] = v
         if not (lo <= v <= hi):
             bad.append(f"{name}: measured {v} ms, expected {lo}-{hi} ms")
-    # The timer-triggered path must be REPORTED as unmeasurable, not omitted:
-    # an omission reads as "costs nothing".
-    if "sample: timer-triggered" not in text and "/sample: timer-triggered" not in text:
-        bad.append("lidar sample path not reported as timer-triggered")
+    # play_launch #105: the timer-triggered path is costed from its timer's
+    # callbacks (recorded with the events), so `sample` is in `expect` above.
     print("measured:", ", ".join(f"{k}={v} ms" for k, v in sorted(seen.items())))
     if bad:
         print("GROUND TRUTH MISMATCH:")

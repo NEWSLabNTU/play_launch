@@ -78,8 +78,13 @@ fn resolved_override(
     })
 }
 
-/// Join a namespace and a name into an FQN (`/ns/name`, root-safe).
+/// Join a namespace and a name into an FQN (`/ns/name`, root-safe). An
+/// absolute name (a contract's `/k36_gate`) is already one: joining it gave
+/// `//k36_gate`, a key no endpoint ref of the view matched.
 fn fqn(ns: &str, name: &str) -> String {
+    if name.starts_with('/') {
+        return name.to_string();
+    }
     let ns = ns.trim_end_matches('/');
     if ns.is_empty() {
         format!("/{name}")
@@ -2448,6 +2453,18 @@ pub fn build_system_model(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A contract's absolute node key is already an FQN: joining it to the
+    /// scope's namespace gave `//k36_gate`, which no view ref matched, so
+    /// that endpoint's bounds and counts reached no monitor.
+    #[test]
+    fn an_absolute_node_name_is_its_own_fqn() {
+        assert_eq!(fqn("/", "/k36_gate"), "/k36_gate");
+        assert_eq!(fqn("/ns", "/k36_gate"), "/k36_gate");
+        assert_eq!(fqn("/", "gate"), "/gate");
+        assert_eq!(fqn("/ns/", "gate"), "/ns/gate");
+        assert_eq!(fqn("ns", "gate"), "/ns/gate");
+    }
     use crate::ros::manifest_loader::{ContractChannel, ResolvedManifest, ResolvedNodePath};
     use ros_launch_manifest_sched::Criticality;
     use ros_launch_manifest_types::{Manifest, duration::Duration};

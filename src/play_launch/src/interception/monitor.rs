@@ -270,6 +270,11 @@ pub struct Monitor {
     /// The sweep in progress: when it began, and the ring it has reached.
     began_ns: Option<u64>,
     ring: usize,
+    /// Events still to read from `ring` in this sweep: those it held when
+    /// the sweep reached it (#85). Events pushed later belong to the next
+    /// sweep, so a ring that refills as fast as it is read cannot hold a
+    /// sweep, and silence judgement with it, forever.
+    quota: Option<usize>,
     progress: Progress,
 }
 
@@ -289,6 +294,7 @@ impl Monitor {
             shared,
             began_ns: None,
             ring: 0,
+            quota: None,
             progress: Progress {
                 judged_to_ns: monotonic_now_ns(),
                 ..Default::default()
@@ -394,7 +400,14 @@ impl Monitor {
         let began = *self.began_ns.get_or_insert_with(monotonic_now_ns);
         let mut read = 0;
         while let Some(child) = self.consumers.get_mut(self.ring) {
-            while let Some(event) = child.consumer.pop() {
+            // Everything published before the sweep began is in the ring by
+            // now, so reading what it holds now is enough (#85).
+            let quota = self.quota.get_or_insert_with(|| child.consumer.len());
+            while *quota > 0 {
+                let Some(event) = child.consumer.pop() else {
+                    break;
+                };
+                *quota -= 1;
                 self.progress.events += 1;
                 if let Some(re) = self.engine.as_mut() {
                     re.observe(&event);
@@ -407,6 +420,7 @@ impl Monitor {
                     return false;
                 }
             }
+            self.quota = None;
             self.ring += 1;
         }
         self.ring = 0;
@@ -534,6 +548,35 @@ mod tests {
         shared.stop();
         let done = thread.join().unwrap();
         assert!(done.engine.expect("the engine comes back").finished());
+    }
+
+    /// A ring refilled as fast as it is read cannot hold a sweep open (#85):
+    /// a sweep reads what each ring held when it got there, so it ends, and
+    /// silence is judged, after a bounded number of cut-short sweeps.
+    #[test]
+    fn a_ring_that_keeps_refilling_does_not_hold_the_sweep_open() {
+        let (mut m, _events, mut p) = monitor(2);
+        for _ in 0..100 {
+            p[0].push(&event()).unwrap();
+        }
+        let mut done = false;
+        for _ in 0..20 {
+            // Each time the sweep stops at its budget, the producer has
+            // pushed a batch more.
+            if m.sweep(|| true) {
+                done = true;
+                break;
+            }
+            for _ in 0..64 {
+                p[0].push(&event()).unwrap();
+            }
+        }
+        assert!(
+            done,
+            "the sweep never ended: {} events read",
+            m.progress.events
+        );
+        assert_eq!(m.progress.sweeps, 1);
     }
 
     #[test]

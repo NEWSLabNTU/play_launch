@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<launch>
+  <!-- Two composables in one container talking over rclcpp's intra-process
+       transport (#95): the talker's publishes and the listener's takes go
+       around rcl, so interception sees neither. -->
+  <node_container pkg="rclcpp_components" exec="component_container" name="ipc_container" namespace="/ipc">
+    <composable_node pkg="composition" plugin="composition::Talker" name="talker" namespace="/ipc">
+      <extra_arg name="use_intra_process_comms" value="true"/>
+    </composable_node>
+    <composable_node pkg="composition" plugin="composition::Listener" name="listener" namespace="/ipc">
+      <extra_arg name="use_intra_process_comms" value="true"/>
+    </composable_node>
+  </node_container>
+</launch>

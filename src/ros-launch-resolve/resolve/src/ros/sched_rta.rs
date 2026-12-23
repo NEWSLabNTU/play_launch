@@ -41,6 +41,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const MS: f64 = 1e6;
 
+/// Why a client's bound can look loose (GitHub #35).
+pub const CLIENT_RESPONSE_PREMISE: &str = "a client's response callback is released once for \
+    every run of each server of its service, though a server answers one client per run, so \
+    with several clients of one server its bound counts responses meant for the others";
+
+/// What a client's response callback does not cover (GitHub #35).
+pub const CLIENT_BLOCKING_PREMISE: &str = "a callback that calls a service and waits for the \
+    response on its own executor blocks, and that wait is not counted";
+
 fn up(ms: f64) -> Ns {
     (ms * MS).ceil() as Ns
 }
@@ -260,6 +269,58 @@ impl<'a> Builder<'a> {
     }
 
     /// What releases a subscription's callback.
+    /// When responses reach client `node/endpoint`: at most once for each run
+    /// of the callback of a server of its service, the client's link's
+    /// `max_transport` after it ends. Each server run counts for every client,
+    /// though it answers one: never fewer releases than there are, and exact
+    /// with one client.
+    fn responses(
+        &self,
+        node: &str,
+        endpoint: &str,
+        props: &ros_launch_manifest_types::EndpointProps,
+    ) -> Vec<Release> {
+        let missing = |what: String| Release::Every(Fact::Missing(what));
+        let me = format!("{node}/{endpoint}");
+        let servers: Vec<&String> = self
+            .index
+            .services
+            .values()
+            .filter(|s| s.clients.contains(&me))
+            .flat_map(|s| &s.servers)
+            .collect();
+        if servers.is_empty() {
+            return vec![missing(format!(
+                "when a response comes back to {me}: no server of its service is in the launch \
+                 tree"
+            ))];
+        }
+        let transit = match props.max_transport.as_ref().and_then(|b| b.ms()) {
+            Some(ms) => Fact::Known(up(ms)),
+            None => Fact::Missing(format!(
+                "how long a response takes to reach {me}: its link's `max_transport` \
+                 (`cli.{endpoint}.link`)"
+            )),
+        };
+        servers
+            .into_iter()
+            .map(|server| {
+                let (snode, _) = server.rsplit_once('/').unwrap_or((server, ""));
+                if self.callbacks.contains_key(snode) {
+                    Release::After {
+                        callback: server.clone(),
+                        transit: transit.clone(),
+                    }
+                } else {
+                    missing(format!(
+                        "when {server} answers {me}: {snode} is not a real-time node, so its \
+                         response time has no bound"
+                    ))
+                }
+            })
+            .collect()
+    }
+
     fn releases(&self, node: &str, endpoint: &str) -> Vec<Release> {
         let missing = |what: String| Release::Every(Fact::Missing(what));
         let curve = self
@@ -385,13 +446,7 @@ impl<'a> Builder<'a> {
                     "the callbacks of {node}: no contract states a path of it"
                 ));
             }
-            let clients = self.graph.nodes.get(node).map(|n| n.clients.keys());
-            missing.extend(clients.into_iter().flatten().map(|c| {
-                format!(
-                    "how often a response comes back to {node}/{c}: a client's callbacks are not \
-                     analysed"
-                )
-            }));
+            let clients = self.graph.nodes.get(node).map(|n| &n.clients);
             let servers = self.graph.nodes.get(node).map(|n| &n.servers);
             let mut mine: Vec<Callback> = callbacks
                 .iter()
@@ -437,6 +492,15 @@ impl<'a> Builder<'a> {
                         )),
                     },
                 )],
+            }));
+            // A response is taken on the client's own executor and runs its
+            // callback (or completes its future) there (GitHub #35).
+            mine.extend(clients.into_iter().flatten().map(|(ep, props)| Callback {
+                name: format!("{node}/{ep} response"),
+                cost: cost.clone(),
+                best: None,
+                rank: UNRANKED,
+                releases: self.responses(node, ep, props),
             }));
             let entry = threads.entry(executor.clone()).or_insert_with(|| {
                 (
@@ -933,6 +997,14 @@ pub fn responses(
             });
         }
     }
+    if builder
+        .callbacks
+        .keys()
+        .any(|n| graph.nodes.get(*n).is_some_and(|g| !g.clients.is_empty()))
+    {
+        out.premises.insert(CLIENT_RESPONSE_PREMISE.to_string());
+        out.premises.insert(CLIENT_BLOCKING_PREMISE.to_string());
+    }
     out.chains = chains(index, &graph, &out.paths);
     out.parameter_services = host.parameter_services().map(|(_, _, from)| from);
     if !builder.reserved().is_empty() {
@@ -1375,7 +1447,7 @@ overrides:
          kernel_blocking: { longest: 0us, source: test }\n  \
          interrupts: { cost: 0us, period: 10ms, source: test }\n  \
          middleware_threads: { cost: 0us, period: 10ms, source: test }\n  \
-         middleware_locks: { longest: 0us, source: test }\n";
+         middleware_locks: { longest: 0us, source: test, protocol: ceiling }\n";
 
     fn run(launch: &str, contract: &str, plan: &str, host: &[&str], isolated: bool) -> Responses {
         run_in(launch, contract, plan, host, isolated, false)
@@ -1691,6 +1763,65 @@ overrides:
         assert!(
             t.contains("within 60 ms") && !t.contains("NOT BOUNDED"),
             "{t}"
+        );
+    }
+
+    /// GitHub #35: brake calls lidar's `lookup` service. Its response
+    /// callback runs on brake's thread, once for each run of lidar's server
+    /// callback (at most every 100 ms), the client's link (1 ms) after it.
+    #[test]
+    fn a_clients_response_callback_is_released_by_its_server() {
+        let with = |cli: &str, server: &str| {
+            CONTRACT
+                .replace(
+                    "  lidar:\n    pub: { scan: {} }",
+                    &format!(
+                        "  lidar:\n    pub: {{ scan: {{}} }}\n    srv: {{ lookup: {server} }}"
+                    ),
+                )
+                .replace(
+                    "    sub: { obstacles: { link: local } }",
+                    &format!(
+                        "    sub: {{ obstacles: {{ link: local }} }}\n    cli: {{ lookup: {cli} }}"
+                    ),
+                )
+                + "services:\n  /lookup: { type: std_srvs/srv/Trigger, server: [lidar/lookup], \
+                   client: [brake/lookup] }\n"
+        };
+        let served = "{ arrival_curve: { min_interarrival: 100ms } }";
+        let r = on_quiet(&with("{ link: local }", served), PLAN);
+        // brake was 8 ms (two obstacles messages, 2 * 3, and lidar's 2 ms
+        // sample). A response is up to lidar's lookup response time plus the
+        // link late, so two can fall in the window too: 2 * 3 more, and
+        // lidar's 2 ms lookup above it: 16.
+        assert_eq!(ms(&r, "/brake"), Some(16.0));
+        let t = r.render();
+        assert!(t.contains("responses meant for the others"), "{t}");
+        assert!(t.contains("that wait is not counted"), "{t}");
+        assert!(!t.contains("a client's callbacks are not analysed"), "{t}");
+
+        // No link: the response leg is unstated.
+        let r = on_quiet(&with("{}", served), PLAN);
+        assert!(
+            missing(&r, "/brake")
+                .iter()
+                .any(|m| m.contains("cli.lookup.link")),
+            "{:?}",
+            missing(&r, "/brake")
+        );
+        // A client with no server in the tree.
+        let lone = CONTRACT.replace(
+            "    sub: { obstacles: { link: local } }",
+            "    sub: { obstacles: { link: local } }\n    cli: { lookup: { link: local } }",
+        ) + "services:\n  /lookup: { type: std_srvs/srv/Trigger, client: [brake/lookup], \
+             external: server }\n";
+        let r = on_quiet(&lone, PLAN);
+        assert!(
+            missing(&r, "/brake")
+                .iter()
+                .any(|m| m.contains("no server of its service")),
+            "{:?}",
+            missing(&r, "/brake")
         );
     }
 

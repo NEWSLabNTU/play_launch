@@ -1486,11 +1486,11 @@ mod tests {
                             p.display()
                         );
                     }
-                    if text.lines().any(|l| l == "use:") {
-                        if let Some(out) = strip_named_use(&text) {
-                            std::fs::write(&p, out).unwrap();
-                            changed = true;
-                        }
+                    if text.lines().any(|l| l == "use:")
+                        && let Some(out) = strip_named_use(&text)
+                    {
+                        std::fs::write(&p, out).unwrap();
+                        changed = true;
                     }
                 }
             }

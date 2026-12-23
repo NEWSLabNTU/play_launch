@@ -17,6 +17,13 @@
 //!   Nothing is deleted.
 //! - **Disk under the log directory**, and **swapping** (pages in and out
 //!   since the last check), which turns every latency on the host into noise.
+//! - **Pressure** (`/proc/pressure/{cpu,memory,io}`, PSI): the share of time
+//!   tasks stalled waiting for a CPU, for memory reclaim, or for the disk,
+//!   since the last read. Swapping is one cause of a memory stall; reclaim of
+//!   the page cache and `memory.high` throttling are others that no counter
+//!   above sees. A kernel without PSI (`5.15.148-tegra` builds it out, and
+//!   `psi=0` turns it off) reports `pressure: None` and raises nothing: there
+//!   is no substitute reading, and an absent one is not zero.
 //!
 //! Read every [`HOST_PERIOD`] on a blocking thread; a few thousand `stat`s
 //! on a busy `/dev/shm`, milliseconds.
@@ -41,6 +48,16 @@ const DISK_ERROR_BYTES: u64 = 256 << 20;
 const SHM_WARN_PERCENT: f64 = 80.0;
 /// Pages swapped in or out per second, averaged over the period.
 const SWAP_WARN_PAGES_PER_S: f64 = 100.0;
+/// Percent of the period in which some task waited for memory…
+const MEMORY_SOME_WARN_PERCENT: f64 = 10.0;
+/// …or in which every runnable task did: a warning, and an error past ten
+/// times that.
+const MEMORY_FULL_WARN_PERCENT: f64 = 2.0;
+/// Percent of the period in which every runnable task waited for the disk.
+const IO_FULL_WARN_PERCENT: f64 = 10.0;
+/// Percent of the period in which some runnable task waited for a CPU. Common
+/// on a busy desktop, so information only.
+const CPU_SOME_INFO_PERCENT: f64 = 80.0;
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -91,6 +108,93 @@ pub struct HostFacts {
     /// much it keeps before dropping every new one.
     pub ipfrag_time_s: Option<u64>,
     pub ipfrag_high_thresh: Option<u64>,
+    /// Pressure stall information, `None` where the kernel has none.
+    pub pressure: Option<Pressure>,
+}
+
+/// The share of time tasks stalled, per resource, in percent of the period
+/// since the previous read (the kernel's 60 s average on the first read).
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(all(test, feature = "bindings"), ts(export))]
+pub struct Pressure {
+    pub cpu: Option<Stall>,
+    pub memory: Option<Stall>,
+    pub io: Option<Stall>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(all(test, feature = "bindings"), ts(export))]
+pub struct Stall {
+    /// At least one task was waiting.
+    pub some: f64,
+    /// Every non-idle task was waiting at once. The kernel reports `full`
+    /// for the CPU too, and host-wide it is always 0.
+    pub full: f64,
+}
+
+/// One `/proc/pressure/*` file: `(avg60, total µs)` for `some` and `full`.
+/// A file with no `full` line (the CPU's before 5.13) reads `full` as 0.
+fn parse_psi(text: &str) -> Option<[(f64, u64); 2]> {
+    let mut out = [None, Some((0.0, 0))];
+    for line in text.lines() {
+        let mut f = line.split_whitespace();
+        let slot = match f.next()? {
+            "some" => 0,
+            "full" => 1,
+            _ => continue,
+        };
+        let (mut avg60, mut total) = (None, None);
+        for kv in f {
+            match kv.split_once('=') {
+                Some(("avg60", v)) => avg60 = v.parse::<f64>().ok(),
+                Some(("total", v)) => total = v.parse::<u64>().ok(),
+                _ => {}
+            }
+        }
+        out[slot] = Some((avg60?, total?));
+    }
+    Some([out[0]?, out[1]?])
+}
+
+/// The stall of one resource since `prev` (`total` µs of some and full at an
+/// instant), else the kernel's own 60 s average.
+fn stall(
+    read: [(f64, u64); 2],
+    prev: Option<(std::time::Instant, [u64; 2])>,
+    now: std::time::Instant,
+) -> Stall {
+    let pct = |i: usize| match prev {
+        Some((t, p)) => {
+            let us = now.duration_since(t).as_micros().max(1) as f64;
+            (read[i].1.saturating_sub(p[i]) as f64 * 100.0 / us).min(100.0)
+        }
+        None => read[i].0,
+    };
+    Stall {
+        some: pct(0),
+        full: pct(1),
+    }
+}
+
+/// `/proc/pressure`, `None` when the kernel has no PSI: the directory is
+/// absent, or its files fail to read (`psi=0` answers `EOPNOTSUPP`).
+fn read_pressure(dir: &Path, state: &mut HostState, now: std::time::Instant) -> Option<Pressure> {
+    let mut any = false;
+    let mut one = |name: &str, slot: usize| {
+        let read = parse_psi(&std::fs::read_to_string(dir.join(name)).ok()?)?;
+        any = true;
+        let s = stall(read, state.last_psi[slot], now);
+        state.last_psi[slot] = Some((now, [read[0].1, read[1].1]));
+        Some(s)
+    };
+    let p = Pressure {
+        cpu: one("cpu", 0),
+        memory: one("memory", 1),
+        io: one("io", 2),
+    };
+    any.then_some(p)
 }
 
 /// The UDP port range of a DDS domain under the RTPS default mapping:
@@ -169,6 +273,8 @@ pub struct HostState {
     last_swap: Option<(std::time::Instant, u64)>,
     last_domain_drops: Option<(std::time::Instant, u64)>,
     last_rcvbuf: Option<(std::time::Instant, u64)>,
+    /// `total` µs of some and full stall, for cpu, memory and io.
+    last_psi: [Option<(std::time::Instant, [u64; 2])>; 3],
 }
 
 fn read_u64(path: &str) -> Option<u64> {
@@ -348,6 +454,7 @@ pub fn read(log_dir: &Path, state: &mut HostState) -> HostFacts {
         .iter()
         .find_map(|t| xml_text(t, "MaxAutoParticipantIndex"))
         .and_then(|v| v.parse().ok());
+    let pressure = read_pressure(Path::new("/proc/pressure"), state, now);
 
     HostFacts {
         rmw_is_default: rmw_env.is_none(),
@@ -377,6 +484,7 @@ pub fn read(log_dir: &Path, state: &mut HostState) -> HostFacts {
         cyclone_max_auto_index,
         ipfrag_time_s: read_u64("/proc/sys/net/ipv4/ipfrag_time"),
         ipfrag_high_thresh: read_u64("/proc/sys/net/ipv4/ipfrag_high_thresh"),
+        pressure,
     }
 }
 
@@ -646,6 +754,63 @@ pub fn host_conditions(h: &HostFacts) -> Vec<Condition> {
             ),
         ));
     }
+    out.extend(pressure_conditions(h.pressure.as_ref()));
+    out
+}
+
+/// `memory_pressure`, `io_pressure`, `cpu_pressure`. Nothing where the kernel
+/// reports no pressure: absent is not calm.
+fn pressure_conditions(p: Option<&Pressure>) -> Vec<Condition> {
+    let mut out = Vec::new();
+    let Some(p) = p else { return out };
+    if let Some(m) = p.memory
+        && (m.some >= MEMORY_SOME_WARN_PERCENT || m.full >= MEMORY_FULL_WARN_PERCENT)
+    {
+        out.push(host_condition(
+            "memory_pressure",
+            "memory_pressure",
+            if m.full >= 10.0 * MEMORY_FULL_WARN_PERCENT {
+                Severity::Error
+            } else {
+                Severity::Warning
+            },
+            format!(
+                "tasks waited for memory {:.0}% of the time, all of them at once {:.0}%",
+                m.some, m.full
+            ),
+            "a task that waits for reclaim (page cache, swap, a cgroup's memory.high)              stalls wherever it allocates or touches a page, so latency rises everywhere              while the memory figures may still look fine (/proc/pressure/memory)"
+                .to_string(),
+        ));
+    }
+    if let Some(io) = p.io
+        && io.full >= IO_FULL_WARN_PERCENT
+    {
+        out.push(host_condition(
+            "io_pressure",
+            "io_pressure",
+            Severity::Warning,
+            format!(
+                "every runnable task waited for the disk {:.0}% of the time",
+                io.full
+            ),
+            format!(
+                "some task waited {:.0}% of the time. A node that writes its log or a                  file synchronously blocks for as long as the disk takes; a real-time                  callback doing so is reported as rt_callback_blocked (/proc/pressure/io)",
+                io.some
+            ),
+        ));
+    }
+    if let Some(cpu) = p.cpu
+        && cpu.some >= CPU_SOME_INFO_PERCENT
+    {
+        out.push(host_condition(
+            "cpu_pressure",
+            "cpu_pressure",
+            Severity::Info,
+            format!("runnable tasks waited for a CPU {:.0}% of the time", cpu.some),
+            "more work is ready than the CPUs run; ordinary nodes fall behind first              (/proc/pressure/cpu)"
+                .to_string(),
+        ));
+    }
     out
 }
 
@@ -710,6 +875,112 @@ mod tests {
         assert!(k.contains(&("shm_full", Severity::Warning)), "{k:?}");
         assert!(k.contains(&("shm_zombies", Severity::Info)), "{k:?}");
         assert!(k.contains(&("swapping", Severity::Warning)), "{k:?}");
+    }
+
+    #[test]
+    fn pressure_parses_and_is_judged_only_where_the_kernel_reports_it() {
+        let mem = "some avg10=1.00 avg60=12.50 avg300=3.00 total=1000\n\
+                   full avg10=0.00 avg60=0.50 avg300=0.10 total=400\n";
+        assert_eq!(parse_psi(mem), Some([(12.5, 1000), (0.5, 400)]));
+        // The CPU's file before 5.13 has no `full` line.
+        let cpu = "some avg10=0.00 avg60=90.00 avg300=0.00 total=7\n";
+        assert_eq!(parse_psi(cpu), Some([(90.0, 7), (0.0, 0)]));
+        assert_eq!(parse_psi("some avg10=x\n"), None);
+        assert_eq!(parse_psi(""), None);
+
+        let t0 = std::time::Instant::now();
+        let t1 = t0 + Duration::from_secs(10);
+        // 2 s of some and 0.5 s of full stall in 10 s.
+        let s = stall(
+            [(0.0, 3_000_000), (0.0, 600_000)],
+            Some((t0, [1_000_000, 100_000])),
+            t1,
+        );
+        assert!(
+            (s.some - 20.0).abs() < 1e-9 && (s.full - 5.0).abs() < 1e-9,
+            "{s:?}"
+        );
+        // First read: the kernel's 60 s average.
+        assert_eq!(
+            stall([(7.0, 1), (1.0, 1)], None, t1),
+            Stall {
+                some: 7.0,
+                full: 1.0
+            }
+        );
+
+        let mut h = facts();
+        assert!(kinds(&h).is_empty(), "no PSI raises nothing");
+        h.pressure = Some(Pressure::default());
+        assert!(kinds(&h).is_empty(), "a resource not read raises nothing");
+        h.pressure = Some(Pressure {
+            cpu: Some(Stall {
+                some: 95.0,
+                full: 0.0,
+            }),
+            memory: Some(Stall {
+                some: 30.0,
+                full: 25.0,
+            }),
+            io: Some(Stall {
+                some: 40.0,
+                full: 12.0,
+            }),
+        });
+        let c = host_conditions(&h);
+        let k: Vec<_> = c.iter().map(|c| (c.kind, c.severity)).collect();
+        assert!(k.contains(&("memory_pressure", Severity::Error)), "{k:?}");
+        assert!(k.contains(&("io_pressure", Severity::Warning)), "{k:?}");
+        assert!(k.contains(&("cpu_pressure", Severity::Info)), "{k:?}");
+        h.pressure = Some(Pressure {
+            cpu: Some(Stall {
+                some: 10.0,
+                full: 0.0,
+            }),
+            memory: Some(Stall {
+                some: 1.0,
+                full: 2.0,
+            }),
+            io: Some(Stall {
+                some: 50.0,
+                full: 1.0,
+            }),
+        });
+        let k: Vec<_> = host_conditions(&h)
+            .iter()
+            .map(|c| (c.kind, c.severity))
+            .collect();
+        assert_eq!(k, [("memory_pressure", Severity::Warning)]);
+    }
+
+    #[test]
+    fn a_kernel_without_psi_reads_as_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = HostState::default();
+        let now = std::time::Instant::now();
+        assert_eq!(
+            read_pressure(&dir.path().join("absent"), &mut state, now),
+            None
+        );
+        // `psi=0`: the files exist and fail to read; here, empty ones.
+        for f in ["cpu", "memory", "io"] {
+            std::fs::write(dir.path().join(f), "").unwrap();
+        }
+        assert_eq!(read_pressure(dir.path(), &mut state, now), None);
+        std::fs::write(
+            dir.path().join("io"),
+            "some avg10=0 avg60=4.00 avg300=0 total=10\nfull avg10=0 avg60=1.00 avg300=0 total=5\n",
+        )
+        .unwrap();
+        let p = read_pressure(dir.path(), &mut state, now).unwrap();
+        assert_eq!((p.cpu, p.memory), (None, None));
+        assert_eq!(
+            p.io,
+            Some(Stall {
+                some: 4.0,
+                full: 1.0
+            })
+        );
     }
 
     #[test]

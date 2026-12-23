@@ -179,6 +179,11 @@ pub enum EventKind {
     /// time in ns, `cpu_ns` = its CPU time, `stamp_sec` = times the thread
     /// left the CPU by itself, `stamp_nanosec` = times it was preempted.
     JobEnd = 30,
+    /// A node's first spin (`crate::spin`, rlm register K36): a wait set
+    /// passed to `rcl_wait` held one of the node's own handles for the first
+    /// time. Field overload: `topic_hash` = the node's hash (as
+    /// `EndpointOwner` carries it), `monotonic_ns` = when.
+    FirstSpin = 31,
 }
 
 /// A single interception event (56 bytes, `#[repr(C)]`).

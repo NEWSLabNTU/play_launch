@@ -872,9 +872,14 @@ fn render(results: &[PathResult], run: &Run, events_path: &Path, model_path: &Pa
 
 fn explain(why: &NotMeasured) -> String {
     match why {
-        NotMeasured::NoInputTrigger => "timer-triggered — no input take to measure from. Its cost \
-             starts inside the callback, where interception cannot see it."
+        NotMeasured::NoInputTrigger => "timer-triggered, and the run recorded no timer callbacks \
+             in its process. Record events from the start of the run (`--record-events`) to cost \
+             it from its timer's callbacks."
             .to_string(),
+        NotMeasured::NoTimerPublished { jobs } => format!(
+            "timer-triggered: {jobs} timer callback(s) were recorded in its process, but none \
+             published one of its outputs, so none can be told to be its timer"
+        ),
         NotMeasured::Unstamped { messages } => format!(
             "{messages} message(s) carried no header.stamp, so publishes cannot be tied to the \
              takes that caused them"
