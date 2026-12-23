@@ -17,9 +17,6 @@ tracker of its own. Name the repo in the issue body. `ros-launch-resolve` and
 
 ## Open
 
-**#0138** -- a reserved node's later threads run as ordinary threads. See
-`0138-a-reserved-nodes-later-threads-are-ordinary.md`.
-
 **#0137** -- `nice`, a multi-CPU `cpus` and `uclamp_*` overrides never reach a
 launch. See `0137-nice-cpus-and-uclamp-overrides-never-reach-a-launch.md`.
 
@@ -37,9 +34,6 @@ suite. See `0132-launch-selection-hangs-under-load.md`.
 
 **#0129** -- a sound analysis for multi-core clusters. See
 `0129-multi-core-cluster-analysis.md`.
-
-**#0128** -- best-case response times, so max_jitter is judged. See
-`0128-best-case-response-times.md`.
 
 **#0127** -- differential, mutation and bounded testing of the analysis arithmetic. See
 `0127-analysis-differential-and-mutation-testing.md`.
@@ -67,6 +61,15 @@ time out under the full suite's load and pass alone. See
 frontmatter disagree.
 
 ## Resolved
+
+**#0138** -- a reserved node's later threads ran as ordinary threads: they
+are looked at again for 15 s after the apply and given their `SCHED_FIFO`.
+See `archived/0138-a-reserved-nodes-later-threads-are-ordinary.md`.
+
+**#0128** -- best-case response times, so `max_jitter` is judged: the engine
+carries a best case beside the worst, and `response-jitter` /
+`chain-response-jitter` judge the spread. See
+`archived/0128-best-case-response-times.md`.
 
 **#0134** -- an unknown read wait was charged 0 ms and a chain could read as
 fitting: `read-wait-unknown` now covers every branch the total was decided

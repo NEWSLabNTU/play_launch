@@ -30,7 +30,9 @@ use super::{
 };
 use ros_launch_manifest_check::{Diagnostic, Severity};
 use ros_launch_manifest_sched::{ResolvedTask, posix::PosixAffinity};
-use ros_launch_manifest_types::{EffectiveTrigger, bound::spelled, field_table::Context};
+use ros_launch_manifest_types::{
+    ChainRoute, EffectiveTrigger, bound::spelled, field_table::Context,
+};
 use ros_launch_rt_engine::{
     Arrival, Callback, Core, Dispatch, Fact, Load, Ns, Outcome, Release, Share, Thread, Verdict,
     analyse,
@@ -41,6 +43,11 @@ const MS: f64 = 1e6;
 
 fn up(ms: f64) -> Ns {
     (ms * MS).ceil() as Ns
+}
+
+/// For a lower bound: rounded down.
+fn down(ms: f64) -> Ns {
+    (ms * MS).floor().max(0.0) as Ns
 }
 
 /// play_launch's own monitor thread runs above the nodes when they leave it no
@@ -58,6 +65,11 @@ pub struct PathResponse {
     pub max_latency_ms: Option<f64>,
     pub outcome: Outcome,
     pub shares: Vec<Share>,
+    /// No run ends sooner than this after its release (#0128); 0 unless
+    /// every callback that runs it has a stated best case.
+    pub best: Ns,
+    /// The path's `max_jitter`, if it states one.
+    pub max_jitter_ms: Option<f64>,
 }
 
 /// One event chain, with each hop charged its response time.
@@ -72,6 +84,13 @@ pub struct ChainResponse {
     pub total_ms: f64,
     /// Empty when the total is a bound.
     pub missing: Vec<String>,
+    /// The least time the chain takes on its route (#0128): each hop's best
+    /// case, and nothing for transport or a wait for a clock. `None` on an
+    /// earliest route, where another branch may deliver sooner, so the best
+    /// case is 0 there.
+    pub best_ms: Option<f64>,
+    /// The chain's `max_jitter`, if it states one.
+    pub max_jitter_ms: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -366,6 +385,7 @@ impl<'a> Builder<'a> {
                 .map(|c| Callback {
                     name: format!("{node}/{}", c.name),
                     cost: cost.clone(),
+                    best: self.best(node, c),
                     rank: self.rank(node, c),
                     releases: match &c.by {
                         By::Timer(a) => vec![Release::Every(Fact::Known(*a))],
@@ -380,6 +400,7 @@ impl<'a> Builder<'a> {
             mine.extend(servers.into_iter().flatten().map(|(ep, s)| Callback {
                 name: format!("{node}/{ep}"),
                 cost: cost.clone(),
+                best: None,
                 rank: UNRANKED,
                 releases: vec![Release::Every(
                     match s.min_interarrival.filter(|d| d.as_nanos() > 0) {
@@ -434,6 +455,23 @@ impl<'a> Builder<'a> {
             }
         }
         out
+    }
+
+    /// The least time one run of `callback` takes (#0128): the smallest
+    /// `min_latency` of the paths it runs, a measured best case folded in from
+    /// the target's platform file or one the contract states. `None` when one
+    /// of them states none, since that path may then end sooner.
+    fn best(&self, node: &str, callback: &Released) -> Option<Ns> {
+        let n = self.graph.nodes.get(node)?;
+        callback
+            .paths
+            .iter()
+            .map(|p| {
+                let ms = n.paths.get(p)?.min_latency.as_ref()?.ms()?;
+                Some(down(ms))
+            })
+            .try_fold(Ns::MAX, |least, b| Some(least.min(b?)))
+            .filter(|&b| b != Ns::MAX)
     }
 
     /// play_launch's monitor thread, where the nodes leave it no CPU.
@@ -618,6 +656,14 @@ pub fn responses(
             let Some((cpu, v)) = slowest else {
                 continue;
             };
+            // The soonest any of them can end.
+            let best = callbacks
+                .iter()
+                .filter(|c| c.paths.contains(path))
+                .filter_map(|c| verdicts.get(&format!("{node}/{}", c.name)))
+                .map(|(_, v)| v.best)
+                .min()
+                .unwrap_or(0);
             out.paths.push(PathResponse {
                 node: node.to_string(),
                 path: path.clone(),
@@ -626,6 +672,8 @@ pub fn responses(
                 max_latency_ms: decl.max_latency.as_ref().and_then(|b| b.ms()),
                 outcome: v.outcome.clone(),
                 shares: v.shares.clone(),
+                best,
+                max_jitter_ms: decl.max_jitter.as_ref().and_then(|b| b.ms()),
             });
         }
     }
@@ -712,6 +760,31 @@ fn chains(
                 .iter()
                 .map(|r| format!("how long {r} waits for its trigger")),
         );
+        // The best case on the route: a hop's best case, nothing for the
+        // stimulus (the chain starts at its publication), a link or a clock.
+        // On an earliest route another branch may deliver sooner.
+        let best_ms = (sp.path.chain_route() == ChainRoute::Latest).then(|| {
+            let ns: Ns = cp
+                .vertices
+                .iter()
+                .filter(|v| !subgraph.stimulus_paths.contains(*v))
+                .map(|(node, path)| {
+                    let Some(path) = path.as_deref() else {
+                        return 0;
+                    };
+                    match of.get(&(node.as_str(), path)) {
+                        Some(p) => p.best,
+                        None => graph
+                            .nodes
+                            .get(node)
+                            .and_then(|n| n.paths.get(path))
+                            .and_then(|d| d.min_latency.as_ref()?.ms())
+                            .map_or(0, down),
+                    }
+                })
+                .sum();
+            ns as f64 / MS
+        });
         out.push(ChainResponse {
             scope_id: sp.scope_id,
             name: sp.path_name.clone(),
@@ -719,6 +792,8 @@ fn chains(
             route: cp.nodes,
             total_ms: cp.total_ms,
             missing: missing.into_iter().collect(),
+            best_ms,
+            max_jitter_ms: sp.path.max_jitter.as_ref().and_then(|b| b.ms()),
         });
     }
     out
@@ -781,6 +856,61 @@ impl Responses {
                 Outcome::Unbounded { known: None, .. } => {}
             }
         }
+        // #0128: a bounded response time and a best case bound how much it
+        // varies. Past `max_jitter` that bound proves nothing, so a warning.
+        for p in &self.paths {
+            let (Outcome::Bounded(x), Some(max)) = (&p.outcome, p.max_jitter_ms) else {
+                continue;
+            };
+            let spread = x.saturating_sub(p.best) as f64 / MS;
+            if spread > max {
+                out.push(warning(
+                    "response-jitter",
+                    format!("nodes.{}.paths.{}.max_jitter", p.node, p.path),
+                    format!(
+                        "{}/{}'s response time can vary by up to {spread:.2} ms (from {:.2} ms \
+                         to {:.2} ms), past its max_jitter {max} ms{}",
+                        p.node,
+                        p.path,
+                        p.best as f64 / MS,
+                        *x as f64 / MS,
+                        if p.best == 0 {
+                            "; with no min_latency its best case is taken as 0"
+                        } else {
+                            ""
+                        }
+                    ),
+                ));
+            }
+        }
+        for c in &self.chains {
+            let (true, Some(max)) = (c.missing.is_empty(), c.max_jitter_ms) else {
+                continue;
+            };
+            let best = c.best_ms.unwrap_or(0.0);
+            let spread = c.total_ms - best;
+            if spread > max + 1e-9 {
+                out.push(warning(
+                    "chain-response-jitter",
+                    format!("event_chains.{}.max_jitter", c.name),
+                    format!(
+                        "event chain '{}' (scope {}) can vary by up to {spread:.2} ms with each \
+                         hop's response time (from {best:.2} ms to {:.2} ms), past its \
+                         max_jitter {max} ms{}",
+                        c.name,
+                        c.scope_id,
+                        c.total_ms,
+                        match c.best_ms {
+                            None => "; on an earliest route its best case is taken as 0",
+                            Some(0.0) => {
+                                "; with no min_latency on its hops its best case is taken as 0"
+                            }
+                            Some(_) => "",
+                        }
+                    ),
+                ));
+            }
+        }
         for c in self.chains.iter().filter(|c| c.total_ms > c.max_latency_ms) {
             out.push(warning(
                 "chain-response-time",
@@ -834,6 +964,13 @@ impl Responses {
             Some(m) => format!("within {m} ms"),
             None => "no max_latency to judge".into(),
         };
+        let jitter = |spread: f64, max: f64| {
+            if spread > max + 1e-9 {
+                format!("; varies by up to {spread:.2} ms, past max_jitter {max} ms")
+            } else {
+                format!("; varies by at most {spread:.2} ms, within max_jitter {max} ms")
+            }
+        };
         let mut out =
             String::from("\n-- Response times of the real-time callbacks (--explain) --\n");
         for p in &self.paths {
@@ -843,8 +980,12 @@ impl Responses {
             };
             let (time, verdict) = match &p.outcome {
                 Outcome::Bounded(x) => {
-                    let x = *x as f64 / MS;
-                    (format!("{x:.2} ms"), limit(x, p.max_latency_ms))
+                    let ms = *x as f64 / MS;
+                    let mut verdict = limit(ms, p.max_latency_ms);
+                    if let Some(j) = p.max_jitter_ms {
+                        verdict.push_str(&jitter(x.saturating_sub(p.best) as f64 / MS, j));
+                    }
+                    (format!("{ms:.2} ms"), verdict)
                 }
                 Outcome::Unbounded { missing, known } => (
                     known.map_or("?".into(), |x| format!("over {:.2} ms", x as f64 / MS)),
@@ -864,9 +1005,13 @@ impl Responses {
         for c in &self.chains {
             let verdict = if c.missing.is_empty() {
                 format!(
-                    "{:.2} ms  {}",
+                    "{:.2} ms  {}{}",
                     c.total_ms,
-                    limit(c.total_ms, Some(c.max_latency_ms))
+                    limit(c.total_ms, Some(c.max_latency_ms)),
+                    c.max_jitter_ms.map_or(String::new(), |j| jitter(
+                        c.total_ms - c.best_ms.unwrap_or(0.0),
+                        j
+                    ))
                 )
             } else {
                 format!("over {:.2} ms  {}", c.total_ms, cite(&c.missing))
@@ -1036,6 +1181,90 @@ overrides:
             Outcome::Unbounded { missing, .. } => missing.iter().map(String::as_str).collect(),
             o => panic!("{node}: {o:?}"),
         }
+    }
+
+    /// #0128: a stated best case and the response time bound how much a path
+    /// and a chain vary. detect 6 to 15 ms varies by 9, past 5; brake 2 to 8
+    /// varies by 6, within 6. The chain's best case is its hops' (the stimulus
+    /// costs nothing): 6 + 2 = 8 against 25, so 17 within 20 and past 15.
+    #[test]
+    fn a_stated_best_case_bounds_the_jitter() {
+        let with = |chain_jitter: &str| {
+            CONTRACT
+                .replace(
+                    "output: [obstacles], max_latency: 12ms",
+                    "output: [obstacles], max_latency: 12ms, min_latency: 6ms, max_jitter: 5ms",
+                )
+                .replace(
+                    "output: [cmd], max_latency: 15ms",
+                    "output: [cmd], max_latency: 15ms, min_latency: 2ms, max_jitter: 6ms",
+                )
+                .replace(
+                    "max_latency: 60ms }",
+                    &format!("max_latency: 60ms, max_jitter: {chain_jitter} }}"),
+                )
+        };
+        let r = on_quiet(&with("20ms"), PLAN);
+        let best = |node: &str| r.paths.iter().find(|p| p.node == node).unwrap().best;
+        assert_eq!(
+            (best("/detect"), best("/brake"), best("/lidar")),
+            (6_000_000, 2_000_000, 0)
+        );
+        assert_eq!(r.chains[0].best_ms, Some(8.0));
+        let rules = |r: &Responses| {
+            r.diagnostics()
+                .into_iter()
+                .filter(|d| d.rule_id.contains("jitter"))
+                .map(|d| (d.rule_id, d.path, d.message))
+                .collect::<Vec<_>>()
+        };
+        let d = rules(&r);
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].0, "response-jitter");
+        assert_eq!(d[0].1, "nodes./detect.paths.detect.max_jitter");
+        assert!(
+            d[0].2.contains(
+                "vary by up to 9.00 ms (from 6.00 ms to 15.00 ms), past its max_jitter 5 ms"
+            ),
+            "{}",
+            d[0].2
+        );
+        let r = on_quiet(&with("15ms"), PLAN);
+        let d = rules(&r);
+        assert!(
+            d.iter().any(|(rule, _, m)| rule == "chain-response-jitter"
+                && m.contains("vary by up to 17.00 ms")),
+            "{d:?}"
+        );
+        assert!(
+            r.render()
+                .contains("varies by at most 6.00 ms, within max_jitter 6 ms")
+        );
+    }
+
+    /// With no best case stated it is 0: the jitter bound is the response
+    /// time itself, looser but still a bound, and the message says why.
+    #[test]
+    fn with_no_best_case_the_jitter_is_the_response_time() {
+        let contract = CONTRACT.replace(
+            "output: [cmd], max_latency: 15ms",
+            "output: [cmd], max_latency: 15ms, max_jitter: 6ms",
+        );
+        let r = on_quiet(&contract, PLAN);
+        let d: Vec<_> = r
+            .diagnostics()
+            .into_iter()
+            .filter(|d| d.rule_id == "response-jitter")
+            .collect();
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert!(
+            d[0].message.contains("from 0.00 ms to 8.00 ms")
+                && d[0]
+                    .message
+                    .contains("with no min_latency its best case is taken as 0"),
+            "{}",
+            d[0].message
+        );
     }
 
     /// lidar: its own 2. detect: 8 + lidar 2 + brake 3, and 1 for each message on

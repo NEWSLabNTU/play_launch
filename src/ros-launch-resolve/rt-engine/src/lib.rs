@@ -46,6 +46,13 @@
 //! and names every one. The window that the known facts alone give is carried
 //! beside it for a reader; it bounds nothing.
 //!
+//! **The best case** (#0128). No run ends sooner after its release than the
+//! least time it takes when nothing delays it, which the realizer states
+//! ([`Callback::best`]) or leaves out, and then it is 0. That is the best-case
+//! response time [`Verdict::best`]. With a bounded worst case the two bound how
+//! much the response time can vary; a best case left out makes that bound
+//! looser and never wrong.
+//!
 //! **A window can be checked without repeating the search**: any `x` with
 //! `f(x) <= x` is at least the least fixed point.
 
@@ -107,6 +114,10 @@ pub struct Callback {
     pub name: String,
     /// The most CPU time one run takes.
     pub cost: Fact<Ns>,
+    /// The least time one run takes from its release to its end (#0128).
+    /// `None` when nothing states it: then the best case is 0, which is
+    /// always a lower bound and only makes a jitter verdict weaker.
+    pub best: Option<Ns>,
     /// Every one releases it.
     pub releases: Vec<Release>,
     /// Its place under [`Dispatch::Ranked`]; larger is more urgent, and equal
@@ -190,6 +201,10 @@ pub enum Outcome {
 pub struct Verdict {
     pub callback: String,
     pub outcome: Outcome,
+    /// No run ends sooner than this after its release: the stated best case
+    /// ([`Callback::best`]), else 0. With [`Outcome::Bounded`] the two bound
+    /// how much the response time varies (`max_jitter`).
+    pub best: Ns,
     /// What makes the window, largest first.
     pub shares: Vec<Share>,
 }
@@ -656,6 +671,7 @@ pub fn analyse(cores: &[Core]) -> Analysis {
                             .or_insert_with(|| system.verdict(level, &next_outside));
                         out.push(Verdict {
                             callback: cb.name.clone(),
+                            best: cb.best.unwrap_or(0),
                             outcome: outcome.clone(),
                             shares: shares.clone(),
                         });
@@ -775,6 +791,7 @@ mod tests {
         Callback {
             name: name.into(),
             cost: Fact::Known(cost * MS),
+            best: None,
             rank: 0,
             releases: vec![Release::Every(Fact::Known(Arrival {
                 period: period * MS,
@@ -915,6 +932,7 @@ mod tests {
         Callback {
             name: name.into(),
             cost: Fact::Known(cost * MS),
+            best: None,
             rank: 0,
             releases: vec![Release::After {
                 callback: producer.into(),

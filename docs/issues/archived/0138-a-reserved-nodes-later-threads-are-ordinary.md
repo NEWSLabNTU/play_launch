@@ -1,7 +1,7 @@
 ---
 id: 138
 title: "Threads a reserved node starts later run as ordinary threads"
-status: open
+status: resolved
 type: bug
 severity: medium
 ---
@@ -27,3 +27,16 @@ has not been checked.
 The audit (`execution::sched_audit`) now reports such a node as
 `sched_changed` or `sched_not_applied`. The fix is to apply the siblings' policy
 again once the node's threads exist, then repeat W8.
+
+## Resolution (2026-12-23)
+
+`apply_sched` starts `settle_reservation` after a reservation is applied: at
+0.25, 0.5, 1, 2, 4, 8 and 15 s it looks for threads other than the leader
+that do not hold the siblings' `SCHED_FIFO` and applies the plan again,
+through the helper when there is one. A thread started after the last look,
+or changed by someone, is the audit's to report (`sched_changed`), as before.
+
+Tested: which threads the pass re-applies, on the test process's own
+threads (unit test). Not tested on a kernel: a reservation needs a cpuset
+partition and root, which this machine's test run has not. W8 (phase 60)
+has not been repeated, so whether this changes its result is open.

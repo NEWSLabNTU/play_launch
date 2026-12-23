@@ -373,6 +373,76 @@ impl SchedHelper {
     }
 }
 
+/// When a reserved node's later threads are looked at, from its first apply.
+/// A ROS node starts its middleware threads within about a second of `exec`.
+const RESERVATION_SETTLE: [Duration; 7] = [
+    Duration::from_millis(250),
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(15),
+];
+
+/// Give the threads a reserved node starts after its first apply their
+/// planned `SCHED_FIFO` (#0138).
+///
+/// The leader runs `SCHED_DEADLINE`, which the kernel requires to carry
+/// `SCHED_FLAG_RESET_ON_FORK`, and that flag resets a new THREAD as well as a
+/// new process to `SCHED_OTHER`. A plain node is scheduled about 1 ms after it
+/// starts, when it has one thread, so every middleware thread it starts later
+/// would run below every real-time thread on its CPU. This looks again a few
+/// times while the node starts and applies the plan once more where a thread
+/// other than the leader differs. What changes after the last look is the
+/// audit's to report (`sched_changed`).
+async fn settle_reservation(
+    helper: Option<SchedHelper>,
+    member: String,
+    pid: u32,
+    task: AppliedTask,
+) {
+    let mut waited = Duration::ZERO;
+    for at in RESERVATION_SETTLE {
+        tokio::time::sleep(at.saturating_sub(waited)).await;
+        waited = at;
+        let Some(differ) = later_threads_differ(pid, &task) else {
+            return; // the process ended
+        };
+        if differ.is_empty() {
+            continue;
+        }
+        let applied = match &helper {
+            Some(h) => h.apply(pid, &task).await,
+            None => crate::execution::sched_apply::apply_task(pid, &task),
+        };
+        match applied {
+            Ok(()) => debug!(
+                "sched: {member} (pid {pid}): {} thread(s) started after the reservation \
+                 given SCHED_FIFO {}",
+                differ.len(),
+                task.priority
+            ),
+            Err(e) => warn!("sched: {member} (pid {pid}): later threads not scheduled: {e}"),
+        }
+    }
+}
+
+/// Threads of `pid` other than its leader that differ from the plan, or
+/// `None` once the process is gone.
+fn later_threads_differ(pid: u32, task: &AppliedTask) -> Option<Vec<u32>> {
+    let tids = play_launch::sched::thread_ids(pid);
+    if tids.is_empty() {
+        return None;
+    }
+    Some(
+        tids.into_iter()
+            .filter(|&tid| tid != pid)
+            .filter(|&tid| !play_launch::sched::thread_deviations(pid, tid, task).is_empty())
+            .collect(),
+    )
+}
+
 ///
 /// The result is what the KERNEL holds afterwards, read back here rather than
 /// taken from the helper's answer. `member` names the process for the audit
@@ -398,6 +468,14 @@ pub async fn apply_sched(
         })
     });
     crate::execution::sched_audit::register(member, pid, task, result.is_ok());
+    if result.is_ok() && matches!(task.policy, SchedPolicy::Deadline) {
+        tokio::spawn(settle_reservation(
+            helper.cloned(),
+            member.to_string(),
+            pid,
+            task.clone(),
+        ));
+    }
 
     // Report what was actually applied, not merely that a plan existed.
     //
@@ -568,6 +646,35 @@ mod tests {
         assert_eq!(SchedPolicy::Fifo.name(), "SCHED_FIFO");
         assert_eq!(SchedPolicy::Rr.name(), "SCHED_RR");
         assert_eq!(SchedPolicy::Other.name(), "SCHED_OTHER");
+    }
+
+    /// #0138: what the settle pass re-applies is every thread but the
+    /// leader that does not hold the siblings' `SCHED_FIFO`. This test process
+    /// runs `SCHED_OTHER` with several threads, so each of them differs and
+    /// the leader is never among them.
+    #[test]
+    fn a_reserved_nodes_later_threads_are_found_and_the_leader_is_not() {
+        let pid = std::process::id();
+        let _keep = std::thread::spawn(|| std::thread::sleep(Duration::from_secs(2)));
+        let task = AppliedTask {
+            policy: SchedPolicy::Deadline,
+            priority: 30,
+            nice: 0,
+            cpus: None,
+            uclamp: None,
+            reservation: Some(play_launch::sched::Reservation {
+                runtime_ns: 8_000_000,
+                deadline_ns: 100_000_000,
+                period_ns: 100_000_000,
+                overrun: false,
+            }),
+            task_name: "t".into(),
+        };
+        let differ = later_threads_differ(pid, &task).expect("this process runs");
+        assert!(!differ.is_empty());
+        assert!(!differ.contains(&pid));
+        // Ended: nothing to settle.
+        assert_eq!(later_threads_differ(u32::MAX - 1, &task), None);
     }
 
     #[test]

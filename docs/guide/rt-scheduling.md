@@ -1155,6 +1155,14 @@ times is `warning[chain-response-time]`. They are warnings, since the times are
 upper bounds: one past its limit is a limit not shown to hold, not one that will
 be missed.
 
+A path's or a chain's `max_jitter` is judged the same way: the response time
+less the best case can be at most that much (`warning[response-jitter]`,
+`warning[chain-response-jitter]`). The best case is the path's `min_latency`,
+which `play_launch measure` writes into the platform file as a measured best
+case. Without one it is 0, so the response time itself must fit `max_jitter`:
+a looser verdict, never a wrong one. On a chain's `route: earliest` the best
+case is 0, since another branch may deliver sooner.
+
 It never fills in a number. A callback whose facts are not all known is printed
 as `NOT BOUNDED`, with the facts to state and the time the known ones alone give:
 

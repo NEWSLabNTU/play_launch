@@ -22,13 +22,19 @@ fn random_core(r: &mut Random) -> Core {
             priority: 1 + r.below(3) as i32,
             dispatch: [Dispatch::AnyOrder, Dispatch::Ranked][r.below(2) as usize],
             callbacks: (0..1 + r.below(3))
-                .map(|c| Callback {
-                    name: format!("t{t}/c{c}"),
-                    cost: Fact::Known(1 + r.below(1500)),
-                    rank: r.below(3) as i64,
-                    releases: (0..1 + r.below(2))
-                        .map(|_| Release::Every(Fact::Known(arrival(r))))
-                        .collect(),
+                .map(|c| {
+                    // A simulated run takes exactly its cost, so that is its
+                    // best case too.
+                    let cost = 1 + r.below(1500);
+                    Callback {
+                        name: format!("t{t}/c{c}"),
+                        cost: Fact::Known(cost),
+                        best: Some(cost),
+                        rank: r.below(3) as i64,
+                        releases: (0..1 + r.below(2))
+                            .map(|_| Release::Every(Fact::Known(arrival(r))))
+                            .collect(),
+                    }
                 })
                 .collect(),
             missing: vec![],
@@ -68,13 +74,14 @@ fn random_core(r: &mut Random) -> Core {
 }
 
 /// How many bounds were checked, the largest overshoot seen (0 when sound),
-/// and how many responses came within 2% of their bound.
+/// how many responses came within 2% of their bound, and the most a response
+/// fell short of its best case (0 when sound).
 fn attack(
     seeds: std::ops::Range<u64>,
     weakened: bool,
     weaken: impl Fn(&Core) -> Core,
-) -> (usize, Ns, usize) {
-    let (mut checked, mut over, mut close) = (0, 0, 0);
+) -> (usize, Ns, usize, Ns) {
+    let (mut checked, mut over, mut close, mut under) = (0, 0, 0, 0);
     for seed in seeds {
         let mut r = Random::new(seed);
         let core = random_core(&mut r);
@@ -93,24 +100,28 @@ fn attack(
                     let most = analysis.most_work(0, window).unwrap();
                     assert!(weakened || seen.most_work(window) <= most, "seed {seed}");
                 }
-                for (v, seen) in bounds.iter().zip(seen.longest) {
+                for ((v, seen), least) in bounds.iter().zip(seen.longest).zip(seen.shortest) {
                     let Outcome::Bounded(bound) = v.outcome else {
                         unreachable!()
                     };
                     checked += 1;
                     over = over.max(seen.saturating_sub(bound));
                     close += usize::from(seen * 100 >= bound * 98);
+                    if least != Ns::MAX {
+                        under = under.max(v.best.saturating_sub(least));
+                    }
                 }
             }
         }
     }
-    (checked, over, close)
+    (checked, over, close, under)
 }
 
 #[test]
 fn no_simulated_response_exceeds_its_bound() {
-    let (checked, over, close) = attack(1..500, false, Clone::clone);
+    let (checked, over, close, under) = attack(1..500, false, Clone::clone);
     assert_eq!(over, 0, "a response exceeded its bound by {over} ns");
+    assert_eq!(under, 0, "a response ended {under} ns before its best case");
     assert!(checked > 1_500, "only {checked} bounds were checked");
     assert!(
         close * 25 > checked,
@@ -124,7 +135,7 @@ fn no_simulated_response_exceeds_its_bound() {
 #[test]
 fn the_attack_notices_every_term_left_out() {
     let without = |what: &str, weaken: &dyn Fn(&mut Core)| {
-        let (_, over, _) = attack(1..150, true, |c| {
+        let (_, over, _, _) = attack(1..150, true, |c| {
             let mut c = c.clone();
             weaken(&mut c);
             c
@@ -156,4 +167,18 @@ fn the_attack_notices_every_term_left_out() {
             t.callbacks.retain(|c| c.name.ends_with("c0"));
         }
     });
+}
+
+/// #0128: a best case one nanosecond above what a run can take must be
+/// noticed, or the check of the best case above would pass without power.
+#[test]
+fn the_attack_notices_a_best_case_too_high() {
+    let (_, _, _, under) = attack(1..150, true, |c| {
+        let mut c = c.clone();
+        for cb in c.threads.iter_mut().flat_map(|t| &mut t.callbacks) {
+            cb.best = cb.best.map(|b| b + 1);
+        }
+        c
+    });
+    assert!(under > 0, "a best case above every run went unnoticed");
 }

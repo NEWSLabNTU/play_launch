@@ -249,9 +249,8 @@ Overload and budget enforcement: temporal isolation between criticalities.
 
 Clock drift, timer jitter and tick granularity.
 
-- **Checked before it runs: partly.** Jitter ranges are checked, and a chain whose `max_jitter` is below its sampling jitter is a warning. Best-case times are not computed and clock drift has no model.
-  Evidence: `jitter-range` (check), `jitter-feasibility` (check).
-  Open: [#0128](../issues/0128-best-case-response-times.md).
+- **Checked before it runs: partly.** Jitter ranges are checked, and a chain whose `max_jitter` is below its sampling jitter is a warning. A real-time path's and a chain's `max_jitter` is judged against its analysed response time less its best case (`response-jitter`, `chain-response-jitter`); the best case is a stated or measured `min_latency`, else 0, so a missing one makes the verdict looser, never wrong. Clock drift has no model.
+  Evidence: `jitter-range` (check), `jitter-feasibility` (check), `response-jitter` (check), `chain-response-jitter` (check), `the_attack_notices_a_best_case_too_high` (test).
 - **Monitored while it runs: partly.** A chain's latency spread is judged against `max_jitter` where its outputs carry the input's stamp. A timer's own release jitter is measured by `play_launch measure`, not judged, and drift is not observed.
   Evidence: `max-jitter-runtime` (monitor).
 
@@ -340,9 +339,9 @@ Applied scheduling: every thread or task runs with its planned policy, priority 
 
 - **Checked before it runs: partly.** A composable whose schedule cannot be applied in the chosen container mode is named, and refused under `--sched-apply strict`. Only `isolated` gives a composable its own process to schedule.
   Evidence: `sched_plan::composable_tasks_not_applied` (code), `composable_task_strict_refuses_before_spawn_under_stock` (test).
-- **Enforced while it runs: partly.** The plan is applied to every thread at spawn, and later threads inherit it. Success is what the kernel reports afterwards. Under `strict` a failed apply fails the member; under the default `warn` the node keeps running with the scheduling it had. A CPU set of two or more, a nice value and a utilization clamp are accepted and not applied, with a warning.
-  Evidence: `sched::apply_task` (code), `per_tid_apply_reaches_every_thread_unprivileged` (test), `sched_apply_strict_aborts_before_spawn_when_unprivileged` (test).
-  Open: [#0137](../issues/0137-nice-cpus-and-uclamp-overrides-never-reach-a-launch.md), [#0138](../issues/0138-a-reserved-nodes-later-threads-are-ordinary.md).
+- **Enforced while it runs: partly.** The plan is applied to every thread at spawn, and later threads inherit it, except under a reservation, whose leader's reset-on-fork makes a new thread ordinary: there the threads are looked at again for 15 s and given their SCHED_FIFO. Success is what the kernel reports afterwards. Under `strict` a failed apply fails the member; under the default `warn` the node keeps running with the scheduling it had. A CPU set of two or more, a nice value and a utilization clamp are accepted and not applied, with a warning.
+  Evidence: `sched::apply_task` (code), `per_tid_apply_reaches_every_thread_unprivileged` (test), `sched_apply_strict_aborts_before_spawn_when_unprivileged` (test), `a_reserved_nodes_later_threads_are_found_and_the_leader_is_not` (test).
+  Open: [#0137](../issues/0137-nice-cpus-and-uclamp-overrides-never-reach-a-launch.md).
 - **Monitored while it runs: partly.** Every planned process is compared with the kernel each 5 s, on `launch` and `up`: policy, priority, reservation and CPU set of each thread. A shorter change is missed, and `run` compares only once.
   Evidence: `sched_changed` (Health page), `sched_not_applied` (Health page), `a_schedule_changed_during_the_run_is_reported` (test).
 

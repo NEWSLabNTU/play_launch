@@ -45,6 +45,8 @@ pub enum Picks {
 /// What [`longest_responses`] saw, with the time each piece of work ran.
 pub struct Seen {
     pub longest: Vec<Ns>,
+    /// The shortest response of each callback, `Ns::MAX` where none ended.
+    pub shortest: Vec<Ns>,
     /// Start and length, in order.
     pub ran: Vec<(Ns, Ns)>,
 }
@@ -137,6 +139,11 @@ pub fn longest_responses(
         .iter()
         .map(|t| vec![0; t.callbacks.len()])
         .collect();
+    let mut shortest: Vec<Vec<Ns>> = core
+        .threads
+        .iter()
+        .map(|t| vec![Ns::MAX; t.callbacks.len()])
+        .collect();
     let mut ran = Vec::new();
     let mut ready: Vec<Job> = Vec::new();
     let mut batch: Vec<Vec<usize>> = vec![Vec::new(); priorities.len()];
@@ -156,6 +163,7 @@ pub fn longest_responses(
             let Some(at) = coming else {
                 return Seen {
                     longest: longest.concat(),
+                    shortest: shortest.concat(),
                     ran,
                 };
             };
@@ -218,6 +226,8 @@ pub fn longest_responses(
             }
             let seen = &mut longest[done.thread][done.callback];
             *seen = (*seen).max(now - done.released);
+            let least = &mut shortest[done.thread][done.callback];
+            *least = (*least).min(now - done.released);
             let name = &core.threads[done.thread].callbacks[done.callback].name;
             for &(_, thread, callback, transit) in follows.iter().filter(|f| f.0 == name) {
                 // Mostly the extremes: one late and the next prompt is what
