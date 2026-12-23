@@ -395,6 +395,10 @@ pub struct DerivedSchedPlan {
     pub target: String,
     pub mapper: String,
     pub warnings: Vec<String>,
+    /// Facts about the plan that are not defects: each priority tie, which
+    /// runs first-come under `SCHED_FIFO` (rlm `proofs/docs/premises.md`).
+    /// Shown as information, never counted with `warnings`.
+    pub notes: Vec<String>,
     /// Per-node fqn -> why it ended up with its final priority/class (Phase
     /// 41.4, `--explain`). Every member of every task in `plan` has an entry.
     pub provenance: BTreeMap<String, Provenance>,
@@ -1043,12 +1047,15 @@ pub fn derive_sched_plan(
     // band-fit violation — its members simply fall through to non-chain
     // ranking, same as the `chain-sampling-feasibility` checker warning at
     // manifest-load time).
+    let mut notes = Vec::new();
     for w in &diagnostics.warnings {
         let msg = describe_map_warning(w);
         match w {
             MapWarning::BandTooNarrow { .. } if mode == SchedApplyMode::Strict => {
                 eyre::bail!("{msg}");
             }
+            // A tie is a fact about the plan, not a defect (rlm v0.3.66).
+            MapWarning::UnmitigatedPriorityTie { .. } => notes.push(msg),
             _ => {
                 // Collect only (45.1a) — see `apply_overrides`.
                 warnings.push(msg);
@@ -1197,6 +1204,7 @@ pub fn derive_sched_plan(
         target: file.target,
         mapper: file.priority_assignment,
         warnings,
+        notes,
         provenance,
         chain_member_nodes,
         suppressed_contradictions,
@@ -1741,34 +1749,17 @@ pub(crate) fn posix_budgets(
 fn describe_map_warning(w: &MapWarning) -> String {
     match w {
         MapWarning::UnmitigatedPriorityTie {
-            priority,
-            nodes,
-            rr_timeslice_us,
-            shortest_period_us,
+            priority, nodes, ..
         } => {
-            // Band compression creates ties, so this is a state the mapper
-            // itself produces. Say why RR was declined rather than leaving the
-            // reader to assume it was never considered.
-            let reason = match (rr_timeslice_us, shortest_period_us) {
-                (Some(slice), Some(period)) => format!(
-                    "the host's SCHED_RR slice ({:.1}ms) is not shorter than their shortest \
-                     period ({:.1}ms), so round-robin would rotate at most once per period and \
-                     behave exactly like SCHED_FIFO",
-                    *slice as f64 / 1000.0,
-                    *period as f64 / 1000.0
-                ),
-                (None, _) => "the platform file does not declare `resources.rr_timeslice`, \
-                              so the host's slice is unknown — it is not assumed to be the \
-                              100ms default"
-                    .to_string(),
-                (Some(_), None) => "none of them carries a timing fact to compare the slice \
-                                    against"
-                    .to_string(),
-            };
+            // Band compression gives distinct facts distinct priorities and
+            // equal facts one; a tie is that, stated. No mapper derives
+            // SCHED_RR for it: RR's slice expiry preempts a job in favour of
+            // an equal, which the response-time proof does not model.
             format!(
-                "scheduling: {} share RT priority {priority} and SCHED_RR was not derived to \
-                 time-slice between them, because {reason}. Under SCHED_FIFO whichever runs \
-                 first holds the CPU until it blocks.",
+                "scheduling: {} share RT priority {priority} and run first-come under \
+                 SCHED_FIFO: a job runs until it finishes or blocks, then the next of them \
+                 that is ready. The response-time bound covers this, provided no job \
+                 suspends or calls sched_yield partway through (rlm proofs/docs/premises.md).",
                 nodes.join(", ")
             )
         }
@@ -2170,6 +2161,9 @@ pub fn check_sched(
         "{}",
         render_sched_warnings_summary(&derived.warnings, derived.suppressed_contradictions)
     );
+    for n in &derived.notes {
+        crate::say!("  info: {n}");
+    }
     Ok(derived)
 }
 
@@ -3158,6 +3152,55 @@ resources:
   rt_priority_band: { min: 5, max: 45 }
 ";
 
+    /// Two nodes at one rate share a priority under `SCHED_FIFO` (rlm
+    /// v0.3.66). The tie is reported as information, never as a warning,
+    /// and says the two run first-come rather than offering `SCHED_RR`.
+    #[test]
+    fn a_priority_tie_is_information_not_a_warning() {
+        let dump = dump_two_plain_nodes();
+        let mut index = index_with_rates();
+        for np in &mut index.node_paths {
+            np.path.trigger = Some(ros_launch_manifest_types::Trigger::Timer {
+                rate_hz: 100.0,
+                jitter: None,
+            });
+        }
+        for t in index.topics.values_mut() {
+            t.rate_hz = Some(100.0);
+        }
+        with_temp_file("yaml", V2_RM_BAND, |path| {
+            let derived =
+                derive_sched_plan(&dump, Some(&index), path, "posix", SchedApplyMode::Warn)
+                    .expect("derive");
+            let tasks = &derived.plan.tasks;
+            assert_eq!(tasks.len(), 2, "{:?}", derived.plan);
+            assert_eq!(
+                tasks[0].priority, tasks[1].priority,
+                "one rate, one priority: {:?}",
+                derived.plan
+            );
+            assert!(
+                derived
+                    .plan
+                    .tasks
+                    .iter()
+                    .all(|t| t.sched_class.as_deref() == Some("SCHED_FIFO")),
+                "a tie runs under SCHED_FIFO: {:?}",
+                derived.plan
+            );
+            assert!(derived.warnings.is_empty(), "{:?}", derived.warnings);
+            let [note] = derived.notes.as_slice() else {
+                panic!("expected one note, got {:?}", derived.notes);
+            };
+            assert!(
+                note.contains("/fast_node") && note.contains("/slow_node"),
+                "{note}"
+            );
+            assert!(note.contains("first-come under SCHED_FIFO"), "{note}");
+            assert!(!note.contains("SCHED_RR"), "{note}");
+        });
+    }
+
     #[test]
     fn derive_rate_monotonic_orders_by_contract_rate() {
         let dump = dump_two_plain_nodes();
@@ -3572,6 +3615,7 @@ overrides:
             target: "linux".into(),
             mapper: "rate_monotonic".into(),
             warnings: vec![],
+            notes: vec![],
             provenance: BTreeMap::new(),
             chain_member_nodes: BTreeSet::new(),
             suppressed_contradictions: 0,

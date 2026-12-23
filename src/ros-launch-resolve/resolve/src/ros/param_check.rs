@@ -130,7 +130,11 @@ pub fn check_declared_params(model: &SystemModel) -> ParamFindings {
         } else {
             for src in &inst.param_sources {
                 match src {
-                    ParamSource::Inline { name, value } => values.push(inline(name, value)),
+                    // Nothing writes `Global` yet; until the parser does, a global reads
+                    // as the `Inline` it was written as before schema 7.
+                    ParamSource::Inline { name, value } | ParamSource::Global { name, value } => {
+                        values.push(inline(name, value))
+                    }
                     ParamSource::File { content } => {
                         file_values(content, fqn, &launch, &mut values)
                     }

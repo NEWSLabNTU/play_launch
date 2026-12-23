@@ -168,6 +168,9 @@ impl SchedPlan {
         for w in &warnings {
             tracing::warn!("{w}");
         }
+        for n in &derived.notes {
+            tracing::info!("{n}");
+        }
         let chain_member_nodes = derived.chain_member_nodes;
 
         // Number of online CPUs, computed once. Used to bound-check `core`

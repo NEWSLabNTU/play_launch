@@ -183,23 +183,19 @@ periods to *unequal* priorities broken by node name, which is an ordering
 rate-monotonic theory does not license and the contract never stated.
 
 A task holding more than one node then needs an answer to what a tie *means*
-under Linux. Under `SCHED_FIFO` equal priority means one node can starve the
-others, so a tied task takes `SCHED_RR` where the host's global timeslice is
-actually shorter than the tied nodes' shortest period — and where it is not, it
-stays `SCHED_FIFO` and `check` warns, naming both numbers and why round-robin
-was declined. The slice is a platform fact you declare, because on Linux it is
-a global sysctl (`/proc/sys/kernel/sched_rr_timeslice_ms`) that no per-task
-field can express:
+under Linux. Tied nodes run under `SCHED_FIFO` and take turns first-come: a
+callback runs until it finishes or blocks, then the next tied node that is
+ready runs. `check` reports each tie as information, naming the nodes. The
+response-time bound `check --explain` prints covers this, provided no callback
+suspends or yields partway through its run.
 
-```yaml
-resources:
-  rr_timeslice: 100ms       # absent means UNKNOWN — RR is then not derived at all
-```
-
-Absent is read as unknown rather than as the 100 ms default, deliberately: at
-100 ms two tied 10 Hz nodes get a slice as long as their whole period, so RR
-degenerates to FIFO while looking like it fixed the starvation. Break a tie you
-care about with an `overrides:` pin (§1.2), which always wins.
+No mapper gives a tie `SCHED_RR`. Round-robin's slice can expire partway
+through a callback and hand the CPU to an equal, which the response-time
+analysis does not model, so a bound for such a tie would prove nothing about
+the run. An explicit `sched_class: SCHED_RR` override is still honoured, and
+`resources.rr_timeslice` still records the host's slice, a global sysctl
+(`/proc/sys/kernel/sched_rr_timeslice_ms`). Break a tie you care about with an
+`overrides:` pin (§1.2), which always wins.
 
 Add a per-node `criticality: high | medium | low` hint to the **contract**
 (not the platform file) if you want to record which nodes matter most — it's
