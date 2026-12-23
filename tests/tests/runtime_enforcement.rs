@@ -454,31 +454,49 @@ fn qos_match_runtime_fires_on_dds_incompatibility() {
     let proc = ManagedProcess::spawn(&mut cmd).expect("spawn play_launch");
     let play_log = work_dir.path().join("play_log/latest");
     fixtures::wait_for_processes(&play_log, 2, Duration::from_secs(15));
-    // DDS discovery + incompatible QoS event delivery typically takes
-    // a couple of seconds even on loopback. Hold the run for 6s.
-    std::thread::sleep(Duration::from_secs(6));
+    // The violations file is written line by line while the run goes, so
+    // poll it for the DDS violation rather than holding the run a fixed
+    // time. The interceptor's own static violation arrives first; DDS's
+    // incompatible-QoS event needs discovery, which on a loaded CI shard
+    // took longer than the 6 s this test used to wait.
+    let viol_path = play_log.join("runtime_violations.jsonl");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let mut violations = Vec::new();
+    while std::time::Instant::now() < deadline {
+        violations = read_violations_so_far(&viol_path);
+        if violations.iter().any(is_dds_qos_violation) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
     drop(proc);
-    std::thread::sleep(Duration::from_millis(800));
-
-    let viol_path = work_dir
-        .path()
-        .join("play_log/latest/runtime_violations.jsonl");
     assert!(
-        wait_for_file(&viol_path, Duration::from_secs(3)),
+        viol_path.is_file(),
         "runtime_violations.jsonl not written at {}",
         viol_path.display()
     );
-    let violations = read_violations(&viol_path);
     assert!(
-        violations.iter().any(|v| {
-            v["rule_id"].as_str() == Some("qos-match-runtime")
-                && v["message"]
-                    .as_str()
-                    .map(|s| s.contains("DDS reported incompatible QoS"))
-                    .unwrap_or(false)
-        }),
-        "expected DDS qos-match-runtime violation; got: {violations:?}"
+        violations.iter().any(is_dds_qos_violation),
+        "expected DDS qos-match-runtime violation within 30 s; got: {violations:?}"
     );
+}
+
+fn is_dds_qos_violation(v: &serde_json::Value) -> bool {
+    v["rule_id"].as_str() == Some("qos-match-runtime")
+        && v["message"]
+            .as_str()
+            .is_some_and(|s| s.contains("DDS reported incompatible QoS"))
+}
+
+/// The complete lines of a violations file that may still be written to;
+/// a line not yet finished is left for the next read.
+fn read_violations_so_far(path: &Path) -> Vec<serde_json::Value> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .collect()
 }
 
 /// Blocking mode (`--block-unauthorized-endpoints`) writes
