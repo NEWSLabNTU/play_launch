@@ -8,7 +8,7 @@ This is the middle layer of the launch toolchain (RFC-0060):
 | --- | --- | --- |
 | spec, theory, proofs, algorithms | [`ros-launch-manifest`](https://github.com/nano-ros-project/ros-launch-manifest) | nothing beyond serde |
 | **launch tree → SystemModel** | **this repo** | CPython (for `.launch.py`) |
-| Linux runtime + binary | [`play_launch`](https://github.com/NEWSLabNTU/play_launch) | ROS, rclrs, colcon |
+| Linux runtime + binary | [`play_launch`](https://github.com/nano-ros-project/play_launch) | ROS, rclrs, colcon |
 
 ## Why it is its own repo
 

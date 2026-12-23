@@ -58,8 +58,8 @@ play_launch_io_helper = "play_launch.io_helper_cli:main"
 # deliberately NOT a console script here.
 
 [project.urls]
-Repository = "https://github.com/NEWSLabNTU/play_launch"
-Documentation = "https://github.com/NEWSLabNTU/play_launch#readme"
+Repository = "https://github.com/nano-ros-project/play_launch"
+Documentation = "https://github.com/nano-ros-project/play_launch#readme"
 
 [tool.setuptools]
 package-dir = {"" = "python"}

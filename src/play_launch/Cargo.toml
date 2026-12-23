@@ -4,8 +4,8 @@ version = "0.45.0"
 edition = "2024"
 authors = ["Lin, Hsiang-Jui <jerry73204@gmail.com>"]
 description = "ROS launch record player"
-homepage = "https://github.com/NEWSLabNTU/play_launch"
-repository = "https://github.com/NEWSLabNTU/play_launch.git"
+homepage = "https://github.com/nano-ros-project/play_launch"
+repository = "https://github.com/nano-ros-project/play_launch.git"
 readme = "../../README.md"
 license = "BSD-3-Clause"
 
