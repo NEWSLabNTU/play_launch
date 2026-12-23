@@ -196,18 +196,23 @@ pub fn system_time_ns(t: std::time::SystemTime) -> i64 {
 /// The verdict of the sample whose message info carried this publisher
 /// GID, source timestamp (ns since the epoch; 0 when absent) and
 /// publication sequence number. `None` without the E2E library, or when no
-/// recent sample had that identity.
-pub fn verdict_of(
-    publisher_gid: &[u8; 24],
+/// recent sample had that identity. `N` is the distribution's GID size: 24 on
+/// Humble, 16 from Jazzy on.
+pub fn verdict_of<const N: usize>(
+    publisher_gid: &[u8; N],
     source_timestamp_ns: i64,
     publication_sequence_number: u64,
 ) -> Option<Verdict> {
     let f = lookup_of()?;
     let mut raw = blank();
+    // The library reads as many bytes as its distribution's GID has, at most
+    // 24, so it is always given 24.
+    let mut gid = [0u8; 24];
+    gid.get_mut(..N)?.copy_from_slice(publisher_gid);
     // SAFETY: the GID is 24 readable bytes; `raw` is writable and sized.
     (unsafe {
         f(
-            publisher_gid.as_ptr(),
+            gid.as_ptr(),
             source_timestamp_ns,
             publication_sequence_number,
             &mut raw,
@@ -240,5 +245,6 @@ mod tests {
     fn without_the_library_there_is_no_verdict() {
         assert!(last_verdict().is_none());
         assert!(verdict_of(&[0; 24], 0, 0).is_none());
+        assert!(verdict_of(&[0; 16], 0, 0).is_none());
     }
 }
