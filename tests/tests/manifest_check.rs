@@ -206,6 +206,44 @@ fn check_provider_channel_sidecar_next_to_launch_file() {
     );
 }
 
+/// play_launch #110: a contract's `params:` is the node's complete
+/// declaration, so a launch value for a parameter it omits is what `resolve`
+/// refuses, and `check` reports it too, as `error[param-declaration]`.
+#[test]
+fn check_reports_a_launch_parameter_the_contract_does_not_declare() {
+    let tmp = tempfile::TempDir::new().expect("failed to create temp dir");
+    let launch = tmp.path().join("bringup.launch.xml");
+    std::fs::write(
+        &launch,
+        r#"<launch>
+  <node pkg="p" exec="a" name="a">
+    <param name="update_rate" value="10.0"/>
+    <param name="timeout" value="1.0"/>
+  </node>
+</launch>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("bringup.contract.yaml"),
+        "nodes:\n  a:\n    params:\n      update_rate: { type: double }\n",
+    )
+    .unwrap();
+    // `play_launch check` runs the same verb, and is always built.
+    let output = play_launch_cmd()
+        .args(["check", launch.to_str().unwrap()])
+        .output()
+        .expect("failed to run play_launch check");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!output.status.success(), "{text}");
+    assert!(text.contains("param-declaration"), "{text}");
+    assert!(text.contains("parameter `timeout`"), "{text}");
+    assert!(!text.contains("parameter `update_rate`"), "{text}");
+}
+
 #[test]
 fn check_nonexistent_launch_file_exits_nonzero() {
     let Some(output) = run_check(&["/nonexistent/launch.xml"]) else {
@@ -6357,6 +6395,50 @@ fn an_unrouted_chain_is_reported() {
         ),
         "{out}"
     );
+}
+
+/// #114: a contract condition naming an argument the contract does not
+/// declare is refused by rlm's parser (K47), naming it, where it used to read as false and drop
+/// the node in silence. Declared, the same condition keeps the node.
+#[test]
+fn a_condition_on_an_undeclared_argument_is_refused() {
+    let (code, out) = check_fixture_out("contract_condition_undeclared");
+    assert_ne!(code, 0, "{out}");
+    assert!(
+        out.contains(
+            "reads launch argument `main`, which the contract does not declare under `args:`"
+        ),
+        "{out}"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let launch = dir.path().join("launch");
+    std::fs::create_dir_all(&launch).unwrap();
+    let src = fixtures::repo_root().join("tests/fixtures/contract_condition_undeclared/launch");
+    std::fs::copy(
+        src.join("bringup.launch.xml"),
+        launch.join("bringup.launch.xml"),
+    )
+    .unwrap();
+    let contract = std::fs::read_to_string(src.join("bringup.contract.yaml"))
+        .unwrap()
+        .replace("nodes:", "args:\n  main: {}\nnodes:");
+    std::fs::write(launch.join("bringup.contract.yaml"), contract).unwrap();
+    let (code, out) = check_launch(&launch.join("bringup.launch.xml"), &[]);
+    assert_eq!(code, 0, "declared, it evaluates:\n{out}");
+    assert!(out.contains("1 clean"), "{out}");
+}
+
+/// #114: `--deny chain-latency` denies a chain it could not route, which
+/// otherwise passed the gate it was meant to hold.
+#[test]
+fn denying_chain_latency_denies_an_unrouted_chain() {
+    let (code, out) = check_launch(
+        &fixtures::repo_root()
+            .join("tests/fixtures/contract_chain_unrouted/launch/bringup.launch.xml"),
+        &["--deny", "chain-latency"],
+    );
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("error[chain-unrouted]"), "{out}");
 }
 
 /// autoware-contract #86: a chain starts at the publication of its input,

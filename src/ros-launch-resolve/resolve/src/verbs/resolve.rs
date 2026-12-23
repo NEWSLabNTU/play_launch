@@ -11,7 +11,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 use eyre::{Context, Result};
 
 use crate::{
-    model::{ModelBuildInputs, build_checked_model},
+    model::{ModelBuildInputs, build_checked_model_accepting},
     verbs::ParserBackend,
 };
 
@@ -44,6 +44,9 @@ pub struct ResolveInputs {
     /// Every composable runs in its own process (`--container-mode
     /// isolated`).
     pub process_per_composable: bool,
+    /// play_launch #104: the rules whose contract errors are accepted
+    /// (`ModelBuildInputs::accept_errors`).
+    pub accept_errors: Vec<String>,
     /// Phase 106: `--only`/`--exclude`. With a selection, `resolve` prints
     /// what it would keep (`--explain` is required) and writes no model,
     /// since a model cannot yet record that it is partial.
@@ -79,7 +82,7 @@ pub fn run(inputs: ResolveInputs) -> Result<()> {
         .into_iter()
         .collect();
 
-    let model = build_checked_model(ModelBuildInputs {
+    let (model, accepted) = build_checked_model_accepting(ModelBuildInputs {
         dump: &dump,
         launch_path: Some(&launch_path),
         bringup_root: inputs.bringup_root.as_deref(),
@@ -93,7 +96,14 @@ pub fn run(inputs: ResolveInputs) -> Result<()> {
         // scheduling plan's.
         explain: inputs.explain && inputs.selection.as_ref().is_none_or(|s| s.is_whole()),
         process_per_composable: inputs.process_per_composable,
+        accept_errors: &inputs.accept_errors,
     })?;
+    for a in &accepted {
+        eprintln!(
+            "warning: model emitted under an accepted contract error: {}",
+            a.text
+        );
+    }
 
     if let Some(spec) = &inputs.selection
         && !spec.is_whole()
