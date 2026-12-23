@@ -144,6 +144,12 @@ jobs:
     - name: Build
       uses: ./.github/actions/workspace
 
+    - name: Test fixtures (a guarded test skips, and passes, without them)
+      run: |
+        source /opt/ros/humble/setup.bash
+        source install/setup.bash
+        just build-test-fixtures
+
     - name: Integration tests, shard ${{ matrix.shard }} of 3
       run: |
         source /opt/ros/humble/setup.bash
