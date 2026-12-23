@@ -757,6 +757,75 @@ fn a_schedule_changed_during_the_run_is_reported() {
     );
 }
 
+/// A nice value and a CPU set of two reach the kernel (#0137, GitHub #39,
+/// rlm v0.3.66): a run is built from the model, which used to have no field
+/// for either, so both were accepted, warned about and never applied. The
+/// test ends at what the kernel holds for every thread of the node.
+#[test]
+fn a_nice_value_and_a_cpu_set_reach_the_kernel() {
+    if std::thread::available_parallelism().map_or(1, |n| n.get()) < 2 {
+        eprintln!("SKIP: a CPU set of two needs two CPUs");
+        return;
+    }
+    let env = fixtures::install_env();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let sched = tmp.path().join("bringup.system.posix.yaml");
+    std::fs::write(
+        &sched,
+        "target: posix\npriority_assignment: manual\noverrides:\n  \
+         talker: { sched_class: SCHED_OTHER, nice: 5, cpus: [0, 1] }\n",
+    )
+    .unwrap();
+    let work = tempfile::TempDir::new().unwrap();
+    let (_proc, stdout, stderr) = spawn_sched_launch(&env, work.path(), &sched, "warn");
+    let text = || {
+        std::fs::read_to_string(&stdout).unwrap_or_default()
+            + &std::fs::read_to_string(&stderr).unwrap_or_default()
+    };
+    let pid_file = work.path().join("play_log/latest/node/talker/pid");
+    // (nice, CPUs allowed) of every thread of the talker.
+    let threads = || -> Vec<(String, String)> {
+        let pid = std::fs::read_to_string(&pid_file).unwrap_or_default();
+        let Ok(tasks) = std::fs::read_dir(format!("/proc/{}/task", pid.trim())) else {
+            return Vec::new();
+        };
+        tasks
+            .flatten()
+            .filter_map(|t| {
+                let stat = std::fs::read_to_string(t.path().join("stat")).ok()?;
+                // Field 19, `nice`; the fields after `)` start at 3.
+                let nice = stat
+                    .rsplit(')')
+                    .next()?
+                    .split_whitespace()
+                    .nth(16)?
+                    .to_string();
+                let status = std::fs::read_to_string(t.path().join("status")).ok()?;
+                let cpus = status
+                    .lines()
+                    .find_map(|l| l.strip_prefix("Cpus_allowed_list:"))?
+                    .trim()
+                    .to_string();
+                Some((nice, cpus))
+            })
+            .collect()
+    };
+    let start = std::time::Instant::now();
+    loop {
+        let t = threads();
+        if !t.is_empty() && t.iter().all(|(n, c)| n == "5" && c == "0-1") {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(25),
+            "the talker's threads hold {t:?}, not nice 5 on CPUs 0-1\n{}",
+            text()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(!text().contains("cannot carry"), "{}", text());
+}
+
 /// The hard `RLIMIT_MEMLOCK` in bytes; `u64::MAX` when unlimited.
 fn memlock_hard_limit() -> u64 {
     let mut limit = libc::rlimit {

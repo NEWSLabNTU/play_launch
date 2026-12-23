@@ -95,6 +95,10 @@ pub enum Lost {
     Never,
     /// Taken this long after its publish, past the bound.
     Late { latency_ns: u64 },
+    /// Taken this long after its publish, within the clocks' offset of the
+    /// bound: on time or late depending on how the clocks differ, so the
+    /// verdict is unverified, never a violation (rlm v0.3.66, #108).
+    Undecided { latency_ns: u64 },
 }
 
 /// What one subscription of a `lossless` topic is judged against.
@@ -107,6 +111,9 @@ pub struct LateBound {
     /// every take as on time, so only a sample never taken by the settle
     /// is lost.
     pub timed: bool,
+    /// ε, the bound on the offset between the two ends' clocks; 0 where
+    /// they share one.
+    pub offset_ns: u64,
 }
 
 /// Per-topic state of a `lossless` topic.
@@ -179,7 +186,9 @@ impl LossMonitor {
         let bounds: HashMap<u64, Option<LateBound>> =
             self.subs.keys().map(|&s| (s, bound_of(s))).collect();
         let due_for = |b: &LateBound, pub_ns: u64| {
-            let by = pub_ns.saturating_add(b.max_latency_ns);
+            let by = pub_ns
+                .saturating_add(b.max_latency_ns)
+                .saturating_add(b.offset_ns);
             if b.timed || all_read {
                 read_to_ns >= by
             } else {
@@ -208,12 +217,18 @@ impl LossMonitor {
                 any_due = true;
                 done.push(sub);
                 let took = self.taken.get_mut(&sub).and_then(|t| t.remove(&stamp));
-                let lost = match took {
+                let lost = match took.map(|at| at.saturating_sub(pub_ns)) {
                     None => Some(Lost::Never),
-                    Some(at) if bound.timed && at.saturating_sub(pub_ns) > bound.max_latency_ns => {
-                        Some(Lost::Late {
-                            latency_ns: at.saturating_sub(pub_ns),
-                        })
+                    Some(_) if !bound.timed => None,
+                    Some(latency_ns)
+                        if latency_ns > bound.max_latency_ns.saturating_add(bound.offset_ns) =>
+                    {
+                        Some(Lost::Late { latency_ns })
+                    }
+                    Some(latency_ns)
+                        if latency_ns > bound.max_latency_ns.saturating_sub(bound.offset_ns) =>
+                    {
+                        Some(Lost::Undecided { latency_ns })
                     }
                     Some(_) => None,
                 };
@@ -312,6 +327,7 @@ mod tests {
         LateBound {
             max_latency_ns: ns,
             timed: true,
+            offset_ns: 0,
         }
     }
 
@@ -413,6 +429,7 @@ mod tests {
             Some(LateBound {
                 max_latency_ns: 30,
                 timed: false,
+                offset_ns: 0,
             })
         };
         assert_eq!(

@@ -12994,6 +12994,8 @@ mod target_fact_tests {
                 configured: None,
                 n: Some(100),
                 run: None,
+                source: None,
+                conditions: None,
             },
         );
         measured.links.insert(
@@ -13004,6 +13006,8 @@ mod target_fact_tests {
                 configured: None,
                 n: Some(100),
                 run: None,
+                source: None,
+                conditions: None,
             },
         );
         let index = index_with(TargetFacts {

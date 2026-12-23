@@ -15,7 +15,7 @@ use ros_launch_manifest_sched::{
     ChainAwareDetail, ChainElement, Contradiction, MapError, MapWarning, MapperInput,
     MapperRegistry, PlatformResources, ResolvedChain, ResolvedTask, ResolvedTaskTable, SchedNode,
     band_violations, deadline_priority_contradictions, parse_platform_file,
-    rate_priority_contradictions,
+    rate_priority_contradictions, types::Priority,
 };
 use tracing::{debug, info};
 
@@ -558,7 +558,7 @@ fn apply_overrides(
                     .is_some_and(|m| selector_matches(selector, m))
         }) {
             if let Some(p) = posix.priority {
-                task.priority = p;
+                task.priority = p.into();
             }
             if let Some(c) = posix.core {
                 task.core = Some(c);
@@ -576,7 +576,7 @@ fn apply_overrides(
                 // `priority:` in the same override still wins, below.
                 if is_explicitly_non_rt(Some(sc)) {
                     match posix.priority {
-                        None => task.priority = 0,
+                        None => task.priority = Priority::Default,
                         Some(p) if p != 0 => {
                             warnings.push(format!(
                                 "scheduling: override for `{selector}` sets {sc} with priority \
@@ -691,7 +691,11 @@ fn rebuild_posix_placement(
         None => PosixPolicyKind::Other,
     };
 
-    let priority = task.priority.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+    let priority = task
+        .priority
+        .level()
+        .unwrap_or(0)
+        .clamp(i32::MIN as i64, i32::MAX as i64) as i32;
     let nice = ov.nice.unwrap_or(0);
 
     let sched = match kind {
@@ -772,7 +776,7 @@ fn tasks_push_override(
     let class = (!is_explicitly_non_rt(sched_class.as_deref())).then(|| "real_time".to_string());
     table.tasks.push(ResolvedTask {
         name: node_fqn.clone(),
-        priority,
+        priority: priority.into(),
         sched_class,
         class,
         core,
@@ -962,7 +966,7 @@ pub fn derive_sched_plan(
     // one can be called out: "overrides win, always" stands, but a pin that
     // drops a chain member below its derived rank silently defeats the
     // chain's drain-toward-sink ordering — the integrator should hear that.
-    let derived_chain_prio: BTreeMap<String, i64> = plan
+    let derived_chain_prio: BTreeMap<String, Priority> = plan
         .tasks
         .iter()
         .flat_map(|t| t.members.iter().map(move |m| (m.clone(), t.priority)))
@@ -1108,7 +1112,7 @@ pub fn derive_sched_plan(
                         // Collect only (45.1a) — see `apply_overrides`.
                         warnings.push(msg);
                         if let Some(t) = plan.tasks.iter_mut().find(|t| t.name == v.task) {
-                            t.priority = clamped;
+                            t.priority = clamped.into();
                         }
                     }
                 }
@@ -1175,23 +1179,9 @@ pub fn derive_sched_plan(
         warnings.push(msg);
     }
 
-    // What the model cannot carry never reaches the apply layer, since a run
-    // is built from the model alone (issue #0137).
+    // A one-CPU set is the task's `core`, as the model states it.
     for task in &mut plan.tasks {
-        let lost = placement_the_model_drops(task);
-        if lost.is_empty() {
-            continue;
-        }
-        let msg = format!(
-            "scheduling: `{}` states {}, which the system model cannot carry yet, so it will \
-             NOT be applied at launch (issue #0137)",
-            task.name,
-            lost.join(" and ")
-        );
-        if mode == SchedApplyMode::Strict {
-            eyre::bail!("{msg}");
-        }
-        warnings.push(msg);
+        task.core = model_placement(task).core;
     }
 
     let provenance = build_provenance(
@@ -1836,32 +1826,52 @@ fn describe_map_warning(w: &MapWarning) -> String {
     }
 }
 
-/// The parts of `task`'s typed placement that `TaskPlatformSpec`, the model's
-/// form of it, has no field for. A one-CPU set has one, `core`, and is moved
-/// there.
-fn placement_the_model_drops(task: &mut ResolvedTask) -> Vec<String> {
+/// `task`'s typed placement in the model's terms (`TaskPlatformSpec`, rlm
+/// v0.3.66): the CPU, or the CPUs when more than one, the nice value of a
+/// `SCHED_OTHER`/`SCHED_BATCH` task, and the utilization clamp. A run is built
+/// from the model alone, so a field this leaves out is never applied (#0137,
+/// GitHub #39).
+pub fn model_placement(task: &ResolvedTask) -> ModelPlacement {
     use ros_launch_manifest_sched::{PosixAffinity, PosixSched};
-    let Some(placement) = &task.posix else {
-        return Vec::new();
+    let mut out = ModelPlacement {
+        core: task.core,
+        ..Default::default()
     };
-    let mut lost = Vec::new();
+    let Some(placement) = &task.posix else {
+        return out;
+    };
     match placement.sched {
         PosixSched::Other { nice } | PosixSched::Batch { nice } if nice != 0 => {
-            lost.push(format!("`nice: {nice}`"));
+            out.nice = Some(nice);
         }
         _ => {}
     }
     if let PosixAffinity::Cpus { cpus } = &placement.affinity {
         match cpus.as_slice() {
-            [one] => task.core = Some(*one),
             [] => {}
-            _ => lost.push(format!("`cpus: {cpus:?}`")),
+            [one] => out.core = Some(*one),
+            _ => {
+                out.core = None;
+                out.cpus = Some(cpus.clone());
+            }
         }
     }
-    if let Some((min, max)) = placement.uclamp {
-        lost.push(format!("a utilization clamp of {min}..{max}"));
-    }
-    lost
+    out.uclamp = placement
+        .uclamp
+        .map(|(min, max)| ros_launch_manifest_sched::types::Uclamp {
+            min: (min != 0).then_some(min),
+            max: (max != 1024).then_some(max),
+        });
+    out
+}
+
+/// What [`model_placement`] gives.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelPlacement {
+    pub core: Option<u32>,
+    pub cpus: Option<Vec<u32>>,
+    pub nice: Option<i32>,
+    pub uclamp: Option<ros_launch_manifest_sched::types::Uclamp>,
 }
 
 /// The chain-aware contradiction-suppression predicate (45.1b, design study
@@ -1957,8 +1967,6 @@ fn categorize_sched_warning(msg: &str) -> &'static str {
         "sched:fqn-mismatch"
     } else if msg.starts_with("override pins chain member") {
         "sched:override-inversion"
-    } else if msg.contains("the system model cannot carry") {
-        "sched:not-carried"
     } else if msg.contains("is infeasible (sampling_cost") {
         "sched:chain-infeasible"
     } else if msg.starts_with("scheduling: rt_priority_band") {
@@ -2036,7 +2044,7 @@ fn describe_derived_fact(
     mapper: &str,
     node: Option<&ros_launch_manifest_sched::MapperNode>,
     task_name: &str,
-    priority: i64,
+    priority: Priority,
 ) -> String {
     let fmt_num = |v: f64| {
         if v.fract() == 0.0 {
@@ -2214,7 +2222,7 @@ fn explain_rows_from_derived(derived: &DerivedSchedPlan) -> Vec<ExplainRow> {
                     .sched_class
                     .clone()
                     .unwrap_or_else(|| "SCHED_OTHER".to_string()),
-                priority: t.priority,
+                priority: t.priority.level().unwrap_or(0),
                 core: t.core,
                 provenance: derived
                     .provenance
@@ -2311,7 +2319,7 @@ pub(crate) fn explain_rows_from_model(
                 .sched_class
                 .clone()
                 .unwrap_or_else(|| "SCHED_OTHER".to_string()),
-            priority: spec.priority,
+            priority: spec.priority.level().unwrap_or(0),
             core: spec.core,
             provenance: Provenance::Derived {
                 mapper: "(applied)".to_string(),
@@ -3348,9 +3356,12 @@ overrides:
                 .iter()
                 .find(|t| t.members == vec!["/slow_node".to_string()])
                 .unwrap();
+            // rlm v0.3.66: the scheduler's default policy, which the kernel
+            // runs at priority 0, not a level.
             assert_eq!(
-                slow.priority, 0,
-                "priority must stay 0 — the kernel rejects anything else for SCHED_OTHER"
+                slow.priority,
+                Priority::Default,
+                "a SCHED_OTHER task has no RT priority — the kernel rejects any for SCHED_OTHER"
             );
             assert!(
                 !derived.warnings.iter().any(|w| w.contains("clamping")),
@@ -3605,7 +3616,7 @@ overrides:
     fn rt_task(name: &str, priority: i64) -> ResolvedTask {
         ResolvedTask {
             name: name.to_string(),
-            priority,
+            priority: priority.into(),
             sched_class: Some("SCHED_FIFO".to_string()),
             class: Some("real_time".to_string()),
             members: vec![name.to_string()],
@@ -3634,6 +3645,7 @@ overrides:
     ) -> ros_launch_manifest_sched::PlatformFile {
         ros_launch_manifest_sched::PlatformFile {
             measured: Default::default(),
+            requires: Default::default(),
             discovery: None,
             target: "posix".to_string(),
             priority_assignment: "chain_aware".to_string(),
@@ -3859,7 +3871,7 @@ overrides:
         let mut table = ResolvedTaskTable {
             tasks: vec![ResolvedTask {
                 name: "/n".to_string(),
-                priority: derived_priority,
+                priority: derived_priority.into(),
                 sched_class: derived_class.map(str::to_string),
                 class: Some("real_time".to_string()),
                 members: vec!["/n".to_string()],
@@ -3893,24 +3905,31 @@ overrides:
         assert!(warnings.is_empty(), "{warnings:?}");
     }
 
-    /// Issue #0137: accepted by the platform file, absent from the model.
+    /// Issue #0137 (GitHub #39): what the platform file states reaches the
+    /// model's terms, where it used to be named and dropped.
     #[test]
-    fn what_the_model_cannot_carry_is_named() {
-        let lost = |class: &str, over: &str| {
-            let (mut task, _) = apply_one_override(Some(class), 40, over);
-            let lost = placement_the_model_drops(&mut task);
-            (lost, task.core)
+    fn the_whole_placement_reaches_the_model() {
+        use ros_launch_manifest_sched::types::Uclamp;
+        let placed = |class: &str, over: &str| {
+            let (task, _) = apply_one_override(Some(class), 40, over);
+            model_placement(&task)
         };
-        assert_eq!(lost("SCHED_FIFO", "    cpus: [2]\n"), (vec![], Some(2)));
+        assert_eq!(placed("SCHED_FIFO", "    cpus: [2]\n").core, Some(2));
+        let p = placed("SCHED_FIFO", "    cpus: [2, 3]\n    uclamp_max: 512\n");
+        assert_eq!((p.core, p.cpus), (None, Some(vec![2, 3])));
         assert_eq!(
-            lost("SCHED_FIFO", "    cpus: [2, 3]\n    uclamp_max: 512\n").0,
-            ["`cpus: [2, 3]`", "a utilization clamp of 0..512"]
+            p.uclamp,
+            Some(Uclamp {
+                min: None,
+                max: Some(512)
+            })
         );
+        let p = placed("SCHED_FIFO", "    sched_class: SCHED_BATCH\n    nice: 10\n");
+        assert_eq!(p.nice, Some(10));
         assert_eq!(
-            lost("SCHED_FIFO", "    sched_class: SCHED_BATCH\n    nice: 10\n").0,
-            ["`nice: 10`"]
+            placed("SCHED_FIFO", "    priority: 30\n"),
+            ModelPlacement::default()
         );
-        assert!(lost("SCHED_FIFO", "    priority: 30\n").0.is_empty());
     }
 
     #[test]

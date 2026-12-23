@@ -205,7 +205,7 @@ impl SchedPlan {
             // narrowing to `i32`, so a pathological value can't slip through
             // via truncation.
             if matches!(policy, SchedPolicy::Fifo | SchedPolicy::Rr)
-                && !(1..=99).contains(&task.priority)
+                && !task.priority.level().is_some_and(|p| (1..=99).contains(&p))
             {
                 eyre::bail!(
                     "task '{}': RT priority {} out of range 1..=99",
@@ -215,7 +215,7 @@ impl SchedPlan {
             }
 
             // Safe: validated to 1..=99 for RT policies; Other ignores priority.
-            let priority = task.priority as i32;
+            let priority = task.priority.level().unwrap_or(0) as i32;
 
             if let Some(c) = task.core
                 && c as usize >= ncpu
@@ -321,7 +321,16 @@ impl SchedPlan {
             // An override that states only facts, such as an execution time,
             // schedules nothing. Read as SCHED_OTHER it would take a
             // composable out of its container's real-time thread.
-            if spec.sched_class.is_none() && spec.core.is_none() && spec.priority == 0 {
+            // An override that states only facts, such as an execution
+            // time, schedules nothing: neither a policy, a priority, CPUs, a
+            // nice value nor a clamp.
+            if spec.sched_class.is_none()
+                && spec.core.is_none()
+                && spec.cpus.is_none()
+                && spec.nice.is_none()
+                && spec.uclamp.is_none()
+                && spec.priority.level().unwrap_or(0) == 0
+            {
                 continue;
             }
             if task.class.as_deref() == Some("time_triggered") {
@@ -333,20 +342,20 @@ impl SchedPlan {
             }
             let policy = SchedPolicy::from_sched_class(spec.sched_class.as_deref());
             if matches!(policy, SchedPolicy::Fifo | SchedPolicy::Rr)
-                && !(1..=99).contains(&spec.priority)
+                && !spec.priority.level().is_some_and(|p| (1..=99).contains(&p))
             {
                 eyre::bail!(
                     "task '{task_name}': RT priority {} out of range 1..=99",
                     spec.priority
                 );
             }
-            if let Some(c) = spec.core
-                && c as usize >= ncpu
-            {
-                eyre::bail!(
-                    "task '{task_name}': core {c}, but this host's CPUs are 0 to {}",
-                    ncpu - 1
-                );
+            for c in spec.core.iter().chain(spec.cpus.iter().flatten()) {
+                if *c as usize >= ncpu {
+                    eyre::bail!(
+                        "task '{task_name}': CPU {c}, but this host's CPUs are 0 to {}",
+                        ncpu - 1
+                    );
+                }
             }
             // Rebuild a reservation from the portable task head. `up` reads
             // the model, never the platform file, so this is the only path by
@@ -384,16 +393,25 @@ impl SchedPlan {
                 fqn.clone(),
                 AppliedTask {
                     policy,
-                    priority: spec.priority as i32,
-                    nice: 0,
+                    priority: spec.priority.level().unwrap_or(0) as i32,
+                    // The nice value of a SCHED_OTHER/SCHED_BATCH task, the
+                    // CPUs and the clamp: the model carries them since rlm
+                    // v0.3.66 (#0137, GitHub #39).
+                    nice: spec.nice.unwrap_or(0),
                     // Never pin a reservation: its CPUs come from the cpuset
                     // partition it is started in.
                     cpus: if reservation.is_some() {
                         None
                     } else {
-                        spec.core.map(CpuSet::single)
+                        spec.cpus
+                            .as_ref()
+                            .map(|c| CpuSet::new(c.iter().copied()))
+                            .or_else(|| spec.core.map(CpuSet::single))
                     },
-                    uclamp: None,
+                    uclamp: spec.uclamp.map(|u| Uclamp {
+                        min: u.min.unwrap_or(0),
+                        max: u.max.unwrap_or(1024),
+                    }),
                     reservation,
                     task_name: task_name.clone(),
                 },
@@ -863,9 +881,12 @@ mod model_tests {
         };
         if target_table {
             task.posix = Some(ros_launch_manifest_sched::TaskPlatformSpec {
-                priority: 40,
+                priority: 40.into(),
                 stack_bytes: None,
                 core: Some(0),
+                cpus: None,
+                nice: None,
+                uclamp: None,
                 sched_class: Some("SCHED_FIFO".to_string()),
                 preempt_threshold: None,
                 deadline: None,
@@ -899,7 +920,7 @@ mod model_tests {
         let task = m.execution.tasks.get_mut("ctrl").unwrap();
         task.budget = Some("5ms".parse().unwrap());
         let spec = task.posix.as_mut().unwrap();
-        (spec.sched_class, spec.core, spec.priority) = (None, None, 0);
+        (spec.sched_class, spec.core, spec.priority) = (None, None, Default::default());
         let plan = SchedPlan::from_model(&m, "posix", SchedApplyMode::Strict).expect("plan");
         assert!(plan.for_fqn("/a/control_node").is_none());
         assert_eq!(plan.budget_ns("/a/control_node"), Some(5_000_000));
@@ -1087,9 +1108,12 @@ mod model_tests {
             ..Default::default()
         };
         task.posix = Some(ros_launch_manifest_sched::TaskPlatformSpec {
-            priority: 39,
+            priority: 39.into(),
             stack_bytes: None,
             core: None,
+            cpus: None,
+            nice: None,
+            uclamp: None,
             sched_class: Some("SCHED_FIFO".to_string()),
             preempt_threshold: None,
             deadline: None,
