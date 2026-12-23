@@ -5,7 +5,14 @@ on:
     branches: [main]
     paths:
       - 'docker/builder.Dockerfile'
+      - '.github/workflows/builder-image.yml'
+  # A manual run can build one distribution only, e.g. to publish :jazzy
+  # from a branch without rebuilding the :humble image every gated job pulls.
   workflow_dispatch:
+    inputs:
+      distros:
+        description: 'Distributions to build, as a JSON list'
+        default: '["humble", "jazzy"]'
 
 env:
   REGISTRY: ghcr.io
@@ -13,6 +20,10 @@ env:
 jobs:
   build-and-push:
     runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        ros: ${{ fromJSON(inputs.distros || '["humble", "jazzy"]') }}
     permissions:
       contents: read
       packages: write
@@ -40,6 +51,15 @@ jobs:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
 
+    - name: Pick the Ubuntu release
+      id: base
+      run: |
+        case "${{ matrix.ros }}" in
+          humble) echo "ubuntu=22.04" >> "$GITHUB_OUTPUT" ;;
+          jazzy)  echo "ubuntu=24.04" >> "$GITHUB_OUTPUT" ;;
+          *) echo "no Ubuntu release known for ${{ matrix.ros }}" >&2; exit 1 ;;
+        esac
+
     - name: Build and push multi-arch image
       uses: docker/build-push-action@v6
       with:
@@ -47,8 +67,11 @@ jobs:
         file: docker/builder.Dockerfile
         platforms: linux/amd64,linux/arm64
         push: true
+        build-args: |
+          UBUNTU=${{ steps.base.outputs.ubuntu }}
+          ROS_DISTRO=${{ matrix.ros }}
         tags: |
-          ${{ env.REGISTRY }}/${{ steps.image.outputs.name }}:humble
-          ${{ env.REGISTRY }}/${{ steps.image.outputs.name }}:humble-${{ github.sha }}
-        cache-from: type=gha
-        cache-to: type=gha,mode=max
+          ${{ env.REGISTRY }}/${{ steps.image.outputs.name }}:${{ matrix.ros }}
+          ${{ env.REGISTRY }}/${{ steps.image.outputs.name }}:${{ matrix.ros }}-${{ github.sha }}
+        cache-from: type=gha,scope=builder-${{ matrix.ros }}
+        cache-to: type=gha,mode=max,scope=builder-${{ matrix.ros }}

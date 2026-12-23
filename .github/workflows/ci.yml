@@ -323,6 +323,78 @@ jobs:
         test -x "$RTA_CHECK"
         just test-lean-rta
 
+  # The same build and tests on Jazzy (Ubuntu 24.04), in the :jazzy builder
+  # image. The release ships Jazzy payloads, and every other job runs in the
+  # Humble image, so a Jazzy-only defect reached a release unseen: rosidl's
+  # introspection structs gained members on Jazzy, so play_launch_e2e's
+  # hand-declared Humble layout made every node publishing an e2e topic
+  # segfault at start. Not under `gate`'s needs yet: main is red on Jazzy
+  # (the e2e layout, the GID size of #132, sched_apply's CPU pinning,
+  # test_payload). It joins them once those fixes are in and it has run
+  # green a few times, as lean-rta will. Each test step runs whatever the
+  # step before it did, so one run lists every failure.
+  jazzy:
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/${{ vars.PLAY_LAUNCH_IMAGE_OWNER || 'nano-ros-project' }}/play-launch-builder:jazzy
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
+      CARGO_INCREMENTAL: "0"
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v5
+      with:
+        submodules: recursive
+
+    - name: Build
+      uses: ./.github/actions/workspace
+
+    - name: Unit tests
+      if: ${{ !cancelled() }}
+      run: |
+        source /opt/ros/$ROS_DISTRO/setup.bash
+        source install/setup.bash
+        just test-suites unit
+
+    # Both CRC builds, as `just check` runs them: the frame format is a
+    # contract with the safety island.
+    - name: play_launch_e2e crate tests
+      if: ${{ !cancelled() }}
+      run: |
+        source /opt/ros/$ROS_DISTRO/setup.bash
+        cd src/play_launch_e2e
+        cargo test -q
+        cargo test -q --features crc32c
+
+    - name: Test fixtures
+      if: ${{ !cancelled() }}
+      run: |
+        source /opt/ros/$ROS_DISTRO/setup.bash
+        source install/setup.bash
+        just build-test-fixtures
+
+    # A talker, a listener and a container publishing protected topics under
+    # the e2e preload: the case that segfaulted on Jazzy.
+    - name: E2E smoke (e2e_protection)
+      if: ${{ !cancelled() }}
+      run: |
+        source /opt/ros/$ROS_DISTRO/setup.bash
+        source install/setup.bash
+        cd tests
+        cargo nextest run --test e2e_protection --no-fail-fast
+
+    - name: Report /dev/shm
+      if: always()
+      run: |
+        df -h /dev/shm
+        echo "fastrtps files: $(ls /dev/shm | grep -c '^fastrtps_' || true)"
+
   # The one required check (repository ruleset `main-rules`). Branch
   # protection names this job and nothing else, so adding or renaming a job
   # above needs no ruleset change; add it to `needs` instead. It runs even

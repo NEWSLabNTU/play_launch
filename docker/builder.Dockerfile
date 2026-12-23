@@ -1,5 +1,8 @@
 # Pre-built CI image for play_launch builds, tests, and wheel releases.
-# Contains ROS2 Humble, Rust, and all build/test/lint dependencies.
+# Contains one ROS 2 distribution, Rust, and all build/test/lint dependencies.
+# The distribution is a build argument: ROS_DISTRO=humble on Ubuntu 22.04 (the
+# default, which every gated job uses) or ROS_DISTRO=jazzy on Ubuntu 24.04
+# (the `jazzy` job). The release ships payloads for both, so both are built.
 #
 # Rebuild when:
 #   - ROS2 packages are added/changed in CMakeLists.txt or package.xml
@@ -11,50 +14,60 @@
 #
 # Manual build (amd64 only, for testing):
 #   docker build -f docker/builder.Dockerfile -t play-launch-builder:humble .
+#   docker build -f docker/builder.Dockerfile -t play-launch-builder:jazzy \
+#     --build-arg UBUNTU=24.04 --build-arg ROS_DISTRO=jazzy .
 
-FROM ubuntu:22.04
+ARG UBUNTU=22.04
+FROM ubuntu:${UBUNTU}
 
-ENV DEBIAN_FRONTEND=noninteractive
+ARG ROS_DISTRO=humble
+# The scripts and justfile read ROS_DISTRO to pick /opt/ros/<distro>.
+ENV DEBIAN_FRONTEND=noninteractive \
+    ROS_DISTRO=${ROS_DISTRO} \
+    PIP_BREAK_SYSTEM_PACKAGES=1
+# PIP_BREAK_SYSTEM_PACKAGES: Ubuntu 24.04's Python refuses a system-wide pip
+# install (PEP 668) and the image is throwaway, so the tools go in system-wide
+# as on 22.04, whose pip ignores the variable.
 
 # ---------------------------------------------------------------------------
-# System packages + ROS2 Humble
+# System packages + ROS 2 ($ROS_DISTRO)
 # ---------------------------------------------------------------------------
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
       software-properties-common curl git build-essential pkg-config ca-certificates && \
     curl -sSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key \
       -o /usr/share/keyrings/ros-archive-keyring.gpg && \
-    echo "deb [signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu jammy main" \
+    echo "deb [signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu $(. /etc/os-release && echo $VERSION_CODENAME) main" \
       > /etc/apt/sources.list.d/ros2.list && \
     apt-get update && \
     apt-get install -y --no-install-recommends \
       python3-pip python3-dev python3-venv python3-colcon-common-extensions \
-      ros-humble-ros-base \
-      ros-humble-ament-index-python \
-      ros-humble-launch \
-      ros-humble-rcl \
-      ros-humble-rcutils \
-      ros-humble-rmw \
-      ros-humble-rosidl-typesupport-c \
-      ros-humble-composition-interfaces \
-      ros-humble-rcl-interfaces \
-      ros-humble-builtin-interfaces \
-      ros-humble-action-msgs \
-      ros-humble-unique-identifier-msgs \
-      ros-humble-rosgraph-msgs \
-      ros-humble-example-interfaces \
-      ros-humble-test-msgs \
-      ros-humble-rclcpp-components \
-      ros-humble-class-loader \
-      ros-humble-ament-index-cpp \
-      ros-humble-ros2launch \
-      ros-humble-demo-nodes-cpp \
-      ros-humble-demo-nodes-py \
-      ros-humble-action-tutorials-cpp \
-      ros-humble-lifecycle \
-      ros-humble-composition \
-      ros-humble-ament-cpplint \
-      ros-humble-ament-clang-format \
+      ros-${ROS_DISTRO}-ros-base \
+      ros-${ROS_DISTRO}-ament-index-python \
+      ros-${ROS_DISTRO}-launch \
+      ros-${ROS_DISTRO}-rcl \
+      ros-${ROS_DISTRO}-rcutils \
+      ros-${ROS_DISTRO}-rmw \
+      ros-${ROS_DISTRO}-rosidl-typesupport-c \
+      ros-${ROS_DISTRO}-composition-interfaces \
+      ros-${ROS_DISTRO}-rcl-interfaces \
+      ros-${ROS_DISTRO}-builtin-interfaces \
+      ros-${ROS_DISTRO}-action-msgs \
+      ros-${ROS_DISTRO}-unique-identifier-msgs \
+      ros-${ROS_DISTRO}-rosgraph-msgs \
+      ros-${ROS_DISTRO}-example-interfaces \
+      ros-${ROS_DISTRO}-test-msgs \
+      ros-${ROS_DISTRO}-rclcpp-components \
+      ros-${ROS_DISTRO}-class-loader \
+      ros-${ROS_DISTRO}-ament-index-cpp \
+      ros-${ROS_DISTRO}-ros2launch \
+      ros-${ROS_DISTRO}-demo-nodes-cpp \
+      ros-${ROS_DISTRO}-demo-nodes-py \
+      ros-${ROS_DISTRO}-action-tutorials-cpp \
+      ros-${ROS_DISTRO}-lifecycle \
+      ros-${ROS_DISTRO}-composition \
+      ros-${ROS_DISTRO}-ament-cpplint \
+      ros-${ROS_DISTRO}-ament-clang-format \
       clang \
       libclang-dev \
       libz3-dev && \
@@ -96,8 +109,11 @@ RUN pip3 install --no-cache-dir 'colcon-cargo-ros2==0.5.1' 'cargo-ament-build>=0
 # ---------------------------------------------------------------------------
 # just (command runner)
 # ---------------------------------------------------------------------------
+# Pinned: without --tag the script asks the GitHub API for the latest
+# release, an unauthenticated call that is rate-limited per IP and fails the
+# build with a bare 403.
 RUN curl --proto '=https' --tlsv1.2 -sSf https://just.systems/install.sh | \
-    bash -s -- --to /usr/local/bin
+    bash -s -- --tag 1.50.0 --to /usr/local/bin
 
 # ---------------------------------------------------------------------------
 # uv (fast Python package installer / wheel builder)
