@@ -1275,7 +1275,7 @@ fn real_time_composables_run_their_most_urgent_callback_first() {
                     "host.yaml",
                     "terms:\n  interrupts: { cost: 100us, period: 10ms, source: assumed }\n  \
                      middleware_threads: { cost: 300us, period: 10ms, source: assumed }\n  \
-                     middleware_locks: { longest: 50us, source: assumed }\n"
+                     middleware_locks: { longest: 50us, source: assumed, protocol: ceiling }\n"
                         .into(),
                 );
                 let mode = if setting == "stock" {
