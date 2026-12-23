@@ -8,6 +8,14 @@ allowance heavily.
 
 ## Unreleased
 
+- **Added:** `measure` costs a timer-triggered path (#105). A run that
+  records events from its start (`--record-events`) now records every
+  process's timer callbacks too (the interceptor's `JobEnd`, `j` records in
+  `events.jsonl`). A timer path's timers are those whose callback published
+  one of its outputs on the callback's thread, and every callback of them is
+  a sample: cost is CPU time, response is elapsed time. A timer path still
+  unmeasured says why: no timer callbacks were recorded, or none published
+  its outputs.
 - **Added:** E2E protection stated in the contract (rlm v0.3.63, nano-ros
   #7325). `topics.<t>.e2e: { data_id }` protects a topic, a subscriber's
   `e2e: required` requires it, and the target's platform file states the

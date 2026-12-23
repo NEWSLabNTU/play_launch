@@ -958,6 +958,23 @@ pub(crate) async fn play(
         cgroups.as_ref(),
         cgroup_limits.as_ref(),
     )?;
+    // play_launch #105: a run that records events records its timer
+    // callbacks too, in every process, so `measure` can cost a
+    // timer-triggered path. About 0.5 us per callback boundary (W2); only
+    // when recording starts with the run, since a process reads the switch
+    // once, when it starts.
+    if runtime_config.interception.events && interception_decision.enabled() {
+        use crate::interception::jobs;
+        for ctx in &mut pure_node_contexts {
+            ctx.cmdline.env.insert(jobs::ENV.into(), "1".into());
+        }
+        for ctx in &mut container_contexts {
+            ctx.node_context
+                .cmdline
+                .env
+                .insert(jobs::ENV.into(), "1".into());
+        }
+    }
 
     // Prepare LoadNode request execution contexts
     let ComposableNodeContextSet { load_node_contexts } =

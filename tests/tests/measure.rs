@@ -219,3 +219,67 @@ fn the_fragment_parses_as_yaml_and_can_be_appended_to_a_platform_file() {
         Some("5000us")
     );
 }
+
+/// play_launch #105: a timer path, costed from its timer's callbacks. The
+/// recorder writes one `j` record per timer callback; the timer whose
+/// callback published the path's output is the path's, and its largest CPU
+/// time is the budget.
+#[test]
+fn a_timer_path_is_costed_from_its_recorded_callbacks() {
+    const TIMER_MODEL: &str = r#"
+meta:
+  version: 1
+structure:
+  scopes:
+    "0":
+      path: /
+  nodes:
+    /lidar:
+      scope: "0"
+      pkg: demo
+      exec: lidar
+  topics:
+    /scan:
+      type: demo/msg/Scan
+      pub: [/lidar/scan]
+contracts:
+  node_paths:
+    /lidar/sample:
+      output: [/lidar/scan]
+      trigger:
+        kind: timer
+        value:
+          rate_hz: 10.0
+      max_latency_ms: 5.0
+"#;
+    let dir = tempfile::TempDir::new().unwrap();
+    let scan = hash("/scan");
+    // Timer 77: three callbacks of 2, 4 and 3 ms of CPU, each 6 ms long; the
+    // first publishes /scan inside it, on its thread.
+    let job = |end: u64, cpu: u64| {
+        format!(r#"{{"r":"j","n":"/lidar","id":77,"t":{end},"e":6000000,"c":{cpu},"tid":42}}"#)
+    };
+    let events = format!(
+        "{}\n{}\n{}\n{}\n",
+        format_args!(
+            r#"{{"r":"e","n":"/lidar","d":"pub","h":{scan},"s":1,"ns":0,"t":1003000000,"c":0,"tid":42}}"#
+        ),
+        job(1_006_000_000, 2_000_000),
+        job(1_106_000_000, 4_000_000),
+        job(1_206_000_000, 3_000_000),
+    );
+    let run = dir.path().join("play_log/2026-12-24-00-00-00");
+    std::fs::create_dir_all(run.join("interception")).unwrap();
+    std::fs::write(
+        run.join("interception/events.jsonl"),
+        format!("{{\"r\":\"t\",\"h\":{scan},\"n\":\"/scan\"}}\n{events}"),
+    )
+    .unwrap();
+    let model = write_model(dir.path(), TIMER_MODEL);
+
+    let out = measure(&run, &model);
+    assert!(out.status.success(), "measure failed: {out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("budget: 4000us"), "{stdout}");
+    assert!(!stdout.contains("timer-triggered"), "{stdout}");
+}
