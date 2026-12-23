@@ -1,0 +1,449 @@
+//! Each bounded verdict as a case rlm's Lean checker can test (#34).
+//!
+//! rlm proves, in `proofs/RlmProofs/Check/Response.lean`, that a
+//! response-time claim passes `Check.answer` only if it holds
+//! (`answer_sound`). The checker does not repeat the search: it is given the
+//! busy period's length and each job's start and end, and tests the
+//! inequalities once. This module writes, for one CPU, the case
+//! `lake exe rta-check` reads: the format of record is rlm's
+//! `proofs/docs/rta-check-format.md` (version 1).
+//!
+//! **What comes from the analysis.** The claim `R` and the busy period's
+//! length are the verdict's own number: for a thread with one callback the
+//! window [`crate::analyse`] found is its response bound. The jobs' starts
+//! and ends are not something the analysis computes, since its bound is one
+//! window for every job, so they are found here as the least points that meet
+//! the checker's inequalities. A rejected case therefore means the window the
+//! engine claimed is not one the proof backs, or a job of it ends later than
+//! the claim allows.
+//!
+//! **What the checker's model can state.** Separate preemptive threads on one
+//! CPU, one callback each, released periodically with jitter: a thread is a
+//! task, its level its place by priority (0 the most urgent), rank 0, a
+//! threshold of its own level, a slot of its own. A load is a task too, just
+//! above the threads it delays. Every premise the checker reads is stated
+//! false, which is what such a core is; a core that does not fit is refused
+//! with the reason ([`Unfit`]), never written with a guess.
+
+use crate::{Arrival, Core, Fact, Ns, Outcome, Release, Verdict};
+use serde::Serialize;
+
+/// The case format this writes (`format` in rlm's document).
+pub const FORMAT: u32 = 1;
+
+/// One case: one core and the claims to check on it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Case {
+    pub format: u32,
+    pub id: String,
+    pub producer: Producer,
+    pub facts: Facts,
+    pub origin: &'static str,
+    pub check: &'static str,
+    pub claims: Vec<Claim>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Producer {
+    pub name: String,
+    pub version: String,
+}
+
+/// `CoreFacts`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Facts {
+    pub tasks: Vec<Task>,
+    pub locks: bool,
+    pub tail: bool,
+    pub slot: Vec<u32>,
+}
+
+/// `Rta.Task`, with the per-task premises of `CoreFacts`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Task {
+    pub level: u32,
+    pub rank: u32,
+    pub threshold: u32,
+    pub cost: Ns,
+    pub period: Ns,
+    pub jitter: Ns,
+    pub budgeted: bool,
+    pub suspends: bool,
+    pub waits: bool,
+    pub bursts: bool,
+}
+
+/// One claim: task `task` responds within `R` of its actual release.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Claim {
+    pub task: usize,
+    #[serde(rename = "R")]
+    pub r: Ns,
+    pub found: Found,
+}
+
+/// `Found`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Found {
+    pub blocking: Ns,
+    pub length: Ns,
+    pub starts: Vec<Ns>,
+    pub ends: Vec<Ns>,
+}
+
+/// Why a core cannot be stated in the checker's model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unfit {
+    /// A thread runs several callbacks: the checker's level of one worker
+    /// with ranks is not what an rclcpp executor is.
+    SeveralCallbacks(String),
+    /// Released by another callback's message, or by several streams.
+    NotPeriodic(String),
+    /// Two threads at one priority: FIFO among them is not a level.
+    SharedPriority(i32),
+    /// A fact is missing, so there is nothing to claim.
+    Missing(String),
+}
+
+/// The case for one core and its verdicts (in [`crate::analyse`]'s order).
+/// Only [`Outcome::Bounded`] verdicts become claims.
+pub fn case(
+    core: &Core,
+    verdicts: &[Verdict],
+    id: &str,
+    producer: Producer,
+) -> Result<Case, Unfit> {
+    // (urgency, cost, arrival): a thread's urgency is 2 * priority, a load's
+    // just above the threads it delays.
+    let mut work: Vec<(i64, Ns, Arrival, Option<String>)> = Vec::new();
+    let mut priorities = std::collections::BTreeSet::new();
+    for t in &core.threads {
+        if !priorities.insert(t.priority) {
+            return Err(Unfit::SharedPriority(t.priority));
+        }
+        if let Some(m) = t.missing.first() {
+            return Err(Unfit::Missing(m.clone()));
+        }
+        let [cb] = t.callbacks.as_slice() else {
+            return Err(Unfit::SeveralCallbacks(t.name.clone()));
+        };
+        let cost = match &cb.cost {
+            Fact::Known(c) => *c,
+            Fact::Missing(m) => return Err(Unfit::Missing(m.clone())),
+        };
+        let arrival = match cb.releases.as_slice() {
+            [Release::Every(Fact::Known(a))] => *a,
+            [Release::Every(Fact::Missing(m))] => return Err(Unfit::Missing(m.clone())),
+            _ => return Err(Unfit::NotPeriodic(cb.name.clone())),
+        };
+        work.push((2 * t.priority as i64, cost, arrival, Some(cb.name.clone())));
+    }
+    for l in &core.loads {
+        let (cost, arrival) = match &l.work {
+            Fact::Known(w) => *w,
+            Fact::Missing(m) => return Err(Unfit::Missing(m.clone())),
+        };
+        let urgency = l.above.map_or(i64::MAX, |p| 2 * p as i64 + 1);
+        work.push((urgency, cost, arrival, None));
+    }
+    let blocking = core
+        .blocking
+        .iter()
+        .try_fold(0u64, |sum, b| match &b.longest {
+            Fact::Known(n) => Ok(sum.saturating_add(*n)),
+            Fact::Missing(m) => Err(Unfit::Missing(m.clone())),
+        })?;
+    // Level 0 is the most urgent; equal urgency is one level (loads only,
+    // since threads were refused that).
+    let mut urgencies: Vec<i64> = work.iter().map(|w| w.0).collect();
+    urgencies.sort_unstable_by(|a, b| b.cmp(a));
+    urgencies.dedup();
+    let level_of = |u: i64| urgencies.iter().position(|&x| x == u).unwrap() as u32;
+    let tasks: Vec<Task> = work
+        .iter()
+        .map(|&(u, cost, a, _)| Task {
+            level: level_of(u),
+            rank: 0,
+            threshold: level_of(u),
+            cost,
+            period: a.period,
+            jitter: a.jitter,
+            budgeted: false,
+            suspends: false,
+            waits: false,
+            bursts: false,
+        })
+        .collect();
+    let mut claims = Vec::new();
+    for (i, (_, _, _, name)) in work.iter().enumerate() {
+        let Some(name) = name else { continue };
+        let Some(v) = verdicts.iter().find(|v| &v.callback == name) else {
+            continue;
+        };
+        let Outcome::Bounded(r) = v.outcome else {
+            continue;
+        };
+        claims.push(Claim {
+            task: i,
+            r,
+            found: found(&tasks, i, blocking, r),
+        });
+    }
+    Ok(Case {
+        format: FORMAT,
+        id: id.to_string(),
+        producer,
+        facts: Facts {
+            slot: (0..tasks.len() as u32).collect(),
+            tasks,
+            locks: false,
+            tail: false,
+        },
+        origin: "actual",
+        check: "answer",
+        claims,
+    })
+}
+
+/// `eta` of rlm's `Arrivals.lean`: `(Δ + J + (T - 1)) / T`.
+fn eta(t: &Task, window: Ns) -> Ns {
+    if t.period == 0 {
+        return 0;
+    }
+    window.saturating_add(t.jitter).saturating_add(t.period - 1) / t.period
+}
+
+fn demand(t: &Task, window: Ns) -> Ns {
+    eta(t, window).saturating_mul(t.cost)
+}
+
+/// The busy period of length `length` (the engine's window) and the least
+/// start and end of each of its jobs that meet `Rta.Solves`.
+fn found(tasks: &[Task], i: usize, blocking: Ns, length: Ns) -> Found {
+    let me = &tasks[i];
+    // Separate threads: every more urgent task both runs before a job of `i`
+    // and preempts it (threshold = level).
+    let ahead: Vec<&Task> = tasks
+        .iter()
+        .enumerate()
+        .filter(|&(m, t)| m != i && t.level < me.level)
+        .map(|(_, t)| t)
+        .collect();
+    let least = |from: Ns, f: &dyn Fn(Ns) -> Ns| -> Ns {
+        let mut x = from;
+        for _ in 0..1_000_000 {
+            let next = f(x);
+            if next <= x {
+                return x;
+            }
+            x = next;
+            if x > crate::HORIZON {
+                break;
+            }
+        }
+        // No point within the horizon: written as 0, which the checker
+        // reads as a job that has not started, and refuses.
+        0
+    };
+    let jobs = eta(me, length);
+    let mut starts = Vec::new();
+    let mut ends = Vec::new();
+    for q in 0..jobs {
+        let base = blocking.saturating_add(q.saturating_mul(me.cost));
+        let s = least(base, &|s| {
+            base.saturating_add(ahead.iter().map(|t| demand(t, s + 1)).sum::<Ns>())
+        });
+        let f = least(s.saturating_add(me.cost), &|f| {
+            s.saturating_add(me.cost).saturating_add(
+                ahead
+                    .iter()
+                    .map(|t| demand(t, f).saturating_sub(demand(t, s + 1)))
+                    .sum::<Ns>(),
+            )
+        });
+        starts.push(s);
+        ends.push(f);
+    }
+    Found {
+        blocking,
+        length,
+        starts,
+        ends,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Blocking, Callback, Dispatch, Thread, analyse};
+
+    fn thread(name: &str, priority: i32, cost: Ns, period: Ns, jitter: Ns) -> Thread {
+        Thread {
+            name: name.into(),
+            priority,
+            dispatch: Dispatch::AnyOrder,
+            callbacks: vec![Callback {
+                name: format!("{name}.cb"),
+                cost: Fact::Known(cost),
+                best: None,
+                releases: vec![Release::Every(Fact::Known(Arrival { period, jitter }))],
+                rank: 0,
+            }],
+            missing: Vec::new(),
+        }
+    }
+
+    fn producer() -> Producer {
+        Producer {
+            name: "ros-launch-rt-engine".into(),
+            version: "test".into(),
+        }
+    }
+
+    /// The Lean `Solves` inequalities with `X = 0`, and `covers` for the
+    /// actual release, on separate threads: a mirror of
+    /// `Check.solves` for this module's own tests. It is not the oracle;
+    /// `lake exe rta-check` is.
+    fn solves(tasks: &[Task], i: usize, w: &Found, r: Ns) -> bool {
+        let me = &tasks[i];
+        let ahead = |m: usize| m != i && tasks[m].level < me.level;
+        let competes = |m: usize| m == i || ahead(m);
+        let sum = |k: &dyn Fn(usize) -> bool, g: &dyn Fn(&Task) -> Ns| -> Ns {
+            (0..tasks.len())
+                .filter(|&m| k(m))
+                .map(|m| g(&tasks[m]))
+                .sum()
+        };
+        if w.length == 0 || w.blocking + sum(&competes, &|t| demand(t, w.length)) > w.length {
+            return false;
+        }
+        (0..eta(me, w.length) as usize).all(|q| {
+            let s = w.starts.get(q).copied().unwrap_or(0);
+            let f = w.ends.get(q).copied().unwrap_or(0);
+            w.blocking + q as Ns * me.cost + sum(&ahead, &|t| demand(t, s + 1)) <= s
+                && s + me.cost + sum(&ahead, &|t| demand(t, f).saturating_sub(demand(t, s + 1)))
+                    <= f
+                && f <= r + (q as Ns * me.period).saturating_sub(me.jitter)
+        })
+    }
+
+    #[test]
+    fn a_bounded_verdict_becomes_a_claim_the_inequalities_accept() {
+        let core = Core {
+            threads: vec![thread("hi", 20, 2, 10, 0), thread("lo", 10, 3, 20, 1)],
+            loads: Vec::new(),
+            blocking: vec![Blocking {
+                name: "kernel".into(),
+                longest: Fact::Known(1),
+            }],
+        };
+        let verdicts = analyse(std::slice::from_ref(&core)).verdicts.remove(0);
+        let case = case(&core, &verdicts, "two", producer()).expect("fits");
+        assert_eq!(case.claims.len(), 2);
+        assert_eq!(case.facts.tasks[0].level, 0, "the more urgent thread");
+        assert_eq!(case.facts.tasks[1].level, 1);
+        for c in &case.claims {
+            assert!(solves(&case.facts.tasks, c.task, &c.found, c.r), "{c:?}");
+        }
+        // The claim of the less urgent thread is the engine's window: its
+        // own cost, the more urgent one's, and the blocking.
+        let lo = case.claims.iter().find(|c| c.task == 1).unwrap();
+        assert_eq!((lo.r, lo.found.length), (6, 6));
+    }
+
+    /// A claim smaller than the window does not pass the mirror: what is
+    /// checked is the engine's number, not one this module makes up.
+    #[test]
+    fn a_claim_below_the_window_is_refused() {
+        let core = Core {
+            threads: vec![thread("hi", 20, 2, 10, 0), thread("lo", 10, 3, 20, 0)],
+            ..Default::default()
+        };
+        let verdicts = analyse(std::slice::from_ref(&core)).verdicts.remove(0);
+        let case = case(&core, &verdicts, "two", producer()).unwrap();
+        let lo = case.claims.iter().find(|c| c.task == 1).unwrap();
+        assert!(solves(&case.facts.tasks, 1, &lo.found, lo.r));
+        assert!(!solves(&case.facts.tasks, 1, &lo.found, lo.r - 1));
+    }
+
+    /// Over a small domain of three threads at three priorities, every claim
+    /// written meets the inequalities: what `lake exe rta-check` will test.
+    #[test]
+    fn every_claim_on_a_small_domain_meets_the_inequalities() {
+        let mut checked = 0;
+        for (c0, p0) in [(1, 4), (2, 6), (3, 9)] {
+            for (c1, p1, j1) in [(1, 6, 0), (2, 9, 2), (3, 12, 1)] {
+                for (c2, p2) in [(1, 20), (4, 30)] {
+                    let core = Core {
+                        threads: vec![
+                            thread("a", 3, c0, p0, 0),
+                            thread("b", 2, c1, p1, j1),
+                            thread("c", 1, c2, p2, 0),
+                        ],
+                        ..Default::default()
+                    };
+                    let verdicts = analyse(std::slice::from_ref(&core)).verdicts.remove(0);
+                    let case = case(&core, &verdicts, "d", producer()).unwrap();
+                    for c in &case.claims {
+                        assert!(
+                            solves(&case.facts.tasks, c.task, &c.found, c.r),
+                            "{core:?}\n{c:?}"
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked > 30, "{checked}");
+    }
+
+    #[test]
+    fn the_case_has_the_format_of_record() {
+        let core = Core {
+            threads: vec![thread("only", 5, 1, 4, 0)],
+            ..Default::default()
+        };
+        let verdicts = analyse(std::slice::from_ref(&core)).verdicts.remove(0);
+        let json =
+            serde_json::to_value(case(&core, &verdicts, "one", producer()).unwrap()).unwrap();
+        assert_eq!(json["format"], 1);
+        assert_eq!(json["origin"], "actual");
+        assert_eq!(json["check"], "answer");
+        assert_eq!(json["facts"]["slot"], serde_json::json!([0]));
+        assert_eq!(json["facts"]["locks"], false);
+        let task = &json["facts"]["tasks"][0];
+        for key in ["level", "rank", "threshold", "cost", "period", "jitter"] {
+            assert!(task[key].is_u64(), "{key}: {task}");
+        }
+        for key in ["budgeted", "suspends", "waits", "bursts"] {
+            assert_eq!(task[key], false, "{key}");
+        }
+        let claim = &json["claims"][0];
+        assert!(claim["R"].is_u64(), "{claim}");
+        for key in ["blocking", "length", "starts", "ends"] {
+            assert!(!claim["found"][key].is_null(), "{key}: {claim}");
+        }
+    }
+
+    #[test]
+    fn a_core_the_model_cannot_state_is_refused_with_its_reason() {
+        let mut two = thread("t", 5, 1, 4, 0);
+        two.callbacks.push(two.callbacks[0].clone());
+        let core = Core {
+            threads: vec![two],
+            ..Default::default()
+        };
+        assert!(matches!(
+            case(&core, &[], "x", producer()),
+            Err(Unfit::SeveralCallbacks(_))
+        ));
+        let core = Core {
+            threads: vec![thread("a", 5, 1, 4, 0), thread("b", 5, 1, 4, 0)],
+            ..Default::default()
+        };
+        assert_eq!(
+            case(&core, &[], "x", producer()),
+            Err(Unfit::SharedPriority(5))
+        );
+    }
+}
