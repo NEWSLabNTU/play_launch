@@ -165,6 +165,20 @@ impl ScopePathView {
 }
 
 /// The engine's contract input.
+/// One node path whose job response is judged at run time
+/// (`path-latency-runtime`, play_launch #140).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PathLatencyWatch {
+    /// `<node FQN>/<path>`.
+    pub key: String,
+    /// Its input subscriptions, `<node FQN>/<endpoint>`; empty for a timer
+    /// path.
+    pub inputs: Vec<String>,
+    /// Its output publishers, `<node FQN>/<endpoint>`.
+    pub outputs: Vec<String>,
+    pub max_latency_ms: f64,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ContractView {
     /// Topic FQN → view.
@@ -215,6 +229,9 @@ pub struct ContractView {
     /// (rlm v0.3.55): how old a sample it takes may already be when it is
     /// published, from the instant its `header.stamp` names to the publish.
     pub sub_publish_age_ms: HashMap<String, f64>,
+    /// Node paths that state a `max_latency`, triggered by an input or a
+    /// timer, for `path-latency-runtime` (play_launch #140).
+    pub path_latency: Vec<PathLatencyWatch>,
     /// Topic FQN -> its external producer's `source_latency`, ms (rlm
     /// v0.3.55, `topics.<t>.external: { side: pub, source_latency }`). No
     /// in-tree publish times it and rlm defines no check at the take yet
@@ -587,6 +604,32 @@ impl ContractView {
                     }
                     if let Some(max) = props.max_rate_hz.hz() {
                         view.pub_max_rate.insert(format!("{node_fqn}/{ep}"), max);
+                    }
+                }
+                for (name, path) in &node.paths {
+                    let inputs = match path.effective_trigger() {
+                        ros_launch_manifest_types::EffectiveTrigger::Input(eps) => {
+                            Some(eps.iter().map(|e| format!("{node_fqn}/{e}")).collect())
+                        }
+                        ros_launch_manifest_types::EffectiveTrigger::Timer { .. } => {
+                            Some(Vec::new())
+                        }
+                        _ => None,
+                    };
+                    if let (Some(inputs), Some(ms)) =
+                        (inputs, path.max_latency.as_ref().and_then(|b| b.ms()))
+                        && !path.output.is_empty()
+                    {
+                        view.path_latency.push(PathLatencyWatch {
+                            key: format!("{node_fqn}/{name}"),
+                            inputs,
+                            outputs: path
+                                .output
+                                .iter()
+                                .map(|e| format!("{node_fqn}/{e}"))
+                                .collect(),
+                            max_latency_ms: ms,
+                        });
                     }
                 }
                 for path in node.paths.values() {
@@ -966,6 +1009,25 @@ impl ContractView {
             }
             if let Some(max) = c.max_rate_hz {
                 view.pub_max_rate.insert(ep_ref.clone(), max);
+            }
+        }
+        for (key, p) in &m.contracts.node_paths {
+            let inputs = match &p.trigger {
+                Some(ros_launch_manifest_sched::EffectiveTrigger::Input(_)) => {
+                    Some(p.input.clone())
+                }
+                Some(ros_launch_manifest_sched::EffectiveTrigger::Timer { .. }) => Some(Vec::new()),
+                _ => None,
+            };
+            if let (Some(inputs), Some(ms)) = (inputs, p.max_latency_ms)
+                && !p.output.is_empty()
+            {
+                view.path_latency.push(PathLatencyWatch {
+                    key: key.clone(),
+                    inputs,
+                    outputs: p.output.clone(),
+                    max_latency_ms: ms,
+                });
             }
         }
         for p in m.contracts.node_paths.values() {
@@ -1476,6 +1538,21 @@ mod tests {
                 ..Default::default()
             },
         );
+        sub_node.paths.insert(
+            "filter".to_string(),
+            ros_launch_manifest_types::PathDecl {
+                trigger: Some(ros_launch_manifest_types::Trigger::Input(vec![
+                    "points".to_string(),
+                ])),
+                output: vec!["filtered".to_string()],
+                max_latency: Some(ros_launch_manifest_types::spelled(
+                    ros_launch_manifest_types::field_table::Context::Path,
+                    "max_latency",
+                    ros_launch_manifest_types::duration::Duration::from_millis_f64(4.0),
+                )),
+                ..Default::default()
+            },
+        );
         manifest.nodes.insert("filter".to_string(), sub_node);
         index.manifests.insert(
             0,
@@ -1514,6 +1591,18 @@ mod tests {
             "/a/sensor/points".to_string(),
             ros_launch_manifest_model::PubContract {
                 min_rate_hz: Some(10.0),
+                ..Default::default()
+            },
+        );
+        model.contracts.node_paths.insert(
+            "/a/filter/filter".to_string(),
+            ros_launch_manifest_model::PathContract {
+                input: vec!["/a/filter/points".to_string()],
+                output: vec!["/a/filter/filtered".to_string()],
+                trigger: Some(ros_launch_manifest_sched::EffectiveTrigger::Input(vec![
+                    "/a/filter/points".to_string(),
+                ])),
+                max_latency_ms: Some(4.0),
                 ..Default::default()
             },
         );
@@ -1558,6 +1647,16 @@ mod tests {
         assert!(vm.sub_transmission.contains_key("/a/filter/points"));
         assert_eq!(vi.sub_publish_age_ms.get("/a/filter/points"), Some(&30.0));
         assert_eq!(vm.sub_publish_age_ms.get("/a/filter/points"), Some(&30.0));
+        assert_eq!(vi.path_latency, vm.path_latency);
+        assert_eq!(
+            vm.path_latency,
+            [PathLatencyWatch {
+                key: "/a/filter/filter".into(),
+                inputs: vec!["/a/filter/points".into()],
+                outputs: vec!["/a/filter/filtered".into()],
+                max_latency_ms: 4.0,
+            }]
+        );
         assert!(vi.lifecycle_nodes.contains("/a/sensor"));
         assert!(vm.lifecycle_nodes.contains("/a/sensor"));
     }
