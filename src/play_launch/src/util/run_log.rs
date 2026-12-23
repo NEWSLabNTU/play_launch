@@ -202,6 +202,11 @@ pub struct RunInfo {
     /// `--fail-on`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verdict: Option<serde_json::Value>,
+    /// play_launch #104: the contract errors the run was launched under
+    /// (`--accept-errors`), as the checker rendered them. Absent for a run
+    /// whose contracts had no error.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accepted_errors: Option<Vec<String>>,
 }
 
 impl RunInfo {
@@ -224,6 +229,7 @@ impl RunInfo {
             sched_unapplied: None,
             selection: None,
             verdict: None,
+            accepted_errors: None,
         }
     }
 
@@ -370,6 +376,12 @@ pub fn record_selection(value: serde_json::Value) {
     update_run_info(|info| info.selection = Some(value));
 }
 
+/// Record the contract errors the run was launched under (play_launch #104)
+/// in `run_info.json`.
+pub fn record_accepted_errors(errors: Vec<String>) {
+    update_run_info(|info| info.accepted_errors = Some(errors));
+}
+
 /// Record a bounded run's verdict in `run_info.json` (phase 106 W3).
 pub fn record_verdict(value: serde_json::Value) {
     update_run_info(|info| info.verdict = Some(value));
@@ -431,6 +443,7 @@ mod tests {
             sched_unapplied: None,
             selection: None,
             verdict: None,
+            accepted_errors: None,
         };
         let path = attach(dir.path(), info).unwrap();
         assert_eq!(path, dir.path().join(LOG_FILE_NAME));
@@ -464,6 +477,7 @@ mod tests {
 
         // The second write (issue #0035): the file is rewritten in full,
         // keeping everything `attach` captured.
+        record_accepted_errors(vec!["[c.contract.yaml]: [r] error: e (at x)".to_string()]);
         record_sched_unapplied(serde_json::json!([{ "node": "/a/b", "task": "rt" }]));
         let info: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(dir.path().join(RUN_INFO_FILE_NAME)).unwrap(),
@@ -471,6 +485,11 @@ mod tests {
         .unwrap();
         assert_eq!(info["version"], "9.9.9-test", "identity survives: {info}");
         assert_eq!(info["sched_unapplied"][0]["node"], "/a/b", "{info}");
+        // play_launch #104: the accepted contract errors survive a later write.
+        assert_eq!(
+            info["accepted_errors"][0], "[c.contract.yaml]: [r] error: e (at x)",
+            "{info}"
+        );
     }
 
     #[test]

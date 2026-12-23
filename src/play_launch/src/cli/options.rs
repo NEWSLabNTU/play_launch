@@ -665,6 +665,16 @@ pub struct ResolveArgs {
     #[arg(long)]
     pub no_provider_contracts: bool,
 
+    /// Accept the contract errors of these rules (play_launch #104), e.g.
+    /// `--accept-errors fault-reaction-time`. By default any contract error
+    /// refuses the model, so a contract that states a requirement the system
+    /// fails can never be run. A rule named here lets the run go ahead under
+    /// its errors: each is printed and
+    /// written into the model's `meta.diagnostics`. Errors of
+    /// any other rule still refuse. Repeatable, or comma-separated.
+    #[arg(long, value_name = "RULE", value_delimiter = ',')]
+    pub accept_errors: Vec<String>,
+
     /// Path to a scheduling platform file (v2 `.yaml` or legacy `.toml`).
     #[arg(long)]
     pub sched: Option<std::path::PathBuf>,
@@ -1206,6 +1216,16 @@ pub struct ContractOptions {
     #[arg(long)]
     pub no_provider_contracts: bool,
 
+    /// Accept the contract errors of these rules (play_launch #104), e.g.
+    /// `--accept-errors fault-reaction-time`. By default any contract error
+    /// refuses the model, so a contract that states a requirement the system
+    /// fails can never be run. A rule named here lets the run go ahead under
+    /// its errors: each is logged at start, written to `run_info.json`, and
+    /// shown on the Health page as an open error for the whole run. Errors of
+    /// any other rule still refuse. Repeatable, or comma-separated.
+    #[arg(long, value_name = "RULE", value_delimiter = ',')]
+    pub accept_errors: Vec<String>,
+
     /// Runtime enforcement mode for manifest contracts (Phase 36.3).
     /// Contracts come from any channel (overlay/provider); with no
     /// contracts resolved the engine has nothing to enforce. Off: no runtime
@@ -1390,6 +1410,7 @@ impl Default for ContractOptions {
         Self {
             contracts: Vec::new(),
             no_provider_contracts: false,
+            accept_errors: Vec::new(),
             enforce_rules: EnforceMode::Warn,
             interception: None,
             record_events: false,

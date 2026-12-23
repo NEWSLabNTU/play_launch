@@ -11,7 +11,7 @@
 use crate::cli::options::LaunchCommandArgs;
 use eyre::Result;
 use std::collections::BTreeMap;
-use tracing::info;
+use tracing::{info, warn};
 
 // `resolve_launch_file` was a byte-identical copy of the library's, whose
 // error message this fix wave also had to correct in two places at once.
@@ -61,7 +61,7 @@ pub fn handle_launch(cmd_args: &LaunchCommandArgs) -> Result<()> {
             super::parse_launch_arguments(&launch_arguments)
                 .into_iter()
                 .collect();
-        let model = ros_launch_resolve::model::build_checked_model(
+        let (model, accepted) = ros_launch_resolve::model::build_checked_model_accepting(
             ros_launch_resolve::model::ModelBuildInputs {
                 dump: &dump,
                 launch_path: Some(&launch_path),
@@ -79,8 +79,16 @@ pub fn handle_launch(cmd_args: &LaunchCommandArgs) -> Result<()> {
                 explain: false,
                 process_per_composable: args.common.containers.container_mode
                     == crate::cli::options::ContainerMode::Isolated,
+                accept_errors: &args.common.contract_opts.accept_errors,
             },
         )?;
+        // play_launch #104: a run made under a failing requirement must never
+        // read as a clean one. Each accepted error is a warning here, and
+        // `play` records it in run_info.json and on the Health page.
+        let accepted: Vec<String> = accepted.into_iter().map(|a| a.text).collect();
+        for a in &accepted {
+            warn!("running under an accepted contract error (--accept-errors): {a}");
+        }
 
         if check {
             // `build_checked_model` above already ran contracts and scheduling
@@ -97,6 +105,8 @@ pub fn handle_launch(cmd_args: &LaunchCommandArgs) -> Result<()> {
             // for with `--check` is output, not logging. Under
             // `RUST_LOG=error` an `info!` verdict vanished entirely, leaving
             // `--check` silent. `run --check` prints the same way.
+            // play_launch #104: or clean but for the errors `--accept-errors`
+            // named, which the diagnostics below list.
             let diagnostics = model.meta.diagnostics.len();
             println!(
                 "check passed: {} node(s), {} diagnostic(s)",
@@ -122,6 +132,7 @@ pub fn handle_launch(cmd_args: &LaunchCommandArgs) -> Result<()> {
             target: args.common.sched_opts.target.clone(),
             isolated: args.common.containers.container_mode
                 == crate::cli::options::ContainerMode::Isolated,
+            accept_errors: args.common.contract_opts.accept_errors.clone(),
         });
 
         info!("Step 3/3: Replaying launch execution...");
@@ -132,6 +143,7 @@ pub fn handle_launch(cmd_args: &LaunchCommandArgs) -> Result<()> {
             selection,
             run_control,
             Some(source),
+            accepted,
         )
         .await
     })

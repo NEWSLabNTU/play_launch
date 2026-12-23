@@ -160,6 +160,19 @@ pub fn handle_up(args: &cli::options::UpArgs) -> eyre::Result<()> {
 
     // Note: ROS service discovery and anchor process now started in play() async function (Phase 2, 4)
 
+    // play_launch #104: a model `resolve --accept-errors` wrote says which
+    // contract errors it was emitted under; the run is made under them.
+    let accepted: Vec<String> = system_model
+        .meta
+        .diagnostics
+        .iter()
+        .filter_map(|d| d.strip_prefix(ros_launch_resolve::model::ACCEPTED_ERROR_PREFIX))
+        .map(str::to_string)
+        .collect();
+    for a in &accepted {
+        tracing::warn!("running under an accepted contract error (the model's): {a}");
+    }
+
     let runtime = build_tokio_runtime()?;
     super::common::run_to_end(
         runtime,
@@ -170,6 +183,7 @@ pub fn handle_up(args: &cli::options::UpArgs) -> eyre::Result<()> {
             selection,
             run_control,
             None,
+            accepted,
         ),
     )
 }
@@ -189,6 +203,8 @@ pub(crate) async fn play(
     selection_spec: ros_launch_resolve::selection::SelectionSpec,
     run_control: super::run_control::RunControl,
     launch_source: Option<std::sync::Arc<crate::web::selection::LaunchSource>>,
+    // play_launch #104: the contract errors the model was emitted under.
+    accepted_errors: Vec<String>,
 ) -> eyre::Result<()> {
     debug!("=== Starting play() function ===");
 
@@ -572,6 +588,7 @@ pub(crate) async fn play(
             startup_tx,
             trends: trends_rx,
             model: system_model.clone(),
+            accepted_errors: accepted_errors.clone(),
             shutdown: shutdown_signal.clone(),
         },
     ));
@@ -583,6 +600,9 @@ pub(crate) async fn play(
         &log_dir,
         crate::util::run_log::RunInfo::capture(common.config.as_deref()),
     );
+    if !accepted_errors.is_empty() {
+        crate::util::run_log::record_accepted_errors(accepted_errors.clone());
+    }
     if selection.is_partial() {
         crate::util::run_log::record_selection(serde_json::json!({
             "only": selection.spec_only,

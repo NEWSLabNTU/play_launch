@@ -24,6 +24,7 @@ pub fn handle_resolve(args: &ResolveArgs) -> Result<()> {
         out: args.out.clone(),
         explain: args.explain,
         process_per_composable: false,
+        accept_errors: Vec::new(),
         selection: None,
     })
 }

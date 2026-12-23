@@ -2,6 +2,7 @@
 
 export type Subject = { 
 /**
- * `endpoint`, `topic`, `node`, `member` or `process`.
+ * `endpoint`, `topic`, `node`, `member`, `process`, or `contract` (an
+ * accepted contract error, play_launch #104).
  */
 kind: string, name: string, };

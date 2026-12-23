@@ -50,6 +50,9 @@ pub struct LaunchSource {
     pub sched: Option<PathBuf>,
     pub target: String,
     pub isolated: bool,
+    /// play_launch #104: `--accept-errors`, so a reload accepts what the
+    /// launch did.
+    pub accept_errors: Vec<String>,
 }
 
 impl LaunchSource {
@@ -85,6 +88,7 @@ impl LaunchSource {
                 target: self.target.as_str(),
                 explain: false,
                 process_per_composable: self.isolated,
+                accept_errors: &self.accept_errors,
             },
         )?;
         Ok((model, dump))
