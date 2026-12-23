@@ -167,3 +167,20 @@ jobs:
       env:
         PLAY_LAUNCH_FIELD_CENSUS_NANO_ROS: external/nano-ros
       run: just check
+
+  # The one required check (repository ruleset `main-rules`). Branch
+  # protection names this job and nothing else, so adding or renaming a job
+  # above needs no ruleset change; add it to `needs` instead. It runs even
+  # when a needed job failed or was skipped, and fails then, so a PR never
+  # waits on a check that has no verdict. No path filters on this workflow:
+  # a required check that does not run blocks a PR forever.
+  gate:
+    if: always()
+    needs: [layer2-isolation, build-and-test]
+    runs-on: ubuntu-latest
+    steps:
+    - name: Every needed job passed
+      run: |
+        echo '${{ toJSON(needs) }}'
+        test "${{ needs.layer2-isolation.result }}" = success
+        test "${{ needs.build-and-test.result }}" = success
