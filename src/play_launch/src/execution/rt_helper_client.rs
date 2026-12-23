@@ -385,6 +385,12 @@ const RESERVATION_SETTLE: [Duration; 7] = [
     Duration::from_secs(15),
 ];
 
+/// [`apply_sched`] sweeps (apply, then read back) until a sweep finds no
+/// new thread and no difference, at most this many times ...
+const APPLY_SWEEPS_MAX: usize = 10;
+/// ... or for this long, before a difference counts as not held.
+const APPLY_SETTLE_MAX: Duration = Duration::from_millis(500);
+
 /// Give the threads a reserved node starts after its first apply their
 /// planned `SCHED_FIFO` (#0138).
 ///
@@ -453,20 +459,56 @@ pub async fn apply_sched(
     pid: u32,
     task: &AppliedTask,
 ) -> Result<(), SchedApplyError> {
-    let applied = match helper {
-        Some(h) => h.apply(pid, task).await,
-        None => crate::execution::sched_apply::apply_task(pid, task),
-    };
-    let result = applied.and_then(|()| {
-        let differs = play_launch::sched::deviations(pid, task);
-        if differs.is_empty() {
-            return Ok(());
+    // The apply sets each thread the process has when it runs. A thread
+    // cloned meanwhile from one not yet set inherits the old placement, and a
+    // process still starting does that routinely (rclcpp starts its executor,
+    // DDS and rosout threads over hundreds of ms on a loaded host): read back,
+    // it differed, and `strict` failed a node that would have run as planned.
+    // So the sweep repeats, apply then read back, until one finds no new
+    // thread and no difference: a fixed point, which adapts to the host where
+    // a fixed count would not. Only past the bound does a difference count as
+    // not held, naming the threads still off. A thread started after the
+    // apply has settled is the audit's (`sched_audit`, every 5 s:
+    // `sched_changed`, `sched_not_applied`), not this loop's.
+    let started = std::time::Instant::now();
+    // The threads before the first apply: unchanged after it and read back
+    // as planned, one sweep settles.
+    let mut seen = play_launch::sched::thread_ids(pid);
+    seen.sort_unstable();
+    let mut result;
+    let mut sweeps = 0;
+    loop {
+        sweeps += 1;
+        let applied = match helper {
+            Some(h) => h.apply(pid, task).await,
+            None => crate::execution::sched_apply::apply_task(pid, task),
+        };
+        let mut tids = play_launch::sched::thread_ids(pid);
+        tids.sort_unstable();
+        let new_threads = tids != seen;
+        seen = tids;
+        result = applied.and_then(|()| {
+            let differs = play_launch::sched::deviations(pid, task);
+            if differs.is_empty() {
+                return Ok(());
+            }
+            Err(SchedApplyError::NotHeld {
+                pid,
+                detail: crate::execution::sched_audit::describe(&differs),
+            })
+        });
+        let settled = result.is_ok() && !new_threads;
+        let bounded = sweeps >= APPLY_SWEEPS_MAX || started.elapsed() >= APPLY_SETTLE_MAX;
+        match &result {
+            Err(e) if !matches!(e, SchedApplyError::NotHeld { .. }) => break,
+            _ if settled || bounded => break,
+            Err(SchedApplyError::NotHeld { detail, .. }) => {
+                debug!("sched: {member} (pid {pid}): sweep {sweeps} differed, again: {detail}")
+            }
+            _ => {}
         }
-        Err(SchedApplyError::NotHeld {
-            pid,
-            detail: crate::execution::sched_audit::describe(&differs),
-        })
-    });
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     crate::execution::sched_audit::register(member, pid, task, result.is_ok());
     if result.is_ok() && matches!(task.policy, SchedPolicy::Deadline) {
         tokio::spawn(settle_reservation(
