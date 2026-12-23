@@ -694,6 +694,20 @@ test:
     echo ""
     just _run-suites fast
 
+# CI's parallel jobs (`.github/workflows/ci.yml`): `just test-suites unit`, and
+# `just test-suites integration count:K/N` once per shard. Together they run
+# what `just test` runs.
+test-suites mode partition="":
+    #!/usr/bin/env bash
+    set -e
+    if [ "{{ mode }}" = "unit" ]; then
+        echo "=== C++ build check ==="
+        source /opt/ros/{{ros_distro}}/setup.bash
+        colcon build --packages-select play_launch_msgs play_launch_container --symlink-install --base-paths src --cmake-args -DCMAKE_BUILD_TYPE=Release 2>&1
+        echo ""
+    fi
+    just _run-suites {{ mode }} "{{ partition }}"
+
 # Run the container's C++ unit tests (phase 64: control-channel JSON codec)
 #
 # Separate from `test` because it needs a colcon test run rather than cargo:
@@ -796,7 +810,12 @@ test-all:
 # PASS/FAIL lines, the summaries, real failure output — and the SKIP messages,
 # which now appear inline where they happen instead of only in a trailing
 # report.
-_run-suites mode="fast":
+# Modes: `fast` (`just test`), `all` (`just test-all`), and for CI's parallel
+# jobs `unit` (the unit suites and the wheel's entry point) and `integration`
+# (the fast integration set alone). `partition` (`count:K/N`) gives one CI
+# shard its part of the integration set; the N shards together run exactly
+# the set `fast` runs, so no test is dropped by splitting.
+_run-suites mode="fast" partition="":
     #!/usr/bin/env bash
     # Deliberately no `set -e`/`set -u`: this recipe collects failures across
     # suites and reports them together, and ROS's own setup.bash reads unbound
@@ -823,6 +842,7 @@ _run-suites mode="fast":
         echo ""
     }
 
+    if [ "{{ mode }}" != "integration" ]; then
     run "Parser unit tests" src/ros-launch-resolve/parser -p play_launch_parser
     run "play_launch unit tests" src/play_launch --lib
     run "ros-launch-resolve unit tests (layer 2)" src/ros-launch-resolve -p ros-launch-resolve -p ros-launch-rt-engine
@@ -831,11 +851,15 @@ _run-suites mode="fast":
     python3 -m pytest -q tests/python 2>&1 | tee -a "$log" | tail -3
     [ "${PIPESTATUS[0]}" = 0 ] || failed=1
     echo ""
+    fi
+    part=()
+    [ -n "{{ partition }}" ] && part=(--partition "{{ partition }}")
     if [ "{{ mode }}" = "all" ]; then
         run "Integration tests (all)" tests
-    else
-        run "Integration tests (fast)" tests \
-            -E 'not binary(autoware) & not binary(io_stress) & not binary(rt_workspace) & not test(/launch/)'
+    elif [ "{{ mode }}" != "unit" ]; then
+        run "Integration tests (fast{{ if partition != "" { ", " + partition } else { "" } }})" tests \
+            -E 'not binary(autoware) & not binary(io_stress) & not binary(rt_workspace) & not test(/launch/)' \
+            "${part[@]}"
     fi
 
     # A test that skips still reports PASSED, so a guard that starts always
