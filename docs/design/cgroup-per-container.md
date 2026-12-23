@@ -177,6 +177,11 @@ global `MemAvailable` floor, because it measures actual stalling rather than
 free bytes — would work on a developer desktop and silently degrade on the
 exact hardware that needs it. Do not build on it without a fallback.
 
+The Health page's host check reads host-wide PSI where it exists
+(`memory_pressure`, `io_pressure`, `cpu_pressure`) and reads nothing in its
+place where it does not; no decision depends on it, so the vehicle loses a
+report, not a behaviour.
+
 ## The trade no Linux feature bridges
 
 Attempting `cgroup.type=threaded` under a subtree with the memory controller

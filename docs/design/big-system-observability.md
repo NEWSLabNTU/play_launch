@@ -209,7 +209,12 @@ middleware in effect and DDS config variables it ignores, Cyclone's
 orphaned Fast DDS files (by `/proc/locks`, read-only), free disk under the
 log directory, swap rate; issues `rmw_config_ignored`, `socket_buffer`,
 `shm_full`, `shm_zombies`, `disk_low`, `swapping`, and a Host section on the
-Health page. Multicast on the DDS interface is not checked. Original
+Health page. Multicast on the DDS interface is not checked. Since
+2026-12-23 also pressure stall information (`/proc/pressure/{cpu,memory,io}`,
+share of the 60 s period from the change in `total`): `memory_pressure`
+(some 10% or full 2%, an error at full 20%), `io_pressure` (full 10%) and
+`cpu_pressure` (information, some 80%). A kernel without PSI, which
+`5.15.148-tegra` is, shows the row as not reported and raises nothing. Original
 proposal: A one-time-plus-periodic panel:
 `net.core.rmem_max`/`wmem_max` against the middleware's recommendation
 (Autoware's DDS guide lists the values), `/dev/shm` usage and segments
