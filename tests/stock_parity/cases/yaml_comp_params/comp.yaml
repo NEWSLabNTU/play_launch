@@ -1,0 +1,12 @@
+# One section per node: the wildcard every composable takes, and one keyed by
+# each node's fully qualified name.
+/**:
+  ros__parameters:
+    shared: 7
+/in_container:
+  ros__parameters:
+    only_in_container: true
+    after: overridden_by_the_inline_after
+/lns/loaded:
+  ros__parameters:
+    only_loaded: 2.5

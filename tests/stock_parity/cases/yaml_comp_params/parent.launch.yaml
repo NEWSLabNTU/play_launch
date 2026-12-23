@@ -1,0 +1,28 @@
+# GitHub #29: a YAML-frontend composable's `param: [{ from: ... }]` reaches
+# its LoadNode request, inside a container and through load_composable_node,
+# merged in order with the inline entries.
+launch:
+  - node_container:
+      pkg: rclcpp_components
+      exec: component_container
+      name: yc
+      namespace: ""
+      composable_node:
+        - pkg: demo_nodes_cpp
+          plugin: demo_nodes_cpp::Talker
+          name: in_container
+          param:
+            - name: before
+              value: 1
+            - from: $(dirname)/comp.yaml
+            - name: after
+              value: x
+  - load_composable_node:
+      target: /yc
+      composable_node:
+        - pkg: demo_nodes_cpp
+          plugin: demo_nodes_cpp::Listener
+          name: loaded
+          namespace: lns
+          param:
+            - from: $(dirname)/comp.yaml
