@@ -6400,8 +6400,10 @@ fn a_sampled_read_waits_for_its_readers_next_release() {
         "warning[chain-latency]: event chain 's.cloud' (scope 0) max_latency_ms (100) is less \
          than critical path: /s/planner = 160.00ms (10.00ms event-segment + 150.00ms \
          sampling_cost)",
-        "info[read-wait-unknown]: event chain 's.blind' (scope 0): /s/planner2/plan reads a \
+        "warning[read-wait-unknown]: event chain 's.blind' (scope 0): /s/planner2/plan reads a \
          sampled input",
+        // #0134: 10ms is what the known steps cost, not a bound.
+        "its 10.00ms is a lower bound, so max_latency (100ms) is not shown to hold",
     ] {
         assert!(out.contains(want), "expected `{want}`:\n{out}");
     }

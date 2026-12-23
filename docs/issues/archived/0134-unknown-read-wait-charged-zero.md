@@ -1,7 +1,7 @@
 ---
 id: 134
 title: "An unknown read wait at an input-triggered reader is charged 0 ms on the route"
-status: open
+status: resolved
 type: bug
 severity: medium
 ---
@@ -28,3 +28,16 @@ Either the verdict is "unverified" with the gap named (as
 `feasible ON INCOMPLETE EVIDENCE` does for cost), or the finding is a
 warning that says the total is a lower bound. Check rlm's `derive`, which
 computes the same route, for the same default.
+
+## Resolution (2026-12-23)
+
+`read-wait-unknown` now lists the unknown waits on every branch the total
+was decided over (`CriticalPath::decided`, #0139), not on the winning route
+alone. Where the total fits `max_latency` it is a **warning** saying the
+total is a lower bound and the chain is not shown to hold; where the total
+is already over, `chain-latency` reports it and this stays an info. The
+fixture `contract_chain_reads` (`s.blind`) checks the warning in the
+resolver's unit test and in `manifest_check.rs`.
+
+rlm's `derive` does not compute read waits at all (no `read_wait` in
+`derive/src` at v0.3.64), so it has no such default to fix.

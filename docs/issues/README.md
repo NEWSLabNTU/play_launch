@@ -23,9 +23,6 @@ tracker of its own. Name the repo in the issue body. `ros-launch-resolve` and
 **#0137** -- `nice`, a multi-CPU `cpus` and `uclamp_*` overrides never reach a
 launch. See `0137-nice-cpus-and-uclamp-overrides-never-reach-a-launch.md`.
 
-**#0134** -- an unknown read wait at an input-triggered reader is charged 0 ms
-on the route (L4). See `0134-unknown-read-wait-charged-zero.md`.
-
 **#0133** -- the newest PyPI release reads rlm v0.3.36 (L4's CI needs
 v0.3.51+). See `0133-pypi-release-behind-rlm.md`.
 
@@ -70,6 +67,11 @@ time out under the full suite's load and pass alone. See
 frontmatter disagree.
 
 ## Resolved
+
+**#0134** -- an unknown read wait was charged 0 ms and a chain could read as
+fitting: `read-wait-unknown` now covers every branch the total was decided
+over, and is a warning naming the total a lower bound where it fits. See
+`archived/0134-unknown-read-wait-charged-zero.md`.
 
 **#0122** -- a contract beside the root launch file could not read an arg
 the root file declares with a default: the root scope kept only the

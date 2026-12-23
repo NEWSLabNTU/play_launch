@@ -13,7 +13,8 @@
 #
 # `s.blind`: the same read where nothing states the trigger's gap (no
 # `max_outage`, no rate for /s/route2): the route charges the wait nothing
-# and `read-wait-unknown` says so.
+# and `read-wait-unknown` says so: a warning, since 10ms is a lower bound
+# and the chain is not shown to fit (#0134).
 nodes:
   ctrl:
     pub:

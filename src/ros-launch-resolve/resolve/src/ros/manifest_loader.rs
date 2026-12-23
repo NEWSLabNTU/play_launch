@@ -6961,24 +6961,51 @@ fn check_scope_path_critical_path(
 
         // Design issue 65: a read by an input-triggered path waits for its
         // trigger, and where nothing states that gap the total charges it
-        // nothing. Absent is not zero, so say which reads.
-        if !cp.unknown_reads.is_empty() {
+        // nothing. Absent is not zero, so say which reads. Every branch the
+        // total was decided over counts, not the route alone: an unknown wait
+        // read as 0 can make its branch lose and still be the longer (#0139).
+        // Where the total fits, it is only a lower bound, so the chain is not
+        // shown to fit: a warning, not an info (#0134). Where it does not fit,
+        // `chain-latency` already says so and this stays an info.
+        let mut unknown_reads = cp.decided.unknown_reads.clone();
+        for r in &cp.unknown_reads {
+            if !unknown_reads.contains(r) {
+                unknown_reads.push(r.clone());
+            }
+        }
+        unknown_reads.sort();
+        unknown_reads.dedup();
+        if !unknown_reads.is_empty() {
+            let fits = cp.total_ms <= declared;
             index.merge_diagnostics.push(Diagnostic {
                 rule_id: "read-wait-unknown".to_string(),
-                severity: Severity::Info,
+                severity: if fits {
+                    Severity::Warning
+                } else {
+                    Severity::Info
+                },
                 message: format!(
                     "event chain '{}' (scope {}): {} read{} a sampled input when {} \
                      trigger arrives, and the wait for it is unknown (no `max_outage` on the \
                      triggering subscription, no rate for its topic), so the route charges it \
-                     nothing",
+                     nothing{}",
                     scope_path.path_name,
                     scope_path.scope_id,
-                    cp.unknown_reads.join(", "),
-                    if cp.unknown_reads.len() == 1 { "s" } else { "" },
-                    if cp.unknown_reads.len() == 1 {
+                    unknown_reads.join(", "),
+                    if unknown_reads.len() == 1 { "s" } else { "" },
+                    if unknown_reads.len() == 1 {
                         "its"
                     } else {
                         "their"
+                    },
+                    if fits {
+                        format!(
+                            ": its {:.2}ms is a lower bound, so max_latency ({declared}ms) \
+                             is not shown to hold. State the wait to judge it",
+                            cp.total_ms
+                        )
+                    } else {
+                        String::new()
                     },
                 ),
                 path: format!("event_chains.{}", scope_path.path_name),
@@ -13234,6 +13261,20 @@ mod chain_route_tests {
                  sampling_cost)"
         ));
         assert!(msg("read-wait-unknown", "s.blind").contains("/s/planner2/plan"));
+        // #0134: the chain's 10ms fits its 100ms only because the unknown wait
+        // was read as 0, so it is a warning that says the total is a lower
+        // bound, never a silent fit.
+        let blind = index
+            .merge_diagnostics
+            .iter()
+            .find(|d| d.rule_id == "read-wait-unknown")
+            .unwrap();
+        assert_eq!(blind.severity, Severity::Warning);
+        assert!(
+            blind.message.contains("its 10.00ms is a lower bound"),
+            "{}",
+            blind.message
+        );
     }
 
     #[test]

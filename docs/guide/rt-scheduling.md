@@ -717,8 +717,11 @@ mapper design](../superpowers/specs/2026-07-17-chain-aware-mapper-design.md).
    jitter, or, for a path released by an input like `fwd`, that input's
    worst gap (its subscriber's `max_outage`, else its topic's period). The
    wait is part of the sampling cost. Where nothing states the gap,
-   `read-wait-unknown` (info) names the read rather than charging it
-   nothing in silence. `sampled-unread` warns about a cached input that no
+   `read-wait-unknown` names the read rather than charging it nothing in
+   silence. It is a warning when the chain's total fits its `max_latency`,
+   since that total is then only a lower bound and the chain is not shown
+   to fit, and an info when `chain-latency` already reports the total as
+   too long. `sampled-unread` warns about a cached input that no
    path reads on a node with no timer, and `reads-unknown` refuses a
    `reads:` that names no cached input of the node.
 

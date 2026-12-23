@@ -148,9 +148,8 @@ issues = [126]
 id = "P4b"
 [property.static]
 status = "partial"
-note = "The route's sum is made of the bounds its paths declare (`chain-latency`), and again of their analysed response times (`chain-response-time`), which are bounds only where every fact is stated (P1). In the first, an unknown read wait adds 0 ms and is only reported as info, so a chain can appear to fit on a total that is too low."
-evidence = [{ kind = "rule", ref = "chain-sampling-feasibility" }, { kind = "rule", ref = "chain-unrouted" }, { kind = "rule", ref = "chain-response-time" }]
-issues = [134]
+note = "The route's sum is made of the bounds its paths declare (`chain-latency`), and again of their analysed response times (`chain-response-time`), which are bounds only where every fact is stated (P1). In the first, an unknown read wait on any branch the total was decided over makes the total a lower bound, reported as a warning (`read-wait-unknown`), never a fit."
+evidence = [{ kind = "rule", ref = "chain-sampling-feasibility" }, { kind = "rule", ref = "chain-unrouted" }, { kind = "rule", ref = "chain-response-time" }, { kind = "rule", ref = "read-wait-unknown" }]
 [property.runtime]
 status = "planned"
 [property.monitor]
@@ -312,13 +311,12 @@ status = "n/a"
 id = "P10"
 [property.static]
 status = "partial"
-note = "A monitor that lacks a number logs the bound as unverified and judges nothing. The chain route still charges an unknown read wait as zero."
+note = "A monitor that lacks a number logs the bound as unverified and judges nothing. A chain whose route has an unknown read wait is not shown to fit: its total is reported as a lower bound (warning)."
 evidence = [
   { kind = "monitor-key", ref = "rate-unverified" },
   { kind = "monitor-key", ref = "detection-unverified" },
   { kind = "rule", ref = "read-wait-unknown" },
 ]
-issues = [134]
 [property.runtime]
 status = "n/a"
 [property.monitor]

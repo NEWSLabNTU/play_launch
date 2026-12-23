@@ -158,9 +158,8 @@ Event-chain latency, latest and earliest route.
 
 - **Proved: partly.** Proved for one route of input-triggered and timer paths: a passing chain check bounds every run that meets the named premises (paths and timers behave as declared, nothing is lost, timers have started, order is kept up to the last timer). Not covered: routes that meet, sync, and earliest against latest. No build is checked with it yet.
   Evidence: `RlmProofs.Compose.Latency.certified_route` (theorem).
-- **Checked before it runs: partly.** The route's sum is made of the bounds its paths declare (`chain-latency`), and again of their analysed response times (`chain-response-time`), which are bounds only where every fact is stated (P1). In the first, an unknown read wait adds 0 ms and is only reported as info, so a chain can appear to fit on a total that is too low.
-  Evidence: `chain-latency` (check), `chain-sampling-feasibility` (check), `chain-unrouted` (check), `chain-response-time` (check).
-  Open: [#0134](../issues/0134-unknown-read-wait-charged-zero.md).
+- **Checked before it runs: partly.** The route's sum is made of the bounds its paths declare (`chain-latency`), and again of their analysed response times (`chain-response-time`), which are bounds only where every fact is stated (P1). In the first, an unknown read wait on any branch the total was decided over makes the total a lower bound, reported as a warning (`read-wait-unknown`), never a fit.
+  Evidence: `chain-latency` (check), `chain-sampling-feasibility` (check), `chain-unrouted` (check), `chain-response-time` (check), `read-wait-unknown` (check).
 - **Monitored while it runs: partly.** A chain is judged only where its output carries the input's stamp; otherwise `latency-unverified` is logged. Across a sampled hop a loop's latency is an estimate and never a violation.
   Evidence: `max-latency-runtime` (monitor), `loop-latency-runtime` (monitor).
 
@@ -268,9 +267,8 @@ Monitor soundness: a monitor reports every violation it is meant to.
 
 Honest gap reports: a missing number is reported, never assumed.
 
-- **Checked before it runs: partly.** A monitor that lacks a number logs the bound as unverified and judges nothing. The chain route still charges an unknown read wait as zero.
+- **Checked before it runs: partly.** A monitor that lacks a number logs the bound as unverified and judges nothing. A chain whose route has an unknown read wait is not shown to fit: its total is reported as a lower bound (warning).
   Evidence: `availability-unproven` (check), `rate-unverified` (monitor), `detection-unverified` (monitor), `read-wait-unknown` (check).
-  Open: [#0134](../issues/0134-unknown-read-wait-charged-zero.md).
 
 ### P11
 
