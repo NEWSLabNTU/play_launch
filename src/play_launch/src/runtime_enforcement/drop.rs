@@ -154,7 +154,8 @@ impl LossMonitor {
     /// pending cap) and return each loss as (subscription, stamp, how).
     /// A subscription is judged against `bound_of(sub)`; one with no bound
     /// is not judged. A publish settles once every judged subscription's
-    /// `max_latency`, and [`SETTLE_NS`], have passed since it. With
+    /// `max_latency`, and [`SETTLE_NS`], have passed since it, as
+    /// (subscription, stamp, how, breach instant). With
     /// `all_read` (the run has ended and every ring is drained, #81) no take
     /// can still be on its way, so [`SETTLE_NS`] is not waited for: a
     /// publish settles once every judged `max_latency` has passed, and one
@@ -164,7 +165,7 @@ impl LossMonitor {
         now_ns: u64,
         all_read: bool,
         bound_of: impl Fn(u64) -> Option<LateBound>,
-    ) -> Vec<(u64, u64, Lost)> {
+    ) -> Vec<(u64, u64, Lost, Option<u64>)> {
         let bounds: HashMap<u64, Option<LateBound>> =
             self.subs.keys().map(|&s| (s, bound_of(s))).collect();
         let wait = bounds
@@ -198,7 +199,13 @@ impl LossMonitor {
                     Some(_) => None,
                 };
                 if let Some(l) = lost {
-                    out.push((sub, stamp, l));
+                    // The breach instant (#84): the publish plus the bound,
+                    // on the publisher's clock; across a link whose clocks
+                    // are not synced it is not known on this one.
+                    let breach = bound
+                        .timed
+                        .then(|| pub_ns.saturating_add(bound.max_latency_ns));
+                    out.push((sub, stamp, l, breach));
                 }
             }
         }
@@ -262,7 +269,10 @@ mod tests {
         let v = m.settle(40 + SETTLE_NS, false, |_| Some(bound(30)));
         assert_eq!(
             v,
-            vec![(7, 2, Lost::Never), (7, 3, Lost::Late { latency_ns: 50 })]
+            vec![
+                (7, 2, Lost::Never, Some(60)),
+                (7, 3, Lost::Late { latency_ns: 50 }, Some(70))
+            ]
         );
     }
 
@@ -299,7 +309,7 @@ mod tests {
         let v = m.settle(10 + SETTLE_NS, false, |s| {
             Some(bound(if s == 1 { 30 } else { 100 }))
         });
-        assert_eq!(v, vec![(1, 5, Lost::Late { latency_ns: 50 })]);
+        assert_eq!(v, vec![(1, 5, Lost::Late { latency_ns: 50 }, Some(40))]);
     }
 
     /// A subscription with no `max_latency` is not judged: a sample it
@@ -349,7 +359,7 @@ mod tests {
         };
         assert_eq!(
             m.settle(10 + SETTLE_NS, false, untimed),
-            vec![(1, 6, Lost::Never)]
+            vec![(1, 6, Lost::Never, None)]
         );
     }
 }

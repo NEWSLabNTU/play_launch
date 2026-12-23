@@ -75,8 +75,22 @@ pub struct RuntimeViolation {
     /// Resolved topic FQN (or service FQN).
     pub fqn: String,
     pub message: String,
-    /// `clock_gettime(CLOCK_MONOTONIC)` ns when the violation was
-    /// observed (sourced from the interception event when available).
+    /// The breach instant (rlm `dynamic.md`, play_launch #32): the earliest
+    /// instant, `CLOCK_MONOTONIC` ns on the trace's clock, at which the
+    /// trace decides the violation. Absent where this monitor does not
+    /// compute it yet, or where it is on a far end's clock with an unknown
+    /// offset; never a guess.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub breach_ns: Option<u64>,
+    /// The trace instant at which the monitor decided it: the event that
+    /// broke the bound, or the tick that found silence (#84).
+    pub judged_ns: u64,
+    /// `CLOCK_MONOTONIC` ns when the violation was emitted (#84). The time
+    /// from `breach_ns` to here is the realizer's detection delay.
+    pub reported_ns: u64,
+    /// The same as `judged_ns`, kept for one release. It used to mean the
+    /// breach instant for `outage-runtime` and `outages-runtime` and the
+    /// judging instant for every other rule (#84).
     pub timestamp_ns: u64,
     /// Where a `hazard-reaction` was seen, when it was not the sink's
     /// publish: `take` for a sink published off-host (phase 83 F2), whose
@@ -809,12 +823,13 @@ impl RuleEngine {
                                     )
                                 }
                             };
-                            self.emit(
+                            self.emit_breach(
                                 "arrival-curve-runtime".to_string(),
                                 Severity::Error,
                                 fqn.clone(),
                                 message,
                                 event.monotonic_ns,
+                                Some(event.monotonic_ns),
                             );
                         }
                     }
@@ -1018,12 +1033,13 @@ impl RuleEngine {
                          end outside the tree)",
                         event.topic_hash
                     );
-                    self.emit(
+                    self.emit_breach(
                         "graph-deviation-runtime".to_string(),
                         Severity::Warning,
                         fqn,
                         message,
                         event.monotonic_ns,
+                        Some(event.monotonic_ns),
                     );
                 }
             }
@@ -1111,7 +1127,7 @@ impl RuleEngine {
             }
         }
         for (rule_id, severity, message) in to_emit {
-            self.emit(rule_id, severity, fqn.clone(), message, ts);
+            self.emit_breach(rule_id, severity, fqn.clone(), message, ts, Some(ts));
         }
     }
 
@@ -1205,7 +1221,7 @@ impl RuleEngine {
             } else {
                 ("takes", "subscription")
             };
-            self.emit(
+            self.emit_breach(
                 "max-rate-runtime".to_string(),
                 Severity::Error,
                 fqn.clone(),
@@ -1216,6 +1232,7 @@ impl RuleEngine {
                     min_ns as f64 / 1e6
                 ),
                 ts,
+                Some(ts),
             );
         }
     }
@@ -1229,7 +1246,7 @@ impl RuleEngine {
         match self.rate_gap_bound(&fqn, topic_hash, handle) {
             None => {}
             Some(Err(rate)) => self.note_rate_unverified(&fqn, rate, ts),
-            Some(Ok(bound)) if gap_ns > bound => self.emit(
+            Some(Ok(bound)) if gap_ns > bound => self.emit_breach(
                 "rate-hierarchy-runtime".to_string(),
                 Severity::Error,
                 fqn.clone(),
@@ -1240,6 +1257,7 @@ impl RuleEngine {
                     bound as f64 / 1e6
                 ),
                 ts,
+                Some(ts.saturating_sub(gap_ns - bound)),
             ),
             Some(Ok(_)) => {}
         }
@@ -1358,7 +1376,7 @@ impl RuleEngine {
                     )));
                 }
             }
-            Some(Ok(bound)) if gap_ns > bound => self.emit(
+            Some(Ok(bound)) if gap_ns > bound => self.emit_breach(
                 "sub-rate-runtime".to_string(),
                 Severity::Error,
                 fqn.clone(),
@@ -1370,6 +1388,7 @@ impl RuleEngine {
                     bound as f64 / 1e6
                 ),
                 ts,
+                Some(ts.saturating_sub(gap_ns - bound)),
             ),
             Some(Ok(_)) => {}
         }
@@ -1536,7 +1555,7 @@ impl RuleEngine {
         let upto = o.pending.front().map_or(now_ns, |p| p.1.min(now_ns));
         found.extend(o.monitor.advance(upto));
         let (sub_ref, topic) = (o.sub_ref.clone(), o.topic.clone());
-        self.emit_outages(&sub_ref, &topic, found);
+        self.emit_outages(&sub_ref, &topic, found, now_ns);
     }
 
     fn tick_outages(&mut self, now_ns: u64) {
@@ -1589,11 +1608,17 @@ impl RuleEngine {
             };
             let found = o.monitor.set_expected(expected, now_ns);
             let (sub_ref, topic) = (o.sub_ref.clone(), o.topic.clone());
-            self.emit_outages(&sub_ref, &topic, found);
+            self.emit_outages(&sub_ref, &topic, found, now_ns);
         }
     }
 
-    fn emit_outages(&mut self, sub_ref: &str, topic: &str, found: Vec<outage::OutageFinding>) {
+    fn emit_outages(
+        &mut self,
+        sub_ref: &str,
+        topic: &str,
+        found: Vec<outage::OutageFinding>,
+        judged_ns: u64,
+    ) {
         let node = split_endpoint_ref(sub_ref).map(|(n, _)| n);
         if node
             .as_deref()
@@ -1661,12 +1686,13 @@ impl RuleEngine {
                     at_ns,
                 ),
             };
-            self.emit(
+            self.emit_breach(
                 rule.to_string(),
                 Severity::Error,
                 topic.to_string(),
                 message,
-                at,
+                judged_ns.max(at),
+                Some(at),
             );
         }
     }
@@ -1743,7 +1769,7 @@ impl RuleEngine {
         }
         let age_ms = age_ns as f64 / 1e6;
         if age_ms > bound_ms {
-            self.emit(
+            self.emit_breach(
                 "source-latency-runtime".to_string(),
                 Severity::Error,
                 pub_ref.clone(),
@@ -1753,6 +1779,7 @@ impl RuleEngine {
                      {bound_ms:.2} ms"
                 ),
                 event.monotonic_ns,
+                Some(event.monotonic_ns),
             );
         }
     }
@@ -1898,7 +1925,7 @@ impl RuleEngine {
                  bound is unverified at run time (lossless-unmonitored)"
             )));
         }
-        for (_sub, _stamp, how) in found {
+        for (_sub, _stamp, how, breach) in found {
             let message = match how {
                 drop::Lost::Never => format!(
                     "topic '{fqn}' is lossless, but a subscriber never took one of its samples"
@@ -1909,12 +1936,13 @@ impl RuleEngine {
                     latency_ns as f64 / 1e6
                 ),
             };
-            self.emit(
+            self.emit_breach(
                 "lossless-runtime".to_string(),
                 Severity::Error,
                 fqn.clone(),
                 message,
                 ts,
+                breach,
             );
         }
     }
@@ -2247,7 +2275,7 @@ impl RuleEngine {
                     .arrive(event.monotonic_ns, &curve);
                 for v in found {
                     if let timing::ArrivalViolation::Interarrival { gap_ns, min_ns } = v {
-                        self.emit(
+                        self.emit_breach(
                             "arrival-curve-runtime".to_string(),
                             Severity::Error,
                             fqn.clone(),
@@ -2258,6 +2286,7 @@ impl RuleEngine {
                                 min_ns as f64 / 1e6
                             ),
                             event.monotonic_ns,
+                            Some(event.monotonic_ns),
                         );
                     }
                 }
@@ -2384,12 +2413,13 @@ impl RuleEngine {
              (hash {:#x})",
             runtime_type_hash, declared_hash
         );
-        self.emit(
+        self.emit_breach(
             "consistency-runtime".to_string(),
             Severity::Error,
             fqn,
             message,
             ts,
+            Some(ts),
         );
     }
 
@@ -2418,13 +2448,26 @@ impl RuleEngine {
         severity: Severity,
         fqn: String,
         message: String,
-        timestamp_ns: u64,
+        judged_ns: u64,
+    ) {
+        self.emit_breach(rule_id, severity, fqn, message, judged_ns, None);
+    }
+
+    /// [`Self::emit`] with the breach instant, where the monitor knows it.
+    fn emit_breach(
+        &mut self,
+        rule_id: String,
+        severity: Severity,
+        fqn: String,
+        message: String,
+        judged_ns: u64,
+        breach_ns: Option<u64>,
     ) {
         let key = (rule_id.clone(), fqn.clone());
         if self.seen.contains_key(&key) {
             return;
         }
-        self.seen.insert(key, timestamp_ns);
+        self.seen.insert(key, judged_ns);
         self.violation_count += 1;
         self.trip_strict(&rule_id, &fqn, severity);
 
@@ -2433,7 +2476,10 @@ impl RuleEngine {
             severity,
             fqn,
             message,
-            timestamp_ns,
+            breach_ns,
+            judged_ns,
+            reported_ns: monotonic_now_ns(),
+            timestamp_ns: judged_ns,
             observed_at: None,
         };
         self.sink.note(Note::Violation(v));
@@ -2472,6 +2518,9 @@ impl RuleEngine {
             severity,
             fqn,
             message,
+            breach_ns: None,
+            judged_ns: timestamp_ns,
+            reported_ns: monotonic_now_ns(),
             timestamp_ns,
             observed_at,
         };
@@ -5790,6 +5839,56 @@ mod tests {
             run_rate(rate_view(Some(5.0)), &[0, 100, 206, 300], "r2")
                 .contains("rate-hierarchy-runtime")
         );
+    }
+
+    /// Each violation says when the trace decided it, apart from when the
+    /// monitor judged it and when it was reported (#84). `timestamp_ns` used
+    /// to be the breach for an outage and the judging instant for everything
+    /// else.
+    #[test]
+    fn a_violation_carries_its_breach_judged_and_reported_instants() {
+        use crate::interception::EventKind::{Publish, SubscriptionInit, Take};
+        let ms = 1_000_000u64;
+        let rows = |out: &str| -> Vec<serde_json::Value> {
+            out.lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect()
+        };
+        let one = |out: &str, rule: &str| -> serde_json::Value {
+            rows(out)
+                .into_iter()
+                .find(|v| v["rule_id"] == rule)
+                .unwrap_or_else(|| panic!("no {rule} in {out}"))
+        };
+        // A publish gap of 106 ms against 100 ms + 5 ms: breached 105 ms
+        // after the publish at 100, judged at the late publish at 206.
+        let out = run_rate(rate_view(Some(5.0)), &[0, 100, 206], "times_rate");
+        let v = one(&out, "rate-hierarchy-runtime");
+        assert_eq!(v["breach_ns"], 205 * ms, "{v}");
+        assert_eq!(v["judged_ns"], 206 * ms, "{v}");
+        assert_eq!(v["timestamp_ns"], v["judged_ns"], "{v}");
+        assert!(v["reported_ns"].as_u64().unwrap() > 0, "{v}");
+
+        // max_outage 50 ms: the take at 10, then silence; judged on the tick
+        // at 200, breached at 60.
+        let (mut re, tmp) = trace_engine(
+            sub_view(transmission(Some(5.0), Some(50.0)), true),
+            "times_outage",
+        );
+        re.observe(&ev(SubscriptionInit, "/t", 9, 0, 0));
+        re.observe(&ev(Publish, "/t", 1, 9, 1));
+        re.observe(&ev(Take, "/t", 9, 10, 1));
+        // Never taken: lossless breached at 30 + 5.
+        re.observe(&ev(Publish, "/t", 1, 30, 2));
+        re.tick(200 * ms);
+        re.finish(2_000 * ms);
+        let out = violations(&mut re, &tmp);
+        let _ = std::fs::remove_dir_all(&tmp);
+        let v = one(&out, "outage-runtime");
+        assert_eq!(v["breach_ns"], 60 * ms, "{v}");
+        assert_eq!(v["judged_ns"], 200 * ms, "{v}");
+        let v = one(&out, "lossless-runtime");
+        assert_eq!(v["breach_ns"], 35 * ms, "{v}");
     }
 
     /// `max_rate` (4.3, rlm f7354ef): at most `1 + f·Δ` publishes in any
