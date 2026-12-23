@@ -1003,6 +1003,56 @@ mod tests {
         assert_eq!(bounds(&core)[1], Some(20));
     }
 
+    /// Response times that keep raising each other through messages, across
+    /// CPUs, never settle: the analysis stops after its round limit and gives
+    /// no bound (#0127; no test reached that branch, and ten mutants survived
+    /// in it). `x` on CPU 1 follows `l`, and `h` follows `x` above `l` on CPU 0.
+    /// `h` is late by `x`'s response, and `x` by `l`'s, so each round `l`'s
+    /// window lets in more of `h`, which makes `h` later still: at a cost of
+    /// 4.5 ms in 10 ms the window grows by about one release of `h` a round,
+    /// slowly enough that it is still far from the horizon at the limit.
+    #[test]
+    fn response_times_that_never_settle_give_no_bound() {
+        let every = |period| Release::Every(Fact::Known(Arrival { period, jitter: 0 }));
+        let follows = |producer: &str| Release::After {
+            callback: producer.into(),
+            transit: Fact::Known(0),
+        };
+        let callback = |name: &str, cost, release| Callback {
+            name: name.into(),
+            cost: Fact::Known(cost),
+            best: None,
+            rank: 0,
+            releases: vec![release],
+        };
+        let cores = [
+            Core {
+                threads: vec![
+                    thread("h", 2, vec![callback("h", 4_500_000, follows("x"))]),
+                    thread("l", 1, vec![callback("l", MS, every(10 * MS))]),
+                ],
+                ..Default::default()
+            },
+            Core {
+                threads: vec![thread("x", 1, vec![callback("x", 100_001, follows("l"))])],
+                ..Default::default()
+            },
+        ];
+        let verdicts = analyse(&cores).verdicts;
+        let outcome = |c: usize, i: usize| verdicts[c][i].outcome.clone();
+        // What still moved in the last round is overloaded ...
+        assert_eq!(outcome(1, 0), Outcome::Overloaded);
+        // ... and what it delays has no bound, naming why, with the window
+        // the last round found (where the round limit is, exactly: one round
+        // more or fewer moves it).
+        let unsettled = |known: Ns| Outcome::Unbounded {
+            missing: vec!["response times that settle: some keep raising each other".into()],
+            known: Some(known),
+        };
+        assert_eq!(outcome(0, 0), unsettled(463_500_000));
+        assert_eq!(outcome(0, 1), unsettled(570_000_000));
+    }
+
     /// What makes a window, for a reader: the textbook set's lowest thread is
     /// a three times, b twice and itself once.
     #[test]
