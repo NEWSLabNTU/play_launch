@@ -36,10 +36,10 @@ eyre = "0.6.12"
 play_launch_msgs = "*"
 play_launch_parser = { path = "../ros-launch-resolve/parser/crates/play_launch_parser" }
 ros-launch-resolve = { path = "../ros-launch-resolve/resolve" }
-ros-launch-manifest-types = { git = "https://github.com/nano-ros-project/ros-contract.git", rev = "0796abf1c8669bf118b3074516fa9e17415501ef" }
-ros-launch-manifest-check = { git = "https://github.com/nano-ros-project/ros-contract.git", rev = "0796abf1c8669bf118b3074516fa9e17415501ef" }
-ros-launch-manifest-sched = { git = "https://github.com/nano-ros-project/ros-contract.git", rev = "0796abf1c8669bf118b3074516fa9e17415501ef" }
-ros-launch-manifest-model = { git = "https://github.com/nano-ros-project/ros-contract.git", rev = "0796abf1c8669bf118b3074516fa9e17415501ef" }
+ros-launch-manifest-types = { git = "https://github.com/nano-ros-project/ros-contract.git", rev = "5d4007fa2429a4a78500f12027f25d68c7b28e02" }
+ros-launch-manifest-check = { git = "https://github.com/nano-ros-project/ros-contract.git", rev = "5d4007fa2429a4a78500f12027f25d68c7b28e02" }
+ros-launch-manifest-sched = { git = "https://github.com/nano-ros-project/ros-contract.git", rev = "5d4007fa2429a4a78500f12027f25d68c7b28e02" }
+ros-launch-manifest-model = { git = "https://github.com/nano-ros-project/ros-contract.git", rev = "5d4007fa2429a4a78500f12027f25d68c7b28e02" }
 spsc_shm = { path = "../spsc_shm" }
 futures = "0.3.30"
 glob = "0.3"

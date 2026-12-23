@@ -1011,9 +1011,20 @@ pub fn load_manifests(
             }
         };
 
-        // Filter entities by if:/unless: conditions (after substitution)
+        // Filter entities by if:/unless: conditions (after substitution). A
+        // condition that still holds a substitution has no truth value (rlm
+        // K47); evaluated, `$(var main)` read as false and dropped its entity
+        // in silence (#114), so the file is refused like any args failure.
         let mut manifest = manifest;
-        filter_manifest(&mut manifest);
+        if let Err(e) = filter_manifest(&mut manifest) {
+            let ros_launch_manifest_types::CondError::Unsubstituted { conditions } = &e;
+            let key = conditions
+                .first()
+                .map(|(p, _)| p.as_str())
+                .filter(|p| !p.is_empty());
+            args_refused(&mut index, "evaluate the conditions of", &e, key);
+            continue;
+        }
 
         // Phase 107 C (rlm v0.3.34): fold the target's realization in
         // before any rule reads a mechanism, an `early`, a `resume` or a
