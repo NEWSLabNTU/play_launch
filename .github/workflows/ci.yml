@@ -39,10 +39,11 @@ jobs:
     container:
       # Built by builder-image.yml, which pushes under the repository's owner.
       # The PULL names a fixed owner, not the running repository's, or a
-      # fork's CI would pull an image nobody built. After the move to the
-      # nano-ros-project org (nano-ros #7334), set the repository variable
-      # PLAY_LAUNCH_IMAGE_OWNER to `nano-ros-project` (lower case: a GHCR name).
-      image: ghcr.io/${{ vars.PLAY_LAUNCH_IMAGE_OWNER || 'newslabntu' }}/play-launch-builder:humble
+      # fork's CI would pull an image nobody built. The default is the org the
+      # repository moved to (nano-ros #7334): ghcr.io/newslabntu's copy no
+      # longer pulls. PLAY_LAUNCH_IMAGE_OWNER overrides it (lower case: a GHCR
+      # name).
+      image: ghcr.io/${{ vars.PLAY_LAUNCH_IMAGE_OWNER || 'nano-ros-project' }}/play-launch-builder:humble
     defaults:
       run:
         shell: bash
