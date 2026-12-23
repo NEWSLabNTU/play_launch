@@ -169,6 +169,16 @@ def extract_params_from_yaml_content(yaml_content: str) -> List[Tuple[str, Any]]
 
     params: List[Tuple[str, Any]] = []
 
+    # A top-level key other than `/**` is a node name. The Python dumper
+    # writes a node's inline `<param>` values as a file keyed by the node's
+    # fully qualified name (`/ns/node: {ros__parameters: ...}`), and a file
+    # may target one node by name. Its parameters are that node's, so the
+    # name is unwrapped like `/**`, not read as part of each key.
+    data = {
+        ('/**' if isinstance(v, dict) and 'ros__parameters' in v else k): v
+        for k, v in data.items()
+    } if len(data) == 1 else data
+
     def extract(prefix: str, obj: Any) -> None:
         if isinstance(obj, dict):
             for k, v in obj.items():
