@@ -1835,14 +1835,33 @@ impl RuleEngine {
                     at_ns,
                 ),
             };
-            self.emit_breach(
-                rule.to_string(),
-                Severity::Error,
-                topic.to_string(),
-                message,
-                judged_ns.max(at),
-                Some(at),
-            );
+            // play_launch #112 (autoware-contract #157): each outage episode is its own
+            // violation. The monitor reports an episode once, when it
+            // passes its bound, and again only after an on-time take has
+            // ended it, so a separate later outage is never hidden behind
+            // the first. The other two findings, and every one per
+            // subscriber, stay once per subscriber.
+            let key = format!("{topic} at {sub_ref}");
+            if rule == "outage-runtime" {
+                self.emit_breach_episode(
+                    rule.to_string(),
+                    Severity::Error,
+                    topic.to_string(),
+                    message,
+                    judged_ns.max(at),
+                    at,
+                );
+            } else {
+                self.emit_breach_keyed(
+                    rule.to_string(),
+                    Severity::Error,
+                    topic.to_string(),
+                    key,
+                    message,
+                    judged_ns.max(at),
+                    Some(at),
+                );
+            }
         }
     }
 
@@ -2722,11 +2741,54 @@ impl RuleEngine {
         judged_ns: u64,
         breach_ns: Option<u64>,
     ) {
-        let key = (rule_id.clone(), fqn.clone());
+        let key = fqn.clone();
+        self.emit_breach_keyed(rule_id, severity, fqn, key, message, judged_ns, breach_ns);
+    }
+
+    /// [`Self::emit_breach`], deduplicated by `(rule_id, key)` rather than
+    /// by the topic alone, so two subscribers of one topic are each judged.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_breach_keyed(
+        &mut self,
+        rule_id: String,
+        severity: Severity,
+        fqn: String,
+        key: String,
+        message: String,
+        judged_ns: u64,
+        breach_ns: Option<u64>,
+    ) {
+        let key = (rule_id.clone(), key);
         if self.seen.contains_key(&key) {
             return;
         }
         self.seen.insert(key, judged_ns);
+        self.emit_breach_now(rule_id, severity, fqn, message, judged_ns, breach_ns);
+    }
+
+    /// One outage episode (play_launch #112): not deduplicated, since
+    /// the monitor reports each episode once.
+    fn emit_breach_episode(
+        &mut self,
+        rule_id: String,
+        severity: Severity,
+        fqn: String,
+        message: String,
+        judged_ns: u64,
+        breach_ns: u64,
+    ) {
+        self.emit_breach_now(rule_id, severity, fqn, message, judged_ns, Some(breach_ns));
+    }
+
+    fn emit_breach_now(
+        &mut self,
+        rule_id: String,
+        severity: Severity,
+        fqn: String,
+        message: String,
+        judged_ns: u64,
+        breach_ns: Option<u64>,
+    ) {
         self.violation_count += 1;
         self.trip_strict(&rule_id, &fqn, severity);
 
@@ -6075,6 +6137,22 @@ mod tests {
         assert!(!run_sub(v(), &steady, 200, "o1").contains("outage-runtime"));
         let gap = [(0, Some(1)), (40, Some(1)), (110, Some(1))];
         assert!(run_sub(v(), &gap, 120, "o2").contains("outage-runtime"));
+    }
+
+    /// play_launch #112: a second outage, after an on-time take ended
+    /// the first, is reported too, not hidden behind the first.
+    #[test]
+    fn outage_runtime_reports_each_separate_outage() {
+        let v = sub_view(transmission(None, Some(50.0)), false);
+        let two = [
+            (0, Some(1)),
+            (40, Some(1)),
+            (110, Some(1)),
+            (150, Some(1)),
+            (230, Some(1)),
+        ];
+        let out = run_sub(v, &two, 240, "o6");
+        assert_eq!(out.matches("\"outage-runtime\"").count(), 2, "{out}");
     }
 
     /// The clock starts at the subscription's creation, not its first take.
