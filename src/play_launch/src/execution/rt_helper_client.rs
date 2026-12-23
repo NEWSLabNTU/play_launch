@@ -388,8 +388,18 @@ const RESERVATION_SETTLE: [Duration; 7] = [
 /// [`apply_sched`] sweeps (apply, then read back) until a sweep finds no
 /// new thread and no difference, at most this many times ...
 const APPLY_SWEEPS_MAX: usize = 10;
-/// ... or for this long, before a difference counts as not held.
+/// ... or for this long, before a difference counts as not held ...
 const APPLY_SETTLE_MAX: Duration = Duration::from_millis(500);
+/// ... but never fewer than this many. Beside real-time nodes that hold its
+/// CPUs, play_launch can wait longer than [`APPLY_SETTLE_MAX`] within its first
+/// sweep, and the threads the node started meanwhile then failed it although
+/// nothing had been tried again.
+const APPLY_SWEEPS_MIN: usize = 3;
+
+/// Whether [`apply_sched`] stops although a sweep still differed.
+fn gives_up(sweeps: usize, elapsed: Duration) -> bool {
+    sweeps >= APPLY_SWEEPS_MAX || (sweeps >= APPLY_SWEEPS_MIN && elapsed >= APPLY_SETTLE_MAX)
+}
 
 /// Give the threads a reserved node starts after its first apply their
 /// planned `SCHED_FIFO` (#0138).
@@ -498,7 +508,7 @@ pub async fn apply_sched(
             })
         });
         let settled = result.is_ok() && !new_threads;
-        let bounded = sweeps >= APPLY_SWEEPS_MAX || started.elapsed() >= APPLY_SETTLE_MAX;
+        let bounded = gives_up(sweeps, started.elapsed());
         match &result {
             Err(e) if !matches!(e, SchedApplyError::NotHeld { .. }) => break,
             _ if settled || bounded => break,
@@ -679,6 +689,15 @@ fn create_pipe() -> Result<(std::os::unix::io::RawFd, std::os::unix::io::RawFd)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_first_sweep_is_tried_again() {
+        let slow = APPLY_SETTLE_MAX * 2;
+        assert!(!gives_up(1, slow));
+        assert!(gives_up(APPLY_SWEEPS_MIN, slow));
+        assert!(!gives_up(APPLY_SWEEPS_MIN, Duration::ZERO));
+        assert!(gives_up(APPLY_SWEEPS_MAX, Duration::ZERO));
+    }
 
     /// The apply log is read by cross-checking it against `check --explain`,
     /// `system_model.yaml` and `chrt -p`, all of which spell policies
