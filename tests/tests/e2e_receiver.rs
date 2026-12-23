@@ -162,24 +162,44 @@ fn run(rmw: Option<&str>) {
     cmd.stdout(Stdio::null());
     cmd.stderr(Stdio::null());
     let mut proc = ManagedProcess::spawn(&mut cmd).expect("spawn play_launch");
-    std::thread::sleep(Duration::from_secs(15));
-    proc.terminate(Duration::from_secs(30));
-
     let log = work.path().join("play_log/latest");
+    // Judge what the receivers have written so far, until every one has
+    // enough or the deadline passes (#74). It used to sleep a fixed 15 s,
+    // which under the full suite's load sometimes ended before the companions
+    // had matched, so every receiver had seen only `no_frame`.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let failures = loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let failures = failures_in(&log, rclrs.is_some());
+        if failures.is_empty() || std::time::Instant::now() > deadline {
+            break failures;
+        }
+    };
+    proc.terminate(Duration::from_secs(30));
+    assert!(
+        failures.is_empty(),
+        "{}: {}",
+        rmw.unwrap_or("default RMW"),
+        failures.join("\n")
+    );
+}
+
+/// What is wrong with the receivers' verdicts in the run at `log`, so far.
+fn failures_in(log: &Path, rclrs: bool) -> Vec<String> {
     let mut failures = Vec::new();
-    match judge("rclpy", &out_of(&log, "e2e_py_listener")) {
+    match judge("rclpy", &out_of(log, "e2e_py_listener")) {
         Ok(n) => eprintln!("rclpy: {n} samples judged"),
         Err(e) => failures.push(e),
     }
-    if rclrs.is_some() {
-        match judge("rclrs", &out_of(&log, "e2e_rclrs_listener")) {
+    if rclrs {
+        match judge("rclrs", &out_of(log, "e2e_rclrs_listener")) {
             Ok(n) => eprintln!("rclrs: {n} samples judged"),
             Err(e) => failures.push(e),
         }
     }
     // The C++ listener on /chatter (1 Hz): its refusals reach the status
     // topic as JSON naming the node, the topic and the fault.
-    let status = out_of(&log, "e2e_status");
+    let status = out_of(log, "e2e_status");
     let cpp_refused = status
         .lines()
         .filter(|l| {
@@ -195,12 +215,7 @@ fn run(rmw: Option<&str>) {
             "C++: no refused verdict for /e2e_listener on the status topic:\n{status}"
         ));
     }
-    assert!(
-        failures.is_empty(),
-        "{}: {}",
-        rmw.unwrap_or("default RMW"),
-        failures.join("\n")
-    );
+    failures
 }
 
 #[test]

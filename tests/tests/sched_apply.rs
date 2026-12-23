@@ -1149,6 +1149,14 @@ fn the_contract_is_judged_on_time_while_real_time_nodes_hold_the_cpus() {
         };
         // Long enough that the start of the nodes, before the schedule holds,
         // does not decide the 99th percentile.
+        // Counted from the monitor's first sweep, not from the spawn: under
+        // the full suite's load the launch can take most of a minute to get
+        // there, and a clock started at the spawn then saw 16 sweeps (#62).
+        let spawned = std::time::Instant::now();
+        while report()["sweeps"].as_u64().unwrap_or(0) == 0 {
+            assert!(spawned.elapsed().as_secs() < 60, "the monitor never swept");
+            std::thread::sleep(Duration::from_millis(500));
+        }
         let start = std::time::Instant::now();
         while report()["sweeps"].as_u64().unwrap_or(0) < 400 {
             assert!(start.elapsed().as_secs() < 60, "{:#}", report());
@@ -1162,8 +1170,12 @@ fn the_contract_is_judged_on_time_while_real_time_nodes_hold_the_cpus() {
     assert!(above["delay_p99_ms"].as_f64().unwrap() < 30.0, "{above:#}");
     let (ordinary, journal) = judged("off");
     assert!(ordinary["scheduling"].is_null(), "{ordinary:#}");
+    // Late past the bound it is judged against, which is what `monitor_late`
+    // reports. A fixed 70 ms here failed at 69.7 ms under the full suite
+    // (#74): how late an ordinary thread gets beside two busy real-time ones
+    // depends on where its sweep falls in their 80 ms, not only on the load.
     assert!(
-        ordinary["delay_max_ms"].as_f64().unwrap() > 70.0,
+        ordinary["delay_max_ms"].as_f64().unwrap() > ordinary["delay_bound_ms"].as_f64().unwrap(),
         "{ordinary:#}"
     );
     assert!(journal.contains("\"monitor_late\""), "{journal}");

@@ -1,6 +1,14 @@
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 2 }
 fail-fast = false
+# At most 12 tests at once, whatever the host's CPU count. Most of these tests
+# start a whole launch (play_launch, its nodes, their DDS participants), and
+# what slows down when too many run together is discovery, not the CPUs: on a
+# 48-CPU host the default ran up to 47 launches at once at a load average of
+# 12-19, and nearly every run had one test miss a deadline, each time a
+# different one (#74). At 12 the suite takes the same time (362 s against
+# 361 s), since the long serialised tests decide it.
+test-threads = 12
 
 [profile.default.junit]
 path = "junit.xml"
