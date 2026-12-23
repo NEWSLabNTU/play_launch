@@ -7,11 +7,18 @@ description: >
 
 runs:
   using: composite
+  # ROS_DISTRO comes from the builder image (ENV), so the same steps serve
+  # the :humble and :jazzy images. An image built before it set the variable
+  # is Humble.
   steps:
+  - name: Pick the distribution
+    shell: bash
+    run: echo "ROS_DISTRO=${ROS_DISTRO:-humble}" >> "$GITHUB_ENV"
+
   - name: Ensure build tools
     shell: bash
     run: |
-      pip3 install 'colcon-cargo-ros2==0.5.1' 'cargo-ament-build>=0.1.11'
+      PIP_BREAK_SYSTEM_PACKAGES=1 pip3 install 'colcon-cargo-ros2==0.5.1' 'cargo-ament-build>=0.1.11'
       python3 -c "import importlib.metadata as m; print('colcon-cargo-ros2', m.version('colcon-cargo-ros2'), 'cargo-ament-build', m.version('cargo-ament-build'))"
 
   # Compiles play_launch_bpf_helper's kernel program. The builder image has
@@ -31,9 +38,9 @@ runs:
   - name: Build workspace
     shell: bash
     run: |
-      source /opt/ros/humble/setup.bash
+      source /opt/ros/$ROS_DISTRO/setup.bash
       just build
-      pip3 install --no-deps dist/*.whl
+      PIP_BREAK_SYSTEM_PACKAGES=1 pip3 install --no-deps dist/*.whl
       sccache --show-stats
 
   # Demo packages the tests launch that the builder image does not ship
@@ -48,4 +55,4 @@ runs:
     run: |
       apt-get update
       apt-get install -y --no-install-recommends \
-        ros-humble-lifecycle ros-humble-demo-nodes-py ros-humble-action-tutorials-cpp
+        ros-$ROS_DISTRO-lifecycle ros-$ROS_DISTRO-demo-nodes-py ros-$ROS_DISTRO-action-tutorials-cpp
