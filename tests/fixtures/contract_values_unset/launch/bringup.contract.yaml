@@ -8,8 +8,8 @@ nodes:
     pub:
       out: {}
   handler:
-    params:
-      grace: { type: double, default: 0.2 }
+    params: { grace: { type: double, default: 0.2 }, update_rate: { type: integer }, timeout: { type: double }, mode: { type: string } }
+    # ^ complete (play_launch #110): every parameter the launch file sets is declared.
     sub:
       in:
         max_outage: $(param init_timeout) s

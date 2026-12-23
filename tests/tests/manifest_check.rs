@@ -206,6 +206,44 @@ fn check_provider_channel_sidecar_next_to_launch_file() {
     );
 }
 
+/// play_launch #110: a contract's `params:` is the node's complete
+/// declaration, so a launch value for a parameter it omits is what `resolve`
+/// refuses, and `check` reports it too, as `error[param-declaration]`.
+#[test]
+fn check_reports_a_launch_parameter_the_contract_does_not_declare() {
+    let tmp = tempfile::TempDir::new().expect("failed to create temp dir");
+    let launch = tmp.path().join("bringup.launch.xml");
+    std::fs::write(
+        &launch,
+        r#"<launch>
+  <node pkg="p" exec="a" name="a">
+    <param name="update_rate" value="10.0"/>
+    <param name="timeout" value="1.0"/>
+  </node>
+</launch>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("bringup.contract.yaml"),
+        "nodes:\n  a:\n    params:\n      update_rate: { type: double }\n",
+    )
+    .unwrap();
+    // `play_launch check` runs the same verb, and is always built.
+    let output = play_launch_cmd()
+        .args(["check", launch.to_str().unwrap()])
+        .output()
+        .expect("failed to run play_launch check");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!output.status.success(), "{text}");
+    assert!(text.contains("param-declaration"), "{text}");
+    assert!(text.contains("parameter `timeout`"), "{text}");
+    assert!(!text.contains("parameter `update_rate`"), "{text}");
+}
+
 #[test]
 fn check_nonexistent_launch_file_exits_nonzero() {
     let Some(output) = run_check(&["/nonexistent/launch.xml"]) else {
