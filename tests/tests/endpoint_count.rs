@@ -174,3 +174,19 @@ fn a_background_tf_listener_is_not_the_nodes_first_spin() {
     };
     assert!(counts(&v).is_empty(), "{v:?}");
 }
+
+/// rclpy's TransformListener(spin_thread=True) spins the node itself, so
+/// subscriptions created after it are after the first spin: refused, and
+/// the message says why.
+#[test]
+fn an_rclpy_transform_listener_on_the_node_itself_is_named() {
+    let Some(v) = run("subs:=2 tf:=same", "{ count: 2 }", "tf_same") else {
+        return;
+    };
+    let c = counts(&v);
+    assert!(
+        c.iter()
+            .any(|m| m.contains("TransformListener(spin_thread=True) spins this node")),
+        "{v:?}"
+    );
+}

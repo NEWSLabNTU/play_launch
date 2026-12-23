@@ -52,7 +52,15 @@ pub struct Creations {
     created: HashMap<(u64, bool, u64), u32>,
     /// Nodes that have spun.
     spun: HashSet<u64>,
+    /// Nodes in a Python (rclpy) process, from their `FirstSpin`.
+    python: HashSet<u64>,
 }
+
+/// Added to an `init` finding on an rclpy node: its TransformListener with
+/// `spin_thread=True` spins the node itself (C++ tf2_ros spins a node of its
+/// own), so endpoints created after it come after the first spin.
+const RCLPY_HINT: &str = " An rclpy TransformListener(spin_thread=True) spins this node \
+     itself; create these endpoints before the listener, or state `created: deferred`.";
 
 impl Creations {
     pub fn new(view: &ContractView) -> Self {
@@ -166,8 +174,10 @@ impl Creations {
                 message: format!(
                     "'{}' created a {kind} on '{}' after its node's first spin, and the \
                      contract says `created: init` (register K36); write `created: deferred` \
-                     if the code creates it later",
-                    first.ep_ref, first.topic
+                     if the code creates it later.{}",
+                    first.ep_ref,
+                    first.topic,
+                    self.hint(node)
                 ),
                 ep_ref: first.ep_ref,
             });
@@ -175,12 +185,24 @@ impl Creations {
         None
     }
 
-    /// `node` spun for the first time: each `init` endpoint it declares must
-    /// exist `count` times by now.
-    pub fn first_spin(&mut self, node: u64, _ts: u64) -> Vec<Finding> {
+    fn hint(&self, node: u64) -> &'static str {
+        if self.python.contains(&node) {
+            RCLPY_HINT
+        } else {
+            ""
+        }
+    }
+
+    /// `node` spun for the first time (`python`: in an rclpy process): each
+    /// `init` endpoint it declares must exist `count` times by now.
+    pub fn first_spin(&mut self, node: u64, python: bool) -> Vec<Finding> {
         if !self.spun.insert(node) {
             return Vec::new();
         }
+        if python {
+            self.python.insert(node);
+        }
+        let hint = self.hint(node);
         let Some((_, declared)) = self.nodes.get(&node) else {
             return Vec::new();
         };
@@ -208,7 +230,7 @@ impl Creations {
                     message: format!(
                         "'{}' had created {have} of `count: {count}` {} on '{}' when its node \
                          first spun, and the contract says `created: init` (register K36); \
-                         write `created: deferred` if the code creates them later",
+                         write `created: deferred` if the code creates them later.{hint}",
                         d.ep_ref,
                         if is_pub {
                             "publishers"
@@ -290,7 +312,7 @@ mod tests {
         let mut c = Creations::new(&view(&[("in", 2, false)]));
         assert_eq!(c.created(node(), false, topic(), N), None);
         assert_eq!(c.created(node(), false, topic(), N), None);
-        assert!(c.first_spin(node(), N).is_empty());
+        assert!(c.first_spin(node(), false).is_empty());
         assert!(c.unspun().is_empty());
     }
 
@@ -308,7 +330,7 @@ mod tests {
     fn an_init_under_count_at_the_first_spin_is_refused() {
         let mut c = Creations::new(&view(&[("in", 3, false)]));
         c.created(node(), false, topic(), N);
-        let f = c.first_spin(node(), N);
+        let f = c.first_spin(node(), false);
         assert_eq!(violations(&f), 1);
         assert!(
             format!("{f:?}").contains("created 1 of `count: 3`"),
@@ -325,7 +347,7 @@ mod tests {
     #[test]
     fn deferred_may_come_after_the_first_spin_up_to_count() {
         let mut c = Creations::new(&view(&[("in", 3, true)]));
-        assert!(c.first_spin(node(), N).is_empty());
+        assert!(c.first_spin(node(), false).is_empty());
         for _ in 0..3 {
             assert_eq!(c.created(node(), false, topic(), N), None);
         }
@@ -337,13 +359,34 @@ mod tests {
     fn another_nodes_first_spin_judges_nothing_here() {
         let mut c = Creations::new(&view(&[("in", 3, false)]));
         assert!(
-            c.first_spin(fnv1a(b"/transform_listener_impl_1"), N)
+            c.first_spin(fnv1a(b"/transform_listener_impl_1"), false)
                 .is_empty()
         );
         for _ in 0..3 {
             assert_eq!(c.created(node(), false, topic(), N), None);
         }
-        assert!(c.first_spin(node(), N).is_empty());
+        assert!(c.first_spin(node(), false).is_empty());
+    }
+
+    /// On an rclpy node the finding names the TransformListener trap, which
+    /// a C++ node never meets.
+    #[test]
+    fn an_rclpy_node_is_told_about_the_transform_listener() {
+        let mut c = Creations::new(&view(&[("in", 2, false)]));
+        c.created(node(), false, topic(), N);
+        let f = c.first_spin(node(), true);
+        assert!(
+            format!("{f:?}").contains("TransformListener(spin_thread=True)"),
+            "{f:?}"
+        );
+        let late = c.created(node(), false, topic(), N).unwrap();
+        assert!(
+            format!("{late:?}").contains("TransformListener"),
+            "{late:?}"
+        );
+        let mut cpp = Creations::new(&view(&[("in", 2, false)]));
+        cpp.created(node(), false, topic(), N);
+        assert!(!format!("{:?}", cpp.first_spin(node(), false)).contains("TransformListener"));
     }
 
     #[test]

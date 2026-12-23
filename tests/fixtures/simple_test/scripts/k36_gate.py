@@ -10,6 +10,9 @@ create a subscription on the same topic. Arguments:
              thread, as C++ tf2_ros `TransformListener(spin_thread=true)`
              does (`transform_listener_impl_<hex>`), while this node is
              still creating its subscriptions
+  --tf same  start rclpy's TransformListener(spin_thread=True) on THIS node
+             first: rclpy spins the node itself on that thread, so the
+             subscriptions created after it come after the node's first spin
 """
 
 import argparse
@@ -26,6 +29,7 @@ def main():
     p.add_argument("--late", type=int, default=0)
     p.add_argument("--tf", default="no")
     args, _ = p.parse_known_args()
+    same = args.tf == "same"
     args.tf = args.tf == "yes"
 
     rclpy.init()
@@ -45,6 +49,11 @@ def main():
 
     node = Node("k36_gate")
     keep = []
+    if same:
+        from tf2_ros import Buffer, TransformListener
+
+        keep.append(TransformListener(Buffer(), node, spin_thread=True))
+        time.sleep(0.5)
     for _ in range(args.subs):
         keep.append(node.create_subscription(String, "k36_in", lambda _m: None, 10))
         if args.tf:

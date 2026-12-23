@@ -32,6 +32,19 @@ static SINK: OnceLock<Sink> = OnceLock::new();
 /// Nodes that have created a waitable handle and not spun yet.
 static WAITING: AtomicUsize = AtomicUsize::new(0);
 
+/// This process runs a Python interpreter (rclpy), read once from
+/// `/proc/self/exe`. Sent with each `FirstSpin`, so play_launch can say
+/// that rclpy's `TransformListener(spin_thread=True)` spins the node itself.
+fn is_python() -> bool {
+    static PY: OnceLock<bool> = OnceLock::new();
+    *PY.get_or_init(|| {
+        std::fs::read_link("/proc/self/exe")
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().starts_with("python")))
+            .unwrap_or(false)
+    })
+}
+
 #[derive(Default)]
 struct Book {
     /// rcl id of a subscription, client or service -> its node's hash, for
@@ -131,7 +144,7 @@ pub(crate) unsafe fn before_wait(wait_set: *const c_void) {
     for node in spun {
         let event = InterceptionEvent {
             kind: EventKind::FirstSpin,
-            _pad: [0; 3],
+            _pad: [is_python() as u8, 0, 0],
             topic_hash: node,
             stamp_sec: 0,
             stamp_nanosec: 0,

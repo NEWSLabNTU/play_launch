@@ -848,7 +848,7 @@ impl RuleEngine {
             // `topic_hash` is the NODE's hash: no topic state.
             for f in self
                 .creations
-                .first_spin(event.topic_hash, event.monotonic_ns)
+                .first_spin(event.topic_hash, event._pad[0] == 1)
             {
                 self.emit_creation(f, event.monotonic_ns);
             }

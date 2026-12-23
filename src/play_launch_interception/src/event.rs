@@ -182,7 +182,8 @@ pub enum EventKind {
     /// A node's first spin (`crate::spin`, rlm register K36): a wait set
     /// passed to `rcl_wait` held one of the node's own handles for the first
     /// time. Field overload: `topic_hash` = the node's hash (as
-    /// `EndpointOwner` carries it), `monotonic_ns` = when.
+    /// `EndpointOwner` carries it), `monotonic_ns` = when, `_pad[0]` = 1 in
+    /// a Python (rclpy) process.
     FirstSpin = 31,
     /// How long a lock was held (`crate::locks`, play_launch #124): one per
     /// lock held since the last such event, once a second. Field overload:

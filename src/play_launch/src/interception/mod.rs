@@ -150,7 +150,8 @@ pub enum EventKind {
     JobEnd = 30,
     /// A node's first spin (rlm register K36): a wait set held one of the
     /// node's own handles for the first time. `topic_hash` = the node's
-    /// hash, as `EndpointOwner` carries it.
+    /// hash, as `EndpointOwner` carries it; `_pad[0]` = 1 in a Python
+    /// (rclpy) process.
     FirstSpin = 31,
     /// How long a lock was held (play_launch #124, `locks.rs`): one per lock
     /// a second. `handle` = the lock, `topic_hash` = its longest hold
