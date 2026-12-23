@@ -389,7 +389,7 @@ id = "P15"
 status = "partial"
 note = "Each CPU is analysed with the work placed on it, and a message from another CPU releases a callback no sooner than its producer's response time allows. Reservations in a partition are analysed by earliest deadline. Threads free on one set of several CPUs are analysed together by global fixed priority, under its push-and-pull premise, when each runs one periodic callback. A cluster with an event-released callback, host work above it, a non-preemptible section, a pinned thread on one of its CPUs or a set that overlaps another is named and gets no bound."
 evidence = [{ kind = "test", ref = "no_simulated_global_response_exceeds_its_bound" }, { kind = "test", ref = "the_global_attack_notices_a_term_left_out" }, { kind = "test", ref = "a_thread_free_on_several_cpus_is_bounded_by_global_fixed_priority" }]
-issues = [98]
+issues = [134]
 [property.runtime]
 status = "planned"
 note = "A node is pinned to the CPUs its plan names (P19); that the partition is schedulable is not shown."
