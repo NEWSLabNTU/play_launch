@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "Zero-copy SPSC ring buffer over shared memory (memfd + eventfd)"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/NEWSLabNTU/play_launch"
+repository = "https://github.com/nano-ros-project/play_launch"
 readme = false
 
 # Standalone crate — not part of any workspace.
