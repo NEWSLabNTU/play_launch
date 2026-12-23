@@ -159,7 +159,7 @@ pub fn build_checked_model_accepting(
                 Some(f) => format!("[{f}]: {d}"),
                 None => d.to_string(),
             };
-            if accept_errors.iter().any(|r| *r == d.rule_id) {
+            if accept_errors.contains(&d.rule_id) {
                 accepted.push(AcceptedError {
                     rule: d.rule_id.clone(),
                     text,
