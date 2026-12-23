@@ -15,6 +15,7 @@
 # after every build, not just the first one.
 
 repo := justfile_directory() / "../.."
+ros_distro := env_var_or_default("ROS_DISTRO", "humble")
 play_launch := repo / "install/play_launch/lib/play_launch/play_launch"
 interception_so := repo / "src/play_launch_interception/target/release/libplay_launch_interception.so"
 
@@ -52,7 +53,7 @@ default:
 build:
     #!/usr/bin/env bash
     set -e
-    source /opt/ros/humble/setup.bash
+    source "/opt/ros/{{ ros_distro }}/setup.bash"
     cd "{{ justfile_directory() }}"
     colcon build --symlink-install
     echo "built. now: just check"
@@ -61,7 +62,7 @@ build:
 check:
     #!/usr/bin/env bash
     set -e
-    source /opt/ros/humble/setup.bash
+    source "/opt/ros/{{ ros_distro }}/setup.bash"
     source "{{ repo }}/install/setup.bash"
     source "{{ justfile_directory() }}/install/setup.bash"
     "{{ play_launch }}" check rt_av_demo bringup.launch.xml \
@@ -155,7 +156,7 @@ ab3:
 measure:
     #!/usr/bin/env bash
     set -e
-    source /opt/ros/humble/setup.bash
+    source "/opt/ros/{{ ros_distro }}/setup.bash"
     source "{{ repo }}/install/setup.bash"
     source "{{ justfile_directory() }}/install/setup.bash"
     cd "{{ justfile_directory() }}"
@@ -218,16 +219,18 @@ measure:
 
 # Do the analysed response times bound the observed ones? See bound.py.
 #
-# Uses CPU `cpus` and the next one. Needs `just setcap`.
+# Uses two CPUs, `cpus` and the next one, or the two in `bound_cpus`
+# (`just --set bound_cpus 4,6 bound`). Needs `just setcap`.
+bound_cpus := cpus
 bound:
     #!/usr/bin/env bash
     set -e
-    source /opt/ros/humble/setup.bash
+    source "/opt/ros/{{ ros_distro }}/setup.bash"
     source "{{ repo }}/install/setup.bash"
     source "{{ justfile_directory() }}/install/setup.bash"
     export PLAY_LAUNCH_INTERCEPTION_SO="{{ interception_so }}"
     python3 "{{ justfile_directory() }}/bound.py" "{{ play_launch }}" \
-        "{{ justfile_directory() }}/out/bound" {{ cpus }} {{ duration }}
+        "{{ justfile_directory() }}/out/bound" {{ bound_cpus }} {{ duration }}
 
 # Verify the jitter vocabulary on a RUNNING system (phase 70 W5).
 #
@@ -252,7 +255,7 @@ jitter_ms := "3.0"
 jitter:
     #!/usr/bin/env bash
     set -e
-    source /opt/ros/humble/setup.bash
+    source "/opt/ros/{{ ros_distro }}/setup.bash"
     source "{{ repo }}/install/setup.bash"
     source "{{ justfile_directory() }}/install/setup.bash"
     cd "{{ justfile_directory() }}"
@@ -351,7 +354,7 @@ jitter:
 fault:
     #!/usr/bin/env bash
     set -e
-    source /opt/ros/humble/setup.bash
+    source "/opt/ros/{{ ros_distro }}/setup.bash"
     source "{{ repo }}/install/setup.bash"
     source "{{ justfile_directory() }}/install/setup.bash"
     cd "{{ justfile_directory() }}"
@@ -448,7 +451,7 @@ fault:
 fault-detector:
     #!/usr/bin/env bash
     set -e
-    source /opt/ros/humble/setup.bash
+    source "/opt/ros/{{ ros_distro }}/setup.bash"
     source "{{ repo }}/install/setup.bash"
     source "{{ justfile_directory() }}/install/setup.bash"
     cd "{{ justfile_directory() }}"
@@ -489,7 +492,7 @@ fault-detector:
 fault-recovery:
     #!/usr/bin/env bash
     set -e
-    source /opt/ros/humble/setup.bash
+    source "/opt/ros/{{ ros_distro }}/setup.bash"
     source "{{ repo }}/install/setup.bash"
     source "{{ justfile_directory() }}/install/setup.bash"
     cd "{{ justfile_directory() }}"
@@ -557,7 +560,7 @@ fault-recovery:
 _run mode outdir:
     #!/usr/bin/env bash
     set -e
-    source /opt/ros/humble/setup.bash
+    source "/opt/ros/{{ ros_distro }}/setup.bash"
     source "{{ repo }}/install/setup.bash"
     source "{{ justfile_directory() }}/install/setup.bash"
 
