@@ -76,7 +76,8 @@ pub enum Severity {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[cfg_attr(all(test, feature = "bindings"), ts(export))]
 pub struct Subject {
-    /// `endpoint`, `topic`, `node`, `member` or `process`.
+    /// `endpoint`, `topic`, `node`, `member`, `process`, or `contract` (an
+    /// accepted contract error, play_launch #104).
     pub kind: &'static str,
     pub name: String,
 }
@@ -442,6 +443,30 @@ pub const OOM_ISSUE_MS: u64 = 10 * 60 * 1000;
 pub const CRASH_LOOP_EXITS: u32 = 3;
 
 /// `SIGSEGV` for 11, and so on; the number when it is not a common one.
+/// play_launch #104: each contract error the run was launched under, as an
+/// open error. It holds for the whole run: the requirement is stated, the
+/// system fails it, and a run made under it must not read as a clean one.
+pub fn accepted_error_conditions(errors: &[String]) -> Vec<Condition> {
+    errors
+        .iter()
+        .map(|e| Condition {
+            key: format!("accepted_contract_error:{e}"),
+            kind: "accepted_contract_error",
+            severity: Severity::Error,
+            subject: Subject {
+                kind: "contract",
+                name: e
+                    .split_once("]: ")
+                    .map_or("contract", |(f, _)| f.trim_start_matches('['))
+                    .to_string(),
+            },
+            title: "the run was launched under a contract error (--accept-errors)".to_string(),
+            detail: e.clone(),
+            link: None,
+        })
+        .collect()
+}
+
 pub fn signal_name(signal: i32) -> String {
     let name = match signal {
         1 => "SIGHUP",
@@ -843,6 +868,9 @@ pub struct HealthInputs {
     pub trends: watch::Receiver<Arc<crate::monitoring::trends::ResourceSnapshot>>,
     /// The model the run was launched from: the parameters it sets.
     pub model: Arc<ros_launch_manifest_model::SystemModel>,
+    /// play_launch #104: the contract errors the run was launched under, each
+    /// an open error for the whole run.
+    pub accepted_errors: Vec<String>,
     pub shutdown: watch::Receiver<bool>,
 }
 
@@ -856,8 +884,10 @@ pub async fn run_health_task(inputs: HealthInputs) {
         startup_tx,
         trends,
         model,
+        accepted_errors,
         mut shutdown,
     } = inputs;
+    let accepted_conds = accepted_error_conditions(&accepted_errors);
     let mut book = HealthBook::with_journal(&log_dir);
     let dds_env = discovery::dds_env_splits(&model);
     let mut startup_drops = discovery::StartupDrops::default();
@@ -935,7 +965,7 @@ pub async fn run_health_task(inputs: HealthInputs) {
             .or(readings.front())
             .map(|r| self_cost::usage(r, readings.back().unwrap()));
 
-        let mut conditions = Vec::new();
+        let mut conditions = accepted_conds.clone();
         ticks += 1;
         if ticks.is_multiple_of(sched_audit::AUDIT_PERIOD.as_secs()) {
             sched_conds = sched::conditions(&sched_audit::sweep());
@@ -1300,6 +1330,27 @@ mod tests {
         let c = resource_conditions(&snap);
         let keys: Vec<&str> = c.iter().map(|c| c.key.as_str()).collect();
         assert_eq!(keys, ["memory_growth:leaky", "fd_growth:leaky"], "{c:?}");
+    }
+
+    /// play_launch #104: each accepted contract error is an open error, keyed
+    /// by its text and named by its contract file, on every report.
+    #[test]
+    fn an_accepted_contract_error_is_an_open_error() {
+        let conds = accepted_error_conditions(&[
+            "[bringup.contract.yaml]: [fault-reaction-time] error: misses its FTTI (at hazards.h)"
+                .to_string(),
+        ]);
+        assert_eq!(conds.len(), 1);
+        assert_eq!(conds[0].severity, Severity::Error);
+        assert_eq!(conds[0].kind, "accepted_contract_error");
+        assert_eq!(conds[0].subject.name, "bringup.contract.yaml");
+        assert!(conds[0].detail.contains("fault-reaction-time"));
+        let mut book = HealthBook::default();
+        book.report(conds.clone(), at(1));
+        book.report(conds, at(60));
+        let snap = book.snapshot_t(at(60), None);
+        assert_eq!(snap.counts.error, 1);
+        assert!(accepted_error_conditions(&[]).is_empty());
     }
 
     #[test]

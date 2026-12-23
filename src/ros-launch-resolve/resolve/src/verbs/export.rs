@@ -131,6 +131,7 @@ pub async fn export(inputs: ExportInputs) -> Result<ExportReport> {
                 target: &inputs.target,
                 explain: false,
                 process_per_composable: inputs.process_per_composable,
+                accept_errors: &[],
             })?;
             (model, Some(dump))
         }
@@ -807,6 +808,7 @@ async fn verify(
         target: "posix",
         explain: false,
         process_per_composable: false,
+        accept_errors: &[],
     })?;
     let mut out = Vec::new();
     let kept_set: HashSet<&str> = kept.iter().map(|s| s.as_str()).collect();

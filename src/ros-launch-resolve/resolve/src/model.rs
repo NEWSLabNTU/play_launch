@@ -38,7 +38,27 @@ pub struct ModelBuildInputs<'a> {
     /// Every composable runs in its own process (`--container-mode
     /// isolated`); see `ContractSources::process_per_composable`.
     pub process_per_composable: bool,
+    /// play_launch #104: the rules whose contract errors the caller accepts
+    /// (`--accept-errors`). An error of a rule named here does not refuse the
+    /// model; it is embedded in `meta.diagnostics` as an accepted error and
+    /// returned by [`build_checked_model_accepting`]. Any other error still
+    /// refuses. Empty, the default, accepts nothing.
+    pub accept_errors: &'a [String],
 }
+
+/// A contract error the model was emitted under, by `--accept-errors`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcceptedError {
+    /// The rule that raised it (`fault-reaction-time`).
+    pub rule: String,
+    /// The error as the checker renders it, with the contract file when it
+    /// came from one.
+    pub text: String,
+}
+
+/// The prefix of an accepted error's line in `meta.diagnostics`, so a model
+/// written to disk says which errors it was emitted under.
+pub const ACCEPTED_ERROR_PREFIX: &str = "accepted contract error: ";
 
 /// Build a checked [`ros_launch_manifest_model::SystemModel`] from an
 /// in-memory launch dump: resolve contracts, gate on checker errors, derive
@@ -50,6 +70,14 @@ pub struct ModelBuildInputs<'a> {
 pub fn build_checked_model(
     inputs: ModelBuildInputs<'_>,
 ) -> Result<ros_launch_manifest_model::SystemModel> {
+    build_checked_model_accepting(inputs).map(|(model, _)| model)
+}
+
+/// [`build_checked_model`], also returning the contract errors the model was
+/// emitted under (`inputs.accept_errors`, play_launch #104).
+pub fn build_checked_model_accepting(
+    inputs: ModelBuildInputs<'_>,
+) -> Result<(ros_launch_manifest_model::SystemModel, Vec<AcceptedError>)> {
     let ModelBuildInputs {
         dump,
         launch_path,
@@ -62,6 +90,7 @@ pub fn build_checked_model(
         target,
         explain,
         process_per_composable,
+        accept_errors,
     } = inputs;
 
     let overlays = manifest_loader::discover_overlay_roots(contracts)?;
@@ -116,12 +145,39 @@ pub fn build_checked_model(
     // second time here (as this did) inflated the number the refusal message
     // reports — never the verdict, since the gate is `> 0`, but a user reading
     // "4 contract error(s)" for two findings has no way to tell.
+    //
+    // play_launch #104: an error whose rule the caller named in
+    // `accept_errors` does not refuse. The default refuses every error; only
+    // an explicit, per-rule opt-in lets a contract that states a requirement
+    // the system fails be run and monitored.
     let total_errors = index.total_errors;
+    let mut accepted: Vec<AcceptedError> = Vec::new();
     if total_errors > 0 {
+        let mut refused = 0usize;
+        let mut note = |d: &ros_launch_manifest_check::Diagnostic, file: Option<&str>| {
+            let text = match file {
+                Some(f) => format!("[{f}]: {d}"),
+                None => d.to_string(),
+            };
+            if accept_errors.iter().any(|r| *r == d.rule_id) {
+                accepted.push(AcceptedError {
+                    rule: d.rule_id.clone(),
+                    text,
+                });
+            } else {
+                refused += 1;
+                // The lines the refusal always printed, unchanged: tests and
+                // users match them.
+                match file {
+                    Some(f) => eprintln!("error [{f}]: {d}"),
+                    None => eprintln!("error: {d}"),
+                }
+            }
+        };
         for m in index.manifests.values() {
             for d in &m.diagnostics {
                 if matches!(d.severity, Severity::Error) {
-                    eprintln!("error [{}]: {d}", m.file);
+                    note(d, Some(&m.file));
                 }
             }
         }
@@ -131,15 +187,35 @@ pub fn build_checked_model(
             .chain(index.load_diagnostics.iter())
         {
             if matches!(d.severity, Severity::Error) {
-                eprintln!("error: {d}");
+                note(d, None);
             }
         }
-        eyre::bail!(
-            // Names the VERB, not a binary: this library backs both CLIs,
-            // and only one of them (`play_launch`) is a binary users have.
-            "refusing to emit a SystemModel: {total_errors} contract error(s) \
-             (run `check` on the same launch file for source excerpts)"
-        );
+        // `total_errors` also counts errors that carry no diagnostic of
+        // their own (a load failure folded into the count), which no rule
+        // name can accept.
+        let unlisted = total_errors.saturating_sub(refused + accepted.len());
+        if refused + unlisted > 0 {
+            eyre::bail!(
+                // Names the VERB, not a binary: this library backs both CLIs,
+                // and only one of them (`play_launch`) is a binary users have.
+                "refusing to emit a SystemModel: {} contract error(s) \
+                 (run `check` on the same launch file for source excerpts{})",
+                refused + unlisted,
+                if accepted.is_empty() {
+                    String::new()
+                } else {
+                    format!("; {} more accepted by --accept-errors", accepted.len())
+                }
+            );
+        }
+    }
+    for rule in accept_errors {
+        if !accepted.iter().any(|a| a.rule == *rule) {
+            tracing::warn!(
+                "--accept-errors {rule}: no contract error of that rule was raised, so it \
+                 accepts nothing"
+            );
+        }
     }
 
     // Provenance inputs: the root launch file, every file-scope launch
@@ -408,7 +484,14 @@ pub fn build_checked_model(
         }
     }
 
-    Ok(model)
+    // play_launch #104: the model says which errors it was emitted under, so
+    // one written to disk (`resolve`) carries them to every reader.
+    model.meta.diagnostics.extend(
+        accepted
+            .iter()
+            .map(|a| format!("{ACCEPTED_ERROR_PREFIX}{}", a.text)),
+    );
+    Ok((model, accepted))
 }
 
 #[cfg(test)]
@@ -450,9 +533,97 @@ mod tests {
             target: "posix",
             explain: false,
             process_per_composable: false,
+            accept_errors: &[],
         })
         .expect("model builds");
         let paths: Vec<&str> = model.meta.inputs.iter().map(|i| i.path.as_str()).collect();
         assert!(paths.contains(&"config/talker.param.yaml"), "{paths:?}");
+    }
+    /// Two nodes, and a topic that `depends_on` one the contract never
+    /// declares, so the checker reports `depends-on-unknown` as an error.
+    fn build_failing(
+        accept: &[String],
+    ) -> Result<(ros_launch_manifest_model::SystemModel, Vec<AcceptedError>)> {
+        let dir = tempfile::tempdir().unwrap();
+        let launch = dir.path().join("bringup.launch.xml");
+        std::fs::write(
+            &launch,
+            r#"<launch>
+  <node pkg="p" exec="a" name="a"/>
+  <node pkg="p" exec="b" name="b"/>
+</launch>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("bringup.contract.yaml"),
+            r#"
+nodes:
+  a:
+    pub: { x: {} }
+    paths:
+      make: { trigger: { timer: { rate: 50Hz } }, output: [x], max_latency: 5ms }
+  b:
+    sub: { x: { link: local } }
+    pub: { y: {} }
+    paths:
+      use: { trigger: { input: [x] }, output: [y], max_latency: 5ms }
+links:
+  local: { max_transport: 1ms }
+topics:
+  /x: { type: std_msgs/msg/Header, pub: [a/x], sub: [b/x] }
+  /y: { type: std_msgs/msg/Header, pub: [b/y], depends_on: /ghost }
+"#,
+        )
+        .unwrap();
+        let record = crate::verbs::parse_launch_file(&launch, Default::default()).unwrap();
+        let dump: LaunchDump =
+            serde_json::from_str(&serde_json::to_string(&record).unwrap()).unwrap();
+        build_checked_model_accepting(ModelBuildInputs {
+            dump: &dump,
+            launch_path: Some(&launch),
+            bringup_root: None,
+            arg_binding: BTreeMap::new(),
+            contracts: &[],
+            no_provider_contracts: false,
+            sched: None,
+            system: None,
+            target: "posix",
+            explain: false,
+            process_per_composable: false,
+            accept_errors: accept,
+        })
+    }
+
+    /// play_launch #104: a contract error refuses the model by default, and
+    /// naming its rule in `accept_errors` emits it, with the error embedded in
+    /// `meta.diagnostics` and returned. Naming another rule refuses still.
+    #[test]
+    fn a_contract_error_refuses_unless_its_rule_is_accepted() {
+        let why = build_failing(&[])
+            .expect_err("refused by default")
+            .to_string();
+        assert!(why.contains("refusing to emit a SystemModel: 1"), "{why}");
+
+        let why = build_failing(&["queue-drain-rate".to_string()])
+            .expect_err("another rule accepts nothing")
+            .to_string();
+        assert!(why.contains("refusing to emit a SystemModel: 1"), "{why}");
+
+        let (model, accepted) =
+            build_failing(&["depends-on-unknown".to_string()]).expect("accepted, so emitted");
+        assert_eq!(accepted.len(), 1, "{accepted:?}");
+        assert_eq!(accepted[0].rule, "depends-on-unknown");
+        let embedded: Vec<&String> = model
+            .meta
+            .diagnostics
+            .iter()
+            .filter(|d| d.starts_with(ACCEPTED_ERROR_PREFIX))
+            .collect();
+        assert_eq!(embedded.len(), 1, "{:?}", model.meta.diagnostics);
+        assert!(
+            embedded[0].contains("depends-on-unknown"),
+            "{}",
+            embedded[0]
+        );
     }
 }
