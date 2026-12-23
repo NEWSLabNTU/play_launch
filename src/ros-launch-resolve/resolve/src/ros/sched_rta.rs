@@ -20,7 +20,7 @@
 
 use super::{
     callback_ranks::{self, CallbackRanks, UNRANKED},
-    host_terms::Host,
+    host_terms::{FAIR_SERVER_NAME, Host},
     manifest_graph::{
         GlobalDataflowGraph, build_global_graph, critical_path, subgraph_for_scope_path,
         subtree_scope_ids,
@@ -40,6 +40,12 @@ use ros_launch_rt_engine::{
 use std::collections::{BTreeMap, BTreeSet};
 
 const MS: f64 = 1e6;
+
+/// What "proved" rests on beyond the plan, at the end of the table.
+const PROVED_NOTE: &str = "  Proved: the row names rlm's theorem answer_sound, and the plan \
+    meets its premises. This command does not check the certificate with Lean, and the premises \
+    of a run (no callback suspends or yields partway through, priorities as planned, no \
+    throttling engaged) are checked while it runs (Health).\n";
 
 /// Why a client's bound can look loose (GitHub #35).
 pub const CLIENT_RESPONSE_PREMISE: &str = "a client's response callback is released once for \
@@ -64,6 +70,36 @@ fn down(ms: f64) -> Ns {
 /// silence can add.
 const MONITOR: (Ns, Ns) = (2_500_000, 10_000_000);
 
+/// What backs a response time: the realization map's section 2
+/// (`docs/design/linux-realization-map.md`). A row of its section 4 names the
+/// configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kind {
+    /// The configuration's row names a theorem, rlm's `answer_sound`, and the
+    /// plan meets every premise it can show. Proved once Lean accepts the
+    /// certificate and the run keeps the premises the plan cannot show: no
+    /// callback suspends, priorities as planned, no throttling engaged.
+    Proved { row: &'static str },
+    /// Sound by standard response-time analysis, not proved, and why.
+    Bounded { row: &'static str, why: String },
+    /// No response time: a fact is missing, or the CPU is full.
+    NotBounded,
+}
+
+impl Kind {
+    /// How `check --explain` names it.
+    pub fn describe(&self) -> String {
+        match self {
+            Kind::Proved { row } => format!(
+                "proved ({row}), once Lean accepts its certificate and the run keeps the \
+                 premises"
+            ),
+            Kind::Bounded { row, why } => format!("bounded, not proved ({row}): {why}"),
+            Kind::NotBounded => "NOT BOUNDED".into(),
+        }
+    }
+}
+
 /// One path of a real-time node.
 #[derive(Debug, Clone)]
 pub struct PathResponse {
@@ -79,6 +115,8 @@ pub struct PathResponse {
     pub best: Ns,
     /// The path's `max_jitter`, if it states one.
     pub max_jitter_ms: Option<f64>,
+    /// What backs `outcome`.
+    pub kind: Kind,
 }
 
 /// One event chain, with each hop charged its response time.
@@ -111,6 +149,36 @@ pub struct Responses {
     pub premises: BTreeSet<String>,
     /// Where the cost of the parameter services was stated, if it was.
     pub parameter_services: Option<String>,
+    /// The run whose premises back the proved bounds, and its window, from
+    /// [`Self::against_run`].
+    pub backed_by: Option<String>,
+}
+
+/// `premises.json` of a run (play_launch's `health::premises`, format 1).
+#[derive(Debug, serde::Deserialize)]
+struct RunPremises {
+    format: u32,
+    run: RunWindow,
+    premises: Vec<RunPremise>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct RunWindow {
+    start_unix_ms: i64,
+    end_unix_ms: i64,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct RunPremise {
+    premise: String,
+    status: String,
+    detail: String,
+}
+
+fn utc(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|t| t.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+        .unwrap_or_else(|| format!("{ms} ms"))
 }
 
 /// A reservation's runtime, deadline and period, in nanoseconds.
@@ -120,6 +188,9 @@ struct Placed<'a> {
     task: &'a ResolvedTask,
     /// The one CPU it is confined to.
     cpu: Option<u32>,
+    /// The CPUs it is free on, when the plan gives several (#98): a cluster
+    /// analysed by global fixed priority.
+    cluster: Option<Vec<u32>>,
     reserved: bool,
 }
 
@@ -134,6 +205,15 @@ fn real_time(plan: &DerivedSchedPlan) -> BTreeMap<&str, Placed<'_>> {
             PosixAffinity::Cpus { cpus } if cpus.len() == 1 => Some(cpus[0]),
             _ => None,
         });
+        let cluster = match (cpu, &task.posix.as_ref().map(|p| &p.affinity)) {
+            (None, Some(PosixAffinity::Cpus { cpus })) if cpus.len() > 1 => {
+                let mut c = cpus.clone();
+                c.sort_unstable();
+                c.dedup();
+                Some(c)
+            }
+            _ => None,
+        };
         for m in &task.members {
             let reserved = class == Some("SCHED_DEADLINE");
             out.insert(
@@ -141,6 +221,7 @@ fn real_time(plan: &DerivedSchedPlan) -> BTreeMap<&str, Placed<'_>> {
                 Placed {
                     task,
                     cpu,
+                    cluster: cluster.clone(),
                     reserved,
                 },
             );
@@ -174,6 +255,12 @@ struct Builder<'a> {
     /// Topic a subscription endpoint takes from.
     topic_of: BTreeMap<(&'a str, &'a str), &'a str>,
     callbacks: BTreeMap<&'a str, Vec<Released>>,
+    /// The threads free on several CPUs, by their set, as [`Self::cores`]
+    /// found them (#98).
+    clustered: std::cell::RefCell<Vec<(Vec<u32>, Thread)>>,
+    /// Each callback's row of the realization map, and why it is not proved
+    /// where it is not, as [`Self::solve`] found its CPU.
+    rows: std::cell::RefCell<BTreeMap<String, (&'static str, Option<String>)>>,
 }
 
 impl<'a> Builder<'a> {
@@ -225,7 +312,255 @@ impl<'a> Builder<'a> {
             ranks,
             topic_of,
             callbacks,
+            clustered: Default::default(),
+            rows: Default::default(),
         }
+    }
+
+    /// The policy of the thread named `executor`.
+    fn class_of(&self, executor: &str) -> Option<&str> {
+        self.placed
+            .get(executor)
+            .or_else(|| {
+                self.index
+                    .executor_of
+                    .iter()
+                    .filter(|(_, c)| c.as_str() == executor)
+                    .find_map(|(n, _)| self.placed.get(n.as_str()))
+            })
+            .and_then(|p| p.task.sched_class.as_deref())
+    }
+
+    /// Each callback's row on one CPU (realization map, section 4). The
+    /// certificate states a CPU whole, so what one thread lacks keeps every
+    /// thread there from being proved; `throttled` says the kernel's limit on
+    /// real-time work was found to reach this CPU.
+    fn note_rows(&self, core: &Core, throttled: bool) {
+        // What the certificate format can state (`certificate::case`): one
+        // callback per thread, released periodically, of a known cost.
+        let unfit = core
+            .threads
+            .iter()
+            .find_map(|t| match t.callbacks.as_slice() {
+                [c] if matches!(c.releases.as_slice(), [Release::Every(Fact::Known(_))])
+                    && matches!(c.cost, Fact::Known(_)) =>
+                {
+                    None
+                }
+                [_] => Some(format!(
+                    "{} is released by a message, and the certificate states periodic \
+                 releases only",
+                    t.name
+                )),
+                _ => Some(format!(
+                    "{} runs several callbacks, and the certificate states one per thread",
+                    t.name
+                )),
+            });
+        let server = core.loads.iter().any(|l| l.name == FAIR_SERVER_NAME);
+        let lock = core
+            .blocking
+            .iter()
+            .find(|b| matches!(b.longest, Fact::Known(x) if x > 0));
+        for t in &core.threads {
+            let equals: Vec<&Thread> = core
+                .threads
+                .iter()
+                .filter(|o| o.name != t.name && o.priority == t.priority)
+                .collect();
+            let row = if equals.is_empty() { "R1" } else { "R2" };
+            let rr = |th: &Thread| self.class_of(&th.name) == Some("SCHED_RR");
+            let (row, why) = if !equals.is_empty() && (rr(t) || equals.iter().any(|o| rr(o))) {
+                (
+                    "R3",
+                    Some(
+                        "SCHED_RR at an equal priority: a slice that expires requeues a running \
+                         thread behind its equals, which the proof does not model"
+                            .to_string(),
+                    ),
+                )
+            } else if throttled {
+                (
+                    "R4",
+                    Some(
+                        "the kernel's limit on real-time work (sched_rt_runtime_us) can engage, \
+                         and a budget is outside the proof"
+                            .to_string(),
+                    ),
+                )
+            } else if server {
+                (
+                    "R5",
+                    Some(
+                        "the kernel's server for ordinary work (6.12 and later) is a budget, \
+                         outside the proof"
+                            .to_string(),
+                    ),
+                )
+            } else if let Some(b) = lock {
+                (
+                    "R10",
+                    Some(format!(
+                        "{} is charged as blocking, which the proof does not model",
+                        b.name
+                    )),
+                )
+            } else {
+                (row, unfit.clone())
+            };
+            let mut rows = self.rows.borrow_mut();
+            for c in &t.callbacks {
+                rows.insert(c.name.clone(), (row, why.clone()));
+            }
+        }
+    }
+
+    /// The CPU set of the thread named `executor`, when the plan gives it
+    /// several.
+    fn cluster_of(&self, executor: &str) -> Option<Vec<u32>> {
+        self.placed
+            .get(executor)
+            .or_else(|| {
+                self.index
+                    .executor_of
+                    .iter()
+                    .filter(|(_, c)| c.as_str() == executor)
+                    .find_map(|(n, _)| self.placed.get(n.as_str()))
+            })
+            .and_then(|p| p.cluster.clone())
+    }
+
+    /// Threads free on several CPUs, by global fixed priority (#98, rlm's
+    /// timing note section 11.2): each cluster of threads that share one set
+    /// of CPUs, with nothing pinned to a CPU of it and no other set
+    /// overlapping it, through `cluster::global_fp`. Anything else, and any
+    /// fact the analysis lacks, is named.
+    fn solve_clusters(&self, pinned: &BTreeSet<u32>) -> Vec<(String, Verdict)> {
+        let clustered = self.clustered.borrow();
+        let mut sets: Vec<&Vec<u32>> = clustered.iter().map(|(s, _)| s).collect();
+        sets.sort();
+        sets.dedup();
+        let mut out = Vec::new();
+        for set in sets {
+            let threads: Vec<&Thread> = clustered
+                .iter()
+                .filter(|(s, _)| s == set)
+                .map(|(_, t)| t)
+                .collect();
+            let mut shared = Vec::new();
+            if let Some(c) = set.iter().find(|c| pinned.contains(c)) {
+                shared.push(format!(
+                    "the CPUs {set:?} to themselves: a thread is pinned to CPU {c}, and global \
+                     analysis covers only threads whose set is the whole cluster"
+                ));
+            }
+            if let Some(other) = clustered
+                .iter()
+                .map(|(s, _)| s)
+                .find(|s| *s != set && s.iter().any(|c| set.contains(c)))
+            {
+                shared.push(format!(
+                    "the CPUs {set:?} to themselves: the set {other:?} overlaps it"
+                ));
+            }
+            for b in self.host.blocking() {
+                match b.longest {
+                    Fact::Known(0) => {}
+                    Fact::Known(_) => shared.push(format!(
+                        "{} under global scheduling: a section that cannot be preempted is \
+                         not analysed on a cluster",
+                        b.name
+                    )),
+                    Fact::Missing(m) => shared.push(m),
+                }
+            }
+            let m = set.len() as u32;
+            let mut tasks = Vec::new();
+            // Work the host puts on the CPUs, above every thread: global
+            // analysis has no term for it, so any that costs anything is
+            // named.
+            let mut keys: Vec<Option<u32>> = pinned.iter().map(|c| Some(*c)).collect();
+            keys.extend(
+                clustered
+                    .iter()
+                    .flat_map(|(s, _)| s.iter().map(|c| Some(*c))),
+            );
+            for l in self.host.loads().into_iter().chain(self.monitor(&keys)) {
+                match l.work {
+                    Fact::Known((0, _)) => {}
+                    Fact::Known(_) => shared.push(format!(
+                        "{} under global scheduling: work above the threads is not analysed \
+                         on a cluster",
+                        l.name
+                    )),
+                    Fact::Missing(what) => shared.push(what),
+                }
+            }
+            let mut own: Vec<(usize, &Thread, Vec<String>)> = Vec::new();
+            for t in &threads {
+                let mut missing = t.missing.clone();
+                let (cost, arrival) = match t.callbacks.as_slice() {
+                    [cb] => (
+                        cb.cost.clone(),
+                        match cb.releases.as_slice() {
+                            [Release::Every(a)] => a.clone(),
+                            _ => Fact::Missing(format!(
+                                "a period for {}: global analysis takes a callback released \
+                                 at a stated rate, not by another's message",
+                                cb.name
+                            )),
+                        },
+                    ),
+                    _ => {
+                        missing.push(format!(
+                            "one callback in {}: global analysis treats a thread as one task",
+                            t.name
+                        ));
+                        (Fact::Missing(String::new()), Fact::Missing(String::new()))
+                    }
+                };
+                own.push((tasks.len(), t, missing));
+                tasks.push(cluster::Task {
+                    name: t.name.clone(),
+                    priority: t.priority,
+                    cost,
+                    arrival,
+                });
+            }
+            let verdicts = cluster::global_fp(m, &tasks);
+            for (k, t, mut missing) in own {
+                missing.extend(shared.iter().cloned());
+                missing.retain(|m| !m.is_empty());
+                let outcome = match (verdicts[k].outcome.clone(), missing.is_empty()) {
+                    (o, true) => o,
+                    (Outcome::Unbounded { missing: m, known }, false) => {
+                        missing.extend(m);
+                        missing.sort();
+                        missing.dedup();
+                        Outcome::Unbounded { missing, known }
+                    }
+                    (o, false) => Outcome::Unbounded {
+                        missing,
+                        known: match o {
+                            Outcome::Bounded(x) => Some(x),
+                            _ => None,
+                        },
+                    },
+                };
+                for cb in &t.callbacks {
+                    out.push((
+                        cb.name.clone(),
+                        Verdict {
+                            callback: cb.name.clone(),
+                            outcome: outcome.clone(),
+                            best: cb.best.unwrap_or(0),
+                            shares: vec![],
+                        },
+                    ));
+                }
+            }
+        }
+        out
     }
 
     fn rank(&self, node: &str, callback: &Released) -> i64 {
@@ -524,7 +859,11 @@ impl<'a> Builder<'a> {
             entry.1.callbacks.extend(mine);
             entry.1.missing.extend(missing);
         }
-        for (cpu, mut t) in threads.into_values() {
+        for (key, (cpu, mut t)) in threads {
+            if let Some(set) = self.cluster_of(&key) {
+                self.clustered.borrow_mut().push((set, t));
+                continue;
+            }
             if cpu.is_none() {
                 t.missing.push(no_cpu(&t.name));
             }
@@ -539,12 +878,29 @@ impl<'a> Builder<'a> {
             core.loads = self.host.loads();
             core.loads.extend(monitor.clone());
             core.loads.extend(reservations.iter().cloned());
-            if cpu.is_some() {
+            if let Some(c) = cpu {
                 core.loads.extend(roaming.iter().flatten().map(|t| Load {
                     name: t.name.clone(),
                     above: Some(t.priority),
                     work: Fact::Missing(no_cpu(&t.name)),
                 }));
+                // A thread free on a set holding this CPU can run here too;
+                // global analysis does not tell how much (#98).
+                core.loads.extend(
+                    self.clustered
+                        .borrow()
+                        .iter()
+                        .filter(|(set, _)| set.contains(c))
+                        .map(|(set, t)| Load {
+                            name: t.name.clone(),
+                            above: Some(t.priority),
+                            work: Fact::Missing(format!(
+                                "how much of CPU {c} {} takes: it is free on CPUs {set:?}, \
+                                 which global analysis bounds only where nothing is pinned",
+                                t.name
+                            )),
+                        }),
+                );
             }
         }
         out
@@ -819,6 +1175,9 @@ impl<'a> Builder<'a> {
                 });
             }
         };
+        for (c, core) in cores.iter().enumerate() {
+            self.note_rows(core, limited.contains(&c));
+        }
         let mut out: BTreeMap<String, (Option<u32>, Verdict)> = cpus
             .iter()
             .zip(found.verdicts)
@@ -826,6 +1185,12 @@ impl<'a> Builder<'a> {
             .collect();
         out.extend(
             self.solve_reserved()
+                .into_iter()
+                .map(|(name, v)| (name, (None, v))),
+        );
+        let pinned: BTreeSet<u32> = cpus.iter().flatten().copied().collect();
+        out.extend(
+            self.solve_clusters(&pinned)
                 .into_iter()
                 .map(|(name, v)| (name, (None, v))),
         );
@@ -984,6 +1349,42 @@ pub fn responses(
                 .map(|(_, v)| v.best)
                 .min()
                 .unwrap_or(0);
+            let kind = match &v.outcome {
+                Outcome::Bounded(_) if place.reserved => Kind::Bounded {
+                    row: "R6",
+                    why: "a reservation is a budget, outside the proof; its partition passes \
+                          a density test"
+                        .into(),
+                },
+                Outcome::Bounded(_) if place.cluster.is_some() => Kind::Bounded {
+                    row: "R7",
+                    why: "free on several CPUs, bounded by global fixed priority \
+                          (Bertogna-Cirinei), standard analysis"
+                        .into(),
+                },
+                Outcome::Bounded(_) => {
+                    let rows = builder.rows.borrow();
+                    let mine: Vec<&(&'static str, Option<String>)> = callbacks
+                        .iter()
+                        .filter(|c| c.paths.contains(path))
+                        .filter_map(|c| rows.get(&format!("{node}/{}", c.name)))
+                        .collect();
+                    match mine
+                        .iter()
+                        .find_map(|(row, why)| Some((*row, why.clone()?)))
+                    {
+                        Some((row, why)) => Kind::Bounded { row, why },
+                        None => match mine.first() {
+                            Some((row, None)) => Kind::Proved { row },
+                            _ => Kind::Bounded {
+                                row: "-",
+                                why: "no row of the realization map names it".into(),
+                            },
+                        },
+                    }
+                }
+                _ => Kind::NotBounded,
+            };
             out.paths.push(PathResponse {
                 node: node.to_string(),
                 path: path.clone(),
@@ -994,6 +1395,7 @@ pub fn responses(
                 shares: v.shares.clone(),
                 best,
                 max_jitter_ms: decl.max_jitter.as_ref().and_then(|b| b.ms()),
+                kind,
             });
         }
     }
@@ -1007,6 +1409,9 @@ pub fn responses(
     }
     out.chains = chains(index, &graph, &out.paths);
     out.parameter_services = host.parameter_services().map(|(_, _, from)| from);
+    if builder.placed.values().any(|p| p.cluster.is_some()) {
+        out.premises.insert(cluster::GLOBAL_FP_PREMISE.to_string());
+    }
     if !builder.reserved().is_empty() {
         out.premises.insert(cluster::GLOBAL_EDF_PREMISE.to_string());
         if let Fact::Known((m, from)) = host.reservation_cpus() {
@@ -1136,6 +1541,71 @@ fn chains(
 }
 
 impl Responses {
+    /// Judge the proved bounds against the premises a recorded run read
+    /// (`premises.json`; realization map 5.3). Every premise must read held:
+    /// one that failed or was not shown lowers each proved bound to bounded,
+    /// naming it, and so does a run that recorded none. Where all held, the
+    /// bounds stay proved for that run's window only.
+    pub fn against_run(&mut self, run: &std::path::Path) {
+        let file = run.join("premises.json");
+        let read: Result<RunPremises, String> = std::fs::read_to_string(&file)
+            .map_err(|e| format!("{} could not be read ({e})", file.display()))
+            .and_then(|t| {
+                serde_json::from_str(&t)
+                    .map_err(|e| format!("{} is unreadable ({e})", file.display()))
+            })
+            .and_then(|p: RunPremises| {
+                if p.format == 1 {
+                    Ok(p)
+                } else {
+                    Err(format!("{} has format {}, not 1", file.display(), p.format))
+                }
+            });
+        let why = match &read {
+            Err(e) => Some(format!("the run's premises were not read: {e}")),
+            Ok(p) => {
+                let window = format!(
+                    "the run at {} ({} to {})",
+                    run.display(),
+                    utc(p.run.start_unix_ms),
+                    utc(p.run.end_unix_ms)
+                );
+                let not_held: Vec<String> = p
+                    .premises
+                    .iter()
+                    .filter(|q| q.status != "held")
+                    .map(|q| format!("{} {} ({})", q.premise, q.status, q.detail))
+                    .collect();
+                let missing: Vec<&str> = ["priorities", "throttling", "suspension"]
+                    .into_iter()
+                    .filter(|n| !p.premises.iter().any(|q| q.premise == *n))
+                    .collect();
+                if not_held.is_empty() && missing.is_empty() {
+                    self.backed_by = Some(format!(
+                        "every premise held on {window}; the proved bounds are backed for that \
+                         run only"
+                    ));
+                    None
+                } else {
+                    let mut parts = not_held;
+                    parts.extend(missing.iter().map(|m| format!("{m} not recorded")));
+                    Some(format!("on {window}: {}", parts.join("; ")))
+                }
+            }
+        };
+        let Some(why) = why else {
+            return;
+        };
+        for p in &mut self.paths {
+            if let Kind::Proved { row } = p.kind {
+                p.kind = Kind::Bounded {
+                    row,
+                    why: format!("a premise was not shown to hold {why}"),
+                };
+            }
+        }
+    }
+
     /// What the plan does not keep. A warning and never an error: a response
     /// time is an upper bound, so one past its limit shows that the limit is
     /// not proved, not that it will be missed.
@@ -1191,6 +1661,20 @@ impl Responses {
                 }
                 Outcome::Unbounded { known: None, .. } => {}
             }
+        }
+        // What backs each bound (realization map, section 2), so that
+        // `--format json` carries the kind beside the table's.
+        for p in &self.paths {
+            if p.kind == Kind::NotBounded {
+                continue;
+            }
+            out.push(Diagnostic {
+                rule_id: "response-kind".into(),
+                severity: Severity::Info,
+                message: format!("{}/{}: {}", p.node, p.path, p.kind.describe()),
+                path: format!("nodes.{}.paths.{}", p.node, p.path),
+                span: None,
+            });
         }
         // #0128: a bounded response time and a best case bound how much it
         // varies. Past `max_jitter` that bound proves nothing, so a warning.
@@ -1333,6 +1817,9 @@ impl Responses {
                 "  {}/{}  [{place}]\n             {time}  {verdict}\n",
                 p.node, p.path
             ));
+            if p.kind != Kind::NotBounded {
+                out.push_str(&format!("             {}\n", p.kind.describe()));
+            }
             let shares: Vec<String> = p.shares.iter().map(share).collect();
             if !shares.is_empty() {
                 out.push_str(&format!("             = {}\n", shares.join(" + ")));
@@ -1380,6 +1867,16 @@ impl Responses {
         ));
         for p in &self.premises {
             out.push_str(&format!("  Taken as given too: {p}.\n"));
+        }
+        if self
+            .paths
+            .iter()
+            .any(|p| matches!(p.kind, Kind::Proved { .. }))
+        {
+            out.push_str(PROVED_NOTE);
+        }
+        if let Some(b) = &self.backed_by {
+            out.push_str(&format!("  Against a run: {b}.\n"));
         }
         out
     }
@@ -1755,7 +2252,11 @@ overrides:
         let c = &r.chains[0];
         // The stimulus costs nothing: 1 + 15 + 1 + 8.
         assert_eq!((c.total_ms, c.missing.len()), (25.0, 0));
-        let d = r.diagnostics();
+        let d: Vec<Diagnostic> = r
+            .diagnostics()
+            .into_iter()
+            .filter(|d| d.rule_id != "response-kind")
+            .collect();
         assert_eq!(d.len(), 1, "{d:?}");
         assert!(d[0].message.starts_with("/detect/detect can take 15.00 ms"));
         assert!(matches!(d[0].severity, Severity::Warning));
@@ -1823,6 +2324,240 @@ overrides:
             "{:?}",
             missing(&r, "/brake")
         );
+    }
+
+    /// #98: nodes whose plan gives several CPUs are a cluster, analysed by
+    /// global fixed priority, with its premise printed; one that shares a CPU
+    /// of the set with a pinned thread, or a non-preemptible section, is
+    /// named and gets no bound.
+    #[test]
+    fn a_thread_free_on_several_cpus_is_bounded_by_global_fixed_priority() {
+        let cluster = PLAN.replace("core: 2,", "cpus: [2, 3],");
+        let r = on_quiet(CONTRACT, &cluster);
+        // lidar's timer: 2 ms, alone at the top of two CPUs.
+        assert_eq!(ms(&r, "/lidar"), Some(2.0), "{:?}", missing(&r, "/lidar"));
+        assert_eq!(
+            r.paths.iter().find(|p| p.node == "/lidar").unwrap().cpu,
+            None
+        );
+        // detect and brake run on a message: no period for global analysis.
+        for node in ["/detect", "/brake"] {
+            assert!(
+                missing(&r, node).iter().any(|m| m.contains("a period for")),
+                "{node}: {:?}",
+                missing(&r, node)
+            );
+        }
+        assert!(
+            r.premises.contains(cluster::GLOBAL_FP_PREMISE),
+            "{:?}",
+            r.premises
+        );
+        assert!(r.render().contains("push and pull"), "{}", r.render());
+        assert_eq!(row(&kind(&r, "/lidar")), "R7");
+
+        // brake pinned to CPU 2, inside the others' set: no bound for them,
+        // and none for brake, which they may preempt on its CPU.
+        let mixed = cluster.replace("priority: 25, cpus: [2, 3],", "priority: 25, core: 2,");
+        let r = on_quiet(CONTRACT, &mixed);
+        assert!(
+            missing(&r, "/lidar")
+                .iter()
+                .any(|m| m.contains("pinned to CPU 2"))
+        );
+        assert!(
+            missing(&r, "/brake")
+                .iter()
+                .any(|m| m.contains("free on CPUs [2, 3]"))
+        );
+
+        // A lock the middleware holds: not analysed on a cluster.
+        let q = [
+            hosts::model("6.8.0-rt", true, -1),
+            QUIET.replace(
+                "middleware_locks: { longest: 0us",
+                "middleware_locks: { longest: 50us",
+            ),
+        ];
+        let q: Vec<&str> = q.iter().map(String::as_str).collect();
+        let r = run(LAUNCH, CONTRACT, &cluster, &q, false);
+        assert!(
+            missing(&r, "/detect")
+                .iter()
+                .any(|m| m.contains("cannot be preempted"))
+        );
+    }
+
+    fn kind(r: &Responses, node: &str) -> Kind {
+        r.paths
+            .iter()
+            .find(|p| p.node == node)
+            .unwrap()
+            .kind
+            .clone()
+    }
+    fn row(k: &Kind) -> &'static str {
+        match k {
+            Kind::Proved { row } | Kind::Bounded { row, .. } => row,
+            Kind::NotBounded => "none",
+        }
+    }
+
+    /// The realization map's rows (docs/design/linux-realization-map.md): a
+    /// CPU is proved only where every thread on it runs one periodic callback
+    /// under SCHED_FIFO with nothing the proof leaves out, and each reason it
+    /// is not is named.
+    #[test]
+    fn each_bound_says_whether_it_is_proved_and_by_which_row() {
+        // lidar alone on CPU 2, the two message-driven nodes on CPU 3.
+        let apart = PLAN.replace(
+            "detect: { sched_class: SCHED_FIFO, priority: 20, core: 2,",
+            "detect: { sched_class: SCHED_FIFO, priority: 20, core: 3,",
+        );
+        let apart = apart.replace(
+            "brake: { sched_class: SCHED_FIFO, priority: 25, core: 2,",
+            "brake: { sched_class: SCHED_FIFO, priority: 25, core: 3,",
+        );
+        let r = on_quiet(CONTRACT, &apart);
+        assert_eq!(kind(&r, "/lidar"), Kind::Proved { row: "R1" });
+        match kind(&r, "/detect") {
+            Kind::Bounded { row: "R1", why } => {
+                assert!(why.contains("released by a message"), "{why}")
+            }
+            k => panic!("{k:?}"),
+        }
+        let t = r.render();
+        assert!(t.contains("proved (R1), once Lean accepts"), "{t}");
+        assert!(t.contains("does not check the certificate"), "{t}");
+
+        // All three on CPU 2: detect's message keeps lidar from being proved.
+        let r = on_quiet(CONTRACT, PLAN);
+        assert_eq!(row(&kind(&r, "/lidar")), "R1");
+        assert!(matches!(kind(&r, "/lidar"), Kind::Bounded { .. }));
+
+        // A second timer at lidar's priority on its CPU: FIFO among equals.
+        let timed = CONTRACT
+            .replace(
+                "detect: { trigger: { input: [scan] }, output: [obstacles], max_latency: 12ms }",
+                "detect: { trigger: { timer: { rate: 20Hz } }, output: [obstacles], max_latency: \
+                 30ms }",
+            )
+            .replace("  detect:\n    sub: { scan: { link: local } }\n", "  detect:\n")
+            .replace(", sub: [detect/scan] }", " }")
+            .replace("event_chains:\n  stop: { trigger: { input: [/scan] }, output: [/cmd], max_latency: 60ms }\n", "");
+        let equal = apart.replace(
+            "detect: { sched_class: SCHED_FIFO, priority: 20, core: 3,",
+            "detect: { sched_class: SCHED_FIFO, priority: 30, core: 2,",
+        );
+        let r = on_quiet(&timed, &equal);
+        assert_eq!(kind(&r, "/lidar"), Kind::Proved { row: "R2" });
+        assert_eq!(kind(&r, "/detect"), Kind::Proved { row: "R2" });
+        // The same under SCHED_RR: a slice expiry breaks the proof.
+        let rr = equal.replace(
+            "lidar: { sched_class: SCHED_FIFO,",
+            "lidar: { sched_class: SCHED_RR,",
+        );
+        let r = on_quiet(&timed, &rr);
+        assert_eq!(row(&kind(&r, "/detect")), "R3");
+        // A lone SCHED_RR thread has no equal to yield to.
+        let lone = apart.replace(
+            "lidar: { sched_class: SCHED_FIFO,",
+            "lidar: { sched_class: SCHED_RR,",
+        );
+        assert_eq!(
+            kind(&on_quiet(CONTRACT, &lone), "/lidar"),
+            Kind::Proved { row: "R1" }
+        );
+
+        let on = |host: Vec<String>| {
+            let h: Vec<&str> = host.iter().map(String::as_str).collect();
+            run(LAUNCH, CONTRACT, &apart, &h, false)
+        };
+        // 6.12 and later: the fair server is a budget.
+        let r = on(vec![hosts::model("6.12.0-rt", true, -1), QUIET.into()]);
+        assert_eq!(row(&kind(&r, "/lidar")), "R5");
+        assert!(matches!(kind(&r, "/lidar"), Kind::Bounded { .. }));
+        // Throttling on, but lidar's 2 ms in 20 ms never reaches it.
+        let r = on(vec![hosts::model("6.8.0-rt", true, 950_000), QUIET.into()]);
+        assert_eq!(kind(&r, "/lidar"), Kind::Proved { row: "R1" });
+        // ... and reaching it: 19 ms in 20 ms passes the 95% limit, which is
+        // then charged (a bound of 1 s).
+        let busy = apart.replace("core: 2, budget: 2ms", "core: 2, budget: 19ms");
+        let h = [hosts::model("6.8.0-rt", true, 950_000), QUIET.to_string()];
+        let h: Vec<&str> = h.iter().map(String::as_str).collect();
+        let r = run(LAUNCH, CONTRACT, &busy, &h, false);
+        assert_eq!(ms(&r, "/lidar"), Some(1000.0));
+        assert_eq!(row(&kind(&r, "/lidar")), "R4");
+        assert!(matches!(kind(&r, "/lidar"), Kind::Bounded { .. }));
+        // A middleware lock charged as blocking.
+        let r = on(vec![
+            hosts::model("6.8.0-rt", true, -1),
+            QUIET.replace(
+                "middleware_locks: { longest: 0us",
+                "middleware_locks: { longest: 20us",
+            ),
+        ]);
+        assert_eq!(row(&kind(&r, "/lidar")), "R10");
+        assert!(matches!(kind(&r, "/lidar"), Kind::Bounded { .. }));
+    }
+
+    /// Realization map 5.3: a run's premises back a proved bound for that
+    /// run only, and any premise not shown held lowers it, as does a run that
+    /// recorded none.
+    #[test]
+    fn a_run_whose_premises_are_not_all_held_lowers_a_proved_bound() {
+        let apart = PLAN
+            .replace("priority: 20, core: 2,", "priority: 20, core: 3,")
+            .replace("priority: 25, core: 2,", "priority: 25, core: 3,");
+        let proved = || {
+            let r = on_quiet(CONTRACT, &apart);
+            assert_eq!(kind(&r, "/lidar"), Kind::Proved { row: "R1" });
+            r
+        };
+        let run = tempfile::tempdir().unwrap();
+        let write = |suspension: &str| {
+            std::fs::write(
+                run.path().join("premises.json"),
+                format!(
+                    r#"{{"format":1,"run":{{"start_unix_ms":1798000000000,"end_unix_ms":1798000600000}},
+                    "premises":[{{"premise":"priorities","status":"held","detail":"d"}},
+                    {{"premise":"throttling","status":"held","detail":"d"}},
+                    {{"premise":"suspension","status":"{suspension}","detail":"lidar timer blocked"}}]}}"#
+                ),
+            )
+            .unwrap();
+        };
+
+        // No premises.json: lowered.
+        let mut r = proved();
+        r.against_run(run.path());
+        match kind(&r, "/lidar") {
+            Kind::Bounded { row: "R1", why } => assert!(why.contains("were not read"), "{why}"),
+            k => panic!("{k:?}"),
+        }
+
+        // Every premise held: proved, for that run's window.
+        write("held");
+        let mut r = proved();
+        r.against_run(run.path());
+        assert_eq!(kind(&r, "/lidar"), Kind::Proved { row: "R1" });
+        let t = r.render();
+        assert!(t.contains("backed for that run only"), "{t}");
+        assert!(t.contains("2026-12-"), "{t}");
+
+        // Failed, and unknown, each lower it, naming the premise.
+        for status in ["failed", "unknown"] {
+            write(status);
+            let mut r = proved();
+            r.against_run(run.path());
+            match kind(&r, "/lidar") {
+                Kind::Bounded { row: "R1", why } => {
+                    assert!(why.contains(&format!("suspension {status}")), "{why}")
+                }
+                k => panic!("{status}: {k:?}"),
+            }
+            assert!(r.backed_by.is_none());
+        }
     }
 
     #[test]

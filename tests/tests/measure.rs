@@ -281,5 +281,11 @@ contracts:
     assert!(out.status.success(), "measure failed: {out:?}");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("budget: 4000us"), "{stdout}");
+    // Three callbacks of the timer, one of which published: all three are in
+    // the cost, and the line says so.
+    assert!(
+        stdout.contains("n=3 timer callbacks, 1 published one of its outputs"),
+        "{stdout}"
+    );
     assert!(!stdout.contains("timer-triggered"), "{stdout}");
 }

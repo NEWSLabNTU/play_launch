@@ -384,7 +384,7 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
             .map(|f| crate::ros::sched_loader::posix_budgets(&f))
             .unwrap_or_default();
         let host = crate::ros::host_terms::Host::read(&inputs.host)?;
-        let responses = crate::ros::sched_rta::responses(
+        let mut responses = crate::ros::sched_rta::responses(
             &index,
             &derived,
             &budgets,
@@ -394,6 +394,11 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
                 &crate::ros::sched_derive::pre_sched_model(&dump, Some(&index)),
             ),
         );
+        // Realization map 5.3: a recorded run's premises back the proved
+        // bounds for that run, or lower them.
+        if let Some(run) = &inputs.against {
+            responses.against_run(run);
+        }
         if inputs.explain {
             let table = responses.render();
             if !table.is_empty() {
@@ -605,7 +610,7 @@ fn param_declaration_diagnostics(
 ) -> Vec<Diagnostic> {
     let found = crate::ros::param_check::check_declared_params(model);
     let diag = |severity, message: String| Diagnostic {
-        rule_id: "param-declaration".to_string(),
+        rule_id: crate::model::PARAM_DECLARATION.to_string(),
         severity,
         message,
         path: "params".to_string(),

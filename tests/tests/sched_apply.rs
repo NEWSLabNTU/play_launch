@@ -1006,6 +1006,26 @@ fn an_unplanned_real_time_thread_on_a_planned_cpu_is_reported() {
 
     let (other, _second) = run("realtime: { watch_cpus: off }\n");
     let foreign = other.path().join("play_log/latest/node/talker/pid");
+    // The report can come only once the unplanned thread runs real-time:
+    // wait for that first, since under the suite's load starting a second
+    // launch takes a good part of any fixed window. The watcher reads every
+    // 5 s and judges a process one reading late (W2), so a report is due
+    // about 10 s after the thread runs; 30 s from there is the window.
+    let fifo = || {
+        let pid = read(&foreign).trim().to_string();
+        // Field 41 of /proc/<pid>/stat is the policy; 1 is SCHED_FIFO.
+        let stat = read(&std::path::PathBuf::from(format!("/proc/{pid}/stat")));
+        let after = stat.rsplit_once(") ").map(|(_, rest)| rest).unwrap_or("");
+        !pid.is_empty() && after.split_whitespace().nth(38) == Some("1")
+    };
+    let start = std::time::Instant::now();
+    while !fifo() {
+        assert!(
+            start.elapsed().as_secs() < 60,
+            "the unplanned thread never ran under SCHED_FIFO"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
     until("the unplanned thread reported", &|| {
         journal().contains(&format!("rt_foreign_thread:1:{}", read(&foreign).trim()))
     });
@@ -1095,6 +1115,35 @@ fn a_real_time_callback_that_blocks_or_overruns_is_reported() {
         !journal().contains("rt_budget_exceeded:/good"),
         "{}",
         journal()
+    );
+    // Realization map 5.3: the blocked callback fails the proof's
+    // suspension premise, in premises.json and as a Health issue.
+    let premise = || -> Option<serde_json::Value> {
+        let p: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(log.join("premises.json")).ok()?).ok()?;
+        p["premises"]
+            .as_array()?
+            .iter()
+            .find(|q| q["premise"] == "suspension")
+            .cloned()
+    };
+    while premise().is_none_or(|q| q["status"] != "failed")
+        || !journal().contains("premise_failed:suspension")
+    {
+        assert!(
+            start.elapsed().as_secs() < 40,
+            "suspension never failed: {:?}\n{}",
+            premise(),
+            journal()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(
+        premise().unwrap()["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("/bad")),
+        "{:?}",
+        premise()
     );
     // SAFETY: signals the play_launch this test started.
     unsafe { libc::kill(proc.id() as i32, libc::SIGINT) };

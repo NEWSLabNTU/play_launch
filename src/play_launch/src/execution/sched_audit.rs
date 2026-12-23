@@ -10,7 +10,10 @@
 //! offline CPU), and a thread that did not inherit its creator's policy.
 
 use super::{host_model::Weakness, memory_lock};
-use crate::sched::{AppliedTask, Deviation, deviations, proc_start_time};
+use crate::{
+    health::premises::HostReads,
+    sched::{AppliedTask, Deviation, deviations, proc_start_time},
+};
 use std::{
     collections::BTreeMap,
     sync::Mutex,
@@ -109,6 +112,18 @@ pub fn set_host_weaknesses(w: Vec<Weakness>) {
 
 pub fn host_weaknesses() -> Vec<Weakness> {
     HOST.lock().unwrap().clone()
+}
+
+static HOST_READS: Mutex<Option<HostReads>> = Mutex::new(None);
+
+/// What the host probe read of real-time throttling, for the premises.
+pub fn set_host_reads(r: HostReads) {
+    *HOST_READS.lock().unwrap() = Some(r);
+}
+
+/// `None` until a run with a real-time plan read the host.
+pub fn host_reads() -> Option<HostReads> {
+    HOST_READS.lock().unwrap().clone()
 }
 
 /// Every process given a schedule, by pid.

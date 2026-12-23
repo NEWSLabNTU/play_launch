@@ -82,13 +82,21 @@ fn judge(name: &str, text: &str) -> Result<usize, String> {
         return Err(format!("{name}: only {} verdicts: {lines:?}", lines.len()));
     }
     let mut refused = 0;
+    // The receiver measures a gap from the last frame it accepted. A refused
+    // frame's counter is not trusted, so before the first valid frame there
+    // is nothing to measure from, and that frame reads lost=0 even after a
+    // refusal (#126: under load the companion matched just as a faulted
+    // frame arrived).
+    let mut accepted = false;
     for (i, l) in lines.iter().enumerate() {
         let prev_refused = i > 0 && lines[i - 1].starts_with("verdict refused");
         let ok = if l.starts_with("verdict refused") {
             refused += 1;
             l.contains("fault=3") || l.contains("fault=CrcMismatch")
         } else if l.starts_with("verdict valid") {
-            l.contains(if prev_refused { "lost=1" } else { "lost=0" })
+            let gap = prev_refused && accepted;
+            accepted = true;
+            l.contains(if gap { "lost=1" } else { "lost=0" })
         } else {
             false
         };
@@ -107,6 +115,32 @@ fn judge(name: &str, text: &str) -> Result<usize, String> {
         ));
     }
     Ok(lines.len())
+}
+
+/// #126: CI's verdicts when the first framed sample is a faulted one. The
+/// first valid frame after it has no earlier frame to measure a gap from.
+#[test]
+fn the_first_valid_frame_after_a_refusal_measures_no_gap() {
+    let mut text = String::from(
+        "verdict no_frame\n\
+         verdict refused fault=3 counter=0 lost=0 late=0\n\
+         verdict valid fault=0 counter=5 lost=0 late=0\n",
+    );
+    for counter in 6..=20u32 {
+        // Frames 5, 10, 15, ... (1-based) are faulted: counters 9, 14, 19.
+        if counter % 5 == 4 {
+            text.push_str("verdict refused fault=3 counter=0 lost=0 late=0\n");
+        } else {
+            let lost = u32::from(counter % 5 == 0);
+            text.push_str(&format!(
+                "verdict valid fault=0 counter={counter} lost={lost} late=0\n"
+            ));
+        }
+    }
+    judge("rclpy", &text).unwrap();
+    // After a valid frame, a refusal still means the next one lost one.
+    let wrong = text.replace("counter=10 lost=1", "counter=10 lost=0");
+    assert!(judge("rclpy", &wrong).is_err());
 }
 
 fn run(rmw: Option<&str>) {

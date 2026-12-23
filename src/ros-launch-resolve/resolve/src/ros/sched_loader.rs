@@ -933,7 +933,29 @@ pub fn derive_sched_plan(
                  overlap, and only one topic at both ends states a feedback loop",
                 skipped.scope_path
             )),
-            _ => {}
+            // play_launch #120 (autoware-contract #144): every chain that is not ranked says
+            // so. A reaction route that falls out here leaves its nodes in
+            // the non-chain bucket, below every ranked chain, and nothing
+            // said why.
+            ros_launch_manifest_derive::ChainSkip::NoEndpoints => warnings.push(format!(
+                "scheduling: event chain `{}` is not ranked: no publisher or subscriber of \
+                 an input topic, or no publisher of an output topic, is inside its scope's \
+                 subtree",
+                skipped.scope_path
+            )),
+            ros_launch_manifest_derive::ChainSkip::NoRoute => warnings.push(format!(
+                "scheduling: event chain `{}` is not ranked: no causal route of topics joins \
+                 its inputs to its outputs (a hop through a service call, or a path that \
+                 reads its input rather than being triggered by it, is not a topic route)",
+                skipped.scope_path
+            )),
+            ros_launch_manifest_derive::ChainSkip::NoPathOnRoute => warnings.push(format!(
+                "scheduling: event chain `{}` is not ranked: no hop on its route is a \
+                 declared path with a trigger",
+                skipped.scope_path
+            )),
+            // A scope path with no budget is not a chain, by design.
+            ros_launch_manifest_derive::ChainSkip::NoBudget => {}
         }
     }
     {
@@ -3198,6 +3220,53 @@ resources:
             );
             assert!(note.contains("first-come under SCHED_FIFO"), "{note}");
             assert!(!note.contains("SCHED_RR"), "{note}");
+        });
+    }
+
+    /// play_launch #120: an event chain the derivation cannot rank
+    /// (here, its output topic has no publisher in its scope's subtree) is
+    /// named in the plan's warnings, not dropped in silence.
+    #[test]
+    fn an_unranked_event_chain_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let launch = dir.path().join("bringup.launch.xml");
+        std::fs::write(
+            &launch,
+            "<launch>\n  <node pkg=\"p\" exec=\"a\" name=\"a\"/>\n</launch>",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("bringup.contract.yaml"),
+            "nodes:\n  a:\n    pub: { x: {} }\n    paths:\n      make: { trigger: { timer: { rate: 10Hz } }, output: [x], max_latency: 5ms }\nevent_chains:\n  far: { trigger: { input: [/x] }, output: [/elsewhere], max_latency: 50ms }\ntopics:\n  /x: { type: std_msgs/msg/Header, pub: [a/x] }\n",
+        )
+        .unwrap();
+        let record = crate::verbs::parse_launch_file(&launch, Default::default()).unwrap();
+        let dump: LaunchDump =
+            serde_json::from_str(&serde_json::to_string(&record).unwrap()).unwrap();
+        let index = crate::ros::manifest_loader::load_manifests(
+            &dump,
+            &crate::ros::manifest_loader::ContractSources {
+                target: Default::default(),
+                overlays: Vec::new(),
+                provider: true,
+                lock: Default::default(),
+                process_per_composable: false,
+                supervision: None,
+                realization: None,
+            },
+        )
+        .unwrap();
+        with_temp_file("yaml", V2_CHAIN_AWARE_BAND, |path| {
+            let derived =
+                derive_sched_plan(&dump, Some(&index), path, "posix", SchedApplyMode::Warn)
+                    .expect("derive");
+            assert!(
+                derived.warnings.iter().any(|w| w.contains("event chain")
+                    && w.contains("far")
+                    && w.contains("is not ranked")),
+                "{:?}",
+                derived.warnings
+            );
         });
     }
 

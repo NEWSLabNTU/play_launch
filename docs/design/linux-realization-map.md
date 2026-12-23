@@ -42,9 +42,9 @@ bounded and names the premise. It never moves anything to "proved".
 | Premise | Checked by | Today |
 |---|---|---|
 | Policy and priority as planned | the read-back after apply (`sched::deviations`) and `sched_audit` every 5 s | yes |
-| Distinct priorities on a CPU, if the row needs them | the read-back, over all planned threads of each CPU | **no** (new check) |
-| No CPU budget (`budgeted = false`): RT throttling off, or shown not to engage | `host_model.json`: `rt_runtime_us = -1`, or the busy windows found stay below the throttle's slack | partly: read, not compared |
-| No suspension in a callback (`suspends = false`) | `interception/callbacks.json`: callbacks that blocked | read, not compared |
+| Priorities as planned on each CPU, distinct or tied as the row has them | the read-back, over all planned threads (`premises.json`: `priorities`) | yes, since 5.3 |
+| No CPU budget (`budgeted = false`): RT throttling off, or shown not to engage | `host_model.json`: `rt_runtime_us = -1` (`premises.json`: `throttling`); statically, the busy windows found stay below the throttle's slack | yes, since 5.3; a run cannot show that throttling never engaged, so it fails where throttling is on |
+| No suspension in a callback (`suspends = false`) | `interception/callbacks.json`: callbacks that blocked (`premises.json`: `suspension`) | yes, since 5.3; unknown without interception |
 | PREEMPT_RT, kernel release | `host_model.json` | yes (the analysis refuses otherwise) |
 | One CPU per thread | the read-back of the affinity mask | yes |
 | The executor dispatches as the model says | the ranked executor's design (W6), tests on each distribution | by test, not monitored |

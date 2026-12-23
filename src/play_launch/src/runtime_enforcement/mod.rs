@@ -264,6 +264,57 @@ struct SubOutage {
     /// is advanced no further than the oldest, so no silence is reported
     /// that a pending take ends.
     pending: std::collections::VecDeque<(u64, u64, Option<bool>)>,
+    /// How many of its outage episodes were written, and the ones held back
+    /// past [`OUTAGE_EPISODES_WRITTEN`] (play_launch #119).
+    cap: OutageCap,
+}
+
+/// play_launch #119: each `outage-runtime` episode is its own violation
+/// (#112), but a subscription whose topic flaps would write one per episode
+/// with no bound. The first this many episodes of a subscription are written
+/// one by one; the rest are counted in the run's total and summarised, at
+/// most once per [`OUTAGE_SUMMARY_NS`] and at the end of the run.
+/// `outages-runtime` counts every episode regardless.
+pub const OUTAGE_EPISODES_WRITTEN: usize = 10;
+
+/// How often a subscription's held-back outage episodes are summarised.
+pub const OUTAGE_SUMMARY_NS: u64 = 60_000_000_000;
+
+/// One subscription's outage episodes past [`OUTAGE_EPISODES_WRITTEN`].
+#[derive(Debug, Default)]
+struct OutageCap {
+    /// Episodes reported by the monitor.
+    episodes: usize,
+    /// Episodes an on-time take has ended.
+    closed: usize,
+    /// Episodes held back since the last summary.
+    held: usize,
+    /// The longest of those that has ended, ns.
+    held_longest_ns: u64,
+    /// When the last summary was written.
+    last_summary_ns: u64,
+}
+
+impl OutageCap {
+    /// The monitor reported an episode: whether to write it.
+    fn report(&mut self) -> bool {
+        self.episodes += 1;
+        if self.episodes <= OUTAGE_EPISODES_WRITTEN {
+            return true;
+        }
+        self.held += 1;
+        false
+    }
+
+    /// Episodes the monitor's takes ended, with their lengths, in order.
+    fn closed(&mut self, lengths: Vec<u64>) {
+        for len in lengths {
+            self.closed += 1;
+            if self.closed > OUTAGE_EPISODES_WRITTEN {
+                self.held_longest_ns = self.held_longest_ns.max(len);
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1637,6 +1688,10 @@ impl RuleEngine {
                 monitor: outage::OutageMonitor::new(bound, ts),
                 max_latency_ns: t.max_latency_ms.filter(|_| t.synced).map(ns),
                 pending: Default::default(),
+                cap: OutageCap {
+                    last_summary_ns: ts,
+                    ..Default::default()
+                },
             },
         );
     }
@@ -1703,15 +1758,62 @@ impl RuleEngine {
         }
         let upto = o.pending.front().map_or(now_ns, |p| p.1.min(now_ns));
         found.extend(o.monitor.advance(upto));
+        // The lengths of the episodes these takes ended. An episode is
+        // reported before the take that ends it, so these never belong to
+        // an episode `found` reports now.
+        let ended = o.monitor.take_closed();
+        o.cap.closed(ended);
         let (sub_ref, topic) = (o.sub_ref.clone(), o.topic.clone());
-        self.emit_outages(&sub_ref, &topic, found, now_ns);
+        self.emit_outages((topic_hash, handle), &sub_ref, &topic, found, now_ns);
     }
 
     fn tick_outages(&mut self, now_ns: u64) {
         let keys: Vec<(u64, u64)> = self.outages.keys().copied().collect();
         for (topic_hash, handle) in keys {
             self.drain_outage(topic_hash, handle, now_ns);
+            self.summarise_held_outages((topic_hash, handle), now_ns);
         }
+    }
+
+    /// play_launch #119: the episodes held back past
+    /// [`OUTAGE_EPISODES_WRITTEN`] since the last summary, written as one
+    /// violation once [`OUTAGE_SUMMARY_NS`] has passed and at the end of the
+    /// run. Each was already counted in the run's total when it happened.
+    fn summarise_held_outages(&mut self, key: (u64, u64), now_ns: u64) {
+        let all_read = self.all_read;
+        let Some(o) = self.outages.get_mut(&key) else {
+            return;
+        };
+        if o.cap.held == 0
+            || (!all_read && now_ns.saturating_sub(o.cap.last_summary_ns) < OUTAGE_SUMMARY_NS)
+        {
+            return;
+        }
+        let (held, longest) = (o.cap.held, o.cap.held_longest_ns);
+        o.cap.held = 0;
+        o.cap.held_longest_ns = 0;
+        o.cap.last_summary_ns = now_ns;
+        let (sub_ref, topic) = (o.sub_ref.clone(), o.topic.clone());
+        let longest = if longest > 0 {
+            format!(
+                ", the longest that ended lasting {:.2} ms",
+                longest as f64 / 1e6
+            )
+        } else {
+            String::new()
+        };
+        let message = format!(
+            "topic '{topic}': subscriber '{sub_ref}' had {held} more outage episode(s) past \
+             its max_outage after the first {OUTAGE_EPISODES_WRITTEN} written one by one{longest}"
+        );
+        self.note_violation(
+            "outage-runtime".to_string(),
+            Severity::Error,
+            topic,
+            message,
+            now_ns,
+            None,
+        );
     }
 
     /// The publisher of `topic` is (or is no longer) expected to send: the
@@ -1757,12 +1859,13 @@ impl RuleEngine {
             };
             let found = o.monitor.set_expected(expected, now_ns);
             let (sub_ref, topic) = (o.sub_ref.clone(), o.topic.clone());
-            self.emit_outages(&sub_ref, &topic, found, now_ns);
+            self.emit_outages((topic_hash, handle), &sub_ref, &topic, found, now_ns);
         }
     }
 
     fn emit_outages(
         &mut self,
+        key: (u64, u64),
         sub_ref: &str,
         topic: &str,
         found: Vec<outage::OutageFinding>,
@@ -1841,8 +1944,15 @@ impl RuleEngine {
             // ended it, so a separate later outage is never hidden behind
             // the first. The other two findings, and every one per
             // subscriber, stay once per subscriber.
-            let key = format!("{topic} at {sub_ref}");
+            let sub_key = format!("{topic} at {sub_ref}");
             if rule == "outage-runtime" {
+                // play_launch #119: past the first OUTAGE_EPISODES_WRITTEN,
+                // an episode is counted and held for the next summary.
+                let write = self.outages.get_mut(&key).is_none_or(|o| o.cap.report());
+                if !write {
+                    self.violation_count += 1;
+                    continue;
+                }
                 self.emit_breach_episode(
                     rule.to_string(),
                     Severity::Error,
@@ -1856,7 +1966,7 @@ impl RuleEngine {
                     rule.to_string(),
                     Severity::Error,
                     topic.to_string(),
-                    key,
+                    sub_key,
                     message,
                     judged_ns.max(at),
                     Some(at),
@@ -2811,7 +2921,20 @@ impl RuleEngine {
     ) {
         self.violation_count += 1;
         self.trip_strict(&rule_id, &fqn, severity);
+        self.note_violation(rule_id, severity, fqn, message, judged_ns, breach_ns);
+    }
 
+    /// Write a violation without counting it: a summary of findings each
+    /// already counted (play_launch #119).
+    fn note_violation(
+        &mut self,
+        rule_id: String,
+        severity: Severity,
+        fqn: String,
+        message: String,
+        judged_ns: u64,
+        breach_ns: Option<u64>,
+    ) {
         let v = RuntimeViolation {
             rule_id,
             severity,
@@ -6192,6 +6315,49 @@ mod tests {
         ];
         let out = run_sub(v, &two, 240, "o6");
         assert_eq!(out.matches("\"outage-runtime\"").count(), 2, "{out}");
+    }
+
+    /// play_launch #119: a flapping subscription writes its first
+    /// OUTAGE_EPISODES_WRITTEN episodes one by one, and the rest as one
+    /// summary at the end of the run that counts them and names the longest;
+    /// the run's total counts every episode.
+    #[test]
+    fn outage_runtime_caps_the_episodes_it_writes_one_by_one() {
+        use crate::interception::EventKind::{Publish, SubscriptionInit, Take};
+        let v = sub_view(transmission(None, Some(50.0)), false);
+        let (mut re, tmp) = trace_engine(v, "o7");
+        re.observe(&ev(SubscriptionInit, "/t", 9, 0, 0));
+        // An on-time take, then a 70 ms gap past the 50 ms max_outage, the
+        // last one 90 ms: OUTAGE_EPISODES_WRITTEN + 3 episodes.
+        let episodes = OUTAGE_EPISODES_WRITTEN + 3;
+        let (mut at, mut stamp) = (0u64, 0u32);
+        for k in 0..=episodes {
+            stamp += 1;
+            re.observe(&ev(Publish, "/t", 1, at, stamp));
+            re.observe(&ev(Take, "/t", 9, at, stamp));
+            if k < episodes {
+                at += if k + 1 == episodes { 90 } else { 70 };
+            }
+        }
+        // The run ends at the last on-time take, so no episode is open.
+        re.finish(at * 1_000_000);
+        let total = re.violation_count;
+        let out = violations(&mut re, &tmp);
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert_eq!(
+            out.matches("\"outage-runtime\"").count(),
+            OUTAGE_EPISODES_WRITTEN + 1,
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!(
+                "had 3 more outage episode(s) past its max_outage after the first \
+                 {OUTAGE_EPISODES_WRITTEN} written one by one, the longest that ended lasting \
+                 90.00 ms"
+            )),
+            "{out}"
+        );
+        assert_eq!(total, episodes as u64, "{out}");
     }
 
     /// The clock starts at the subscription's creation, not its first take.

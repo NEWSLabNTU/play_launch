@@ -59,6 +59,7 @@
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+pub mod certificate;
 pub mod cluster;
 pub mod simulate;
 

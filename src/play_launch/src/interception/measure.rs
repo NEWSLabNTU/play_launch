@@ -167,6 +167,10 @@ pub struct PathStats {
     /// because it means something different: same thread, but the two
     /// readings did not bracket a single invocation.
     pub impossible_rejected: usize,
+    /// A timer path (#105): of `samples`, its timer's callbacks, how many
+    /// published one of its outputs. The rest ran too and are in the cost.
+    /// `None` for an input path.
+    pub timer_published: Option<usize>,
 }
 
 /// Why a declared path produced no number — each of these is reported rather
@@ -424,6 +428,7 @@ fn measure_one(run: &Run, spec: &PathSpec, by_name: &HashMap<&str, u64>) -> Outc
         response: dist(&resps),
         cross_thread_rejected: cross_thread,
         impossible_rejected: impossible,
+        timer_published: None,
     })
 }
 
@@ -471,6 +476,7 @@ fn measure_timer(run: &Run, spec: &PathSpec, by_name: &HashMap<&str, u64>) -> Ou
         return Outcome::NotMeasured(NotMeasured::NoTimerPublished { jobs: jobs.len() });
     }
     let mut impossible = 0usize;
+    let mut published = 0usize;
     let mut costs = Vec::new();
     let mut resps = Vec::new();
     for j in jobs
@@ -481,6 +487,7 @@ fn measure_timer(run: &Run, spec: &PathSpec, by_name: &HashMap<&str, u64>) -> Ou
             impossible += 1;
             continue;
         }
+        published += usize::from(published_in(j));
         costs.push(j.c.min(j.e));
         resps.push(j.e);
     }
@@ -495,6 +502,7 @@ fn measure_timer(run: &Run, spec: &PathSpec, by_name: &HashMap<&str, u64>) -> Ou
         response: dist(&resps),
         cross_thread_rejected: 0,
         impossible_rejected: impossible,
+        timer_published: Some(published),
     })
 }
 
@@ -905,6 +913,7 @@ mod tests {
             panic!("expected a measurement, got {:?}", r[0].outcome);
         };
         assert_eq!(s.samples, 2);
+        assert_eq!(s.timer_published, Some(1));
         assert_eq!(s.cost.max, 6_000);
         assert_eq!(s.cost.min, 2_000);
         assert_eq!(s.response.max, 10_000);
@@ -1049,6 +1058,7 @@ mod tests {
                 },
                 cross_thread_rejected: 0,
                 impossible_rejected: 0,
+                timer_published: None,
             }),
         };
         let a = mk("a", 3_000_000);
@@ -1089,6 +1099,7 @@ mod tests {
                 },
                 cross_thread_rejected: 0,
                 impossible_rejected: 0,
+                timer_published: None,
             }),
         };
         assert_eq!(node_budget_us(&[&r]), Some(8_001));

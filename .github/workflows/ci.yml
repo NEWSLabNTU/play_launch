@@ -144,6 +144,12 @@ jobs:
     - name: Build
       uses: ./.github/actions/workspace
 
+    - name: Test fixtures (a guarded test skips, and passes, without them)
+      run: |
+        source /opt/ros/humble/setup.bash
+        source install/setup.bash
+        just build-test-fixtures
+
     - name: Integration tests, shard ${{ matrix.shard }} of 3
       run: |
         source /opt/ros/humble/setup.bash
@@ -239,6 +245,83 @@ jobs:
       env:
         PLAY_LAUNCH_FIELD_CENSUS_NANO_ROS: external/nano-ros
       run: just check
+
+  # rlm's Lean checker judges every bounded verdict of the textbook domain
+  # (`just test-lean-rta`, #102; ledger P1). Not under `gate`'s needs yet:
+  # it joins them once it has run green for a while. No ROS: the engine and
+  # the checker need neither. ros-contract is checked out at the commit or tag
+  # tests/Cargo.toml pins, so the checker is the one the crates come from.
+  lean-rta:
+    runs-on: ubuntu-22.04
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v5
+
+    - name: The ros-contract revision this tree pins
+      id: pin
+      run: |
+        line=$(grep -m1 'ros-contract\.git' tests/Cargo.toml)
+        rev=$(printf '%s' "$line" | grep -oE '(rev|tag) = "[^"]+"' | sed -E 's/.*"([^"]+)"/\1/')
+        test -n "$rev" || { echo "no ros-contract pin in tests/Cargo.toml"; exit 1; }
+        echo "rev=$rev" >> "$GITHUB_OUTPUT"
+
+    - name: Checkout ros-contract at the pin
+      uses: actions/checkout@v5
+      with:
+        repository: nano-ros-project/ros-contract
+        ref: ${{ steps.pin.outputs.rev }}
+        path: ros-contract
+
+    # rta-check came in ros-contract #115, after v0.3.65. Until the pin
+    # carries it the job says so and stops, rather than fail.
+    - name: Does the pin carry rta-check?
+      id: has
+      run: |
+        if grep -q '^name = "rta-check"' ros-contract/proofs/lakefile.toml 2>/dev/null; then
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "ok=false" >> "$GITHUB_OUTPUT"
+          msg="rta-check not in ros-contract ${{ steps.pin.outputs.rev }}; waiting for a pin that carries ros-contract #115"
+          echo "::notice title=lean-rta skipped::$msg"
+          echo "SKIP: $msg" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+    - name: Cache the Lean toolchain and build
+      if: steps.has.outputs.ok == 'true'
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.elan
+          ros-contract/proofs/.lake
+        key: lean-rta-${{ runner.os }}-${{ steps.pin.outputs.rev }}
+        restore-keys: |
+          lean-rta-${{ runner.os }}-
+
+    - name: Install elan
+      if: steps.has.outputs.ok == 'true'
+      run: |
+        if [ ! -x "$HOME/.elan/bin/elan" ]; then
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain none --no-modify-path
+        fi
+        echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+    - name: Build rta-check
+      if: steps.has.outputs.ok == 'true'
+      working-directory: ros-contract/proofs
+      run: lake build rta-check
+
+    - uses: extractions/setup-just@v2
+      if: steps.has.outputs.ok == 'true'
+
+    - name: Every bounded verdict is a case the Lean checker accepts
+      if: steps.has.outputs.ok == 'true'
+      env:
+        RTA_CHECK: ${{ github.workspace }}/ros-contract/proofs/.lake/build/bin/rta-check
+      # The recipe skips without the executable; here a missing one fails.
+      run: |
+        test -x "$RTA_CHECK"
+        just test-lean-rta
 
   # The one required check (repository ruleset `main-rules`). Branch
   # protection names this job and nothing else, so adding or renaming a job

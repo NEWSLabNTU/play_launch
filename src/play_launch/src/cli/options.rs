@@ -666,7 +666,8 @@ pub struct ResolveArgs {
     pub no_provider_contracts: bool,
 
     /// Accept the contract errors of these rules (play_launch #104), e.g.
-    /// `--accept-errors fault-reaction-time`. By default any contract error
+    /// `--accept-errors fault-reaction-time`, or `param-declaration` for a
+    /// launch parameter a contract's `params:` omits. By default any contract error
     /// refuses the model, so a contract that states a requirement the system
     /// fails can never be run. A rule named here lets the run go ahead under
     /// its errors: each is printed and
@@ -1217,7 +1218,8 @@ pub struct ContractOptions {
     pub no_provider_contracts: bool,
 
     /// Accept the contract errors of these rules (play_launch #104), e.g.
-    /// `--accept-errors fault-reaction-time`. By default any contract error
+    /// `--accept-errors fault-reaction-time`, or `param-declaration` for a
+    /// launch parameter a contract's `params:` omits. By default any contract error
     /// refuses the model, so a contract that states a requirement the system
     /// fails can never be run. A rule named here lets the run go ahead under
     /// its errors: each is logged at start, written to `run_info.json`, and
