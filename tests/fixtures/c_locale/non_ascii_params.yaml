@@ -1,0 +1,4 @@
+# Issue #71: read under a C locale → still UTF-8
+/**:
+  ros__parameters:
+    farewell: "über"

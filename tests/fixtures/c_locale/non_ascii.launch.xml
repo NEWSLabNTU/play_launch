@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Issue #71: a non-ASCII byte must not fail a parse under a C locale.
+     Stock `ros2 launch` reads this file as UTF-8 there: data → talker → café -->
+<launch>
+  <node pkg="demo_nodes_cpp" exec="talker" name="talker_xml">
+    <param name="greeting" value="naïve café"/>
+    <param from="$(dirname)/non_ascii_params.yaml"/>
+  </node>
+  <include file="$(dirname)/non_ascii.launch.py"/>
+</launch>

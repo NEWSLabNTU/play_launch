@@ -25,6 +25,9 @@
 
 use std::path::{Path, PathBuf};
 
+mod preinit;
+pub use preinit::{Preinit, preinitialize, preinitialize_this_process};
+
 /// Why the Python half could not be loaded.
 ///
 /// Every arm names something a person can act on. The first two are
@@ -419,6 +422,12 @@ impl Loaded {
             },
         )?;
         let libpython: libloading::Library = libpython.into();
+        // Before the Python half can initialize it with pyo3's compat
+        // preconfig, which reads launch files as ASCII under a C locale (#71).
+        // SAFETY: `libpython` is the CPython `find_interpreter` asked; nothing
+        // has initialized it yet on this path.
+        let pre = unsafe { preinitialize(&libpython) };
+        log::debug!("libpython pre-initialization: {pre:?}");
 
         let obj =
             unsafe { libloading::Library::new(pyexec) }.map_err(|source| LoadError::Pyexec {
