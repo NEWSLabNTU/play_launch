@@ -7,9 +7,11 @@
 //! `tp` is settled at each subscription at `tp` + that subscription's own
 //! `max_latency` (contract-semantics.md 4.3, as of rlm fd90ff0): taken by
 //! then, it is delivered; a later take is late, and late counts as lost.
-//! The decision waits at least [`SETTLE_NS`] after the publish, because
-//! every process has its own ring and they drain in turn, so a take may be
-//! read after its publish. A subscription with no `max_latency` is not
+//! Every process has its own ring and they drain in turn, so a take may be
+//! read after its publish. The decision waits until every ring has been read
+//! past the publish plus that `max_latency` (`LossMonitor::settle`, #33);
+//! over a link whose clocks are not synced, where only a sample never taken
+//! is lost, it waits [`SETTLE_NS`]. A subscription with no `max_latency` is not
 //! judged at all ([`LateBound`] absent; the caller says
 //! `lossless-unverified`), never given a constant bound. A sample is
 //! identified by its `header.stamp`; a topic whose messages carry none
@@ -18,8 +20,9 @@
 
 use std::collections::{HashMap, VecDeque};
 
-/// The least time a publish waits for its takes before it is settled: the
-/// ring-drain allowance. It decides when a sample is judged, never whether
+/// How long a publish waits for its takes over a link whose clocks are not
+/// synced, where no bound says when a take is too late: the ring-drain
+/// allowance. It decides when a sample is judged, never whether
 /// it was on time; that is the subscription's own `max_latency`.
 pub const SETTLE_NS: u64 = 1_000_000_000;
 
@@ -109,8 +112,8 @@ pub struct LateBound {
 /// Per-topic state of a `lossless` topic.
 #[derive(Debug, Default)]
 pub struct LossMonitor {
-    /// (stamp, publish time), oldest first.
-    pending: VecDeque<(u64, u64)>,
+    /// (stamp, publish time, subscriptions already decided), oldest first.
+    pending: VecDeque<(u64, u64, Vec<u64>)>,
     /// Subscription handle -> from when it is charged: its creation plus
     /// the target's discovery allowance, or its first take where its
     /// creation was not seen.
@@ -129,7 +132,7 @@ impl LossMonitor {
 
     pub fn publish(&mut self, stamp: Option<u64>, now_ns: u64) {
         match stamp {
-            Some(s) => self.pending.push_back((s, now_ns)),
+            Some(s) => self.pending.push_back((s, now_ns, Vec::new())),
             None => self.unstamped = true,
         }
     }
@@ -150,45 +153,61 @@ impl LossMonitor {
         self.subs.keys().copied()
     }
 
-    /// Settle every publish whose settle time has passed (or beyond the
-    /// pending cap) and return each loss as (subscription, stamp, how).
-    /// A subscription is judged against `bound_of(sub)`; one with no bound
-    /// is not judged. A publish settles once every judged subscription's
-    /// `max_latency`, and [`SETTLE_NS`], have passed since it, as
-    /// (subscription, stamp, how, breach instant). With
-    /// `all_read` (the run has ended and every ring is drained, #81) no take
-    /// can still be on its way, so [`SETTLE_NS`] is not waited for: a
-    /// publish settles once every judged `max_latency` has passed, and one
-    /// whose bound has not passed by the end is left unjudged.
+    /// Settle what is decided and return each loss as (subscription,
+    /// stamp, how, breach instant). A subscription is judged against
+    /// `bound_of(sub)`; one with no bound is not judged.
+    ///
+    /// `read_to_ns` is the instant up to which every ring has been read: a
+    /// take before it has been observed (`RuleEngine::tick` is called with
+    /// the start of a complete sweep). So a publish is decided for a
+    /// subscription whose clocks are synced once `read_to_ns` reaches the
+    /// publish plus its `max_latency`: a take before then has been seen, and
+    /// a later one is late, which counts as lost anyway. That reports a loss
+    /// one sweep after its breach (#33). Over a link whose clocks are not
+    /// synced every take is on time, so a sample is lost only if it is never
+    /// taken, and that waits [`SETTLE_NS`] (the settle window is the
+    /// detection delay there). With `all_read` (the run has ended and every
+    /// ring is drained, #81) the window is not waited for either; a bound
+    /// that has not passed by the end is left unjudged.
     pub fn settle(
         &mut self,
         now_ns: u64,
+        read_to_ns: u64,
         all_read: bool,
         bound_of: impl Fn(u64) -> Option<LateBound>,
     ) -> Vec<(u64, u64, Lost, Option<u64>)> {
         let bounds: HashMap<u64, Option<LateBound>> =
             self.subs.keys().map(|&s| (s, bound_of(s))).collect();
-        let wait = bounds
-            .values()
-            .flatten()
-            .map(|b| b.max_latency_ns)
-            .fold(if all_read { 0 } else { SETTLE_NS }, u64::max);
-        let mut out = Vec::new();
-        while let Some(&(stamp, pub_ns)) = self.pending.front() {
-            let due = now_ns.saturating_sub(pub_ns) >= wait;
-            if !due && (all_read || self.pending.len() <= MAX_PENDING) {
-                break;
+        let due_for = |b: &LateBound, pub_ns: u64| {
+            let by = pub_ns.saturating_add(b.max_latency_ns);
+            if b.timed || all_read {
+                read_to_ns >= by
+            } else {
+                now_ns.saturating_sub(pub_ns) >= b.max_latency_ns.max(SETTLE_NS)
             }
-            self.pending.pop_front();
+        };
+        let mut out = Vec::new();
+        let mut k = 0;
+        while k < self.pending.len() {
+            let forced = self.pending.len() > MAX_PENDING && k == 0;
+            let (stamp, pub_ns, ref mut done) = self.pending[k];
+            let mut open = 0;
+            let mut any_due = false;
             for (&sub, &from_ns) in &self.subs {
-                let took = self.taken.get_mut(&sub).and_then(|t| t.remove(&stamp));
                 // Published before the subscription was charged: not its.
-                if pub_ns < from_ns {
+                if pub_ns < from_ns || done.contains(&sub) {
                     continue;
                 }
                 let Some(bound) = bounds.get(&sub).copied().flatten() else {
                     continue;
                 };
+                if !forced && !due_for(&bound, pub_ns) {
+                    open += 1;
+                    continue;
+                }
+                any_due = true;
+                done.push(sub);
+                let took = self.taken.get_mut(&sub).and_then(|t| t.remove(&stamp));
                 let lost = match took {
                     None => Some(Lost::Never),
                     Some(at) if bound.timed && at.saturating_sub(pub_ns) > bound.max_latency_ns => {
@@ -208,6 +227,19 @@ impl LossMonitor {
                     out.push((sub, stamp, l, breach));
                 }
             }
+            if open == 0 {
+                for t in self.taken.values_mut() {
+                    t.remove(&stamp);
+                }
+                self.pending.remove(k);
+                continue;
+            }
+            // For each subscription the publish-plus-bound grows with the
+            // publish, so where nothing was decided nothing later is.
+            if !any_due {
+                break;
+            }
+            k += 1;
         }
         out
     }
@@ -266,7 +298,7 @@ mod tests {
         m.publish(Some(2), 30); // never taken
         m.publish(Some(3), 40);
         m.take(7, Some(3), 40 + 50); // 50 ns late against a 30 ns bound
-        let v = m.settle(40 + SETTLE_NS, false, |_| Some(bound(30)));
+        let v = m.settle(40 + SETTLE_NS, 40 + SETTLE_NS, false, |_| Some(bound(30)));
         assert_eq!(
             v,
             vec![
@@ -290,7 +322,7 @@ mod tests {
         m.subscribe(9, 500);
         m.publish(Some(2), 400);
         assert!(
-            m.settle(10 * SETTLE_NS, false, |_| Some(bound(30)))
+            m.settle(10 * SETTLE_NS, 10 * SETTLE_NS, false, |_| Some(bound(30)))
                 .is_empty()
         );
     }
@@ -306,7 +338,7 @@ mod tests {
         m.publish(Some(5), 10);
         m.take(1, Some(5), 60);
         m.take(2, Some(5), 60);
-        let v = m.settle(10 + SETTLE_NS, false, |s| {
+        let v = m.settle(10 + SETTLE_NS, 10 + SETTLE_NS, false, |s| {
             Some(bound(if s == 1 { 30 } else { 100 }))
         });
         assert_eq!(v, vec![(1, 5, Lost::Late { latency_ns: 50 }, Some(40))]);
@@ -319,7 +351,10 @@ mod tests {
         let mut m = LossMonitor::default();
         m.subscribe(1, 0);
         m.publish(Some(5), 10);
-        assert!(m.settle(10 * SETTLE_NS, false, |_| None).is_empty());
+        assert!(
+            m.settle(10 * SETTLE_NS, 10 * SETTLE_NS, false, |_| None)
+                .is_empty()
+        );
         assert!(m.pending.is_empty(), "the sample still settles");
     }
 
@@ -333,12 +368,35 @@ mod tests {
         m.publish(Some(5), 0);
         let two_s = 2 * SETTLE_NS;
         assert!(
-            m.settle(SETTLE_NS + 1, false, |_| Some(bound(two_s)))
+            m.settle(SETTLE_NS + 1, SETTLE_NS + 1, false, |_| Some(bound(two_s)))
                 .is_empty()
         );
         assert_eq!(m.pending.len(), 1, "not settled before its max_latency");
         m.take(1, Some(5), SETTLE_NS + SETTLE_NS / 2);
-        assert!(m.settle(two_s, false, |_| Some(bound(two_s))).is_empty());
+        assert!(
+            m.settle(two_s, two_s, false, |_| Some(bound(two_s)))
+                .is_empty()
+        );
+        assert!(m.pending.is_empty());
+    }
+
+    /// Each subscription is decided at its own publish plus `max_latency`,
+    /// read up to: the 10 ns subscriber's loss is out while the 1 s one is
+    /// still open, and the publish stays until both are decided.
+    #[test]
+    fn each_subscription_is_decided_at_its_own_bound() {
+        let mut m = LossMonitor::default();
+        m.subscribe(1, 0);
+        m.subscribe(2, 0);
+        m.publish(Some(5), 0);
+        let b = |s| Some(bound(if s == 1 { 10 } else { SETTLE_NS }));
+        assert_eq!(
+            m.settle(20, 20, false, b),
+            vec![(1, 5, Lost::Never, Some(10))]
+        );
+        assert_eq!(m.pending.len(), 1);
+        m.take(2, Some(5), 30);
+        assert!(m.settle(SETTLE_NS, SETTLE_NS, false, b).is_empty());
         assert!(m.pending.is_empty());
     }
 
@@ -358,7 +416,7 @@ mod tests {
             })
         };
         assert_eq!(
-            m.settle(10 + SETTLE_NS, false, untimed),
+            m.settle(10 + SETTLE_NS, 10 + SETTLE_NS, false, untimed),
             vec![(1, 6, Lost::Never, None)]
         );
     }
