@@ -89,6 +89,17 @@ jobs:
         source install/setup.bash
         just test
 
+    # What DDS left in /dev/shm, whatever the tests did: Docker's default
+    # /dev/shm is 64 MB, Fast DDS puts a segment and port files there per
+    # participant, and a full /dev/shm breaks shared-memory delivery while
+    # UDP discovery still works (a node visible, its endpoints not; #87).
+    - name: Report /dev/shm
+      if: always()
+      run: |
+        df -h /dev/shm
+        echo "fastrtps files: $(ls /dev/shm | grep -c '^fastrtps_' || true)"
+        du -sh /dev/shm 2>/dev/null || true
+
     # The cross-parser parity gates. `just test-all` runs them, but CI runs
     # `just test` (the fast suite), so until now nothing ran them
     # automatically — they only ever ran when someone remembered. In that
