@@ -5,7 +5,8 @@ with nros 241's two rounds of comments, nros 118's mapping of nano-ros's board
 facts, nros 241's review of d62c45b9 (answers to section 9, fixes a to e),
 and nros 118's review of the same commit (five fixes, section 8 for
 nano-ros), which nros 241 agreed to. To be signed by play_launch and nano-ros (nros 118) and reviewed
-by rlm's owner (nros 241) before the grammar code lands (RFC-0151 D12). Its
+by rlm's owner (nros 241) before the grammar code lands (RFC-0151 D12).
+Co-signed for nano-ros by nros 118 at 9e64c842. Its
 home once agreed is rlm `docs/design/host-facts.md`, and this copy then goes.
 Target tag: the one after the 2027-01-05 nros13 cut, if agreed by about
 2027-01-08.
@@ -182,8 +183,13 @@ stay valid, and it gains two optional fields:
 <term>: { max, min?, source, n?, run, conditions?, configured? }
 ```
 
-- `max` (and `min` where a rule reads a floor) is the field name for a stated
-  bound too, since a stated bound is a max. Existing files already say `max`.
+- **The bound field follows the safe direction.** A cost (a duration that
+  delays: a handler, a latency, a hold time) states `max`, required; `min` is
+  optional, for a rule that reads a floor. A spacing (`min_interarrival`,
+  `window`, `period`) states `min`, required, because the safe bound is the
+  smallest gap; `max` is optional and informational. The checker refuses a
+  spacing with only `max` and a cost with only `min`. A stated bound uses the
+  same fields; existing files already say `max` for costs.
 - `source` is `measured` or `stated` (a datasheet, a vendor, an analysed
   bound; its reference goes in `run`).
 - A measured term has `n` and `run`. `configured` keeps its meaning (rlm K32).
@@ -256,14 +262,14 @@ measured:
     interrupts:
       - name: nvme0q1
         handler: { max: 60us, source: measured, n: 50000, run: "osnoise" }
-        min_interarrival: { max: 1ms, source: stated, run: "driver coalescing setting" }
+        min_interarrival: { min: 1ms, source: stated, run: "driver coalescing setting" }
     middleware_threads:
       cost: { max: 200us, source: measured, n: 100000, run: "callbacks.json" }
-      window: { max: 10ms, source: stated, run: "measurement window" }
+      window: { min: 10ms, source: stated, run: "measurement window" }
       above: all
     parameter_services:
       cost: { max: 100us, source: stated, run: "Neoverse-N1 bench" }
-      window: { max: 100ms, source: stated, run: "one request per 100 ms, by the operator" }
+      window: { min: 100ms, source: stated, run: "one request per 100 ms, by the operator" }
       above: own
     overheads:
       context_switch: { included_in: kernel_release_latency, run: "timerlat wakes a thread, so a switch is in each sample" }
@@ -327,6 +333,9 @@ protocol: section 3.1.)
   so nano-ros leaves `supply` unstated.
 - Most boards charge no `interrupts_off_max` and no `middleware_locks` hold
   time today. They are listed as not modelled, so they unbind nothing.
+- `kernel_release_latency`: not modelled by nano-ros for now. `release_us` is
+  a per-job cost (`overheads.release`), and the release jitter nano-ros
+  charges is the tick's widening of a timer's release.
 
 ## 9. Settled questions (nros 241, review of d62c45b9)
 
@@ -337,6 +346,9 @@ protocol: section 3.1.)
    shorthand for the level of the thread it delays (3.2). No separate `at:`.
 4. An overhead is inside another term only with `included_in`, justified in
    `run`; anything else is missing (3.3).
+
+A spacing states `min` and a cost `max` (section 4; nros 241, review of
+9e64c842).
 
 nros 118's five fixes are in: `interrupts_off_max` is a charged blocking term
 (3.1); `overheads.interrupt` covers entry and exit; `ipi` is marked not
