@@ -345,6 +345,10 @@ impl Monitor {
                 let _ = self.to.send((child as u32, event));
             }
         }
+        // Everything is read: judge what the run's end decides (#81).
+        if let Some(re) = self.engine.as_mut() {
+            re.finish(monotonic_now_ns());
+        }
         *self.shared.progress.lock().unwrap() = self.progress;
         Finished {
             consumers: self.consumers,
@@ -508,6 +512,28 @@ mod tests {
         assert!(m.progress.delay.max_ms().unwrap() >= 20.0);
         let judged_to = m.progress.judged_to_ns;
         assert!(judged_to > began && judged_to < monotonic_now_ns() - 20_000_000);
+    }
+
+    /// The thread judges the end of the run after its last drain (#81).
+    #[test]
+    fn the_thread_judges_the_end_of_the_run() {
+        use crate::{
+            cli::options::EnforceMode,
+            runtime_enforcement::{RuleEngine, view::ContractView},
+        };
+        let (consumers, _producers) = rings(1);
+        let dir = tempfile::tempdir().unwrap();
+        let engine = RuleEngine::new(
+            std::sync::Arc::new(ContractView::default()),
+            EnforceMode::Warn,
+            dir.path(),
+        );
+        let shared = Shared::new(false, Duration::from_millis(50));
+        let (m, _events) = Monitor::new(consumers, Some(engine), None, shared.clone());
+        let thread = m.spawn().unwrap();
+        shared.stop();
+        let done = thread.join().unwrap();
+        assert!(done.engine.expect("the engine comes back").finished());
     }
 
     #[test]
