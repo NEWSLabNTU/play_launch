@@ -722,23 +722,14 @@ test-cpp:
     colcon test --packages-select play_launch_container --base-paths src
     colcon test-result --test-result-base build/play_launch_container --all
 
-# Run all tests — parser unit + all integration including Autoware (~30s)
-test-all:
+# A guarded integration test that finds its fixture missing SKIPS and still
+# reports PASSED, so `test-all` and CI's integration shards both build them
+# first (CI skipped about 20 such tests until 2026-12-24).
+# Build what integration tests need beyond `just build`
+build-test-fixtures:
     #!/usr/bin/env bash
     set -e
-    echo "=== C++ build check ==="
     source /opt/ros/{{ros_distro}}/setup.bash
-    colcon build --packages-select play_launch_msgs play_launch_container --symlink-install --base-paths src --cmake-args -DCMAKE_BUILD_TYPE=Release 2>&1
-    echo ""
-    echo "=== C++ unit tests ==="
-    just test-cpp
-    echo ""
-    echo "=== Parser IR suite (--features ir) ==="
-    just test-ir
-    echo ""
-    echo "=== Engine verdicts against rlm's Lean checker ==="
-    just test-lean-rta
-    echo ""
     echo "=== Fixture workspaces (guarded tests skip silently without these) ==="
     # A test that skips still reports as PASSED, so an unbuilt fixture hides
     # its whole suite behind a green summary. 27 of 108 integration tests
@@ -764,6 +755,26 @@ test-all:
     just build-memlock
     just build-bpf-helper
     (cd src/play_launch && cargo build --release --example e2e_rclrs_listener 2>&1 | tail -1)
+
+
+# Run all tests — parser unit + all integration including Autoware (~30s)
+test-all:
+    #!/usr/bin/env bash
+    set -e
+    echo "=== C++ build check ==="
+    source /opt/ros/{{ros_distro}}/setup.bash
+    colcon build --packages-select play_launch_msgs play_launch_container --symlink-install --base-paths src --cmake-args -DCMAKE_BUILD_TYPE=Release 2>&1
+    echo ""
+    echo "=== C++ unit tests ==="
+    just test-cpp
+    echo ""
+    echo "=== Parser IR suite (--features ir) ==="
+    just test-ir
+    echo ""
+    echo "=== Engine verdicts against rlm's Lean checker ==="
+    just test-lean-rta
+    echo ""
+    just build-test-fixtures
     echo ""
     # Collect the parity result rather than aborting on it (`set -e` is on),
     # so a parity failure does not hide the test suites behind it — and vice
