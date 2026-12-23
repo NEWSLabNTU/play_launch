@@ -45,7 +45,7 @@ evidence = [
   { kind = "test", ref = "reserved_nodes_end_by_their_deadline_when_the_partition_serves_them" },
   { kind = "test", ref = "the_kernel_release_latency_is_release_jitter" },
 ]
-issues = [124, 130]
+issues = [31, 35]
 [property.runtime]
 status = "planned"
 [property.monitor]
@@ -58,7 +58,7 @@ id = "P1a"
 status = "partial"
 note = "For composables in play_launch's own single-threaded container each callback has a response time of its own, from the order that container runs them in. For a node with its own main() the analysis assumes nothing about rclcpp's order, only that it never waits while a callback is ready, so all its callbacks share one. Neither is proved in Lean."
 evidence = [{ kind = "rule", ref = "response-time" }]
-issues = [124]
+issues = [31]
 [property.runtime]
 status = "partial"
 note = "play_launch's container runs a real-time composable's most urgent ready callback first and looks again after each one. A node with its own main() has rclcpp's executor."
@@ -79,7 +79,7 @@ status = "planned"
 id = "P1c"
 [property.static]
 status = "planned"
-issues = [124]
+issues = [31]
 [property.runtime]
 status = "planned"
 [property.monitor]
@@ -90,7 +90,7 @@ note = "Judged on event chains, not on a path's jobs, and only where the output 
 id = "P2"
 [property.static]
 status = "planned"
-issues = [130]
+issues = [35]
 [property.runtime]
 status = "planned"
 [property.monitor]
@@ -150,7 +150,7 @@ evidence = [
   { kind = "monitor-key", ref = "lossless-runtime" },
   { kind = "health", ref = "delivery_latency" },
 ]
-issues = [126]
+issues = [33]
 
 [[property]]
 id = "P4b"
@@ -220,7 +220,7 @@ status = "planned"
 [property.monitor]
 status = "partial"
 note = "Every subscriber is expected to receive from its creation on, because the model does not yet say which mode's publishers are active."
-issues = [126]
+issues = [33]
 
 [[property]]
 id = "P5c"
@@ -232,7 +232,7 @@ status = "planned"
 [property.monitor]
 status = "partial"
 note = "Loss is matched by `header.stamp`, so a topic without one is not judged, and rclcpp's intra-process delivery is not seen."
-issues = [126]
+issues = [33]
 
 [[property]]
 id = "P5d"
@@ -273,7 +273,7 @@ id = "P7"
 status = "partial"
 note = "With `reservations: required`, a node in the real-time band with no stated budget is refused. The partition's reservations are checked by a density test (Goossens, Funk and Baruah), and each one's interference on fixed-priority threads is charged as its runtime per period."
 evidence = [{ kind = "symbol", ref = "sched_loader::derive_reservations" }, { kind = "test", ref = "reservations_that_fit_end_by_their_deadline" }]
-issues = [130]
+issues = [35]
 [property.runtime]
 status = "partial"
 note = "`SCHED_DEADLINE` throttles a node at its budget, only with `reservations: required` (off by default) and a cpuset partition. It covers one thread per process, so a multi-threaded executor is not contained."
@@ -309,7 +309,7 @@ evidence = [
   { kind = "health", ref = "monitor_late" },
   { kind = "health", ref = "monitor_not_scheduled" },
 ]
-issues = [125]
+issues = [32]
 [property.runtime]
 status = "n/a"
 [property.monitor]
@@ -336,7 +336,7 @@ id = "P11"
 status = "partial"
 note = "rlm's conformance suite runs in this repository at the pinned tag. There is no witness per refusal, and play_launch's own cross-file rules have no second implementation."
 evidence = [{ kind = "test", ref = "rlm_conformance_suite_holds_at_the_pinned_tag" }]
-issues = [127]
+issues = [34]
 [property.runtime]
 status = "n/a"
 [property.monitor]
@@ -383,7 +383,7 @@ id = "P15"
 status = "partial"
 note = "Each CPU is analysed with the work placed on it, and a message from another CPU releases a callback no sooner than its producer's response time allows. Reservations in a partition are analysed by earliest deadline. A thread free on several CPUs gets no bound from a plan: the library's global fixed-priority analysis waits for a CPU set of several to reach a launch (#0137)."
 evidence = [{ kind = "test", ref = "no_simulated_global_response_exceeds_its_bound" }, { kind = "test", ref = "the_global_attack_notices_a_term_left_out" }]
-issues = [137]
+issues = [39]
 [property.runtime]
 status = "planned"
 note = "A node is pinned to the CPUs its plan names (P19); that the partition is schedulable is not shown."
@@ -428,7 +428,7 @@ id = "P18"
 status = "partial"
 note = "For the response-time arithmetic, checked on every system of a small domain: a fact made missing never leaves a bound, and more work never shortens one. The contract rules are not checked for it."
 evidence = [{ kind = "test", ref = "a_weaker_fact_never_gives_a_stronger_verdict" }]
-issues = [127]
+issues = [34]
 [property.runtime]
 status = "n/a"
 [property.monitor]
@@ -446,7 +446,7 @@ evidence = [
 [property.runtime]
 status = "partial"
 note = "The plan is applied to every thread at spawn, and later threads inherit it, except under a reservation, whose leader's reset-on-fork makes a new thread ordinary: there the threads are looked at again for 15 s and given their SCHED_FIFO. Success is what the kernel reports afterwards. Under `strict` a failed apply fails the member; under the default `warn` the node keeps running with the scheduling it had. A CPU set of two or more, a nice value and a utilization clamp are accepted and not applied, with a warning."
-issues = [137]
+issues = [39]
 evidence = [
   { kind = "symbol", ref = "sched::apply_task" },
   { kind = "test", ref = "per_tid_apply_reaches_every_thread_unprivileged" },
@@ -467,7 +467,7 @@ id = "P20"
 [property.static]
 status = "planned"
 note = "`check --explain` names each assumption and whether anything backs it. The host's facts are not yet compared with the ones the plan was made for; designed in `docs/design/host-model-and-rta.md`."
-issues = [130]
+issues = [35]
 [property.runtime]
 status = "partial"
 note = "Only memory: real-time nodes are locked in RAM when the locked-memory limit is unlimited, or on request. The kernel, the frequency and the interrupts are left as they are."

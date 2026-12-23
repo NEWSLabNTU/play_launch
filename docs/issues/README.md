@@ -1,61 +1,31 @@
 # play_launch Issues
 
-Bugs and frictions to fix — one file per issue, `NNNN-slug.md` with YAML
-frontmatter (`id`, `title`, `status: open|resolved|wontfix`, `type`,
-`severity`). These files ARE the issue tracker; numbering is local and
-sequential, allocated by taking the next free `NNNN`. GitHub issues are not
-used. (`0001`–`0006` carry a trailing `(GH #N)` from when numbering mirrored
-github.com/NEWSLabNTU/play_launch/issues — historical, not a live link.)
-Resolved issues move to `archived/`. Design direction lives in
-`docs/design/`; implementation plans in `docs/roadmap/` phase docs.
+**The tracker is GitHub:** https://github.com/nano-ros-project/play_launch/issues
+(since 2026-12-23). Open a GitHub issue for a bug or a piece of work; a
+multi-week effort gets a tracking issue (label `kind/tracking`) whose task
+list names the issues under it. Labels: `area/*`, `bug` / `enhancement`,
+`P1`-`P3`, `status/blocked` (say on what, by link) and `status/held`.
 
-An issue may also cover `ros-launch-manifest`, the one remaining external
-repository (a git dependency pinned by tag since phase-55 W2) — it has no
-tracker of its own. Name the repo in the issue body. `ros-launch-resolve` and
-`play_launch_parser` are no longer separate repositories; they live in
-`src/ros-launch-resolve/` here.
+This directory is the history of the markdown tracker that came before.
+`archived/` holds every issue it resolved, under its old four-digit number,
+since commits, CLAUDE.md and the docs cite them (`#0137`, `0139-...md`). Do not
+add new files here.
 
-## Open
+## Old numbers of the issues that moved to GitHub
 
-**#0137** -- `nice`, a multi-CPU `cpus` and `uclamp_*` overrides never reach a
-launch. See `0137-nice-cpus-and-uclamp-overrides-never-reach-a-launch.md`.
-
-**#0133** -- the newest PyPI release reads rlm v0.3.36 (L4's CI needs
-v0.3.51+). See `0133-pypi-release-behind-rlm.md`.
-
-**#0132** -- `launch_selection`'s exclude test hangs past 60 s under the full
-suite. See `0132-launch-selection-hangs-under-load.md`.
-
-**#0131** -- monitor `source_latency` at an origin (rlm v0.3.55). See
-`0131-source-latency-runtime-monitor.md`.
-
-**#0130** -- the Linux task-set builder and its terms. See
-`0130-linux-task-set-builder.md`.
-
-**#0127** -- differential, mutation and bounded testing of the analysis arithmetic. See
-`0127-analysis-differential-and-mutation-testing.md`.
-
-**#0126** -- linux monitors in the container, including availability and lossless. See
-`0126-linux-monitors-availability-lossless.md`.
-
-**#0125** -- each run-time check defined once, with its detection time and a shared test table. See
-`0125-runtime-check-definitions.md`.
-
-**#0124** -- one timing analysis library both realizers call. See
-`0124-timing-analysis-library.md`.
-
-**#0123** -- two container-loading tests (`container_executors`'s
-`observable_keeps_component_container_isolateds_thread_per_component`,
-`launch_export`'s `command_form_loads_one_composable_into_its_container`)
-time out under the full suite's load and pass alone. See
-`0123-container-tests-time-out-under-full-suite-load.md`.
-
-**#0107** -- a YAML-frontend composable's `param: [{from: …}]` is dropped:
-`parse_yaml_composable_nodes` reads only inline `name:` entries. See
-`0107-yaml-composable-param-file-dropped.md`.
-
-`just check-issue-index` fails if this section and the per-file `status:`
-frontmatter disagree.
+| old | GitHub | title |
+|---|---|---|
+| #0107 | #29 | A YAML-frontend composable's param file is dropped |
+| #0123 | #30 | Two container-loading tests time out under the full suite's load |
+| #0124 | #31 | One timing analysis library both realizers call |
+| #0125 | #32 | Each run-time check defined once, with its detection time and a shared test table |
+| #0126 | #33 | Linux monitors in the container, including availability and lossless |
+| #0127 | #34 | Differential, mutation and bounded testing of the analysis arithmetic |
+| #0130 | #35 | The Linux task-set builder and its terms |
+| #0131 | #36 | Monitor `source_latency` at an origin |
+| #0132 | #37 | `launch_selection`'s exclude test hangs past 60 s under the full suite |
+| #0133 | #38 | The newest PyPI release reads rlm v0.3.36 |
+| #0137 | #39 | `nice`, a multi-CPU `cpus` and `uclamp_*` overrides never reach a launch |
 
 ## Resolved
 

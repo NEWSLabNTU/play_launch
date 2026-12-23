@@ -592,6 +592,26 @@ Composable nodes don't have separate directories — metadata in parent containe
 
 ## Development Practices
 
+### Issues, pull requests and merging (2026-12-23)
+
+- **GitHub issues are the tracker**:
+  https://github.com/nano-ros-project/play_launch/issues. Labels are
+  `area/*`, `bug`/`enhancement`, `P1`-`P3`, `status/blocked` (link what it
+  waits on) and `status/held`. A multi-week effort gets a `kind/tracking`
+  issue with a task list. `docs/issues/` is the old markdown tracker, kept as
+  history; nothing new goes there (its README maps the moved numbers).
+- **Every change goes through a pull request.** `main` requires the CI job
+  `gate` (an aggregate of every other job) with the branch up to date with
+  `main`. Anyone may arm auto-merge once the PR is ready; there is no merge
+  queue. Merges are rebase or squash only, and history stays linear (a
+  ruleset also forbids force-pushes and deleting `main`).
+- **Submodules move in lockstep**: merge in the submodule first, on the
+  tracking branch `.gitmodules` names, then bump the pin to the merged
+  commit (see Submodules below; `just check-submodule-pins` runs in CI).
+- A new required job goes under `gate`'s `needs`, never into the ruleset, and
+  `ci.yml` takes no path filters: a required check that never runs blocks
+  every PR.
+
 ### Building & Testing
 - **ALWAYS** use `just build` (never `colcon build` directly)
 - **ALWAYS** use Bash tool's `timeout` parameter (never `timeout` command prefix)
@@ -944,8 +964,8 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   keep: titles, `lean` cells and evidence rlm already cites are merged from
   rlm, never copied here; a cell that contradicts an rlm `done` needs
   `disputes_rlm` (none today); and `issues` lists
-  open issues, so closing one fails the check until the cell is read
-  again. A change that closes or opens a gap (a new monitor, a rule, an
+  open GitHub issues (read with `gh`), so closing one fails the check until
+  the cell is read again. A change that closes or opens a gap (a new monitor, a rule, an
   enforcement mode) updates its cell in the same commit.
 
 - **2026-12-19**: **Back steps through the web UI** (`web/assets/js/router.js`).

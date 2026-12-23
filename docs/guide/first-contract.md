@@ -307,6 +307,6 @@ extra endpoint is a warning rather than an error.
   computable from those two is derived, never written.
 - `docs/roadmap/phase-77-graph-verified.md` — `endpoints.tsv`, and what it
   took to make the recorded topic names correct under remapping.
-- `docs/issues/0044-capture-mode-documented-but-not-implemented.md`
-  and `docs/issues/0047-endpoints-tsv-carries-no-message-type.md` — why this
+- `docs/issues/archived/0044-capture-mode-documented-but-not-implemented.md`
+  and `docs/issues/archived/0047-endpoints-tsv-carries-no-message-type.md` — why this
   was a script first, and what had to land before it could be a verb.

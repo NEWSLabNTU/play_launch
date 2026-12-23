@@ -81,7 +81,7 @@ Per-core schedulability: every job of a path completes within its deadline.
   Evidence: `RlmProofs.Check.answer_sound` (theorem), `RlmProofs.Rta.order_of_passes` (theorem), `RlmProofs.Check.answerAll_sound` (theorem), `RlmProofs.Rta.BurstExample.unless_burst` (theorem), `RlmProofs.Rta.BurstExample.passes` (theorem).
 - **Checked before it runs: partly.** `check --explain` computes each callback's response time on its CPU and compares it with its `max_latency`. It gives no bound unless every fact is stated, and none on a kernel without PREEMPT_RT. The kernel's release latency (`rtla timerlat`) is charged as release jitter on every callback plus each job's own wake-up; until 2026-12-23 it was charged once as blocking, which could give a bound too low (rlm host-facts.md, fix a). A `SCHED_DEADLINE` node is bounded by its reservation's deadline where its partition passes a density test and its one callback's stream is stated. Not analysed: executors with several threads, nodes free to use several CPUs (the library has a global fixed-priority analysis, which no plan reaches until a CPU set of several does, #0137), and callbacks the contract does not state. The arithmetic is tested against simulators, against the textbook busy period on every system of a small domain, and for monotonicity there, not proved.
   Evidence: `response-time` (check), `no_simulated_response_exceeds_its_bound` (test), `no_simulated_global_response_exceeds_its_bound` (test), `one_callback_per_thread_is_the_textbook_busy_period` (test), `more_work_never_shortens_a_bound` (test), `reserved_nodes_end_by_their_deadline_when_the_partition_serves_them` (test), `the_kernel_release_latency_is_release_jitter` (test).
-  Open: [#0124](../issues/0124-timing-analysis-library.md), [#0130](../issues/0130-linux-task-set-builder.md).
+  Open: [#31](https://github.com/nano-ros-project/play_launch/issues/31), [#35](https://github.com/nano-ros-project/play_launch/issues/35).
 - **Monitored while it runs: not yet.** A job's response is not judged. `play_launch measure` records it for input-triggered paths, after the run.
 
 ### P1a
@@ -90,7 +90,7 @@ An executor level as limited-preemptive fixed-priority scheduling on the supply 
 
 - **Checked before it runs: partly.** For composables in play_launch's own single-threaded container each callback has a response time of its own, from the order that container runs them in. For a node with its own main() the analysis assumes nothing about rclcpp's order, only that it never waits while a callback is ready, so all its callbacks share one. Neither is proved in Lean.
   Evidence: `response-time` (check).
-  Open: [#0124](../issues/0124-timing-analysis-library.md).
+  Open: [#31](https://github.com/nano-ros-project/play_launch/issues/31).
 - **Enforced while it runs: partly.** play_launch's container runs a real-time composable's most urgent ready callback first and looks again after each one. A node with its own main() has rclcpp's executor.
   Evidence: `real_time_composables_run_their_most_urgent_callback_first` (test).
 
@@ -105,7 +105,7 @@ Nothing covers this on Linux yet.
 Weakly-hard deadline misses: at most m in any K.
 
 - **Checked before it runs: not yet.**
-  Open: [#0124](../issues/0124-timing-analysis-library.md).
+  Open: [#31](https://github.com/nano-ros-project/play_launch/issues/31).
 - **Monitored while it runs: partly.** Judged on event chains, not on a path's jobs, and only where the output carries the input's stamp. Counting starts at the chain's first matched output.
   Evidence: `miss-window-runtime` (monitor), `miss-consecutive-runtime` (monitor).
 
@@ -114,7 +114,7 @@ Weakly-hard deadline misses: at most m in any K.
 Bounded blocking under each lock protocol, RMW locks included.
 
 - **Checked before it runs: not yet.**
-  Open: [#0130](../issues/0130-linux-task-set-builder.md).
+  Open: [#35](https://github.com/nano-ros-project/play_launch/issues/35).
 - **Monitored while it runs: partly.** That a real-time callback waited, and for how long, is reported with interception on; not what it waited for, and there is no bound to judge it by. Not for a multi-threaded executor.
   Evidence: `rt_callback_blocked` (Health page), `a_real_time_callback_that_blocks_or_overruns_is_reported` (test).
 
@@ -150,7 +150,7 @@ Hop latency within max_latency.
   Evidence: `link-exceeds-latency` (check), `link-measured-exceeds` (check).
 - **Monitored while it runs: partly.** A late take is not reported by itself: it counts as not on time for `max_outage` and as lost on a `lossless` topic. The Health page reports slow delivery against its own threshold, not the contract's.
   Evidence: `outage-runtime` (monitor), `lossless-runtime` (monitor), `delivery_latency` (Health page).
-  Open: [#0126](../issues/0126-linux-monitors-availability-lossless.md).
+  Open: [#33](https://github.com/nano-ros-project/play_launch/issues/33).
 
 ### P4b
 
@@ -204,7 +204,7 @@ Availability over sliding windows.
 
 - **Monitored while it runs: partly.** Every subscriber is expected to receive from its creation on, because the model does not yet say which mode's publishers are active.
   Evidence: `availability-runtime` (monitor).
-  Open: [#0126](../issues/0126-linux-monitors-availability-lossless.md).
+  Open: [#33](https://github.com/nano-ros-project/play_launch/issues/33).
 
 ### P5c
 
@@ -214,7 +214,7 @@ Lossless delivery.
   Evidence: `lossless-unbounded-link` (check).
 - **Monitored while it runs: partly.** Loss is matched by `header.stamp`, so a topic without one is not judged, and rclcpp's intra-process delivery is not seen.
   Evidence: `lossless-runtime` (monitor).
-  Open: [#0126](../issues/0126-linux-monitors-availability-lossless.md).
+  Open: [#33](https://github.com/nano-ros-project/play_launch/issues/33).
 
 ### P5d
 
@@ -239,7 +239,7 @@ Overload and budget enforcement: temporal isolation between criticalities.
 
 - **Checked before it runs: partly.** With `reservations: required`, a node in the real-time band with no stated budget is refused. The partition's reservations are checked by a density test (Goossens, Funk and Baruah), and each one's interference on fixed-priority threads is charged as its runtime per period.
   Evidence: `sched_loader::derive_reservations` (code), `reservations_that_fit_end_by_their_deadline` (test).
-  Open: [#0130](../issues/0130-linux-task-set-builder.md).
+  Open: [#35](https://github.com/nano-ros-project/play_launch/issues/35).
 - **Enforced while it runs: partly.** `SCHED_DEADLINE` throttles a node at its budget, only with `reservations: required` (off by default) and a cpuset partition. It covers one thread per process, so a multi-threaded executor is not contained.
   Evidence: `sched::apply_reservation` (code).
 - **Monitored while it runs: partly.** A callback of a real-time node that uses more CPU time than the node's `budget` is reported, with interception on. A reservation's own overrun is not: where a reserved node's path states `miss:`, the kernel sends the node SIGXCPU on an overrun; play_launch does not record it, and the signal's default action ends the process.
@@ -260,7 +260,7 @@ Monitor soundness: a monitor reports every violation it is meant to.
 
 - **Checked before it runs: partly.** The outage, availability, lossless, rate and miss monitors give rlm's verdict on every one of its reference traces. The other monitors have no reference trace. With a real-time plan the rules are judged on a thread above every real-time node; the longest wait to be judged is recorded and one over a bound is reported, so the time to detect is measured, not proved. The Health page and the callback and CPU counters run at ordinary priority. P22 says what they cannot see.
   Evidence: `trace_cases` (code), `rlm_trace_conformance` (test), `the_contract_is_judged_on_time_while_real_time_nodes_hold_the_cpus` (test), `monitor_late` (Health page), `monitor_not_scheduled` (Health page).
-  Open: [#0125](../issues/0125-runtime-check-definitions.md).
+  Open: [#32](https://github.com/nano-ros-project/play_launch/issues/32).
 
 ### P10
 
@@ -277,7 +277,7 @@ Sound refusals: every refusal has a witness.
   Evidence: `RlmProofs.Refusal.zeroOutage` (theorem).
 - **Checked before it runs: partly.** rlm's conformance suite runs in this repository at the pinned tag. There is no witness per refusal, and play_launch's own cross-file rules have no second implementation.
   Evidence: `oracle::findings` (code), `rlm_conformance_suite_holds_at_the_pinned_tag` (test).
-  Open: [#0127](../issues/0127-analysis-differential-and-mutation-testing.md).
+  Open: [#34](https://github.com/nano-ros-project/play_launch/issues/34).
 
 ### P12
 
@@ -306,7 +306,7 @@ Partitioned multi-core.
 
 - **Checked before it runs: partly.** Each CPU is analysed with the work placed on it, and a message from another CPU releases a callback no sooner than its producer's response time allows. Reservations in a partition are analysed by earliest deadline. A thread free on several CPUs gets no bound from a plan: the library's global fixed-priority analysis waits for a CPU set of several to reach a launch (#0137).
   Evidence: `no_simulated_global_response_exceeds_its_bound` (test), `the_global_attack_notices_a_term_left_out` (test).
-  Open: [#0137](../issues/0137-nice-cpus-and-uclamp-overrides-never-reach-a-launch.md).
+  Open: [#39](https://github.com/nano-ros-project/play_launch/issues/39).
 - **Enforced while it runs: not yet.** A node is pinned to the CPUs its plan names (P19); that the partition is schedulable is not shown.
 
 ### P16
@@ -333,7 +333,7 @@ Fact monotonicity: a weaker fact never yields a stronger verdict.
 
 - **Checked before it runs: partly.** For the response-time arithmetic, checked on every system of a small domain: a fact made missing never leaves a bound, and more work never shortens one. The contract rules are not checked for it.
   Evidence: `a_weaker_fact_never_gives_a_stronger_verdict` (test).
-  Open: [#0127](../issues/0127-analysis-differential-and-mutation-testing.md).
+  Open: [#34](https://github.com/nano-ros-project/play_launch/issues/34).
 
 ### P19
 
@@ -343,7 +343,7 @@ Applied scheduling: every thread or task runs with its planned policy, priority 
   Evidence: `sched_plan::composable_tasks_not_applied` (code), `composable_task_strict_refuses_before_spawn_under_stock` (test).
 - **Enforced while it runs: partly.** The plan is applied to every thread at spawn, and later threads inherit it, except under a reservation, whose leader's reset-on-fork makes a new thread ordinary: there the threads are looked at again for 15 s and given their SCHED_FIFO. Success is what the kernel reports afterwards. Under `strict` a failed apply fails the member; under the default `warn` the node keeps running with the scheduling it had. A CPU set of two or more, a nice value and a utilization clamp are accepted and not applied, with a warning.
   Evidence: `sched::apply_task` (code), `per_tid_apply_reaches_every_thread_unprivileged` (test), `sched_apply_strict_aborts_before_spawn_when_unprivileged` (test), `a_reserved_nodes_later_threads_are_found_and_the_leader_is_not` (test).
-  Open: [#0137](../issues/0137-nice-cpus-and-uclamp-overrides-never-reach-a-launch.md).
+  Open: [#39](https://github.com/nano-ros-project/play_launch/issues/39).
 - **Monitored while it runs: partly.** Every planned process is compared with the kernel each 5 s, on `launch` and `up`: policy, priority, reservation and CPU set of each thread. A shorter change is missed, and `run` compares only once.
   Evidence: `sched_changed` (Health page), `sched_not_applied` (Health page), `a_schedule_changed_during_the_run_is_reported` (test).
 
@@ -352,7 +352,7 @@ Applied scheduling: every thread or task runs with its planned policy, priority 
 Host premises: the platform meets what the timing results assume (preemption model, real-time throttling, interrupts, CPU frequency, memory residency).
 
 - **Checked before it runs: not yet.** `check --explain` names each assumption and whether anything backs it. The host's facts are not yet compared with the ones the plan was made for; designed in `docs/design/host-model-and-rta.md`.
-  Open: [#0130](../issues/0130-linux-task-set-builder.md).
+  Open: [#35](https://github.com/nano-ros-project/play_launch/issues/35).
 - **Enforced while it runs: partly.** Only memory: real-time nodes are locked in RAM when the locked-memory limit is unlimited, or on request. The kernel, the frequency and the interrupts are left as they are.
   Evidence: `only_real_time_nodes_have_their_memory_locked` (test).
 - **Monitored while it runs: partly.** The host is read once, at launch, so a later change is missed. Locked memory and page faults that wait for the disk are checked each 5 s on `launch` and `up`; faults in a node's first minute are not counted.
