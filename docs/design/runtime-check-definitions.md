@@ -1,7 +1,7 @@
 # Each run-time check defined once, with its detection time
 
-Status: **draft** for review (play 142 manager first, then nros 241 as an rlm
-design proposal). Issue: play_launch #32. Blocks #33. No code yet.
+Status: **proposal**, reviewed by the play 142 manager (play_launch's
+positions in section 6), sent to nros 241 as an rlm design proposal. Issue: play_launch #32. Blocks #33. No code yet.
 
 ## 1. The problem
 
@@ -76,23 +76,23 @@ caught only when it completes.
 
 ### 2.3 Defects the inventory found in play_launch
 
-These are bugs against rlm's definitions today, independent of this proposal.
-Each gets an issue:
+These are bugs against rlm's definitions today, independent of this proposal,
+filed as issues (1 and 3 P1, the rest P2):
 
-1. **Nothing is judged at the end of the run.** After stop, the monitor drains
+1. **Nothing is judged at the end of the run.** (#81) After stop, the monitor drains
    the rings with `observe` only, never `tick` (`monitor.rs:337-347`). Silence
    at the end of a run, the last second of lossless publishes, and pending
    chain activations are never judged. rlm's traces judge up to `end_ms`.
-2. **An event chain's missing output is never a violation.** `max-latency-runtime`
+2. **An event chain's missing output is never a violation.** (#83) `max-latency-runtime`
    judges only when an output arrives. rlm's formula `□ (pub_in → ◇_[0,max] pub_out)`
    is broken at `t_in + max` with no output at all.
-3. **Ring order decides some verdicts.** When the output's ring is read before
+3. **Ring order decides some verdicts.** (#82) When the output's ring is read before
    the input's in one sweep, `check_max_latency` skips the instance silently
    and the miss monitor counts a false miss. Outage already holds such a take
    until its publish is read; the chain monitors need the same.
-4. **A violation carries no emit time**, and `timestamp_ns` means the breach for
+4. **A violation carries no emit time** (#84), and `timestamp_ns` means the breach for
    outage and outages but the event or tick time for every other rule.
-5. **Detection is unbounded under a flood**, because a sweep cut short by
+5. **Detection is unbounded under a flood** (#85), because a sweep cut short by
    `CPU_LIMIT` keeps its old start and the next one begins later.
 
 ## 3. Proposal: what "defined once" means
@@ -147,9 +147,15 @@ Per trigger class, as the realizers stand today:
 | event: decided by an arrival | `sweep_period + sweep_max` (ring wait) | the next spin, plus the report deferral | ε, for a late take across a link |
 | completion: decided when a callback ends (a stuck callback) | not applicable | the overrun, unbounded under `mechanism: executor` | none |
 
-The report deferral (nano-ros's 1 s) is the time from the decision to the
-report leaving the realizer. Whether it is part of `D` or a separate term is
-an open question (6.2).
+`D` runs from the breach to the monitor knowing, which is what an FDTI
+charges: a reaction starts when the detector knows. The report deferral
+(writing a note, nano-ros's 1 s batching) is a second term, `R`, which matters
+to an outside observer and which the analysis adds only where a reaction goes
+through the report (6.2).
+
+A realizer may state **no bound** for a trigger class; the FDTI is then NOT
+BOUNDED, naming it, as the response-time analysis does for a missing fact.
+play_launch intends a bound for every class (#85 gives it one under a flood).
 
 ### 3.3 Each violation reports both instants
 
@@ -172,13 +178,17 @@ checks three things on each case:
 
 1. the verdict, as today;
 2. its reported breach equals `breach_ms` (a clock-free fact of the trace);
-3. its report comes at most its stated `D` after it, with the trace replayed
+3. its monitor knows at most its stated `D` after it, with the trace replayed
    at the realizer's own cadence (sweeps every 10 ms for play_launch; spins
    for nano-ros).
 
 Point 2 catches a monitor that decides at the wrong instant, which is what
 defects 2 and 3 are. Point 3 catches a realizer whose stated delay is not
 true. Every case also runs to its `end_ms`, so defect 1 fails it.
+
+Both realizers report each (rule, endpoint) once, so a case pins the first
+breach only, and one case has a second breach that must not move the first's
+timing.
 
 To start, the cases for the keys both realizers monitor: `max_outage`
 (nano-ros's `silence-runtime`), the late take, `pub.min_rate`, and
@@ -193,30 +203,37 @@ reference judge (`check::conformance::judge_trace`) that holds the predicates
 as code, and both realizers already link it. This proposal puts `t_b` there,
 in rlm, as a consequence of the contract, and keeps in play_launch's library
 only what is analysis: how the stated delays enter an FDTI. Each realizer
-states its own `D` formula in its own code (3.2). That amends Q12,
-and is the decision this draft asks for (6.1).
+states its own `D` formula in its own code (3.2). That amends Q12;
+play_launch's position is in 6.1, and the amendment needs nros 241's sign-off
+for rlm.
 
-## 6. Open questions
+## 6. Open questions, with play_launch's position
 
-1. **Where `t_b` lives**: rlm's `judge_trace` (this draft), or play_launch's
-   library as Q12 says.
-2. **The report deferral**: part of `D`, or a separate term an FDTI adds
-   (nano-ros defers up to 1 s; play_launch writes notes every 10 ms).
-3. **Unbounded cases**: a stuck callback under `mechanism: executor`, and
-   play_launch under a flood before fix 5. Should a realizer state "no bound"
-   (and the analysis report the FDTI as not bounded, as the RTA does for a
-   missing fact), or must every class have one?
-4. **The late take**: nano-ros reports it as its own rule; play_launch folds it
-   into outage. rlm's `max_latency` row defines it as "counts as lost". Is a
-   late take a reportable violation by itself, or only through `max_outage`
-   and `lossless`?
-5. **Dedup**: play_launch reports each (rule, endpoint) once per run, so only
-   the first breach is timed. Should the table pin the first breach only?
+play_launch's answers (play 142 manager, 2026-12-23). nros 241 decides for rlm.
+
+1. **Where `t_b` lives.** In rlm's `judge_trace`. The meaning of a key is
+   rlm's: rlm specifies, the realizers follow. play_launch's library keeps
+   what is analysis. This amends shared-timing Q12, and **asks nros 241 to
+   sign off that amendment**.
+2. **The report deferral.** A separate term `R`, not part of `D`: `D` is the
+   breach to the monitor knowing, which an FDTI charges; `R` is added only
+   where a reaction goes through the report.
+3. **Unbounded cases.** A realizer may state "no bound" for a trigger class,
+   and the FDTI is then NOT BOUNDED, naming it (missing is never zero).
+   play_launch intends a bound for every class; #85 is the flood case.
+4. **The late take.** As rlm's `max_latency` row says: a late take counts as
+   lost and is judged through `max_outage` and `lossless`, not by itself. A
+   realizer may log it as info. **Question for nros 241**: should nano-ros's
+   `late-take-runtime` become info?
+5. **Dedup.** The table pins the first breach per (rule, endpoint), since both
+   realizers report once; one case checks that a second breach does not
+   change the first's timing.
 
 ## 7. Work, once agreed
 
 - rlm: `breach_ms` in the case format; `judge_trace` returns it; `t_b` per key
   in `dynamic.md`; rule ids per key; cases for the four shared keys first.
 - play_launch: fix defects 1-5 (issues first); `reported_ns`; adapter checks
-  breach and delay; state `D` as host-fact terms.
+  breach and delay; state `D` per rule id beside its charged ids, with host
+  terms from `measured.<target>`.
 - nano-ros: adapter for rules 1, 2, 3, 6; state `D`.
