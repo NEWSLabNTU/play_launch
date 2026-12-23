@@ -1237,7 +1237,7 @@ benchmark-parsers ITERATIONS="5":
 # EVERY step runs, even after one fails. `set -e` used to abort here, and the
 # step order decided what got checked: a missing `ruff` module — a linter that
 # is not even this project's code — took the web-UI lint, the layer-2 isolation
-# gate, the field census, the RT doc gate, the issue index and the phase-78 gate
+# gate, the field census, the RT doc gate and the phase-78 gate
 # with it, and the recipe exited 1 having silently skipped six gates. The exit
 # code was right and told you almost nothing.
 #
@@ -1392,7 +1392,6 @@ check:
 
     step "RT scheduling doc drift (issue #0036)" just check-rt-docs
 
-    step "issue index vs statuses" just check-issue-index
 
     step "phase 78: a promise is not a period (issue #0056)" just check-sched-rates
 
@@ -1442,19 +1441,6 @@ check:
     else
         echo "All checks passed."
     fi
-
-# Fail when `docs/issues/README.md`'s Open list disagrees with the per-file
-# `status:` frontmatter. The list is prose and the statuses are data, so they
-# drift — and they drifted twice in one day: once four shipped issues stayed
-# advertised as open, and once an issue fixed fifteen commits earlier was still
-# listed, which cost an agent dispatch against solved work. Neither is visible
-# by reading either file alone.
-#
-# Check the issue index against the per-file statuses
-check-issue-index:
-    #!/usr/bin/env bash
-    set -e
-    python3 scripts/check_issue_index.py
 
 # Phase 78 / issue #0056: `min_rate_hz` is read in exactly ONE scheduling path,
 # and that read is written down.

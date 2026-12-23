@@ -9,7 +9,7 @@ container, and that only `--container-mode isolated` applies the tier
 `composable_tier_check_explain_names_the_modes_that_cannot_apply_it`). The
 default container mode is `observable` since 615d0de2, so the case this
 phase reports is the default one. Planned 2026-09-21. Follows issue
-`docs/issues/0035-composable-tier-silently-dropped-in-non-isolated-containers.md`,
+`docs/issues/archived/0035-composable-tier-silently-dropped-in-non-isolated-containers.md`,
 filed from brief C on 2026-09-18 and re-verified against 0.11.0 (`5eaa3191`;
 `src/` is unchanged at `ec8d716a`). Relates to phase 44.4, which built the one
 warning that covers a slice of this, and to phase 78, which owns the mapper

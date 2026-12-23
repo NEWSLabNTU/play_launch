@@ -16,7 +16,9 @@ Refused:
   - a verdict contradicting rlm's `done` without `disputes_rlm`, a `done`
     where rlm has less, or a `disputes_rlm` that no longer disputes;
   - evidence that names nothing in this tree;
-  - an `issues` entry that is not an open file in docs/issues/.
+  - an `issues` entry that is not an open GitHub issue of this repository
+    (read with `gh`; where `gh` cannot answer, that one check is skipped and
+    says so).
 
 usage: linux_guarantees.py            write docs/guide/guarantees.md
        linux_guarantees.py --check    check the ledger and that the page is current
@@ -36,7 +38,6 @@ REPO = cg.REPO
 LEDGER = REPO / "docs/design/linux-guarantees.toml"
 PAGE = REPO / "docs/guide/guarantees.md"
 HEALTH_DIR = REPO / "src/play_launch/src/health"
-ISSUES = REPO / "docs/issues"
 
 COLUMNS = [
     ("lean", "Proved"),
@@ -55,12 +56,23 @@ KIND = {
 }
 
 
-def open_issues() -> set[int]:
-    return {
-        int(p.name[:4])
-        for p in ISSUES.glob("[0-9][0-9][0-9][0-9]-*.md")
-        if re.search(r"^status:\s*open\s*$", p.read_text(errors="replace"), re.M)
-    }
+REPO_SLUG = "nano-ros-project/play_launch"
+
+
+def open_issues() -> set[int] | None:
+    """Open GitHub issues, or None where `gh` cannot say (offline, no login)."""
+    import json
+    import subprocess
+
+    try:
+        out = subprocess.run(
+            ["gh", "issue", "list", "-R", REPO_SLUG, "--state", "open", "--limit", "1000",
+             "--json", "number"],
+            capture_output=True, text=True, timeout=60, check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return {i["number"] for i in json.loads(out)}
 
 
 def resolve(entry: dict, files: dict[Path, str], tests: set[str]) -> str | None:
@@ -110,7 +122,7 @@ def merge(ledger: dict, rlm: dict) -> list[dict]:
     return rows
 
 
-def check(ledger: dict, rlm: dict, files, tests: set[str], issues: set[int]) -> list[str]:
+def check(ledger: dict, rlm: dict, files, tests: set[str], issues: set[int] | None) -> list[str]:
     errs = []
     shared = {p["id"]: p for p in rlm["property"]}
     ids = [p["id"] for p in ledger["property"]]
@@ -149,8 +161,8 @@ def check(ledger: dict, rlm: dict, files, tests: set[str], issues: set[int]) -> 
                 if e["repo"] == "play_launch" and (why := resolve(e, files, tests)):
                     errs.append(f"{at} {e['kind']}:{e['ref']}: {why}")
             for n in cell.get("issues", []):
-                if n not in issues:
-                    errs.append(f"{at}: issue {n:04} is not open in docs/issues/; read the cell again")
+                if issues is not None and n not in issues:
+                    errs.append(f"{at}: issue #{n} is not open on GitHub; read the cell again")
             theirs = shared.get(pid, {}).get(col, {}).get("status")
             disputed = theirs == "done" and status != "done"
             if disputed and "disputes_rlm" not in cell:
@@ -237,8 +249,7 @@ def render(rows: list[dict], tag: str) -> str:
 
 
 def issue_link(n: int) -> str:
-    path = next(iter(ISSUES.glob(f"{n:04}-*.md")), None)
-    return f"[#{n:04}](../issues/{path.name})" if path else f"#{n:04}"
+    return f"[#{n}](https://github.com/{REPO_SLUG}/issues/{n})"
 
 
 def pinned_tag() -> str:
@@ -316,7 +327,10 @@ def main() -> int:
     source = cg.pinned_ledger()
     ledger = cg.tomllib.loads(LEDGER.read_text())
     rlm = cg.tomllib.loads(source.read_text())
-    errs = check(ledger, rlm, files, tests, open_issues())
+    issues = open_issues()
+    if issues is None:
+        print("linux_guarantees: NOT CHECKED that each cell's issues are open (`gh` could not list them)")
+    errs = check(ledger, rlm, files, tests, issues)
     if errs:
         print(f"linux_guarantees: {len(errs)} problem(s) in {LEDGER.relative_to(REPO)}, read against {source}:")
         for e in errs:
