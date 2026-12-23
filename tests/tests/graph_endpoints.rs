@@ -55,12 +55,24 @@ fn get(base: &str, path: &str) -> Option<Value> {
     serde_json::from_slice(&out.stdout).ok()
 }
 
+/// How long each `ros2 ... --no-daemon` call waits for discovery, in
+/// seconds. ros2cli's default is 0.5 s (`DirectNode`'s `DEFAULT_TIMEOUT`).
+/// Each call is a fresh participant: a node's name reaches it early, through
+/// `ros_discovery_info`, and its endpoints only once endpoint discovery with
+/// the node's participant has finished, which under a loaded CI shard took
+/// longer than 0.5 s. The call then listed `/ge/talker` with no endpoints,
+/// and since every retry starts a new participant, nothing accumulated over
+/// the test's 45 s (#87). 3 s leaves room for that and still allows about
+/// ten rounds before the deadline; the calls of a round run in parallel.
+const SPIN_TIME: &str = "3";
+
 fn ros2(env: &BTreeMap<String, String>, args: &[&str]) -> String {
-    let out = Command::new("ros2")
-        .envs(env)
-        .args(args)
-        .output()
-        .expect("ros2");
+    let mut cmd = Command::new("ros2");
+    cmd.envs(env).args(args);
+    if args.contains(&"--no-daemon") {
+        cmd.args(["--spin-time", SPIN_TIME]);
+    }
+    let out = cmd.output().expect("ros2");
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
