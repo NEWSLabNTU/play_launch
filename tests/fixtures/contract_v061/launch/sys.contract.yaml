@@ -1,7 +1,7 @@
-# rlm v0.3.61 (autoware-contract #33): the chain starts at the guarded
-# /s/state; the gate, outside this scope, is reached by the reaction walk.
-# Its reaction is the gate's 10 Hz heartbeat timer: 100 ms tick + 100 ms =
-# 200 ms, over 150 ms. Before, the walk charged the 100 ms alone.
+# rlm v0.3.61 (autoware-contract #33): the handler publishes the guarded
+# /s/state. The chain from it to the gate's /s/cmd is stated at the root,
+# bringup.contract.yaml: the gate is outside this scope, and a scope's chain
+# routes within its subtree (rlm K49).
 nodes:
   handler:
     pub:
@@ -11,12 +11,6 @@ nodes:
         trigger: { timer: { rate: 10Hz } }
         output: [state]
         max_latency: 2ms
-
-event_chains:
-  s.heartbeat_stop:
-    trigger: { input: [/s/state] }
-    output: [/s/cmd]
-    max_latency: 150ms
 
 topics:
   /s/state:

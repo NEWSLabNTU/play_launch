@@ -1,0 +1,113 @@
+# K49 (autoware-contract #144): an event chain routes within its scope's
+# subtree. `/perception/overreach` needs the planner, outside
+# `/perception`, so it has no route (NoEndpoints); `//end_to_end` spans
+# both children. derive's `a_scope_path_is_confined_to_its_subtree` and
+# play_launch's chain-latency judge this one model. Generated from
+# `multi_scope()` in derive/src/tests.rs: rewrite with
+# UPDATE_CHAIN_REACH_FIXTURE=1 cargo test -p ros-launch-manifest-derive.
+meta:
+  version: 7
+structure:
+  scopes:
+    /: {}
+    /perception:
+      parent: /
+    /planning:
+      parent: /
+  nodes:
+    /driver:
+      scope: /
+    /perception/cropbox:
+      scope: /perception
+    /perception/detector:
+      scope: /perception
+    /planning/planner:
+      scope: /planning
+  topics:
+    /detections_topic:
+      type: t
+      pub:
+      - /perception/detector/objects
+      sub:
+      - /planning/planner/obstacles
+    /perception/filtered_points:
+      type: t
+      pub:
+      - /perception/cropbox/cropped
+      sub:
+      - /perception/detector/points
+    /planning/trajectory:
+      type: t
+      pub:
+      - /planning/planner/trajectory
+    /raw_points:
+      type: t
+      pub:
+      - /driver/raw_points
+      sub:
+      - /perception/cropbox/input
+contracts:
+  node_paths:
+    /driver/periodic:
+      output:
+      - /driver/raw_points
+      trigger:
+        kind: timer
+        value:
+          rate_hz: 10.0
+      max_latency_ms: 1.0
+    /perception/cropbox/main:
+      input:
+      - /perception/cropbox/input
+      output:
+      - /perception/cropbox/cropped
+      trigger:
+        kind: input
+        value:
+        - /perception/cropbox/input
+      max_latency_ms: 5.0
+    /perception/detector/main:
+      input:
+      - /perception/detector/points
+      output:
+      - /perception/detector/objects
+      trigger:
+        kind: input
+        value:
+        - /perception/detector/points
+      max_latency_ms: 30.0
+    /planning/planner/main:
+      input:
+      - /planning/planner/obstacles
+      output:
+      - /planning/planner/trajectory
+      trigger:
+        kind: input
+        value:
+        - /planning/planner/obstacles
+      max_latency_ms: 20.0
+  event_chains:
+    //end_to_end:
+      input:
+      - /raw_points
+      output:
+      - /planning/trajectory
+      max_latency_ms: 80.0
+    //unbudgeted:
+      input:
+      - /raw_points
+      output:
+      - /planning/trajectory
+    /perception/detect:
+      input:
+      - /raw_points
+      output:
+      - /detections_topic
+      max_latency_ms: 40.0
+    /perception/overreach:
+      input:
+      - /raw_points
+      output:
+      - /planning/trajectory
+      max_latency_ms: 40.0
+

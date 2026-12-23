@@ -1,0 +1,29 @@
+# rlm K49 (autoware-contract #144), the model of rlm's shared fixture
+# derive/tests/fixtures/chain_reach_subtree.system_model.yaml as a launch
+# tree: the root, /perception and /planning are three scopes.
+# `end_to_end` spans both children (5 + 30 + 20 = 55ms against 80ms);
+# `unbudgeted` states no budget, so it is no chain.
+nodes:
+  driver:
+    pub:
+      raw_points: {}
+    paths:
+      periodic:
+        trigger: { timer: { rate: 10Hz } }
+        output: [raw_points]
+        max_latency: 1ms
+
+event_chains:
+  end_to_end:
+    trigger: { input: [/raw_points] }
+    output: [/planning/trajectory]
+    max_latency: 80ms
+  unbudgeted:
+    trigger: { input: [/raw_points] }
+    output: [/planning/trajectory]
+
+topics:
+  /raw_points:
+    type: std_msgs/msg/String
+    pub: [driver/raw_points]
+    external: sub

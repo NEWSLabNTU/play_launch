@@ -1,0 +1,21 @@
+nodes:
+  planner:
+    sub:
+      obstacles: {}
+    pub:
+      trajectory: {}
+    paths:
+      main:
+        trigger: { input: [obstacles] }
+        output: [trajectory]
+        max_latency: 20ms
+
+topics:
+  /detections_topic:
+    type: std_msgs/msg/String
+    sub: [planner/obstacles]
+    external: pub
+  /planning/trajectory:
+    type: std_msgs/msg/String
+    pub: [planner/trajectory]
+    external: sub

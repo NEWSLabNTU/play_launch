@@ -1,0 +1,49 @@
+# `detect` stays inside /perception (5 + 30 = 35ms against 40ms).
+# `overreach` ends at /planning/trajectory, which only the planner, outside
+# /perception, publishes: it has no route in its scope's subtree, so it is
+# unrouted (derive: NoEndpoints), not judged over the planner.
+nodes:
+  cropbox:
+    sub:
+      input: {}
+    pub:
+      cropped: {}
+    paths:
+      main:
+        trigger: { input: [input] }
+        output: [cropped]
+        max_latency: 5ms
+  detector:
+    sub:
+      points: {}
+    pub:
+      objects: {}
+    paths:
+      main:
+        trigger: { input: [points] }
+        output: [objects]
+        max_latency: 30ms
+
+event_chains:
+  detect:
+    trigger: { input: [/raw_points] }
+    output: [/detections_topic]
+    max_latency: 40ms
+  overreach:
+    trigger: { input: [/raw_points] }
+    output: [/planning/trajectory]
+    max_latency: 40ms
+
+topics:
+  /raw_points:
+    type: std_msgs/msg/String
+    sub: [cropbox/input]
+    external: pub
+  /perception/filtered_points:
+    type: std_msgs/msg/String
+    pub: [cropbox/cropped]
+    sub: [detector/points]
+  /detections_topic:
+    type: std_msgs/msg/String
+    pub: [detector/objects]
+    external: sub
