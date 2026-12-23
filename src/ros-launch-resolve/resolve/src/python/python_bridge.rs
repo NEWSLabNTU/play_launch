@@ -101,6 +101,20 @@ mod tests {
     }
 }
 
+/// Pre-initialize the linked interpreter with the `python3` executable's
+/// preconfig before its first use, so a launch file is read as `ros2 launch`
+/// reads it under a C locale (#71).
+///
+/// Call it on the thread that then runs Python: pre-initializing starts the
+/// runtime, which takes the calling thread as Python's main thread, and
+/// asyncio's `set_wakeup_fd` refuses any other.
+fn preinitialize() {
+    // SAFETY: this binary links CPython (pyo3 `auto-initialize`); the call
+    // precedes every `Python::attach` here and is a no-op once initialized.
+    let pre = unsafe { play_launch_parser_pyload::preinitialize_this_process() };
+    debug!("libpython pre-initialization: {pre:?}");
+}
+
 /// Run dump_launch to record a launch file execution
 ///
 /// This calls the Python dump_launch module in a blocking thread since
@@ -126,6 +140,7 @@ pub fn run_dump_launch(
     let output_for_check = output.clone();
 
     std::thread::spawn(move || -> Result<()> {
+        preinitialize();
         Python::attach(|py| {
             // Setup Python path to include ROS2 packages
             setup_python_path(py).wrap_err("Failed to setup Python path")?;
@@ -222,6 +237,7 @@ pub fn run_plot(
     let metrics = metrics.to_vec();
 
     std::thread::spawn(move || -> Result<()> {
+        preinitialize();
         Python::attach(|py| {
             // Setup Python path to include ROS2 packages
             setup_python_path(py).wrap_err("Failed to setup Python path")?;

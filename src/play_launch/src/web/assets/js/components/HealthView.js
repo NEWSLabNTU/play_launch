@@ -471,6 +471,14 @@ function Discovery({ d }) {
     `;
 }
 
+/** Share of time tasks stalled since the last read, from /proc/pressure. */
+function pressure(p) {
+    if (!p) return html`<span class="hl-muted">not reported: this kernel has no /proc/pressure (PSI)</span>`;
+    const pct = (x) => (x < 10 ? x.toFixed(1) : Math.round(x)) + '%';
+    const one = (name, s, full) => s ? `${name} ${pct(s.some)}${full ? ` (all ${pct(s.full)})` : ''}` : `${name} —`;
+    return html`${one('cpu', p.cpu, false)}, ${one('memory', p.memory, true)}, ${one('io', p.io, true)} <span class="hl-muted">of the time some task waited</span>`;
+}
+
 function Host({ host }) {
     const used = (u, t) => (u != null && t) ? `${fmtBytes(u)} of ${fmtBytes(t)} (${Math.round(u * 100 / t)}%)` : '—';
     const rows = [
@@ -481,6 +489,7 @@ function Host({ host }) {
         ['/dev/shm', html`${used(host.shm_used, host.shm_total)}; Fast DDS files: ${host.fastdds_live} in use, ${host.fastdds_zombie} orphaned${host.fastdds_zombie ? ' (' + fmtBytes(host.fastdds_zombie_bytes) + ')' : ''}`],
         ['log disk', html`${host.disk_free != null ? fmtBytes(host.disk_free) + ' free' : '—'} <span class="hl-muted hl-mono">${host.log_dir}</span>`],
         ['swap', html`${host.swap_total ? used(host.swap_used, host.swap_total) : 'none'}${host.swap_pages_per_s != null ? `, ${Math.round(host.swap_pages_per_s)} pages/s` : ''}`],
+        ['pressure', pressure(host.pressure)],
     ];
     return html`
         <section class="hl-section">

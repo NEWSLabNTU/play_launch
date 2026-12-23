@@ -480,11 +480,16 @@ fn a_composable_param_file_without_extension_is_expanded() {
 /// flattened the whole file onto every composable
 /// (`amcl.ros__parameters.alpha1` on map_server) and map_server failed to
 /// configure: `parameter 'yaml_filename' is not initialized`. Both
-/// frontends, since both had the defect.
+/// frontends, since both had the defect. The YAML frontend skipped the file
+/// altogether until GitHub #29.
 #[test]
 fn a_composable_gets_its_own_section_of_a_nav2_style_param_file() {
     let _guard = python_test_guard();
-    for case in ["param_file_sections_xml", "param_file_sections_py"] {
+    for case in [
+        "param_file_sections_xml",
+        "param_file_sections_py",
+        "param_file_sections_yaml",
+    ] {
         let json = resolve(case);
         let loads = json["load_node"].as_array().unwrap();
         assert_eq!(loads.len(), 2, "{case}: {loads:#?}");

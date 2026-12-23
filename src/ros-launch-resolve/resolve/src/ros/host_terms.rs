@@ -50,7 +50,7 @@ struct Terms {
     kernel_blocking: Option<Longest>,
     interrupts: Option<Work>,
     middleware_threads: Option<Work>,
-    middleware_locks: Option<Longest>,
+    middleware_locks: Option<Lock>,
     /// The CPUs of the partition `SCHED_DEADLINE` threads run in, where the
     /// host model does not say (#0129).
     reservation_partition: Option<Partition>,
@@ -71,6 +71,31 @@ struct Partition {
 struct Longest {
     longest: Duration,
     source: String,
+}
+
+/// How long a lock a real-time thread needs is held, and the protocol that
+/// decides how often a thread can wait for it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Lock {
+    longest: Duration,
+    source: String,
+    protocol: Option<Protocol>,
+}
+
+/// A locking protocol. Only a ceiling or a stack resource policy bounds a
+/// thread's blocking to one critical section per job; that is what charging
+/// `longest` once means. Under priority inheritance a job can wait once per
+/// lock and per lower-priority thread, and with no protocol a thread holding
+/// the lock can be preempted by any medium-priority one, so the wait has no
+/// bound at all (host-facts fix b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Protocol {
+    Ceiling,
+    Stack,
+    Inherit,
+    None,
 }
 
 /// At most `cost` of CPU time in any `period`, on each CPU.
@@ -259,15 +284,45 @@ impl Host {
                 longest: Fact::Missing(m),
             });
         }
-        out.push(Blocking {
-            name: name("a lock in the middleware", &self.terms.middleware_locks),
-            longest: longest(
-                &self.terms.middleware_locks,
-                "how long the middleware holds a lock a real-time thread needs: \
-                     `terms.middleware_locks`",
-            ),
-        });
+        out.push(self.lock_blocking());
         out
+    }
+
+    /// A middleware lock is charged once per job only under a protocol that
+    /// bounds it so.
+    fn lock_blocking(&self) -> Blocking {
+        const WHAT: &str = "a lock in the middleware";
+        let Some(lock) = &self.terms.middleware_locks else {
+            return Blocking {
+                name: WHAT.into(),
+                longest: Fact::Missing(
+                    "how long the middleware holds a lock a real-time thread needs, and under \
+                     which protocol: `terms.middleware_locks`"
+                        .into(),
+                ),
+            };
+        };
+        let name = format!("{WHAT} ({})", lock.source);
+        let longest = match lock.protocol {
+            Some(Protocol::Ceiling | Protocol::Stack) => Fact::Known(nanos(&lock.longest)),
+            Option::None => Fact::Missing(
+                "the protocol of the middleware's locks (`terms.middleware_locks.protocol`): \
+                 its longest hold bounds a thread's wait only under a ceiling or stack protocol"
+                    .into(),
+            ),
+            Some(Protocol::Inherit) => Fact::Missing(
+                "a bound on waiting for the middleware's locks: under priority inheritance a \
+                 job can wait once per lock and per lower-priority thread, which the terms do \
+                 not count"
+                    .into(),
+            ),
+            Some(Protocol::None) => Fact::Missing(
+                "a bound on waiting for the middleware's locks: with no locking protocol a \
+                 thread holding one can be preempted by any other, so the wait is unbounded"
+                    .into(),
+            ),
+        };
+        Blocking { name, longest }
     }
 
     /// What delays every thread again and again, except the throttle.
@@ -377,7 +432,7 @@ pub(crate) mod tests {
          kernel_blocking: { longest: 100us, source: rtla timerlat }\n  \
          interrupts: { cost: 50us, period: 10ms, source: rtla osnoise }\n  \
          middleware_threads: { cost: 100us, period: 10ms, source: measured }\n  \
-         middleware_locks: { longest: 20us, source: measured }\n";
+         middleware_locks: { longest: 20us, source: measured, protocol: ceiling }\n";
 
     fn missing(h: &Host) -> usize {
         let b = h.blocking();
@@ -409,6 +464,32 @@ pub(crate) mod tests {
         assert_eq!((new.throttle(), new.loads().len()), (None, 3));
         assert_eq!(of("6.8.0", -1).throttle(), None, "switched off");
         assert_eq!(old.cpus(), Some(vec![0, 1, 2, 5]));
+    }
+
+    /// A lock's longest hold bounds the wait only under a ceiling or stack
+    /// protocol; otherwise the wait is named as missing, never charged once.
+    #[test]
+    fn a_middleware_lock_is_charged_once_only_under_a_bounding_protocol() {
+        let rt = model("6.12.3-rt", true, 950_000);
+        let lock = |p: &str| {
+            let terms = TERMS.replace(", protocol: ceiling", p);
+            let h = host(&[&rt, &terms]).unwrap();
+            h.lock_blocking().longest
+        };
+        assert!(matches!(lock(", protocol: ceiling"), Fact::Known(20_000)));
+        assert!(matches!(lock(", protocol: stack"), Fact::Known(20_000)));
+        for (p, why) in [
+            ("", "the protocol of the middleware's locks"),
+            (", protocol: inherit", "priority inheritance"),
+            (", protocol: none", "unbounded"),
+        ] {
+            match lock(p) {
+                Fact::Missing(m) => assert!(m.contains(why), "{p}: {m}"),
+                Fact::Known(n) => panic!("{p}: charged {n} ns"),
+            }
+        }
+        let bad = TERMS.replace("protocol: ceiling", "protocol: mutex");
+        assert!(host(&[&rt, &bad]).is_err());
     }
 
     #[test]

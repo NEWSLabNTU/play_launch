@@ -1037,9 +1037,34 @@ fn parse_yaml_composable_node(
         .and_then(|v| v.as_sequence())
     {
         for param_item in param_list {
-            if let Some(param_map) = param_item.as_mapping()
-                && yaml_str(param_map, "name").is_some()
-            {
+            let Some(param_map) = param_item.as_mapping() else {
+                continue;
+            };
+            if let Some(from) = yaml_str(param_map, "from") {
+                // A parameter file, read into the LoadNode request in its
+                // place among the inline entries, as `<composable_node><param
+                // from=…/>` and stock's YAML frontend do (GitHub #29). It
+                // was skipped, so the request carried none of its values.
+                let from_resolved = resolve_substitutions(&parse_substitutions(from)?, context)
+                    .map_err(|e| ParseError::InvalidSubstitution(e.to_string()))?;
+                let label = || {
+                    resolve_substitutions(&name, context).unwrap_or_else(|_| name_str.to_string())
+                };
+                let fqn =
+                    crate::actions::container::composable_fqn(&name, namespace.as_ref(), context)
+                        .unwrap_or_else(|_| label());
+                let allow_substs = param_map
+                    .get(Value::String("allow_substs".to_string()))
+                    .and_then(yaml_scalar_str)
+                    .and_then(crate::actions::node::parse_opt_bool);
+                parameters.extend(crate::actions::container::composable_param_file(
+                    &from_resolved,
+                    context,
+                    &fqn,
+                    allow_substs,
+                    label,
+                )?);
+            } else if yaml_str(param_map, "name").is_some() {
                 for p in yaml_parameters(param_map)? {
                     parameters.push(
                         p.evaluate(context)
