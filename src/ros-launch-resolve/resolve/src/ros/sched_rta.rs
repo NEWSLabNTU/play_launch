@@ -120,6 +120,9 @@ struct Placed<'a> {
     task: &'a ResolvedTask,
     /// The one CPU it is confined to.
     cpu: Option<u32>,
+    /// The CPUs it is free on, when the plan gives several (#98): a cluster
+    /// analysed by global fixed priority.
+    cluster: Option<Vec<u32>>,
     reserved: bool,
 }
 
@@ -134,6 +137,15 @@ fn real_time(plan: &DerivedSchedPlan) -> BTreeMap<&str, Placed<'_>> {
             PosixAffinity::Cpus { cpus } if cpus.len() == 1 => Some(cpus[0]),
             _ => None,
         });
+        let cluster = match (cpu, &task.posix.as_ref().map(|p| &p.affinity)) {
+            (None, Some(PosixAffinity::Cpus { cpus })) if cpus.len() > 1 => {
+                let mut c = cpus.clone();
+                c.sort_unstable();
+                c.dedup();
+                Some(c)
+            }
+            _ => None,
+        };
         for m in &task.members {
             let reserved = class == Some("SCHED_DEADLINE");
             out.insert(
@@ -141,6 +153,7 @@ fn real_time(plan: &DerivedSchedPlan) -> BTreeMap<&str, Placed<'_>> {
                 Placed {
                     task,
                     cpu,
+                    cluster: cluster.clone(),
                     reserved,
                 },
             );
@@ -174,6 +187,9 @@ struct Builder<'a> {
     /// Topic a subscription endpoint takes from.
     topic_of: BTreeMap<(&'a str, &'a str), &'a str>,
     callbacks: BTreeMap<&'a str, Vec<Released>>,
+    /// The threads free on several CPUs, by their set, as [`Self::cores`]
+    /// found them (#98).
+    clustered: std::cell::RefCell<Vec<(Vec<u32>, Thread)>>,
 }
 
 impl<'a> Builder<'a> {
@@ -225,7 +241,156 @@ impl<'a> Builder<'a> {
             ranks,
             topic_of,
             callbacks,
+            clustered: Default::default(),
         }
+    }
+
+    /// The CPU set of the thread named `executor`, when the plan gives it
+    /// several.
+    fn cluster_of(&self, executor: &str) -> Option<Vec<u32>> {
+        self.placed
+            .get(executor)
+            .or_else(|| {
+                self.index
+                    .executor_of
+                    .iter()
+                    .filter(|(_, c)| c.as_str() == executor)
+                    .find_map(|(n, _)| self.placed.get(n.as_str()))
+            })
+            .and_then(|p| p.cluster.clone())
+    }
+
+    /// Threads free on several CPUs, by global fixed priority (#98, rlm's
+    /// timing note section 11.2): each cluster of threads that share one set
+    /// of CPUs, with nothing pinned to a CPU of it and no other set
+    /// overlapping it, through `cluster::global_fp`. Anything else, and any
+    /// fact the analysis lacks, is named.
+    fn solve_clusters(&self, pinned: &BTreeSet<u32>) -> Vec<(String, Verdict)> {
+        let clustered = self.clustered.borrow();
+        let mut sets: Vec<&Vec<u32>> = clustered.iter().map(|(s, _)| s).collect();
+        sets.sort();
+        sets.dedup();
+        let mut out = Vec::new();
+        for set in sets {
+            let threads: Vec<&Thread> = clustered
+                .iter()
+                .filter(|(s, _)| s == set)
+                .map(|(_, t)| t)
+                .collect();
+            let mut shared = Vec::new();
+            if let Some(c) = set.iter().find(|c| pinned.contains(c)) {
+                shared.push(format!(
+                    "the CPUs {set:?} to themselves: a thread is pinned to CPU {c}, and global \
+                     analysis covers only threads whose set is the whole cluster"
+                ));
+            }
+            if let Some(other) = clustered
+                .iter()
+                .map(|(s, _)| s)
+                .find(|s| *s != set && s.iter().any(|c| set.contains(c)))
+            {
+                shared.push(format!(
+                    "the CPUs {set:?} to themselves: the set {other:?} overlaps it"
+                ));
+            }
+            for b in self.host.blocking() {
+                match b.longest {
+                    Fact::Known(0) => {}
+                    Fact::Known(_) => shared.push(format!(
+                        "{} under global scheduling: a section that cannot be preempted is \
+                         not analysed on a cluster",
+                        b.name
+                    )),
+                    Fact::Missing(m) => shared.push(m),
+                }
+            }
+            let m = set.len() as u32;
+            let mut tasks = Vec::new();
+            // Work the host puts on the CPUs, above every thread: global
+            // analysis has no term for it, so any that costs anything is
+            // named.
+            let mut keys: Vec<Option<u32>> = pinned.iter().map(|c| Some(*c)).collect();
+            keys.extend(
+                clustered
+                    .iter()
+                    .flat_map(|(s, _)| s.iter().map(|c| Some(*c))),
+            );
+            for l in self.host.loads().into_iter().chain(self.monitor(&keys)) {
+                match l.work {
+                    Fact::Known((0, _)) => {}
+                    Fact::Known(_) => shared.push(format!(
+                        "{} under global scheduling: work above the threads is not analysed \
+                         on a cluster",
+                        l.name
+                    )),
+                    Fact::Missing(what) => shared.push(what),
+                }
+            }
+            let mut own: Vec<(usize, &Thread, Vec<String>)> = Vec::new();
+            for t in &threads {
+                let mut missing = t.missing.clone();
+                let (cost, arrival) = match t.callbacks.as_slice() {
+                    [cb] => (
+                        cb.cost.clone(),
+                        match cb.releases.as_slice() {
+                            [Release::Every(a)] => a.clone(),
+                            _ => Fact::Missing(format!(
+                                "a period for {}: global analysis takes a callback released \
+                                 at a stated rate, not by another's message",
+                                cb.name
+                            )),
+                        },
+                    ),
+                    _ => {
+                        missing.push(format!(
+                            "one callback in {}: global analysis treats a thread as one task",
+                            t.name
+                        ));
+                        (Fact::Missing(String::new()), Fact::Missing(String::new()))
+                    }
+                };
+                own.push((tasks.len(), t, missing));
+                tasks.push(cluster::Task {
+                    name: t.name.clone(),
+                    priority: t.priority,
+                    cost,
+                    arrival,
+                });
+            }
+            let verdicts = cluster::global_fp(m, &tasks);
+            for (k, t, mut missing) in own {
+                missing.extend(shared.iter().cloned());
+                missing.retain(|m| !m.is_empty());
+                let outcome = match (verdicts[k].outcome.clone(), missing.is_empty()) {
+                    (o, true) => o,
+                    (Outcome::Unbounded { missing: m, known }, false) => {
+                        missing.extend(m);
+                        missing.sort();
+                        missing.dedup();
+                        Outcome::Unbounded { missing, known }
+                    }
+                    (o, false) => Outcome::Unbounded {
+                        missing,
+                        known: match o {
+                            Outcome::Bounded(x) => Some(x),
+                            _ => None,
+                        },
+                    },
+                };
+                for cb in &t.callbacks {
+                    out.push((
+                        cb.name.clone(),
+                        Verdict {
+                            callback: cb.name.clone(),
+                            outcome: outcome.clone(),
+                            best: cb.best.unwrap_or(0),
+                            shares: vec![],
+                        },
+                    ));
+                }
+            }
+        }
+        out
     }
 
     fn rank(&self, node: &str, callback: &Released) -> i64 {
@@ -524,7 +689,11 @@ impl<'a> Builder<'a> {
             entry.1.callbacks.extend(mine);
             entry.1.missing.extend(missing);
         }
-        for (cpu, mut t) in threads.into_values() {
+        for (key, (cpu, mut t)) in threads {
+            if let Some(set) = self.cluster_of(&key) {
+                self.clustered.borrow_mut().push((set, t));
+                continue;
+            }
             if cpu.is_none() {
                 t.missing.push(no_cpu(&t.name));
             }
@@ -539,12 +708,29 @@ impl<'a> Builder<'a> {
             core.loads = self.host.loads();
             core.loads.extend(monitor.clone());
             core.loads.extend(reservations.iter().cloned());
-            if cpu.is_some() {
+            if let Some(c) = cpu {
                 core.loads.extend(roaming.iter().flatten().map(|t| Load {
                     name: t.name.clone(),
                     above: Some(t.priority),
                     work: Fact::Missing(no_cpu(&t.name)),
                 }));
+                // A thread free on a set holding this CPU can run here too;
+                // global analysis does not tell how much (#98).
+                core.loads.extend(
+                    self.clustered
+                        .borrow()
+                        .iter()
+                        .filter(|(set, _)| set.contains(c))
+                        .map(|(set, t)| Load {
+                            name: t.name.clone(),
+                            above: Some(t.priority),
+                            work: Fact::Missing(format!(
+                                "how much of CPU {c} {} takes: it is free on CPUs {set:?}, \
+                                 which global analysis bounds only where nothing is pinned",
+                                t.name
+                            )),
+                        }),
+                );
             }
         }
         out
@@ -829,6 +1015,12 @@ impl<'a> Builder<'a> {
                 .into_iter()
                 .map(|(name, v)| (name, (None, v))),
         );
+        let pinned: BTreeSet<u32> = cpus.iter().flatten().copied().collect();
+        out.extend(
+            self.solve_clusters(&pinned)
+                .into_iter()
+                .map(|(name, v)| (name, (None, v))),
+        );
         // Each job also waits for its own thread to be woken.
         if let Some(l) = self.latency() {
             for (_, v) in out.values_mut() {
@@ -1007,6 +1199,9 @@ pub fn responses(
     }
     out.chains = chains(index, &graph, &out.paths);
     out.parameter_services = host.parameter_services().map(|(_, _, from)| from);
+    if builder.placed.values().any(|p| p.cluster.is_some()) {
+        out.premises.insert(cluster::GLOBAL_FP_PREMISE.to_string());
+    }
     if !builder.reserved().is_empty() {
         out.premises.insert(cluster::GLOBAL_EDF_PREMISE.to_string());
         if let Fact::Known((m, from)) = host.reservation_cpus() {
@@ -1822,6 +2017,67 @@ overrides:
                 .any(|m| m.contains("no server of its service")),
             "{:?}",
             missing(&r, "/brake")
+        );
+    }
+
+    /// #98: nodes whose plan gives several CPUs are a cluster, analysed by
+    /// global fixed priority, with its premise printed; one that shares a CPU
+    /// of the set with a pinned thread, or a non-preemptible section, is
+    /// named and gets no bound.
+    #[test]
+    fn a_thread_free_on_several_cpus_is_bounded_by_global_fixed_priority() {
+        let cluster = PLAN.replace("core: 2,", "cpus: [2, 3],");
+        let r = on_quiet(CONTRACT, &cluster);
+        // lidar's timer: 2 ms, alone at the top of two CPUs.
+        assert_eq!(ms(&r, "/lidar"), Some(2.0), "{:?}", missing(&r, "/lidar"));
+        assert_eq!(
+            r.paths.iter().find(|p| p.node == "/lidar").unwrap().cpu,
+            None
+        );
+        // detect and brake run on a message: no period for global analysis.
+        for node in ["/detect", "/brake"] {
+            assert!(
+                missing(&r, node).iter().any(|m| m.contains("a period for")),
+                "{node}: {:?}",
+                missing(&r, node)
+            );
+        }
+        assert!(
+            r.premises.contains(cluster::GLOBAL_FP_PREMISE),
+            "{:?}",
+            r.premises
+        );
+        assert!(r.render().contains("push and pull"), "{}", r.render());
+
+        // brake pinned to CPU 2, inside the others' set: no bound for them,
+        // and none for brake, which they may preempt on its CPU.
+        let mixed = cluster.replace("priority: 25, cpus: [2, 3],", "priority: 25, core: 2,");
+        let r = on_quiet(CONTRACT, &mixed);
+        assert!(
+            missing(&r, "/lidar")
+                .iter()
+                .any(|m| m.contains("pinned to CPU 2"))
+        );
+        assert!(
+            missing(&r, "/brake")
+                .iter()
+                .any(|m| m.contains("free on CPUs [2, 3]"))
+        );
+
+        // A lock the middleware holds: not analysed on a cluster.
+        let q = [
+            hosts::model("6.8.0-rt", true, -1),
+            QUIET.replace(
+                "middleware_locks: { longest: 0us",
+                "middleware_locks: { longest: 50us",
+            ),
+        ];
+        let q: Vec<&str> = q.iter().map(String::as_str).collect();
+        let r = run(LAUNCH, CONTRACT, &cluster, &q, false);
+        assert!(
+            missing(&r, "/detect")
+                .iter()
+                .any(|m| m.contains("cannot be preempted"))
         );
     }
 
