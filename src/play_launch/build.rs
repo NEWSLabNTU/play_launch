@@ -117,7 +117,7 @@ fn embed_long_version() {
     println!("cargo:rerun-if-changed={}", toml_path.display());
     let rlm = std::fs::read_to_string(&toml_path).ok().and_then(|toml| {
         toml.lines()
-            .filter(|l| l.contains("ros-launch-manifest.git"))
+            .filter(|l| l.contains("ros-contract.git"))
             .find_map(|l| {
                 if let Some(i) = l.find("tag = \"") {
                     let rest = &l[i + "tag = \"".len()..];
