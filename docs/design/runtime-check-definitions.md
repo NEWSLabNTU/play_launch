@@ -167,6 +167,15 @@ A realizer's violation record carries `breach_ns` (its own computation of
 `t_b`) and `reported_ns`. play_launch's `RuntimeViolation` gains the second
 and fixes the meaning of the first (defect 4).
 
+Each record also says how late its own report can be (play_launch #148):
+`detection_delay_ms` runs from the instant up to which the monitor had
+judged everything before the sweep that found the violation, to
+`reported_ns`. `detection_bounded` says whether that delay is within
+`realtime.monitor_delay_ms` and the monitor ran at its planned real-time
+priority. Both are per record, since a run-wide flag would mark every
+verdict of a run that was late once. Both are absent when no monitor sweep
+judged the record.
+
 ### 3.4 One rule id per key
 
 rlm names the rule id of each key's monitor (`outage-runtime`, not
