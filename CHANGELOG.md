@@ -8,6 +8,16 @@ allowance heavily.
 
 ## Unreleased
 
+- **Added:** a host term may state several windows (#161).
+  `terms.interrupts` and `terms.middleware_threads` take `windows: [{ cost,
+  period }, ...]`, pairs measured on the same work, and each window of the
+  response-time analysis is charged the least of them. On `rt_av_demo`'s
+  trace, a short window keeps a rare burst's cost (1666 us in 10 ms) where
+  the long window's rate (3882 us in 100 ms) keeps long windows low, so no
+  one pair has to be chosen. A certificate states the one window that gives
+  the same bounds; where a CPU's bounds take different windows, they are
+  bounded, not proved.
+
 - **Added:** a server's `max_response` is judged at run time
   (`max-response-runtime`, #138): each request from the server's take to
   its response, paired by sequence number and writer, and one still

@@ -1235,6 +1235,10 @@ terms:
 ```
 
 A `cost` is the most CPU time in any window of `period`, on one CPU.
+`interrupts` and `middleware_threads` may instead list several such pairs
+measured on the same work, `windows: [{ cost, period }, ...]`, with one
+`source`; in each window the least of what they give is charged (step 5
+below).
 
 `kernel_release_latency` is what `rtla timerlat` measures: how late the kernel
 wakes a thread after what released it. It is charged as release jitter: each
@@ -1258,14 +1262,20 @@ priority, and no callback budget covers them. To measure it on the target:
    `interception/events.jsonl`. Every other thread of those nodes is middleware.
 4. The cost is the largest sum of their CPU time in any window of `period`,
    sliding, not in fixed steps: a burst that crosses a step is cut in two.
-5. Do step 4 for several periods, 10 ms to 200 ms, and state one. Any of them
-   is safe: the analysis charges the whole cost at once, in a window however
-   short, and again for each period begun, so a burst inside a short window is
-   covered. They differ in how tight the result is, so state the one that
-   gives the shortest response times. A short period turns a rare burst into a
-   permanent load: on `examples/rt_av_demo` one burst made it 1666 us in 10 ms,
-   17% of the CPU, which left two nodes `OVERLOADED`, while the same trace's
-   3882 us in 100 ms, 4%, did not.
+5. Do step 4 for several periods, 10 ms to 200 ms, and state them all as
+   `windows:`. Each is safe alone: the analysis charges the whole cost at
+   once, in a window however short, and again for each period begun, so a
+   burst inside a short window is covered. Stated together, each window of
+   the analysis is charged the least of them, so a short period keeps a rare
+   burst small in short windows and a long one keeps the rate low in long
+   ones. Alone, a short period turns a rare burst into a permanent load: on
+   `examples/rt_av_demo` one burst made it 1666 us in 10 ms, 17% of the CPU,
+   which left two nodes `OVERLOADED`, while the same trace's 3882 us in
+   100 ms, 4%, did not; both together give each node the better of the two.
+   A bound stays *proved* where one window alone gives the same numbers
+   (that window is the certificate's task); where the bounds of a CPU take
+   different windows it is *bounded, not proved*, since the proof's task is
+   one pair.
 6. Name the trace, its length and the load in `source`. It is the largest value
    seen, not a proven bound.
 

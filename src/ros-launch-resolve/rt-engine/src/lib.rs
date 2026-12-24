@@ -162,6 +162,27 @@ pub struct Load {
     pub above: Option<i32>,
     /// Cost and arrival.
     pub work: Fact<(Ns, Arrival)>,
+    /// More pairs, each also a bound on the same work (#161): in a window,
+    /// the least of what `work` and these give is charged. Each is safe alone,
+    /// so their minimum is too; a short window's pair keeps a rare burst
+    /// counted while a long window's keeps the long-term rate low.
+    pub also: Vec<(Ns, Arrival)>,
+}
+
+/// Pairs `(cost, arrival)` that each bound the same work (#161).
+type Pairs = Vec<(Ns, Arrival)>;
+
+/// The most the pairs `(cost, arrival)` release in a window: the least of
+/// what each gives, since each bounds the same work. `None` past `Ns`.
+fn least_demand(pairs: &[(Ns, Arrival)], window: Ns) -> Option<Ns> {
+    pairs
+        .iter()
+        .map(|(cost, a)| a.eta(window)?.checked_mul(*cost))
+        .try_fold(None::<Ns>, |least, d| {
+            let d = d?;
+            Some(Some(least.map_or(d, |l| l.min(d))))
+        })
+        .map(|l| l.unwrap_or(0))
 }
 
 /// The longest one less urgent activity can keep the CPU: a section of the
@@ -214,18 +235,50 @@ pub struct Verdict {
     pub shares: Vec<Share>,
 }
 
-/// One known source: `once`, or `cost` per release.
+/// One known source: `once`, or `cost` per release (or the least of that
+/// and what each pair of `also` gives).
 struct Source {
     name: String,
     once: Ns,
     cost: Ns,
     arrival: Option<Arrival>,
+    also: Vec<(Ns, Arrival)>,
+}
+
+impl Source {
+    /// What it releases in a window, and the releases counted.
+    fn released(&self, window: Ns) -> Option<(Ns, u64)> {
+        let Some(a) = self.arrival else {
+            return Some((0, 0));
+        };
+        let n = a.eta(window)?;
+        let mut best = (n.checked_mul(self.cost)?, n);
+        for (cost, b) in &self.also {
+            let m = b.eta(window)?;
+            let d = m.checked_mul(*cost)?;
+            if d < best.0 {
+                best = (d, m);
+            }
+        }
+        Some(best)
+    }
+
+    /// The share of the CPU it takes in the long run: the least rate.
+    fn rate(&self) -> Option<f64> {
+        let a = self.arrival?;
+        let rate = |c: Ns, a: Arrival| c as f64 / a.period.max(1) as f64;
+        Some(
+            self.also
+                .iter()
+                .map(|(c, b)| rate(*c, *b))
+                .fold(rate(self.cost, a), f64::min),
+        )
+    }
 }
 
 fn demand(sources: &[Source], window: Ns) -> Option<Ns> {
     sources.iter().try_fold(0u64, |sum, s| {
-        let n = s.arrival.map_or(Some(0), |a| a.eta(window))?;
-        sum.checked_add(s.once)?.checked_add(n.checked_mul(s.cost)?)
+        sum.checked_add(s.once)?.checked_add(s.released(window)?.0)
     })
 }
 
@@ -235,10 +288,7 @@ fn window(sources: &[Source]) -> Option<Ns> {
     // early or holds it once: then the demand is always above the window. The
     // search would only find that out at the horizon, by steps as small as a
     // nanosecond (#0127). The comparison errs towards no bound.
-    let load: f64 = sources
-        .iter()
-        .filter_map(|s| s.arrival.map(|a| s.cost as f64 / a.period.max(1) as f64))
-        .sum();
+    let load: f64 = sources.iter().filter_map(Source::rate).sum();
     let extra = sources
         .iter()
         .any(|s| s.once > 0 || s.arrival.is_some_and(|a| a.jitter > 0 && s.cost > 0));
@@ -489,6 +539,7 @@ impl<'a> System<'a> {
                     once: *once,
                     cost: 0,
                     arrival: None,
+                    also: Vec::new(),
                 }),
                 Fact::Missing(what) => {
                     missing.insert(what.clone());
@@ -513,14 +564,16 @@ impl<'a> System<'a> {
                 once,
                 cost: 0,
                 arrival: None,
+                also: Vec::new(),
             });
         }
-        let mut repeated = |name: String, cost, arrival: Arrival| {
+        let mut repeated = |name: String, cost, arrival: Arrival, also: Vec<(Ns, Arrival)>| {
             known.push(Source {
                 name,
                 once: 0,
                 cost,
                 arrival: Some(arrival),
+                also,
             });
         };
         for l in &here.loads {
@@ -528,7 +581,9 @@ impl<'a> System<'a> {
                 continue;
             }
             match &l.work {
-                Fact::Known((cost, arrival)) => repeated(l.name.clone(), *cost, *arrival),
+                Fact::Known((cost, arrival)) => {
+                    repeated(l.name.clone(), *cost, *arrival, l.also.clone())
+                }
                 Fact::Missing(what) => {
                     missing.insert(what.clone());
                 }
@@ -563,10 +618,15 @@ impl<'a> System<'a> {
                     match a {
                         Fact::Known(a) => {
                             if let Some(cost) = cost {
-                                repeated(c.name.clone(), cost, a);
+                                repeated(c.name.clone(), cost, a, Vec::new());
                             }
                             if way > 0 {
-                                repeated(format!("waiting for the message to {}", c.name), way, a);
+                                repeated(
+                                    format!("waiting for the message to {}", c.name),
+                                    way,
+                                    a,
+                                    Vec::new(),
+                                );
                             }
                         }
                         Fact::Missing(what) => {
@@ -588,17 +648,17 @@ impl<'a> System<'a> {
             .expect("two");
         let mut shares: BTreeMap<String, Share> = BTreeMap::new();
         for s in sources {
-            let times = s
-                .arrival
-                .and_then(|a| a.eta(found.unwrap_or(1)))
-                .unwrap_or(1);
+            let (work, times) = match s.arrival {
+                Some(_) => s.released(found.unwrap_or(1)).unwrap_or((s.cost, 1)),
+                None => (0, 1),
+            };
             let share = shares.entry(s.name.clone()).or_insert(Share {
                 name: s.name,
                 times: 0,
                 total: 0,
             });
             share.times += times;
-            share.total += s.once + s.cost * times;
+            share.total += s.once + work;
         }
         let mut shares: Vec<Share> = shares.into_values().filter(|s| s.total > 0).collect();
         shares.sort_by_key(|s| std::cmp::Reverse(s.total));
@@ -622,7 +682,7 @@ pub struct Analysis {
     /// The verdict of every callback, by core, in the order given.
     pub verdicts: Vec<Vec<Verdict>>,
     /// Each core's known work, as [`Analysis::most_work`] counts it.
-    work: Vec<(Vec<(Ns, Arrival)>, Ns)>,
+    work: Vec<(Vec<Pairs>, Ns)>,
 }
 
 impl Analysis {
@@ -644,16 +704,16 @@ impl Analysis {
         let (work, blocking) = &self.work[core];
         let end = window.checked_add(longest)?;
         // The sum only grows where one more release fits in.
-        let steps = work.iter().flat_map(|(_, a)| {
+        let steps = work.iter().flatten().flat_map(|(_, a)| {
             let first = a.eta(window).unwrap_or(0);
             let last = a.eta(end).unwrap_or(0);
             (first..last).map(|n| (n * a.period).saturating_sub(a.jitter) + 1)
         });
         let mut most = 0;
         for x in std::iter::once(window).chain(steps) {
-            let released = work.iter().try_fold(0u64, |sum, (cost, a)| {
-                sum.checked_add(a.eta(x)?.checked_mul(*cost)?)
-            })?;
+            let released = work
+                .iter()
+                .try_fold(0u64, |sum, pairs| sum.checked_add(least_demand(pairs, x)?))?;
             most = most.max(released.saturating_sub(x.saturating_sub(window)));
         }
         most.checked_add(*blocking)
@@ -757,7 +817,7 @@ pub fn analyse(cores: &[Core]) -> Analysis {
         .iter()
         .map(|core| {
             let loads = core.loads.iter().filter_map(|l| match &l.work {
-                Fact::Known(w) => Some(*w),
+                Fact::Known(w) => Some(std::iter::once(*w).chain(l.also.iter().copied()).collect()),
                 Fact::Missing(_) => None,
             });
             let callbacks = core
@@ -770,7 +830,7 @@ pub fn analyse(cores: &[Core]) -> Analysis {
                         return vec![];
                     };
                     let known = seen.arrivals.into_iter().filter_map(|a| match a {
-                        Fact::Known(a) => Some((cost, a)),
+                        Fact::Known(a) => Some(vec![(cost, a)]),
                         Fact::Missing(_) => None,
                     });
                     known.collect()
@@ -941,6 +1001,7 @@ mod tests {
             loads: vec![Load {
                 name: "server".into(),
                 above: Some(4),
+                also: Vec::new(),
                 work: Fact::Known((
                     2 * MS,
                     Arrival {
@@ -1081,6 +1142,82 @@ mod tests {
     /// for up to 8 ms before the window. A window of 10 ms that starts 1 ns
     /// after a release meets both runs of the next one: 16 ms, less the 1 ns
     /// already done.
+    const US: Ns = 1_000;
+
+    /// A host term as `ros_launch_resolve` builds it: each pair's cost may
+    /// fall at the end of one period and the start of the next.
+    fn windows(pairs: &[(Ns, Ns)]) -> Load {
+        let pair = |&(cost, period): &(Ns, Ns)| {
+            (
+                cost,
+                Arrival {
+                    period,
+                    jitter: period - cost,
+                },
+            )
+        };
+        Load {
+            name: "middleware".into(),
+            above: None,
+            work: Fact::Known(pair(&pairs[0])),
+            also: pairs[1..].iter().map(pair).collect(),
+        }
+    }
+
+    fn bound_with(callback: Callback, load: Load) -> Ns {
+        let core = Core {
+            threads: vec![thread("t", 10, vec![callback])],
+            loads: vec![load],
+            ..Default::default()
+        };
+        match analyse(&[core]).verdicts[0][0].outcome {
+            Outcome::Bounded(x) => x,
+            ref o => panic!("{o:?}"),
+        }
+    }
+
+    /// #161, with the rt_av_demo trace's rows: a short window charges the
+    /// 10 ms row (twice, 3.33 ms) where the 100 ms row would charge 3.88 ms,
+    /// and a long one keeps the 100 ms row's rate where the 10 ms row would
+    /// charge five bursts. Either way the least, never above either alone.
+    #[test]
+    fn several_windows_charge_the_least() {
+        let rows = [(1666 * US, 10 * MS), (3882 * US, 100 * MS)];
+        for (cost, period, want) in [(5, 50, 8332 * US), (30, 200, 37764 * US)] {
+            let both = bound_with(cb("t", cost, period, 0), windows(&rows));
+            let short = bound_with(cb("t", cost, period, 0), windows(&rows[..1]));
+            let long = bound_with(cb("t", cost, period, 0), windows(&rows[1..]));
+            assert_eq!(both, want, "{cost} {period}: {short} {long}");
+            assert!(both <= short && both <= long, "{both} {short} {long}");
+            assert!(both < short.max(long));
+        }
+    }
+
+    /// A burst is charged in full in a window shorter than the term's
+    /// period, never a share of it (16.7% of 1 ms would be 0.17 ms): with a
+    /// 1 ms callback the window holds two bursts of 1.666 ms, one at the end
+    /// of a period and one at the start of the next, so 4.332 ms.
+    #[test]
+    fn a_burst_inside_a_short_window_is_charged_in_full() {
+        let rows = [(1666 * US, 10 * MS), (3882 * US, 100 * MS)];
+        assert_eq!(bound_with(cb("t", 1, 50, 0), windows(&rows)), 4332 * US);
+    }
+
+    /// More work in any one pair never shortens a bound.
+    #[test]
+    fn a_larger_window_cost_never_shortens_a_bound() {
+        let mut last = [0; 2];
+        for extra in (0..2000).step_by(100) {
+            for (i, last) in last.iter_mut().enumerate() {
+                let mut rows = [(1666 * US, 10 * MS), (3882 * US, 100 * MS)];
+                rows[i].0 += extra * US;
+                let b = bound_with(cb("t", 30, 200, 0), windows(&rows));
+                assert!(b >= *last, "pair {i} +{extra} us: {b} < {last}");
+                *last = b;
+            }
+        }
+    }
+
     #[test]
     fn the_most_work_in_a_window() {
         let core = Core {
