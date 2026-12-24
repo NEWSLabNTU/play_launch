@@ -8,6 +8,16 @@ allowance heavily.
 
 ## Unreleased
 
+- **Added:** `check` has rlm's Lean checker judge the plan's own proved
+  response times. Each CPU's bounded verdicts are written as a certificate
+  in rlm's `rta-check` format (`--certificates <file>`); with a checker
+  (`--lean <rlm's proofs/ directory>`, or the one built in the pinned rlm
+  checkout) a proved bound reads `rlm's Lean checker accepted its
+  certificate` only for claims it answers `bounded`. A claim it does not
+  accept is an error, `response-certificate-rejected`, naming the path, and
+  the bound is lowered to bounded. With no checker the table says the
+  plan's certificates were not checked, and no bound reads as accepted.
+
 - **Added:** a server's `max_response` is judged at run time
   (`max-response-runtime`, #138): each request from the server's take to
   its response, paired by sequence number and writer, and one still

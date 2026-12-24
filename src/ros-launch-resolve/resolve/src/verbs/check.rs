@@ -110,6 +110,10 @@ pub struct CheckInputs {
     /// What the target host adds to a response time (issue #0130): a run's
     /// `host_model.json`, a file of measured `terms:`, or both.
     pub host: Vec<PathBuf>,
+    /// rlm's Lean checker (`--lean`): its `proofs/` directory or `rta-check`.
+    pub lean: Option<PathBuf>,
+    /// Where to write the response-time certificates (`--certificates`).
+    pub certificates: Option<PathBuf>,
 }
 
 /// `check --deny <rule>` (rlm v0.3.24): every finding of a named rule is an
@@ -399,6 +403,15 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
         if let Some(run) = &inputs.against {
             responses.against_run(run);
         }
+        // The certificate of every proved bound, judged by rlm's Lean
+        // checker where one is found.
+        if let Some(f) = &inputs.certificates {
+            std::fs::write(f, responses.certificates())
+                .map_err(|e| eyre::eyre!("--certificates {}: {e}", f.display()))?;
+        }
+        responses.check_with_lean(&crate::ros::sched_rta::find_checker(
+            inputs.lean.as_deref(),
+        )?);
         if inputs.explain {
             let table = responses.render();
             if !table.is_empty() {
