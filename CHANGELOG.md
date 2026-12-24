@@ -8,6 +8,14 @@ allowance heavily.
 
 ## Unreleased
 
+- **Added:** what a client does once its timeout passes is judged at run
+  time (`on-timeout-runtime`, rlm K52, #139), by rlm's one definition
+  (`call_timeout_verdict`). A retry sent after an attempt's timeout but
+  before its backoff is a violation at its send. What a run cannot show
+  is noted once per client as `on-timeout-unverified`, never passed: a
+  late retry without the client path's release jitter, a reaction chain
+  (#187) and a mode. rlm's K52 traces run against the same judging code;
+  the one recording a timeout before its deadline cannot arise here.
 - **Changed:** rlm v0.3.67. The scheduler now routes an event chain
   through a service call (rlm K51), so a chain that crosses one is ranked
   as a chain rather than its nodes as unchained work. Four fixture plans
