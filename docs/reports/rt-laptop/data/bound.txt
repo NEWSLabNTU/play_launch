@@ -1,0 +1,13 @@
+the chain alone (2733 chains, ms)
+  detect  observed    9.25   analysed   19.30   ok
+  brake   observed    3.21   analysed   12.20   ok
+  chain   observed   12.46   analysed   31.50   ok
+with a more urgent node (2732 chains, ms)
+  detect  observed   30.45   analysed  219.30   ok
+  brake   observed   25.20   analysed  109.00   ok
+  chain   observed   33.52   analysed  328.30   ok
+the same run against an analysis without that node (2732 chains, ms)
+  detect  observed   30.45   analysed   19.30   EXCEEDED
+  brake   observed   25.20   analysed   12.20   EXCEEDED
+  chain   observed   33.52   analysed   31.50   EXCEEDED
+every observed response is within its analysed time
