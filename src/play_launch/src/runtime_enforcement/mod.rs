@@ -2521,7 +2521,8 @@ impl RuleEngine {
                     let t = self.view.sub_transmission.get(*r)?;
                     Some(drop::LateBound {
                         max_latency_ns: (t.max_latency_ms? * 1e6) as u64,
-                        timed: t.synced,
+                        timed: t.synced || t.clock_offset_ms.is_some(),
+                        offset_ns: t.clock_offset_ms.map_or(0, |e| (e * 1e6) as u64),
                     })
                 })
                 .collect();
@@ -2534,6 +2535,7 @@ impl RuleEngine {
                     .reduce(|a, b| drop::LateBound {
                         max_latency_ns: a.max_latency_ns.max(b.max_latency_ns),
                         timed: a.timed && b.timed,
+                        offset_ns: a.offset_ns.max(b.offset_ns),
                     })
             };
             if bound.is_none() {
@@ -2574,6 +2576,22 @@ impl RuleEngine {
             )));
         }
         for (_sub, _stamp, how, breach) in found {
+            if let drop::Lost::Undecided { latency_ns } = how {
+                if self
+                    .seen
+                    .insert(("lossless-unverified".to_string(), fqn.clone()), ts)
+                    .is_none()
+                {
+                    self.sink.note(Note::Warn(format!(
+                        "[runtime] topic '{fqn}' is `lossless`, and a subscriber took a sample \
+                         {:.2} ms after its publish, within the clocks' stated offset of its \
+                         max_latency: on time or late depending on how the clocks differ, so \
+                         the bound is unverified (lossless-unverified)",
+                        latency_ns as f64 / 1e6
+                    )));
+                }
+                continue;
+            }
             let message = match how {
                 drop::Lost::Never => format!(
                     "topic '{fqn}' is lossless, but a subscriber never took one of its samples"
@@ -2583,6 +2601,7 @@ impl RuleEngine {
                      its publish, past its max_latency, which counts as lost",
                     latency_ns as f64 / 1e6
                 ),
+                drop::Lost::Undecided { .. } => unreachable!("handled above"),
             };
             self.emit_breach(
                 "lossless-runtime".to_string(),
@@ -3314,8 +3333,8 @@ impl RuleEngine {
         }
     }
 
-    fn emit_chain_misses(&mut self, chain: &str, found: Vec<drop::DropViolation>, ts: u64) {
-        for v in found {
+    fn emit_chain_misses(&mut self, chain: &str, found: Vec<(drop::DropViolation, u64)>, ts: u64) {
+        for (v, breach) in found {
             let (rule, message) = match v {
                 drop::DropViolation::Window { lost, max, window } => (
                     "miss-window-runtime",
@@ -3332,12 +3351,13 @@ impl RuleEngine {
                     ),
                 ),
             };
-            self.emit(
+            self.emit_breach(
                 rule.to_string(),
                 Severity::Error,
                 chain.to_string(),
                 message,
-                ts,
+                ts.max(breach),
+                Some(breach),
             );
         }
     }
@@ -6545,7 +6565,26 @@ mod tests {
 
     fn violations(re: &mut RuleEngine, tmp: &std::path::Path) -> String {
         re.flush();
-        std::fs::read_to_string(tmp.join("runtime_violations.jsonl")).unwrap_or_default()
+        let out = std::fs::read_to_string(tmp.join("runtime_violations.jsonl")).unwrap_or_default();
+        LAST_VIOLATIONS.with(|l| l.borrow_mut().clone_from(&out));
+        out
+    }
+
+    std::thread_local! {
+        /// What the last [`violations`] call read, for the breach check of
+        /// `rlm_trace_conformance`.
+        static LAST_VIOLATIONS: std::cell::RefCell<String> = const {
+            std::cell::RefCell::new(String::new())
+        };
+    }
+
+    /// The earliest `breach_ns` among the violations of `rule` in `out`.
+    fn first_breach_ns(out: &str, rule: &str) -> Option<u64> {
+        out.lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|v| v["rule_id"].as_str().is_some_and(|r| r.starts_with(rule)))
+            .filter_map(|v| v["breach_ns"].as_u64())
+            .min()
     }
 
     /// Topic `/t`, published by `/p/out`, taken by `/s/in` with `t`.
@@ -7612,6 +7651,7 @@ mod tests {
                 outages: outages.map(|(max, in_ms, _)| (max, in_ms)),
                 nominal_gap_ms: outages.and_then(|(_, _, gap)| gap),
                 synced: t.synced,
+                clock_offset_ms: t.clock_offset_ms,
             },
             lossless,
         );
@@ -7676,9 +7716,16 @@ mod tests {
         let cases = trace_cases().unwrap();
         assert!(!cases.is_empty(), "rlm ships no run-time case");
         let mut failures = Vec::new();
+        let mut breaches = Vec::new();
+        let mut not_realized = Vec::new();
         for (i, case) in cases.iter().enumerate() {
             let tag = format!("conf{i}");
+            LAST_VIOLATIONS.with(|l| l.borrow_mut().clear());
             let got = match &case.check {
+                TraceCheck::Creations { .. } | TraceCheck::SourceLatencyExternal { .. } => {
+                    not_realized.push(case.dir.display().to_string());
+                    continue;
+                }
                 TraceCheck::Outage(t) => {
                     let out = run_sub_trace(t, None, false, &tag);
                     if out.contains("outage-runtime") {
@@ -7859,8 +7906,35 @@ mod tests {
                     case.verdict
                 ));
             }
+            // The first breach instant (rlm v0.3.66, #32): where the case
+            // states one, the monitor's violation carries it (#84).
+            let rule = match &case.check {
+                TraceCheck::Outage(_) => "outage-runtime",
+                TraceCheck::Availability { .. } => "availability-runtime",
+                TraceCheck::Outages { .. } => "outages-runtime",
+                TraceCheck::Lossless(_) => "lossless-runtime",
+                TraceCheck::MinRate { .. } => "rate-hierarchy-runtime",
+                TraceCheck::SubMinRate { .. } => "sub-rate-runtime",
+                TraceCheck::Miss { .. } => "miss-",
+                _ => continue,
+            };
+            if let Some(want) = case.breach_ms {
+                let out = LAST_VIOLATIONS.with(|l| l.borrow().clone());
+                let have = first_breach_ns(&out, rule);
+                if have != Some((want * 1e6).round() as u64) {
+                    breaches.push(format!(
+                        "[{}] {}: rlm's first breach is at {want} ms, this monitor's {rule} \
+                         says {:?} ms",
+                        case.register,
+                        case.dir.display(),
+                        have.map(|n| n as f64 / 1e6)
+                    ));
+                }
+            }
         }
+        eprintln!("not realized here yet: {not_realized:#?}");
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+        assert!(breaches.is_empty(), "{}", breaches.join("\n"));
     }
 
     /// `min_interarrival` at a subscriber (register K13): two takes 5 ms

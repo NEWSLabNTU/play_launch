@@ -69,6 +69,13 @@ pub struct SubTransmission {
     /// no link: one host's `CLOCK_MONOTONIC`). Where it does not, only
     /// arrivals can be timed and every take counts as on time.
     pub synced: bool,
+    /// ε, ms (rlm v0.3.66, #108): the target's bound on the offset between
+    /// this subscriber's clock and the far end of its link
+    /// (`measured.<target>.clock_offset.<link>`). With it a take is surely
+    /// on time within `max_latency - ε`, surely late past `max_latency + ε`,
+    /// and undecided between. The model does not carry it yet, so a run
+    /// reads `None` and judges a synced link exactly, as before.
+    pub clock_offset_ms: Option<f64>,
 }
 
 use ros_launch_manifest_types::consequence::{TimerProducer, outage_nominal_gap_ms};
@@ -701,6 +708,7 @@ impl ContractView {
                                 })
                             })
                         }),
+                        clock_offset_ms: None,
                     };
                     if t.max_latency_ms.is_some()
                         || t.max_outage_ms.is_some()
@@ -1094,6 +1102,7 @@ impl ContractView {
                     .as_ref()
                     .and_then(|l| m.contracts.links.get(l))
                     .is_none_or(|l| l.synced),
+                clock_offset_ms: None,
             };
             if t.max_latency_ms.is_some()
                 || t.max_outage_ms.is_some()

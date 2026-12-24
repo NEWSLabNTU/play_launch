@@ -966,52 +966,52 @@ RankedPlan {
 RankedPlan {
     items: [
         RankItem {
-            node: "/s/sensor",
-            path: "sample",
+            node: "/s/ctrl",
+            path: "control",
             fine_group: 0,
-            coarse_group: None,
-            tie_group: Some(
-                0,
+            coarse_group: Some(
+                "s.e2e",
             ),
-            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=1)",
+            tie_group: None,
+            provenance: "derived(chain_aware: s.e2e segment drain 1/2)",
         },
         RankItem {
             node: "/s/filter",
             path: "filter",
-            fine_group: 1,
-            coarse_group: None,
-            tie_group: Some(
-                1,
+            fine_group: 0,
+            coarse_group: Some(
+                "s.e2e",
             ),
-            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=10)",
+            tie_group: None,
+            provenance: "derived(chain_aware: s.e2e segment drain 2/2)",
         },
         RankItem {
-            node: "/s/ctrl",
-            path: "control",
-            fine_group: 2,
-            coarse_group: None,
-            tie_group: Some(
-                2,
+            node: "/s/sensor",
+            path: "sample",
+            fine_group: 1,
+            coarse_group: Some(
+                "s.e2e",
             ),
-            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=20)",
+            tie_group: None,
+            provenance: "derived(chain_aware: s.e2e boundary RM period=1ms)",
         },
         RankItem {
             node: "/s/ping",
             path: "bounce",
-            fine_group: 3,
+            fine_group: 2,
             coarse_group: None,
             tie_group: Some(
-                3,
+                2,
             ),
             provenance: "derived(chain_aware: non-chain criticality=None budget_ms=500)",
         },
         RankItem {
             node: "/s/pong",
             path: "bounce",
-            fine_group: 3,
+            fine_group: 2,
             coarse_group: None,
             tie_group: Some(
-                3,
+                2,
             ),
             provenance: "derived(chain_aware: non-chain criticality=None budget_ms=500)",
         },
@@ -1160,64 +1160,64 @@ RankedPlan {
 RankedPlan {
     items: [
         RankItem {
+            node: "/s/ctrl",
+            path: "control",
+            fine_group: 0,
+            coarse_group: Some(
+                "s.plan",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.plan boundary RM period=100ms)",
+        },
+        RankItem {
+            node: "/s/planner",
+            path: "plan",
+            fine_group: 1,
+            coarse_group: Some(
+                "s.plan",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.plan segment drain 1/1)",
+        },
+        RankItem {
             node: "/s/sensor",
             path: "sample",
-            fine_group: 0,
-            coarse_group: None,
-            tie_group: Some(
-                0,
+            fine_group: 2,
+            coarse_group: Some(
+                "s.plan",
             ),
-            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=1)",
+            tie_group: None,
+            provenance: "derived(chain_aware: s.plan boundary RM period=1ms)",
         },
         RankItem {
             node: "/s/handler",
             path: "decide",
-            fine_group: 1,
+            fine_group: 3,
             coarse_group: None,
             tie_group: Some(
-                1,
+                3,
             ),
             provenance: "derived(chain_aware: non-chain criticality=None budget_ms=5)",
         },
         RankItem {
             node: "/s/handler",
             path: "relay",
-            fine_group: 1,
+            fine_group: 3,
             coarse_group: None,
             tie_group: Some(
-                1,
+                3,
             ),
             provenance: "derived(chain_aware: non-chain criticality=None budget_ms=5)",
         },
         RankItem {
             node: "/s/operator",
             path: "operate",
-            fine_group: 1,
-            coarse_group: None,
-            tie_group: Some(
-                1,
-            ),
-            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=5)",
-        },
-        RankItem {
-            node: "/s/planner",
-            path: "plan",
-            fine_group: 2,
-            coarse_group: None,
-            tie_group: Some(
-                2,
-            ),
-            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=10)",
-        },
-        RankItem {
-            node: "/s/ctrl",
-            path: "control",
             fine_group: 3,
             coarse_group: None,
             tie_group: Some(
                 3,
             ),
-            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=100)",
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=5)",
         },
         RankItem {
             node: "/s/monitor",
@@ -1230,7 +1230,14 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=None budget_ms=1000)",
         },
     ],
-    warnings: [],
+    warnings: [
+        ChainFeasibleWithoutWcet {
+            chain: "s.plan",
+            boundaries_without_wcet: [
+                "/s/ctrl/control",
+            ],
+        },
+    ],
 }
 == contract_chain_stimulus/launch/bringup.launch.xml
 RankedPlan {
@@ -1286,7 +1293,13 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=None budget_ms=100)",
         },
     ],
-    warnings: [],
+    warnings: [
+        ChainInfeasible {
+            chain: "s.relay",
+            sampling_cost_ms: 100.0,
+            budget_ms: 50.0,
+        },
+    ],
 }
 == contract_chain_store_route/launch/bringup.launch.xml
 RankedPlan {
@@ -4218,51 +4231,51 @@ RankedPlan {
     items: [
         RankItem {
             node: "/s/brake",
-            path: "store",
-            fine_group: 0,
-            coarse_group: None,
-            tie_group: Some(
-                0,
-            ),
-            provenance: "derived(chain_aware: non-chain criticality=Some(Medium) budget_ms=1)",
-        },
-        RankItem {
-            node: "/s/brake",
             path: "stop",
-            fine_group: 1,
-            coarse_group: None,
-            tie_group: Some(
-                1,
+            fine_group: 0,
+            coarse_group: Some(
+                "s.stop",
             ),
-            provenance: "derived(chain_aware: non-chain criticality=Some(Medium) budget_ms=5)",
+            tie_group: None,
+            provenance: "derived(chain_aware: s.stop segment drain 1/2)",
         },
         RankItem {
             node: "/s/handler",
             path: "decide",
+            fine_group: 0,
+            coarse_group: Some(
+                "s.stop",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.stop segment drain 2/2)",
+        },
+        RankItem {
+            node: "/s/source",
+            path: "sample",
+            fine_group: 1,
+            coarse_group: Some(
+                "s.stop",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.stop boundary RM period=50ms)",
+        },
+        RankItem {
+            node: "/s/brake",
+            path: "store",
             fine_group: 2,
             coarse_group: None,
             tie_group: Some(
                 2,
             ),
-            provenance: "derived(chain_aware: non-chain criticality=Some(Medium) budget_ms=10)",
-        },
-        RankItem {
-            node: "/s/source",
-            path: "sample",
-            fine_group: 3,
-            coarse_group: None,
-            tie_group: Some(
-                3,
-            ),
-            provenance: "derived(chain_aware: non-chain criticality=Some(Medium) budget_ms=50)",
+            provenance: "derived(chain_aware: non-chain criticality=Some(Medium) budget_ms=1)",
         },
         RankItem {
             node: "/s/ctrl",
             path: "tick",
-            fine_group: 4,
+            fine_group: 3,
             coarse_group: None,
             tie_group: Some(
-                4,
+                3,
             ),
             provenance: "derived(chain_aware: non-chain criticality=None budget_ms=20)",
         },

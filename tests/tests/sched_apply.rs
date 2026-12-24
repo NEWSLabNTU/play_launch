@@ -765,6 +765,75 @@ fn a_schedule_changed_during_the_run_is_reported() {
     );
 }
 
+/// A nice value and a CPU set of two reach the kernel (#0137, GitHub #39,
+/// rlm v0.3.66): a run is built from the model, which used to have no field
+/// for either, so both were accepted, warned about and never applied. The
+/// test ends at what the kernel holds for every thread of the node.
+#[test]
+fn a_nice_value_and_a_cpu_set_reach_the_kernel() {
+    if std::thread::available_parallelism().map_or(1, |n| n.get()) < 2 {
+        eprintln!("SKIP: a CPU set of two needs two CPUs");
+        return;
+    }
+    let env = fixtures::install_env();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let sched = tmp.path().join("bringup.system.posix.yaml");
+    std::fs::write(
+        &sched,
+        "target: posix\npriority_assignment: manual\noverrides:\n  \
+         talker: { sched_class: SCHED_OTHER, nice: 5, cpus: [0, 1] }\n",
+    )
+    .unwrap();
+    let work = tempfile::TempDir::new().unwrap();
+    let (_proc, stdout, stderr) = spawn_sched_launch(&env, work.path(), &sched, "warn");
+    let text = || {
+        std::fs::read_to_string(&stdout).unwrap_or_default()
+            + &std::fs::read_to_string(&stderr).unwrap_or_default()
+    };
+    let pid_file = work.path().join("play_log/latest/node/talker/pid");
+    // (nice, CPUs allowed) of every thread of the talker.
+    let threads = || -> Vec<(String, String)> {
+        let pid = std::fs::read_to_string(&pid_file).unwrap_or_default();
+        let Ok(tasks) = std::fs::read_dir(format!("/proc/{}/task", pid.trim())) else {
+            return Vec::new();
+        };
+        tasks
+            .flatten()
+            .filter_map(|t| {
+                let stat = std::fs::read_to_string(t.path().join("stat")).ok()?;
+                // Field 19, `nice`; the fields after `)` start at 3.
+                let nice = stat
+                    .rsplit(')')
+                    .next()?
+                    .split_whitespace()
+                    .nth(16)?
+                    .to_string();
+                let status = std::fs::read_to_string(t.path().join("status")).ok()?;
+                let cpus = status
+                    .lines()
+                    .find_map(|l| l.strip_prefix("Cpus_allowed_list:"))?
+                    .trim()
+                    .to_string();
+                Some((nice, cpus))
+            })
+            .collect()
+    };
+    let start = std::time::Instant::now();
+    loop {
+        let t = threads();
+        if !t.is_empty() && t.iter().all(|(n, c)| n == "5" && c == "0-1") {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(25),
+            "the talker's threads hold {t:?}, not nice 5 on CPUs 0-1\n{}",
+            text()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(!text().contains("cannot carry"), "{}", text());
+}
+
 /// Beside a real-time node no node is asked for its parameters, since that
 /// takes CPU time from it (#159), and Health says so; `check_parameters: on`
 /// asks. The talker's launch sets a parameter it never declares.
@@ -1453,6 +1522,15 @@ fn the_contract_is_judged_on_time_while_real_time_nodes_hold_the_cpus() {
 /// container's thread. By rank the urgent one waits for at most the callback
 /// already running, and stays within what `check` computes for it. rclcpp's own
 /// executor lets it wait for all of them, which passes that figure.
+///
+/// The collision is made, not waited for (#144): besides the source's drifting
+/// rates, a small node publishes the three bulk messages back to back once a
+/// second. They keep the thread busy for 24 ms, so the source's urgent message
+/// (every 21 ms) always arrives behind some of them, and rclcpp's executor,
+/// which runs ready callbacks in the order they were registered, the urgent one
+/// last, makes it wait for the rest. On a quiet host the drifting rates alone
+/// could go a whole run without a collision. Once a second keeps the load the
+/// analysis charges (every callback at the node's 9 ms budget) under the CPU.
 #[test]
 fn real_time_composables_run_their_most_urgent_callback_first() {
     if !fixtures::host_can_apply_rt_sched() {
@@ -1478,6 +1556,24 @@ fn real_time_composables_run_their_most_urgent_callback_first() {
                 std::fs::write(&path, text).unwrap();
                 path
             };
+            let burst = write(
+                "burst.py",
+                r#"import rclpy
+from rcl_interfaces.msg import Log
+rclpy.init()
+node = rclpy.create_node("burst")
+pubs = [node.create_publisher(Log, "/probe/" + t, 10)
+        for t in ("bulk_a", "bulk_b", "bulk_c")]
+def burst():
+    for p in pubs:
+        m = Log()
+        m.stamp = node.get_clock().now().to_msg()
+        p.publish(m)
+node.create_timer(1.0, burst)
+rclpy.spin(node)
+"#
+                .into(),
+            );
             let component = |name: &str, source: bool| {
                 format!(
                     r#"<composable_node pkg="play_launch_container"
@@ -1495,24 +1591,29 @@ fn real_time_composables_run_their_most_urgent_callback_first() {
   <node_container pkg="rclcpp_components" exec="component_container" name="outside" namespace="/">
     {}
   </node_container>
+  <node pkg="demo_nodes_cpp" exec="talker" name="burst" launch-prefix="python3 {}"/>
 </launch>"#,
                     component("worker", false),
-                    component("source", true)
+                    component("source", true),
+                    burst.display()
                 ),
             );
+            // A bulk topic: the source's rate plus the burst node's 1 Hz, a
+            // burst of 2, since one message from each may arrive together.
             let topics = [
-                ("bulk_a", 23, 90),
-                ("bulk_b", 17, 91),
-                ("bulk_c", 13, 92),
-                ("urgent", 47, 40),
+                ("bulk_a", 24, 2, 90),
+                ("bulk_b", 18, 2, 91),
+                ("bulk_c", 14, 2, 92),
+                ("urgent", 47, 1, 40),
             ];
             let mut contract = String::from("nodes:\n  worker:\n    sub:\n");
-            for (t, rate, _) in topics {
-                contract +=
-                    &format!("      {t}: {{ arrival_curve: {{ rate: {rate}Hz, burst: 1 }} }}\n");
+            for (t, rate, burst, _) in topics {
+                contract += &format!(
+                    "      {t}: {{ arrival_curve: {{ rate: {rate}Hz, burst: {burst} }} }}\n"
+                );
             }
             contract += "    pub: { done: {} }\n    paths:\n";
-            for (t, _, max) in topics {
+            for (t, _, _, max) in topics {
                 let out = if t == "urgent" {
                     "output: [done], "
                 } else {
@@ -1523,7 +1624,7 @@ fn real_time_composables_run_their_most_urgent_callback_first() {
                 );
             }
             contract += "topics:\n";
-            for (t, _, _) in topics {
+            for (t, _, _, _) in topics {
                 contract += &format!(
                     "  /probe/{t}: {{ type: rcl_interfaces/msg/Log, sub: [worker/{t}], external: {{ side: pub }} }}\n"
                 );

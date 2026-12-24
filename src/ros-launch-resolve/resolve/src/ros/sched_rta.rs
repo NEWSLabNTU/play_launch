@@ -953,7 +953,7 @@ impl<'a> Builder<'a> {
                     place.cpu,
                     Thread {
                         name: executor,
-                        priority: place.task.priority as i32,
+                        priority: place.task.priority.level().unwrap_or(0) as i32,
                         dispatch: if self.containers.run_by_rank(node, self.index) {
                             Dispatch::Ranked
                         } else {
@@ -1569,7 +1569,7 @@ pub fn responses(
                 node: node.to_string(),
                 path: path.clone(),
                 cpu: *cpu,
-                priority: place.task.priority,
+                priority: place.task.priority.level().unwrap_or(0),
                 max_latency_ms: decl.max_latency.as_ref().and_then(|b| b.ms()),
                 outcome: v.outcome.clone(),
                 shares: v.shares.clone(),

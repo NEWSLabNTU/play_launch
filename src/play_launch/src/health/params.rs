@@ -271,7 +271,7 @@ pub fn expected_params(node: &NodeInstance, fqn: &str) -> BTreeMap<String, Expec
     } else {
         for source in &node.param_sources {
             match source {
-                ParamSource::Inline { name, value } => {
+                ParamSource::Inline { name, value } | ParamSource::Global { name, value } => {
                     out.insert(name.clone(), Expected::from_model(value));
                 }
                 ParamSource::File { content } => apply_file(content, fqn, &mut out),

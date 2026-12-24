@@ -128,6 +128,7 @@ mod tests {
             target: "posix".into(),
             mapper: "manual".into(),
             warnings: vec![],
+            notes: vec![],
             provenance: Default::default(),
             chain_member_nodes: Default::default(),
             suppressed_contradictions: 0,

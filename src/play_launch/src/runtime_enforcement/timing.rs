@@ -150,7 +150,7 @@ impl MissMonitor {
         now_ns: u64,
         max_ns: u64,
         bound: &super::drop::DropBound,
-    ) -> Vec<super::drop::DropViolation> {
+    ) -> Vec<(super::drop::DropViolation, u64)> {
         // An early output whose input was not read within the settle window
         // never will be.
         while self
@@ -173,7 +173,15 @@ impl MissMonitor {
             };
             self.pending.pop_front();
             if self.armed {
-                out.extend(self.window.record(missed, bound));
+                // The breach instant (#84, rlm v0.3.66): the deadline of the
+                // activation whose miss broke the bound.
+                let breach = t_in.saturating_add(max_ns);
+                out.extend(
+                    self.window
+                        .record(missed, bound)
+                        .into_iter()
+                        .map(|v| (v, breach)),
+                );
             }
         }
         out

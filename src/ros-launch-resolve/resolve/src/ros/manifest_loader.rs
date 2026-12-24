@@ -1011,33 +1011,20 @@ pub fn load_manifests(
             }
         };
 
-        // A condition still holding a substitution names an argument the
-        // contract did not declare, and rlm reads it as false, so the item
-        // vanished with no word (#114). Refuse it instead.
-        if let Some((at, expr)) = unresolved_conditions(&manifest).into_iter().next() {
-            let arg = expr
-                .split("$(var ")
-                .nth(1)
-                .and_then(|r| r.split(')').next())
-                .unwrap_or("?")
-                .trim()
-                .to_string();
-            args_refused(
-                &mut index,
-                "evaluate the conditions of",
-                &format!(
-                    "`{at}: {expr}` reads launch argument `{arg}`, which the contract does not \
-                     declare under `args:`, so it cannot be evaluated (it would read as false \
-                     and drop the item). Declare it: `args: {{ {arg}: {{}} }}`"
-                ),
-                at.rsplit('.').next(),
-            );
+        // Filter entities by if:/unless: conditions (after substitution). A
+        // condition that still holds a substitution has no truth value (rlm
+        // K47); evaluated, `$(var main)` read as false and dropped its entity
+        // in silence (#114), so the file is refused like any args failure.
+        let mut manifest = manifest;
+        if let Err(e) = filter_manifest(&mut manifest) {
+            let ros_launch_manifest_types::CondError::Unsubstituted { conditions } = &e;
+            let key = conditions
+                .first()
+                .map(|(p, _)| p.as_str())
+                .filter(|p| !p.is_empty());
+            args_refused(&mut index, "evaluate the conditions of", &e, key);
             continue;
         }
-
-        // Filter entities by if:/unless: conditions (after substitution)
-        let mut manifest = manifest;
-        filter_manifest(&mut manifest);
 
         // Phase 107 C (rlm v0.3.34): fold the target's realization in
         // before any rule reads a mechanism, an `early`, a `resume` or a
@@ -1320,84 +1307,6 @@ fn fold_realization(
             },
         })
         .collect()
-}
-
-/// Each `if:`/`unless:` of `m` that still holds a substitution, as
-/// (`path.if` or `path.unless`, the expression). After `substitute_manifest`
-/// one is left only where the contract names an argument it does not declare.
-fn unresolved_conditions(m: &Manifest) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut check = |at: String, i: &Option<String>, u: &Option<String>| {
-        for (key, c) in [("if", i), ("unless", u)] {
-            if let Some(e) = c
-                && e.contains("$(")
-            {
-                out.push((format!("{at}.{key}"), e.clone()));
-            }
-        }
-    };
-    for (n, node) in &m.nodes {
-        check(
-            format!("nodes.{n}"),
-            &node.if_condition,
-            &node.unless_condition,
-        );
-        for (p, path) in &node.paths {
-            check(
-                format!("nodes.{n}.paths.{p}"),
-                &path.if_condition,
-                &path.unless_condition,
-            );
-        }
-        for (kind, eps) in [
-            ("pub", &node.publishers),
-            ("sub", &node.subscribers),
-            ("cli", &node.cli),
-        ] {
-            for (e, ep) in eps {
-                check(
-                    format!("nodes.{n}.{kind}.{e}"),
-                    &ep.if_condition,
-                    &ep.unless_condition,
-                );
-            }
-        }
-        for (e, ep) in &node.srv {
-            check(
-                format!("nodes.{n}.srv.{e}"),
-                &ep.if_condition,
-                &ep.unless_condition,
-            );
-        }
-    }
-    for (t, x) in &m.topics {
-        check(format!("topics.{t}"), &x.if_condition, &x.unless_condition);
-    }
-    for (t, x) in &m.services {
-        check(
-            format!("services.{t}"),
-            &x.if_condition,
-            &x.unless_condition,
-        );
-    }
-    for (t, x) in &m.actions {
-        check(format!("actions.{t}"), &x.if_condition, &x.unless_condition);
-    }
-    for (t, x) in &m.paths {
-        check(
-            format!("event_chains.{t}"),
-            &x.if_condition,
-            &x.unless_condition,
-        );
-    }
-    for (t, x) in &m.includes {
-        check(
-            format!("includes.{t}"),
-            &x.if_condition,
-            &x.unless_condition,
-        );
-    }
-    out
 }
 
 /// Run validation checks that require the merged cross-scope view.
@@ -13086,6 +12995,8 @@ mod target_fact_tests {
                 configured: None,
                 n: Some(100),
                 run: None,
+                source: None,
+                conditions: None,
             },
         );
         measured.links.insert(
@@ -13096,6 +13007,8 @@ mod target_fact_tests {
                 configured: None,
                 n: Some(100),
                 run: None,
+                source: None,
+                conditions: None,
             },
         );
         let index = index_with(TargetFacts {
