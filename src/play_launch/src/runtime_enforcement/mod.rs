@@ -34,6 +34,7 @@ use crate::{
 };
 use sink::{Note, Sink};
 mod call_response;
+mod call_timeout;
 mod cap;
 mod creation;
 mod drop;
@@ -564,6 +565,9 @@ pub struct RuleEngine {
     /// `publish-age-runtime`: takes waiting for their publish, and each
     /// subscriber's violation cap.
     publish_age: publish_age::PublishAgeBook,
+    /// (service hash, client id) -> the client's ref and its calls under
+    /// `on-timeout-runtime` (K52).
+    on_timeout: HashMap<(u64, u64), (String, Vec<call_timeout::Track>)>,
     /// The monitor sweep in progress (#148); `None` for an engine driven
     /// directly.
     detection: Option<SweepDetection>,
@@ -706,6 +710,7 @@ impl RuleEngine {
             chain_stamps: HashMap::new(),
             outages: HashMap::new(),
             publish_age: publish_age::PublishAgeBook::default(),
+            on_timeout: HashMap::new(),
             detection: None,
             path_latency,
             path_latency_caps: HashMap::new(),
@@ -3258,6 +3263,11 @@ impl RuleEngine {
                     return;
                 }
                 if event.kind == EventKind::ServiceResponseTaken {
+                    if let Some((_, tracks)) = self.on_timeout.get_mut(&key)
+                        && let Some(t) = tracks.iter_mut().find(|t| t.seqs.contains(&seq))
+                    {
+                        t.responses.push(event.monotonic_ns);
+                    }
                     self.calls.answered(key, seq, event.monotonic_ns);
                     return;
                 }
@@ -3270,6 +3280,31 @@ impl RuleEngine {
                 else {
                     return;
                 };
+                if let Some(w) = self.view.cli_on_timeout.get(&client_ref) {
+                    let (_, tracks) = self
+                        .on_timeout
+                        .entry(key)
+                        .or_insert_with(|| (client_ref.clone(), Vec::new()));
+                    match tracks
+                        .iter_mut()
+                        .rev()
+                        .find(|t| t.takes_retry(w, event.monotonic_ns))
+                    {
+                        Some(t) => {
+                            t.sends.push(event.monotonic_ns);
+                            t.seqs.push(seq);
+                        }
+                        None => tracks.push(call_timeout::Track {
+                            sends: vec![event.monotonic_ns],
+                            seqs: vec![seq],
+                            responses: Vec::new(),
+                        }),
+                    }
+                    // A client that never times out keeps no unbounded list.
+                    if tracks.len() > call_response::OPEN_CAP {
+                        tracks.remove(0);
+                    }
+                }
                 self.calls.send(
                     key,
                     seq,
@@ -3289,6 +3324,7 @@ impl RuleEngine {
     /// Requests whose server's bound passed unanswered, and calls whose
     /// client's timeout passed, as of `now_ns`.
     fn tick_calls(&mut self, now_ns: u64) {
+        self.tick_on_timeout(now_ns);
         for t in self.calls.overdue(now_ns) {
             self.calls
                 .tally
@@ -3347,6 +3383,89 @@ impl RuleEngine {
                 now_ns,
                 Some(s.send_ns + (s.timeout_ms * 1e6) as u64),
             );
+        }
+    }
+
+    /// `on-timeout-runtime` (K52): each call is judged by rlm's
+    /// `call_timeout_verdict` as of `now_ns`. A violation is final when
+    /// found; any other verdict once nothing more can change it (the call's
+    /// horizon, or the end of the run). An unverified call is noted once
+    /// per client, never passed.
+    fn tick_on_timeout(&mut self, now_ns: u64) {
+        if self.on_timeout.is_empty() {
+            return;
+        }
+        let evidence = call_timeout::Evidence::default();
+        let all_read = self.all_read;
+        let mut violated = Vec::new();
+        let mut unverified = Vec::new();
+        for (key, (client_ref, tracks)) in self.on_timeout.iter_mut() {
+            let Some(w) = self.view.cli_on_timeout.get(client_ref.as_str()) else {
+                continue;
+            };
+            let fqn = self
+                .service_hash_to_fqn
+                .get(&key.0)
+                .cloned()
+                .unwrap_or_default();
+            tracks.retain(|t| {
+                let (verdict, breach) = t.judge(w, &evidence, now_ns);
+                if verdict == ros_launch_manifest_check::conformance::Verdict::Violated {
+                    violated.push((
+                        client_ref.clone(),
+                        fqn.clone(),
+                        w.clone(),
+                        t.clone(),
+                        breach,
+                    ));
+                    return false;
+                }
+                let answered = t.responses.iter().any(|&r| {
+                    t.sends
+                        .iter()
+                        .any(|&s| r > s && (r - s) as f64 <= w.timeout_ms * 1e6)
+                });
+                if !(all_read || answered || now_ns >= t.horizon_ns(w, &evidence)) {
+                    return true;
+                }
+                if verdict == ros_launch_manifest_check::conformance::Verdict::Unverified {
+                    unverified.push((client_ref.clone(), fqn.clone(), w.clone(), t.clone()));
+                }
+                false
+            });
+        }
+        for (client_ref, fqn, w, t, breach) in violated {
+            let what = if t.sends.len() > 1 {
+                format!(
+                    "sent attempt {} of {} outside its window after the previous attempt's                      timeout of {:.2} ms and backoff of {:.2} ms",
+                    t.sends.len(),
+                    w.attempts,
+                    w.timeout_ms,
+                    w.backoff_ms
+                )
+            } else {
+                format!(
+                    "timed out after {:.2} ms and its on_timeout did not follow in time",
+                    w.timeout_ms
+                )
+            };
+            self.emit_breach_episode(
+                "on-timeout-runtime".to_string(),
+                Severity::Error,
+                fqn.clone(),
+                format!("service '{fqn}': client '{client_ref}' {what}"),
+                now_ns,
+                breach.unwrap_or(now_ns),
+            );
+        }
+        for (client_ref, fqn, w, t) in unverified {
+            let k = ("on-timeout-unverified".to_string(), client_ref.clone());
+            if self.seen.insert(k, now_ns).is_none() {
+                self.sink.note(Note::Warn(format!(
+                    "[runtime] client '{client_ref}' on '{fqn}' states `on_timeout`, but {}:                      not judged (on-timeout-unverified)",
+                    call_timeout::why_unverified(&w, &t)
+                )));
+            }
         }
     }
 
@@ -7222,6 +7341,68 @@ mod tests {
     /// `timeout` is written as an observation naming the server's verdict,
     /// never counted, never failing a strict run, even with warnings
     /// strict; a response taken after the timeout is counted.
+    /// K52 on events: a client with two attempts and a 5 ms backoff. A
+    /// retry sent after its timeout but inside the backoff is a violation at
+    /// its send; one on time, then a last attempt with no reaction to
+    /// judge, ends the call quietly; a reaction chain is unverified, noted
+    /// once, never passed.
+    #[test]
+    fn on_timeout_is_judged_from_a_clients_sends() {
+        use crate::interception::EventKind::{
+            ServiceRequestSent as Sent, ServiceResponseTaken as Got,
+        };
+        use ros_launch_manifest_check::conformance::CallReaction;
+        let view_with = |reaction: CallReaction| {
+            let mut view = call_view();
+            view.srv_max_response_ms.clear();
+            view.cli_on_timeout.insert(
+                "/c/cli".into(),
+                call_timeout::OnTimeoutWatch {
+                    timeout_ms: 10.0,
+                    attempts: 2,
+                    backoff_ms: 5.0,
+                    reaction,
+                },
+            );
+            view
+        };
+
+        // Early: timeout at 110, retry at 112 < 115.
+        let (mut re, tmp) = trace_engine(view_with(CallReaction::None), "k52_early");
+        re.observe(&sev(Sent, 4, 1, 0, 100));
+        re.observe(&sev(Sent, 4, 2, 0, 112));
+        re.tick(113 * 1_000_000);
+        let out = violations(&mut re, &tmp);
+        assert_eq!(out.matches("on-timeout-runtime").count(), 1, "{out}");
+        assert!(out.contains("\"breach_ns\":112000000"), "{out}");
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // A send before the timeout is another call, and answered calls hold.
+        let (mut re, tmp) = trace_engine(view_with(CallReaction::None), "k52_answered");
+        re.observe(&sev(Sent, 4, 1, 0, 100));
+        re.observe(&sev(Sent, 4, 2, 0, 105));
+        re.observe(&sev(Got, 4, 1, 0, 106));
+        re.observe(&sev(Got, 4, 2, 0, 108));
+        re.finish(1_000 * 1_000_000);
+        assert!(!violations(&mut re, &tmp).contains("on-timeout"));
+        assert!(!re.seen.keys().any(|(r, _)| r == "on-timeout-unverified"));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // Both attempts time out; the reaction chain cannot be judged.
+        let (mut re, tmp) =
+            trace_engine(view_with(CallReaction::Chain("stop".into())), "k52_chain");
+        re.observe(&sev(Sent, 4, 1, 0, 100));
+        re.observe(&sev(Sent, 4, 2, 0, 116));
+        re.finish(1_000 * 1_000_000);
+        assert!(!violations(&mut re, &tmp).contains("on-timeout-runtime"));
+        assert!(
+            re.seen
+                .keys()
+                .any(|(r, c)| r == "on-timeout-unverified" && c == "/c/cli")
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
     #[test]
     fn a_client_timeout_is_an_observation_not_a_violation() {
         use crate::interception::EventKind::{
@@ -8091,12 +8272,66 @@ mod tests {
             let tag = format!("conf{i}");
             LAST_VIOLATIONS.with(|l| l.borrow_mut().clear());
             let got = match &case.check {
-                // K52's call timeout (rlm v0.3.67) is wired by its own PR.
-                TraceCheck::Creations { .. }
-                | TraceCheck::SourceLatencyExternal { .. }
-                | TraceCheck::CallTimeout { .. } => {
+                TraceCheck::Creations { .. } | TraceCheck::SourceLatencyExternal { .. } => {
                     not_realized.push(case.dir.display().to_string());
                     continue;
+                }
+                // K52: the engine's judging of one call. play_launch's
+                // timeout is computed at send + timeout, so a trace that
+                // records it elsewhere cannot arise here.
+                TraceCheck::CallTimeout {
+                    timeout_ms,
+                    attempts,
+                    backoff_ms,
+                    reaction,
+                    sends_ms,
+                    responses_ms,
+                    timeouts_ms,
+                    outputs_ms,
+                    traced_ms,
+                    route_ms,
+                    epsilon_ms,
+                    end_ms,
+                    ..
+                } => {
+                    let computed = timeouts_ms
+                        .iter()
+                        .zip(sends_ms)
+                        .all(|(t, s)| *t as f64 == *s as f64 + timeout_ms);
+                    if !computed {
+                        not_realized.push(case.dir.display().to_string());
+                        continue;
+                    }
+                    let ns = |v: &[u64]| v.iter().map(|m| m * 1_000_000).collect::<Vec<_>>();
+                    let w = call_timeout::OnTimeoutWatch {
+                        timeout_ms: *timeout_ms,
+                        attempts: *attempts,
+                        backoff_ms: *backoff_ms,
+                        reaction: reaction.clone(),
+                    };
+                    let t = call_timeout::Track {
+                        sends: ns(sends_ms),
+                        seqs: (0..sends_ms.len() as i64).collect(),
+                        responses: ns(responses_ms),
+                    };
+                    let e = call_timeout::Evidence {
+                        outputs: ns(outputs_ms),
+                        traced: ns(traced_ms),
+                        route_ms: *route_ms,
+                        epsilon_ms: *epsilon_ms,
+                    };
+                    let (v, breach) = t.judge(&w, &e, end_ms * 1_000_000);
+                    if let (Some(want), Some(got)) = (case.breach_ms, breach)
+                        && (want * 1e6) as u64 != got
+                    {
+                        breaches.push(format!(
+                            "[{}] {}: rlm breaches at {want} ms, this monitor at {} ms",
+                            case.register,
+                            case.dir.display(),
+                            got as f64 / 1e6
+                        ));
+                    }
+                    v
                 }
                 TraceCheck::Outage(t) => {
                     let out = run_sub_trace(t, None, false, &tag);

@@ -16,6 +16,14 @@ allowance heavily.
   as `outage-unverified`, `availability-unverified` or
   `outages-unverified`, never a violation. A link that is not synchronised
   but has a stated ε is now timed; before, every take on it was on time.
+- **Added:** what a client does once its timeout passes is judged at run
+  time (`on-timeout-runtime`, rlm K52, #139), by rlm's one definition
+  (`call_timeout_verdict`). A retry sent after an attempt's timeout but
+  before its backoff is a violation at its send. What a run cannot show
+  is noted once per client as `on-timeout-unverified`, never passed: a
+  late retry without the client path's release jitter, a reaction chain
+  (#187) and a mode. rlm's K52 traces run against the same judging code;
+  the one recording a timeout before its deadline cannot arise here.
 - **Changed:** `check`'s event chain routes cross a service call (rlm
   K51, through rlm's one definition `types::services::service_hops`): a
   client endpoint named in a path's `output` reaches the server path its
