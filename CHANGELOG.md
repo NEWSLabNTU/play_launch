@@ -8,15 +8,6 @@ allowance heavily.
 
 ## Unreleased
 
-- **Added:** a service server's and client's `count` and `created` are
-  judged at run time (#69, rlm K36), as publishers' and subscriptions'
-  already were: each `ServiceServerInit` / `ServiceClientInit` is counted
-  against its node's declaration, keyed by the service, with the same
-  over-count, init under-count and created-after-first-spin rules.
-- **Changed:** an `endpoint-count-runtime` refusal on an rclpy node says
-  that if the node creates a `TransformListener(spin_thread=True)`, that
-  spins it, so endpoints created after the listener come after the node's
-  first spin.
 - **Fixed:** the interception monitor's CPU time grew with the length of a
   run (#201): 2% to 45% of a core over 20 minutes at a constant 650
   events/s, past its 2 ms-per-period limit. Each callback end (`JobEnd`),
