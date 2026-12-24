@@ -2816,7 +2816,14 @@ impl RuleEngine {
             }
             let message = match how {
                 drop::Lost::Never => format!(
-                    "topic '{fqn}' is lossless, but a subscriber never took one of its samples"
+                    "topic '{fqn}' is lossless, but a subscriber never took one of its samples \
+                     by the end of the run"
+                ),
+                drop::Lost::NotTaken { waited_ns } => format!(
+                    "topic '{fqn}' is lossless, but a subscriber had not taken one of its \
+                     samples {:.2} ms after its publish, past its max_latency, which counts \
+                     as lost",
+                    waited_ns as f64 / 1e6
                 ),
                 drop::Lost::Late { latency_ns } => format!(
                     "topic '{fqn}' is lossless, but a subscriber took a sample {:.2} ms after \
