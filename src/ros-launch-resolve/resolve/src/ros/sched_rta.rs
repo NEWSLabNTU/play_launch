@@ -173,9 +173,11 @@ impl Kind {
     /// How `check --explain` names it.
     pub fn describe(&self) -> String {
         match self {
+            // Never the bare word: until Lean accepts the certificate
+            // (`PathResponse::describe`) it is not yet a proof.
             Kind::Proved { row } => format!(
-                "proved ({row}), once Lean accepts its certificate and the run keeps the \
-                 premises"
+                "not yet proved ({row}): proved once rlm's Lean checker accepts its certificate \
+                 and the run keeps the premises"
             ),
             Kind::Bounded { row, why } => format!("bounded, not proved ({row}): {why}"),
             Kind::NotBounded => "NOT BOUNDED".into(),
@@ -991,6 +993,7 @@ impl<'a> Builder<'a> {
                 core.loads.extend(roaming.iter().flatten().map(|t| Load {
                     name: t.name.clone(),
                     above: Some(t.priority),
+                    also: Vec::new(),
                     work: Fact::Missing(no_cpu(&t.name)),
                 }));
                 // A thread free on a set holding this CPU can run here too;
@@ -1003,6 +1006,7 @@ impl<'a> Builder<'a> {
                         .map(|(set, t)| Load {
                             name: t.name.clone(),
                             above: Some(t.priority),
+                            also: Vec::new(),
                             work: Fact::Missing(format!(
                                 "how much of CPU {c} {} takes: it is free on CPUs {set:?}, \
                                  which global analysis bounds only where nothing is pinned",
@@ -1092,6 +1096,7 @@ impl<'a> Builder<'a> {
             .map(|(node, r)| Load {
                 name: format!("{node}'s reservation"),
                 above: None,
+                also: Vec::new(),
                 work: match r {
                     Some((q, _, p)) => Fact::Known((
                         q,
@@ -1245,6 +1250,7 @@ impl<'a> Builder<'a> {
         Some(Load {
             name: "play_launch's monitor (no CPU is left for it alone)".into(),
             above: None,
+            also: Vec::new(),
             work: Fact::Known((
                 cost,
                 Arrival {
@@ -1280,12 +1286,44 @@ impl<'a> Builder<'a> {
                 cores[c].loads.push(Load {
                     name: "the kernel's limit on real-time work (sched_rt_runtime_us)".into(),
                     above: None,
+                    also: Vec::new(),
                     work: Fact::Known((period - runtime, Arrival { period, jitter: 0 })),
                 });
             }
         };
         for (c, core) in cores.iter().enumerate() {
             self.note_rows(core, limited.contains(&c));
+            // A host term of several windows (#161) is charged the least of
+            // its pairs. One pair is what the proof's task states, so a core
+            // whose verdicts no single pair gives is bounded, not proved.
+            if core.loads.iter().any(|l| !l.also.is_empty())
+                && let Err(ros_launch_rt_engine::certificate::Unfit::SeveralPairs(name)) =
+                    ros_launch_rt_engine::certificate::case(
+                        core,
+                        &found.verdicts[c],
+                        "",
+                        ros_launch_rt_engine::certificate::Producer {
+                            name: String::new(),
+                            version: String::new(),
+                        },
+                        ros_launch_rt_engine::certificate::Premises {
+                            budgeted: false,
+                            suspends: false,
+                        },
+                    )
+            {
+                let mut rows = self.rows.borrow_mut();
+                for cb in core.threads.iter().flat_map(|t| &t.callbacks) {
+                    if let Some((_, why)) = rows.get_mut(&cb.name)
+                        && why.is_none()
+                    {
+                        *why = Some(format!(
+                            "{name} is charged the least of several windows, and no one of them \
+                             gives the same bound, while the proof's task is one"
+                        ));
+                    }
+                }
+            }
             // The bounded verdicts as a case rlm's Lean checker reads: the
             // premises are the run's to keep, so stated false here.
             let producer = Producer {
@@ -2876,7 +2914,10 @@ overrides:
             k => panic!("{k:?}"),
         }
         let t = r.render();
-        assert!(t.contains("proved (R1), once Lean accepts"), "{t}");
+        assert!(
+            t.contains("not yet proved (R1): proved once rlm's Lean checker accepts"),
+            "{t}"
+        );
         // Not checked here: nothing reads as accepted.
         assert!(!t.contains("accepted its certificate"), "{t}");
 

@@ -101,6 +101,9 @@ pub enum Unfit {
     NotPeriodic(String),
     /// A fact is missing, so there is nothing to claim.
     Missing(String),
+    /// A load stated by several pairs (#161) whose verdicts no one pair
+    /// gives: the checker's task is one pair.
+    SeveralPairs(String),
 }
 
 /// What the realizer states of the core that the engine's model does not
@@ -132,6 +135,22 @@ pub fn case(
     producer: Producer,
     premises: Premises,
 ) -> Result<Case, Unfit> {
+    // A load with several pairs (#161) is charged the least of them, which
+    // one task cannot state. Where one pair of each such load gives the same
+    // bounded verdicts alone, that pair is the task, and the claims are
+    // the same numbers; otherwise the core is refused.
+    if core.loads.iter().any(|l| !l.also.is_empty()) {
+        return single_pair(core, verdicts)
+            .ok_or_else(|| {
+                Unfit::SeveralPairs(
+                    core.loads
+                        .iter()
+                        .find(|l| !l.also.is_empty())
+                        .map_or_else(String::new, |l| l.name.clone()),
+                )
+            })
+            .and_then(|single| case(&single, verdicts, id, producer, premises));
+    }
     // (urgency, cost, arrival): a thread's urgency is 2 * priority, a load's
     // just above the threads it delays.
     let mut work: Vec<(i64, Ns, Arrival, Option<String>)> = Vec::new();
@@ -219,6 +238,46 @@ pub fn case(
     })
 }
 
+/// The core with each load of several pairs reduced to one, chosen so that
+/// its bounded verdicts are the given ones; `None` when no choice is.
+fn single_pair(core: &Core, verdicts: &[Verdict]) -> Option<Core> {
+    let bounded = |v: &[Verdict]| -> Vec<(String, Ns)> {
+        v.iter()
+            .filter_map(|v| match v.outcome {
+                Outcome::Bounded(r) => Some((v.callback.clone(), r)),
+                _ => None,
+            })
+            .collect()
+    };
+    let want = bounded(verdicts);
+    // Every choice of one pair per load, the first that matches. The loads
+    // of a host are few, and each has a few pairs.
+    let choices: Vec<Vec<(Ns, Arrival)>> = core
+        .loads
+        .iter()
+        .map(|l| match &l.work {
+            Fact::Known(w) => std::iter::once(*w).chain(l.also.iter().copied()).collect(),
+            Fact::Missing(_) => Vec::new(),
+        })
+        .collect();
+    let total: usize = choices.iter().map(|c| c.len().max(1)).product();
+    for mut n in 0..total.min(4096) {
+        let mut single = core.clone();
+        for (l, c) in single.loads.iter_mut().zip(&choices) {
+            if !c.is_empty() {
+                l.work = Fact::Known(c[n % c.len()]);
+                n /= c.len();
+            }
+            l.also.clear();
+        }
+        let found = crate::analyse(std::slice::from_ref(&single));
+        if bounded(&found.verdicts[0]) == want {
+            return Some(single);
+        }
+    }
+    None
+}
+
 /// `eta` of rlm's `Arrivals.lean`: `(Δ + J + (T - 1)) / T`.
 fn eta(t: &Task, window: Ns) -> Ns {
     if t.period == 0 {
@@ -296,7 +355,7 @@ fn found(tasks: &[Task], i: usize, blocking: Ns, length: Ns) -> Found {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Blocking, Callback, Dispatch, Thread, analyse};
+    use crate::{Blocking, Callback, Dispatch, Load, Thread, analyse};
 
     fn thread(name: &str, priority: i32, cost: Ns, period: Ns, jitter: Ns) -> Thread {
         Thread {
@@ -506,5 +565,53 @@ mod tests {
         };
         let case = case(&core, &[], "p", producer(), p).unwrap();
         assert!(case.facts.tasks.iter().all(|t| t.budgeted && !t.suspends));
+    }
+
+    /// #161: a load of several windows. One thread's bound is always one
+    /// window's own, so its case states that window and the checker's
+    /// mirror accepts it; two threads whose bounds take different windows
+    /// fit no one task, and the core is refused, never stated with a guess.
+    #[test]
+    fn a_load_of_several_windows_is_stated_by_one_where_one_gives_the_bounds() {
+        let pair = |cost: Ns, period: Ns| {
+            (
+                cost,
+                Arrival {
+                    period,
+                    jitter: period - cost,
+                },
+            )
+        };
+        let load = Load {
+            name: "middleware".into(),
+            above: None,
+            work: Fact::Known(pair(1_666, 10_000)),
+            also: vec![pair(3_882, 100_000)],
+        };
+        let one = Core {
+            threads: vec![thread("long", 1, 30_000, 200_000, 0)],
+            loads: vec![load.clone()],
+            ..Default::default()
+        };
+        let verdicts = analyse(std::slice::from_ref(&one)).verdicts.remove(0);
+        let c = case(&one, &verdicts, "one", producer(), NONE).expect("one window fits");
+        let task = &c.facts.tasks[1];
+        assert_eq!((task.cost, task.period), (3_882, 100_000));
+        for claim in &c.claims {
+            assert!(solves(&c.facts.tasks, claim.task, &claim.found, claim.r));
+        }
+        let two = Core {
+            threads: vec![
+                thread("short", 2, 1_000, 50_000, 0),
+                thread("long", 1, 30_000, 200_000, 0),
+            ],
+            loads: vec![load],
+            ..Default::default()
+        };
+        let verdicts = analyse(std::slice::from_ref(&two)).verdicts.remove(0);
+        assert!(matches!(
+            case(&two, &verdicts, "two", producer(), NONE),
+            Err(Unfit::SeveralPairs(n)) if n == "middleware"
+        ));
     }
 }

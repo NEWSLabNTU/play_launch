@@ -58,10 +58,30 @@ fn random_core(r: &mut Random) -> Core {
     Core {
         threads,
         loads: (0..r.below(2))
-            .map(|i| Load {
-                name: format!("load{i}"),
-                above: (r.below(2) == 0).then(|| 1 + r.below(3) as i32),
-                work: Fact::Known((1 + r.below(400), arrival(r))),
+            .map(|i| {
+                let (cost, a) = (1 + r.below(400), arrival(r));
+                // Sometimes a second window (#161), true of what the
+                // simulator streams: the most `(cost, a)` releases in
+                // `k` periods, charged as a host term is.
+                let also = (0..r.below(2))
+                    .map(|_| {
+                        let window = a.period * (2 + r.below(3));
+                        let most = a.eta(window).unwrap() * cost;
+                        (
+                            most,
+                            Arrival {
+                                period: window,
+                                jitter: window.saturating_sub(most),
+                            },
+                        )
+                    })
+                    .collect();
+                Load {
+                    name: format!("load{i}"),
+                    above: (r.below(2) == 0).then(|| 1 + r.below(3) as i32),
+                    also,
+                    work: Fact::Known((cost, a)),
+                }
             })
             .collect(),
         blocking: (0..r.below(2))
@@ -144,6 +164,26 @@ fn the_attack_notices_every_term_left_out() {
     };
     without("blocking", &|c| c.blocking.clear());
     without("a load", &|c| c.loads.clear());
+    // Each window of a load is read (#161): one stated at half what the
+    // work releases in it lets a response past its bound, and that is
+    // noticed only if the engine charges that window at all.
+    without("a load's second window, understated", &|c| {
+        for l in &mut c.loads {
+            if let Fact::Known((cost, _)) = l.work {
+                for (most, a) in &mut l.also {
+                    *most /= 2;
+                    a.jitter = a.period.saturating_sub(*most);
+                }
+                if l.also.is_empty() {
+                    let a = Arrival {
+                        period: 1_000_000,
+                        jitter: 0,
+                    };
+                    l.also.push((cost / 2, a));
+                }
+            }
+        }
+    });
     without("release jitter", &|c| {
         for cb in c.threads.iter_mut().flat_map(|t| &mut t.callbacks) {
             for a in &mut cb.releases {
