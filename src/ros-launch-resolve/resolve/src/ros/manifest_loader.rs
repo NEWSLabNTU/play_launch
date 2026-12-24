@@ -7920,6 +7920,10 @@ pub(crate) fn reaction_facts(
     ReactionFacts {
         polls: timer_polls(&ov.reaction, props.state == Some(true), &readers),
         silent: silence_is_noticed_by_the_node(&ov.on, ov.mechanism, props.max_outage.is_some()),
+        // rlm K54's QoS event facts (deadline, lease, classes covered) are
+        // not filled yet: play_launch does not lower event-triggered
+        // reaction paths until its rlm v0.3.68 bump.
+        ..Default::default()
     }
 }
 

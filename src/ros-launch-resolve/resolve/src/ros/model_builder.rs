@@ -917,6 +917,8 @@ fn path_contract(
         reads: Vec::new(),
         // rlm #46: `reads: []` written is "reads nothing", not the default.
         reads_stated: decl.reads_stated,
+        // rlm K56: set by the caller beside `reads`, node paths only.
+        selector_reads: Vec::new(),
     }
 }
 
@@ -934,6 +936,7 @@ pub(crate) fn convert_trigger(t: ros_launch_manifest_types::EffectiveTrigger) ->
         T::Input(eps) => EffectiveTrigger::Input(eps),
         T::Once => EffectiveTrigger::Once,
         T::Aperiodic => EffectiveTrigger::Aperiodic,
+        T::Event { kind, endpoints } => EffectiveTrigger::Event { kind, endpoints },
         T::Unclassified => EffectiveTrigger::Unclassified,
     }
 }
@@ -1577,6 +1580,7 @@ pub fn build_system_model(
                     .iter()
                     .map(|e| resolve_endpoint_ref(&structure.nodes, e))
                     .collect(),
+                ..Default::default()
             },
         );
         let source_latency_ms = index
@@ -1683,6 +1687,7 @@ pub fn build_system_model(
                     .iter()
                     .map(|e| resolve_endpoint_ref(&structure.nodes, e))
                     .collect(),
+                ..Default::default()
             },
         );
     }
@@ -1713,6 +1718,7 @@ pub fn build_system_model(
                     .iter()
                     .map(|e| resolve_endpoint_ref(&structure.nodes, e))
                     .collect(),
+                ..Default::default()
             },
         );
     }
@@ -1907,6 +1913,13 @@ pub fn build_system_model(
             .path
             .reads
             .iter()
+            .map(|e| format!("{node_fqn}/{e}"))
+            .collect();
+        // rlm K56: the reads that select rather than carry.
+        contract.selector_reads = p
+            .path
+            .selects
+            .keys()
             .map(|e| format!("{node_fqn}/{e}"))
             .collect();
         contracts

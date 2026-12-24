@@ -581,6 +581,7 @@ mod tests {
                 msg_type: "sensor_msgs/msg/PointCloud2".to_string(),
                 publishers: vec!["/driver/pub".to_string()],
                 subscribers: vec!["/filter/sub".to_string()],
+                ..Default::default()
             },
         );
         m.structure.topics.insert(
@@ -589,6 +590,7 @@ mod tests {
                 msg_type: "sensor_msgs/msg/PointCloud2".to_string(),
                 publishers: vec!["/filter/pub".to_string()],
                 subscribers: vec!["/sink/sub".to_string()],
+                ..Default::default()
             },
         );
 
@@ -621,6 +623,7 @@ mod tests {
                 msg_type: "std_msgs/msg/Empty".to_string(),
                 publishers: vec!["/driver/pub".to_string()],
                 subscribers: vec![],
+                ..Default::default()
             },
         );
         // /driver is a derived source, but the operator put it in stage 1
