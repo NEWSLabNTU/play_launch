@@ -383,10 +383,10 @@ Monitor coverage: a monitor sees every event it judges, or reports that it did n
 
 No other work runs on the CPUs the real-time nodes use.
 
-- **Enforced while it runs: partly.** Only a reservation needs an isolated cpuset partition, which the kernel enforces and `play_launch verify` reports. Pinning a node to a CPU does not keep other processes off that CPU. play_launch does not create partitions.
-  Evidence: `cpuset::reservation_readiness` (code), `a_reservation_outside_a_partition_names_the_partition` (test).
+- **Enforced while it runs: partly.** The kernel keeps other programs off the real-time CPUs when `play_launch setcap --partition-cpus` was run and the machine was not booted with `isolcpus`: play_launch then makes a CPU partition for the run. Without it, pinning a node to a CPU does not keep other processes off. The kernel's own threads and interrupts stay possible.
+  Evidence: `a_launch_keeps_its_real_time_cpu_to_itself` (test), `cpuset::reservation_readiness` (code), `a_reservation_outside_a_partition_names_the_partition` (test).
 - **Monitored while it runs: partly.** Real-time threads the plan does not have, and planned ones the kernel kept off their CPU, are counted at every context switch and reported by name. It needs `play_launch setcap --watch-cpus`, a kernel with BTF, and a CPU list for every real-time node. Interrupts are not counted.
-  Evidence: `rt_foreign_thread` (Health page), `rt_displaced` (Health page), `an_unplanned_real_time_thread_on_a_planned_cpu_is_reported` (test).
+  Evidence: `rt_foreign_thread` (Health page), `rt_displaced` (Health page), `rt_partition_lost` (Health page), `an_unplanned_real_time_thread_on_a_planned_cpu_is_reported` (test).
 
 ### H4
 

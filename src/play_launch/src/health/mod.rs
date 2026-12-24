@@ -24,7 +24,7 @@ use serde::Serialize;
 use tokio::sync::watch;
 
 use crate::{
-    execution::{cpu_watch, sched_audit},
+    execution::{cpu_watch, partition, sched_audit},
     interception::{EntitySnapshot, jobs, monitor},
     util::self_cost,
 };
@@ -1021,6 +1021,7 @@ pub async fn run_health_task(inputs: HealthInputs) {
                 &sched_audit::host_weaknesses(),
             ));
             sched_conds.extend(sched::cpu_conditions(&cpu_watch::findings()));
+            sched_conds.extend(partition::lost().map(sched::partition_condition));
             sched_conds.extend(sched::callback_conditions(&jobs::latest()));
             sched_conds.extend(sched::monitor_conditions(&monitor::findings()));
         }

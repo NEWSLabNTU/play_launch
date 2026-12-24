@@ -173,7 +173,8 @@ The parser includes an optional IR layer (`--features ir` on the parser crate) t
     without the exemption nearly every system would hard-error. Reservation parameters ride the portable task head
     (`budget_us`/`deadline_us`/`period_us`) so `up`, which reads the model and
     never the platform file, can rebuild them.
-  - **Reservations need a cpuset partition, and play_launch creates nothing.**
+  - **Reservations need a cpuset partition, and play_launch creates none for
+    them.**
     A deadline thread's affinity may not be narrower than its root domain, so
     `taskset` cannot confine one. A partition only validates as a **top-level**
     cgroup, and cgroup v2's common-ancestor rule means nothing can migrate
@@ -181,6 +182,15 @@ The parser includes an optional IR layer (`--features ir` on the parser crate) t
     `src/play_launch/src/execution/cpuset.rs` is read-only: it detects the
     partition and refuses clearly without one (`play_launch verify` reports
     it). Provisioning is `scripts/provision_rt_cpuset.sh`, run as root.
+    For the other real-time nodes `play_launch_partition_helper` makes a
+    partition for the run (`execution/partition.rs`), only after
+    `play_launch setcap --partition-cpus`. It holds `CAP_DAC_OVERRIDE`, so it
+    takes only numbers from its caller and links nothing but `libc`. A node is
+    started THROUGH it (`join <n> <program>`): it moves itself in, gives up
+    every capability and becomes the node. **It must never take a pid**: the
+    kernel makes the group's files, `cgroup.kill` included, the user's, and a
+    user can stop the helper between a check of a pid and its use until the
+    pid is someone else's process.
     **The readback is load-bearing**: writing `partition = root` can succeed
     and read back `root invalid`, and a task there runs on the full root domain
     with no isolation at all.
