@@ -120,6 +120,7 @@ struct Originals {
     wait: Option<ffi_ext::FnRclWait>,
     timer_call: Option<ffi_ext::FnRclTimerCall>,
     timer_call_with_info: Option<ffi_ext::FnRclTimerCallWithInfo>,
+    timer_until_next_call: Option<ffi_ext::FnRclTimerUntilNextCall>,
     /// RMW-layer originals (Phase 36.1). Optional — resolved separately
     /// from rcl symbols because the rmw symbols live in
     /// `librmw_implementation.so`, which may not be loaded under
@@ -336,6 +337,10 @@ unsafe fn resolve_from(source: *mut c_void) -> Option<Originals> {
         wait: opt!(c"rcl_wait", ffi_ext::FnRclWait),
         timer_call: opt!(c"rcl_timer_call", ffi_ext::FnRclTimerCall),
         timer_call_with_info: opt!(c"rcl_timer_call_with_info", ffi_ext::FnRclTimerCallWithInfo),
+        timer_until_next_call: opt!(
+            c"rcl_timer_get_time_until_next_call",
+            ffi_ext::FnRclTimerUntilNextCall
+        ),
         client_init,
         service_init,
         client_get_service_name,
@@ -2125,6 +2130,20 @@ pub unsafe extern "C" fn rcl_wait(wait_set: *mut c_void, timeout: i64) -> rcl_re
     unsafe { original(wait_set, timeout) }
 }
 
+/// How long ago the tick `rcl_timer_call` is about to serve was due, on the
+/// timer's own clock and grid. Asked before the call, which moves the timer
+/// to its next tick. `None` when rcl does not say (a canceled timer).
+///
+/// # Safety
+///
+/// `timer` is the timer rcl's caller passed.
+unsafe fn timer_lateness_ns(timer: *const c_void) -> Option<u64> {
+    let until = runtime()?.originals.timer_until_next_call?;
+    let mut ns = 0i64;
+    // SAFETY: as above; `ns` outlives the call.
+    (unsafe { until(timer, &mut ns) } == 0).then(|| ns.saturating_neg().max(0) as u64)
+}
+
 /// # Safety
 ///
 /// Called by the dynamic linker as an override for `rcl_timer_call`.
@@ -2133,9 +2152,8 @@ pub unsafe extern "C" fn rcl_timer_call(timer: *mut c_void) -> rcl_ret_t {
     let Some(original) = runtime().and_then(|rt| rt.originals.timer_call) else {
         return RCL_RET_ERROR;
     };
-    jobs::before_callback(jobs::Trigger::Timer, rcl_id(timer), || unsafe {
-        original(timer)
-    })
+    let late = || unsafe { timer_lateness_ns(timer) };
+    jobs::before_timer(rcl_id(timer), late, || unsafe { original(timer) })
 }
 
 /// # Safety
@@ -2149,7 +2167,6 @@ pub unsafe extern "C" fn rcl_timer_call_with_info(
     let Some(original) = runtime().and_then(|rt| rt.originals.timer_call_with_info) else {
         return RCL_RET_ERROR;
     };
-    jobs::before_callback(jobs::Trigger::Timer, rcl_id(timer), || unsafe {
-        original(timer, info)
-    })
+    let late = || unsafe { timer_lateness_ns(timer) };
+    jobs::before_timer(rcl_id(timer), late, || unsafe { original(timer, info) })
 }

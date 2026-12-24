@@ -178,6 +178,9 @@ pub enum EventKind {
     /// one wait set, `monotonic_ns` = its end, `topic_hash` = its elapsed
     /// time in ns, `cpu_ns` = its CPU time, `stamp_sec` = times the thread
     /// left the CPU by itself, `stamp_nanosec` = times it was preempted.
+    /// `_pad[2]` = 1 on a timer's callback whose lateness is known, and then
+    /// `payload_bytes` = how long after its nominal instant it started, in
+    /// us, on the timer's own clock.
     JobEnd = 30,
     /// A node's first spin (`crate::spin`, rlm register K36): a wait set
     /// passed to `rcl_wait` held one of the node's own handles for the first
