@@ -1,6 +1,5 @@
-//! The lock wrappers (`src/locks.c`, play_launch #124) are C: a wrapper must
-//! name the address it was called from, which only the compiler gives
-//! (`__builtin_return_address`).
+//! Links `src/locks.c` into this crate, for its tests. The library a process
+//! preloads is the same file compiled alone (`just build-locks`).
 fn main() {
     println!("cargo:rerun-if-changed=src/locks.c");
     cc::Build::new()

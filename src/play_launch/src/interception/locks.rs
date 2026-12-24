@@ -20,6 +20,27 @@ use serde::Serialize;
 use std::{collections::HashMap, path::Path};
 
 pub const ENV: &str = "PLAY_LAUNCH_INTERCEPTION_LOCKS";
+const SO_ENV: &str = "PLAY_LAUNCH_LOCKS_SO";
+const SO_NAME: &str = "libplay_launch_locks.so";
+
+/// The preload library that measures, or why `interception.locks` is
+/// refused: it is built and tested on x86_64 only so far, and a configured
+/// measurement is never dropped in silence.
+pub fn preload_library() -> eyre::Result<std::path::PathBuf> {
+    if !cfg!(target_arch = "x86_64") {
+        eyre::bail!(
+            "interception.locks is measured on x86_64 only so far; it is not yet built and \
+             tested on {}",
+            std::env::consts::ARCH
+        );
+    }
+    crate::util::preload_library::find(SO_ENV, SO_NAME, "play_launch_locks").ok_or_else(|| {
+        eyre::eyre!(
+            "interception.locks: {SO_NAME} not found ({})",
+            crate::util::preload_library::not_found(SO_ENV, "just build-locks")
+        )
+    })
+}
 pub const FILE_NAME: &str = "locks.json";
 
 /// Locks listed per process, longest first; the rest are counted.

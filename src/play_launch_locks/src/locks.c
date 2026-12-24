@@ -8,11 +8,11 @@
 // itself. A hold that a library takes through code of another (a lock inside
 // libstdc++.so, say) is attributed to that one or not seen.
 //
-// Off unless `pl_locks_enable` was called (play_launch sets
-// PLAY_LAUNCH_INTERCEPTION_LOCKS in its real-time processes): then each
-// wrapper costs one relaxed load beyond the call it forwards. Measuring costs
-// about 35 ns per lock and unlock pair in wall time alone, about 750 ns with
-// the holder's CPU time (two system calls), measured by `locks.rs`'s test.
+// Off until the interceptor calls `pl_locks_enable`, which it finds by
+// name in the process: then each wrapper costs one relaxed load beyond the
+// call it forwards. Measuring costs about 35 ns per lock and unlock pair in
+// wall time alone, about 750 ns with the holder's CPU time (two system
+// calls), measured by this crate's test.
 //
 // What is kept: per lock, the number of holds, the longest in wall time and
 // in the holder's CPU time, and how many holds spent more than
@@ -222,86 +222,85 @@ static void given(const void *lock) {
 
 // ---- wrappers ----
 //
-// Each is reached from an exported trampoline of the same name without the
-// `pl_w_` prefix (`locks.rs`), which jumps here without a call, so the return
-// address is still the original caller's. A cdylib exports only Rust's own
-// symbols, so the names the dynamic linker binds must be defined there.
+// This library is preloaded only into the processes `interception.locks`
+// names (play_launch sets PLAY_LAUNCH_INTERCEPTION_LOCKS and puts it in
+// LD_PRELOAD together), so no other process has these calls interposed.
 
-int pl_w_pthread_mutex_lock(pthread_mutex_t *m) {
+int pthread_mutex_lock(pthread_mutex_t *m) {
     int r = REAL(r_lock, "pthread_mutex_lock")(m);
     if (r == 0) taken(m, __builtin_return_address(0), KIND_MUTEX);
     return r;
 }
 
-int pl_w_pthread_mutex_trylock(pthread_mutex_t *m) {
+int pthread_mutex_trylock(pthread_mutex_t *m) {
     int r = REAL(r_trylock, "pthread_mutex_trylock")(m);
     if (r == 0) taken(m, __builtin_return_address(0), KIND_MUTEX);
     return r;
 }
 
-int pl_w_pthread_mutex_timedlock(pthread_mutex_t *m, const struct timespec *t) {
+int pthread_mutex_timedlock(pthread_mutex_t *m, const struct timespec *t) {
     int r = REAL(r_timedlock, "pthread_mutex_timedlock")(m, t);
     if (r == 0) taken(m, __builtin_return_address(0), KIND_MUTEX);
     return r;
 }
 
-int pl_w_pthread_mutex_clocklock(pthread_mutex_t *m, clockid_t c, const struct timespec *t) {
+int pthread_mutex_clocklock(pthread_mutex_t *m, clockid_t c, const struct timespec *t) {
     int r = REAL(r_clocklock, "pthread_mutex_clocklock")(m, c, t);
     if (r == 0) taken(m, __builtin_return_address(0), KIND_MUTEX);
     return r;
 }
 
-int pl_w_pthread_mutex_unlock(pthread_mutex_t *m) {
+int pthread_mutex_unlock(pthread_mutex_t *m) {
     given(m);
     return REAL(r_unlock, "pthread_mutex_unlock")(m);
 }
 
-int pl_w_pthread_rwlock_rdlock(pthread_rwlock_t *l) {
+int pthread_rwlock_rdlock(pthread_rwlock_t *l) {
     int r = REAL(r_rdlock, "pthread_rwlock_rdlock")(l);
     if (r == 0) taken(l, __builtin_return_address(0), KIND_RWLOCK);
     return r;
 }
 
-int pl_w_pthread_rwlock_wrlock(pthread_rwlock_t *l) {
+int pthread_rwlock_wrlock(pthread_rwlock_t *l) {
     int r = REAL(r_wrlock, "pthread_rwlock_wrlock")(l);
     if (r == 0) taken(l, __builtin_return_address(0), KIND_RWLOCK);
     return r;
 }
 
-int pl_w_pthread_rwlock_tryrdlock(pthread_rwlock_t *l) {
+int pthread_rwlock_tryrdlock(pthread_rwlock_t *l) {
     int r = REAL(r_tryrdlock, "pthread_rwlock_tryrdlock")(l);
     if (r == 0) taken(l, __builtin_return_address(0), KIND_RWLOCK);
     return r;
 }
 
-int pl_w_pthread_rwlock_trywrlock(pthread_rwlock_t *l) {
+int pthread_rwlock_trywrlock(pthread_rwlock_t *l) {
     int r = REAL(r_trywrlock, "pthread_rwlock_trywrlock")(l);
     if (r == 0) taken(l, __builtin_return_address(0), KIND_RWLOCK);
     return r;
 }
 
-int pl_w_pthread_rwlock_unlock(pthread_rwlock_t *l) {
+int pthread_rwlock_unlock(pthread_rwlock_t *l) {
     given(l);
     return REAL(r_rwunlock, "pthread_rwlock_unlock")(l);
 }
 
 // A condition wait gives its mutex up while it waits: the hold ends at the
 // wait and a new one begins when it returns, so a wait is never a hold.
-int pl_w_pthread_cond_wait(pthread_cond_t *c, pthread_mutex_t *m) {
+int pthread_cond_wait(pthread_cond_t *c, pthread_mutex_t *m) {
     given(m);
     int r = REAL_COND(r_wait, "pthread_cond_wait")(c, m);
     taken(m, __builtin_return_address(0), KIND_MUTEX);
     return r;
 }
 
-int pl_w_pthread_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *t) {
+int pthread_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *t) {
     given(m);
     int r = REAL_COND(r_timedwait, "pthread_cond_timedwait")(c, m, t);
     taken(m, __builtin_return_address(0), KIND_MUTEX);
     return r;
 }
 
-int pl_w_pthread_cond_clockwait(pthread_cond_t *c, pthread_mutex_t *m, clockid_t k,
+int pthread_cond_clockwait(pthread_cond_t *c, pthread_mutex_t *m, clockid_t k,
                            const struct timespec *t) {
     given(m);
     int r = REAL(r_clockwait, "pthread_cond_clockwait")(c, m, k, t);

@@ -1,13 +1,15 @@
 //! How long the middleware holds its locks (play_launch #124, part (a)): the
 //! Rust half of `locks.c`.
 //!
-//! `locks.c` wraps the pthread mutex, read-write lock and condition-wait
-//! entry points and keeps, per lock, the holds and the longest in wall and
-//! CPU time. Here it is switched on (`PLAY_LAUNCH_INTERCEPTION_LOCKS`, which
-//! play_launch sets in its real-time processes when `interception.locks` is
-//! on) and read: once a second, and once more at exit, each lock held since
-//! the last reading becomes one `LockHolds` event. One event per lock and
-//! second, never one per hold, which would be the lock rate.
+//! `libplay_launch_locks.so` (`src/play_launch_locks`) wraps the pthread
+//! mutex, read-write lock and condition-wait entry points and keeps, per
+//! lock, the holds and the longest in wall and CPU time. play_launch preloads
+//! it only into the processes `interception.locks` names, with
+//! `PLAY_LAUNCH_INTERCEPTION_LOCKS` set; this crate interposes nothing. Here
+//! the library is found by name in the process, switched on, and read: once a
+//! second, and once more at exit, each lock held since the last reading
+//! becomes one `LockHolds` event. One event per lock and second, never one
+//! per hold, which would be the lock rate.
 //!
 //! It measures and never changes a lock. What it reports is the largest
 //! hold seen, never a bound.
@@ -22,43 +24,6 @@ use std::{
 
 const ENV: &str = "PLAY_LAUNCH_INTERCEPTION_LOCKS";
 
-/// The names the dynamic linker binds, each a jump (not a call) to its
-/// wrapper in `locks.c`, so the wrapper still sees the original caller's
-/// return address. A cdylib exports only symbols Rust defines; the C ones
-/// would stay local.
-macro_rules! trampolines {
-    ($($name:ident => $target:ident),* $(,)?) => {
-        unsafe extern "C" {
-            $(fn $target();)*
-        }
-        $(
-            #[unsafe(no_mangle)]
-            #[unsafe(naked)]
-            pub unsafe extern "C" fn $name() {
-                #[cfg(target_arch = "x86_64")]
-                core::arch::naked_asm!("jmp {t}", t = sym $target);
-                #[cfg(target_arch = "aarch64")]
-                core::arch::naked_asm!("b {t}", t = sym $target);
-            }
-        )*
-    };
-}
-
-trampolines! {
-    pthread_mutex_lock => pl_w_pthread_mutex_lock,
-    pthread_mutex_trylock => pl_w_pthread_mutex_trylock,
-    pthread_mutex_timedlock => pl_w_pthread_mutex_timedlock,
-    pthread_mutex_clocklock => pl_w_pthread_mutex_clocklock,
-    pthread_mutex_unlock => pl_w_pthread_mutex_unlock,
-    pthread_rwlock_rdlock => pl_w_pthread_rwlock_rdlock,
-    pthread_rwlock_wrlock => pl_w_pthread_rwlock_wrlock,
-    pthread_rwlock_tryrdlock => pl_w_pthread_rwlock_tryrdlock,
-    pthread_rwlock_trywrlock => pl_w_pthread_rwlock_trywrlock,
-    pthread_rwlock_unlock => pl_w_pthread_rwlock_unlock,
-    pthread_cond_wait => pl_w_pthread_cond_wait,
-    pthread_cond_timedwait => pl_w_pthread_cond_timedwait,
-    pthread_cond_clockwait => pl_w_pthread_cond_clockwait,
-}
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
@@ -72,10 +37,41 @@ struct Row {
     kind: u8,
 }
 
-unsafe extern "C" {
-    fn pl_locks_enable(mode: libc::c_int);
-    fn pl_locks_row(i: usize, out: *mut Row) -> libc::c_int;
-    fn pl_locks_lost() -> u64;
+/// The library's entry points, found by name (`dlsym`): it is loaded only
+/// where play_launch preloaded it.
+#[derive(Clone, Copy)]
+struct Library {
+    enable: unsafe extern "C" fn(libc::c_int),
+    row: unsafe extern "C" fn(usize, *mut Row) -> libc::c_int,
+    lost: unsafe extern "C" fn() -> u64,
+}
+
+static LIBRARY: OnceLock<Library> = OnceLock::new();
+
+fn find() -> Option<Library> {
+    // SAFETY: looks up symbols by NUL-terminated name; each, when present,
+    // is the C function of the stated type in `locks.c`.
+    unsafe {
+        let sym = |name: &[u8]| libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr().cast());
+        let (enable, row, lost) = (
+            sym(b"pl_locks_enable\0"),
+            sym(b"pl_locks_row\0"),
+            sym(b"pl_locks_lost\0"),
+        );
+        if enable.is_null() || row.is_null() || lost.is_null() {
+            return None;
+        }
+        Some(Library {
+            enable: std::mem::transmute::<*mut libc::c_void, unsafe extern "C" fn(libc::c_int)>(
+                enable,
+            ),
+            row: std::mem::transmute::<
+                *mut libc::c_void,
+                unsafe extern "C" fn(usize, *mut Row) -> libc::c_int,
+            >(row),
+            lost: std::mem::transmute::<*mut libc::c_void, unsafe extern "C" fn() -> u64>(lost),
+        })
+    }
 }
 
 type Sink = Arc<Mutex<Producer<InterceptionEvent>>>;
@@ -92,11 +88,18 @@ pub(crate) fn enable(sink: &Sink) {
         Ok(_) => 1,
         Err(_) => return,
     };
-    if SINK.set(sink.clone()).is_err() {
+    let Some(library) = find() else {
+        eprintln!(
+            "play_launch_interception: {ENV} is set but libplay_launch_locks.so is not loaded; \
+             no lock holds are measured"
+        );
+        return;
+    };
+    if SINK.set(sink.clone()).is_err() || LIBRARY.set(library).is_err() {
         return;
     }
     // SAFETY: stores a flag the wrappers read.
-    unsafe { pl_locks_enable(mode) };
+    unsafe { (library.enable)(mode) };
     let _ = std::thread::Builder::new()
         .name("pl-locks".into())
         .spawn(|| {
@@ -115,7 +118,7 @@ extern "C" fn flush_at_exit() {
 
 /// One event per lock held since the last call.
 fn flush() {
-    let Some(sink) = SINK.get() else {
+    let (Some(sink), Some(library)) = (SINK.get(), LIBRARY.get()) else {
         return;
     };
     let now = monotonic_ns();
@@ -126,7 +129,7 @@ fn flush() {
         let mut i = 0;
         let mut row = Row::default();
         // SAFETY: `row` is a valid `Row` for the C side to fill.
-        while unsafe { pl_locks_row(i, &mut row) } != 0 {
+        while unsafe { (library.row)(i, &mut row) } != 0 {
             i += 1;
             if row.lock == 0 || row.holds == 0 {
                 continue;
@@ -141,7 +144,7 @@ fn flush() {
         }
     }
     // SAFETY: reads a counter.
-    let lost = unsafe { pl_locks_lost() };
+    let lost = unsafe { (library.lost)() };
     let mut sink = sink.lock();
     for e in &events {
         crate::drop_counter::push_or_count(&mut sink, e);
@@ -179,103 +182,3 @@ fn hold_event(row: &Row, holds: u64, off: u64, now: u64) -> InterceptionEvent {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    unsafe extern "C" {
-        fn pl_real_mutex_lock(m: *mut libc::pthread_mutex_t) -> libc::c_int;
-        fn pl_real_mutex_unlock(m: *mut libc::pthread_mutex_t) -> libc::c_int;
-    }
-
-    fn rows() -> Vec<Row> {
-        let mut out = Vec::new();
-        let (mut i, mut row) = (0, Row::default());
-        while unsafe { pl_locks_row(i, &mut row) } != 0 {
-            i += 1;
-            if row.lock != 0 {
-                out.push(row);
-            }
-        }
-        out
-    }
-
-    /// One test, since the switch is process-wide. The wrappers keep each
-    /// hold (the 2 ms one is the longest, in wall and CPU time), a condition
-    /// wait is not a hold, and the cost of a lock and unlock pair through
-    /// the wrappers is printed and stays small.
-    #[test]
-    fn holds_are_kept_per_lock_and_a_wait_is_not_one() {
-        unsafe { pl_locks_enable(1 | 2 | 4) };
-        let mut m: libc::pthread_mutex_t = libc::PTHREAD_MUTEX_INITIALIZER;
-        let mut c: libc::pthread_cond_t = libc::PTHREAD_COND_INITIALIZER;
-        unsafe {
-            libc::pthread_mutex_lock(&mut m);
-            let start = std::time::Instant::now();
-            while start.elapsed() < std::time::Duration::from_millis(2) {}
-            libc::pthread_mutex_unlock(&mut m);
-            // A 20 ms wait under the mutex, which a hold must not include.
-            libc::pthread_mutex_lock(&mut m);
-            let mut t: libc::timespec = std::mem::zeroed();
-            libc::clock_gettime(libc::CLOCK_REALTIME, &mut t);
-            t.tv_nsec += 20_000_000;
-            if t.tv_nsec >= 1_000_000_000 {
-                t.tv_sec += 1;
-                t.tv_nsec -= 1_000_000_000;
-            }
-            libc::pthread_cond_timedwait(&mut c, &mut m, &t);
-            libc::pthread_mutex_unlock(&mut m);
-        }
-        let addr = &m as *const _ as u64;
-        let row = rows()
-            .into_iter()
-            .find(|r| r.lock == addr)
-            .expect("the mutex");
-        assert_eq!(row.holds, 3, "two holds around the wait, one before");
-        assert!(
-            (2_000_000..15_000_000).contains(&row.max_wall),
-            "{}",
-            row.max_wall
-        );
-        assert!(row.max_cpu >= 1_500_000, "{}", row.max_cpu);
-
-        // The cost: a lock and unlock pair through the wrappers, measuring,
-        // against the same pair forwarded directly.
-        let n = 200_000;
-        let mut m2: libc::pthread_mutex_t = libc::PTHREAD_MUTEX_INITIALIZER;
-        let time = |f: &mut dyn FnMut()| {
-            let s = std::time::Instant::now();
-            for _ in 0..n {
-                f();
-            }
-            s.elapsed().as_nanos() as f64 / n as f64
-        };
-        let direct = time(&mut || unsafe {
-            pl_real_mutex_lock(&mut m2);
-            pl_real_mutex_unlock(&mut m2);
-        });
-        let with_cpu = time(&mut || unsafe {
-            libc::pthread_mutex_lock(&mut m2);
-            libc::pthread_mutex_unlock(&mut m2);
-        });
-        unsafe { pl_locks_enable(1 | 2) };
-        let wrapped = time(&mut || unsafe {
-            libc::pthread_mutex_lock(&mut m2);
-            libc::pthread_mutex_unlock(&mut m2);
-        });
-        unsafe { pl_locks_enable(0) };
-        let off = time(&mut || unsafe {
-            libc::pthread_mutex_lock(&mut m2);
-            libc::pthread_mutex_unlock(&mut m2);
-        });
-        eprintln!(
-            "locks: a lock and unlock pair costs {direct:.0} ns forwarded, {wrapped:.0} ns \
-             measured in wall time ({:.0} ns more), {with_cpu:.0} ns with CPU time ({:.0} ns \
-             more), {off:.0} ns with measuring off",
-            wrapped - direct,
-            with_cpu - direct
-        );
-        assert!(wrapped - direct < 500.0, "{wrapped} vs {direct}");
-        assert!(off - direct < 100.0, "{off} vs {direct}");
-    }
-}

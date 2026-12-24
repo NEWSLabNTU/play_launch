@@ -17,7 +17,10 @@ allowance heavily.
   largest seen, never a bound and never read into `middleware_locks`. A
   condition wait is not a hold. `wall` costs about 35 ns per lock and
   unlock pair; `cpu` also reads the holder's CPU time, about 750 ns. Off by
-  default. Nothing changes how a lock behaves.
+  default. Nothing changes how a lock behaves. The wrappers are their own
+  preload library, `libplay_launch_locks.so`, put only into those processes
+  and only when asked; the option is refused on any CPU but x86_64 until it
+  is built and tested there.
 
 - **Added:** `check` has rlm's Lean checker judge the plan's own proved
   response times. Each CPU's bounded verdicts are written as a certificate

@@ -1351,10 +1351,22 @@ pub(crate) async fn play(
                     crate::cli::config::LockHolds::Wall => Some("1"),
                     crate::cli::config::LockHolds::Cpu => Some("cpu"),
                 };
+                // The wrappers live in a library of their own, preloaded only
+                // here, so no other process has pthread's calls interposed.
+                let locks = match locks {
+                    None => None,
+                    Some(mode) => Some((mode, crate::interception::locks::preload_library()?)),
+                };
                 let mark = |env: &mut std::collections::HashMap<String, String>| {
                     env.insert(jobs::ENV.into(), "1".into());
-                    if let Some(l) = locks {
-                        env.insert(crate::interception::locks::ENV.into(), l.into());
+                    if let Some((mode, lib)) = &locks {
+                        let lib = lib.display().to_string();
+                        let preload = match env.get("LD_PRELOAD") {
+                            Some(existing) if !existing.is_empty() => format!("{existing}:{lib}"),
+                            _ => lib,
+                        };
+                        env.insert("LD_PRELOAD".into(), preload);
+                        env.insert(crate::interception::locks::ENV.into(), (*mode).into());
                     }
                 };
                 for ctx in &mut pure_node_contexts {

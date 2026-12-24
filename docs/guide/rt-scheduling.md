@@ -1310,7 +1310,11 @@ history growth), so run with nodes starting and stopping. `wall` costs about
 holds that spent more than 20 us off the CPU. On a talker and listener under
 `SCHED_FIFO` the longest Fast DDS hold was about 1 ms and the longest rmw
 hold about 1.6 ms, at startup. A lock taken by code of another library
-(inside `libstdc++.so`) is attributed to that one, or not seen.
+(inside `libstdc++.so`) is attributed to that one, or not seen. The
+measuring is a library of its own (`libplay_launch_locks.so`), preloaded only
+into those processes and only when asked, so nothing else has pthread's
+calls interposed. It is built and tested on x86_64 only so far; elsewhere
+`interception.locks` is refused, never dropped in silence.
 
 **Reservations** (`reservations: required`) are analysed together, by earliest
 deadline across their partition: a node's callback ends within its

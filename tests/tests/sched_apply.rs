@@ -1202,6 +1202,20 @@ fn a_real_time_callback_that_blocks_or_overruns_is_reported() {
 /// largest seen. A talker and a listener under SCHED_FIFO, on Fast DDS.
 #[test]
 fn the_middlewares_lock_holds_are_measured_where_asked() {
+    // The wrappers are in a library of their own, preloaded only where asked:
+    // the interceptor, which every intercepted process loads, defines none.
+    let interceptor = fixtures::repo_root()
+        .join("src/play_launch_interception/target/release/libplay_launch_interception.so");
+    let symbols = std::process::Command::new("nm")
+        .args(["-D", "--defined-only"])
+        .arg(&interceptor)
+        .output()
+        .expect("nm runs");
+    let symbols = String::from_utf8_lossy(&symbols.stdout);
+    assert!(
+        !symbols.lines().any(|l| l.contains(" pthread_")),
+        "the interceptor interposes pthread"
+    );
     let env = fixtures::install_env();
     let work = tempfile::TempDir::new().unwrap();
     let launch = work.path().join("pair.launch.xml");
