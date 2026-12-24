@@ -570,6 +570,8 @@ play_log/<timestamp>/
 │   │                               #   feedback loop (`loops`, rlm v0.3.52)
 │   ├── monitor.json                # how long an event waited to be judged (W4)
 │   ├── callbacks.json              # each real-time callback: runs, CPU time, blocking
+│   ├── locks.json                  # how long the middleware held each lock, per real-time
+│   │                               #   process (`interception.locks`, #124): largest seen
 │   ├── calls.json                  # service clients/servers that called or served:
 │   │                               #   requests, answers, open, request legs (phase 95)
 │   ├── endpoint_stats.json         # every pub/sub created: messages, rate, est. bytes,

@@ -146,6 +146,19 @@ chmod +x "$DEST_ROOT/lib/libplay_launch_memlock.so"
 echo "  libplay_launch_memlock.so -> lib/libplay_launch_memlock.so"
 copied=$((copied + 1))
 
+# The library that measures lock holds (src/play_launch_locks, #124).
+LOCKS_SO="$REPO_ROOT/src/play_launch_locks/target/release/libplay_launch_locks.so"
+if [[ ! -f "$LOCKS_SO" ]]; then
+  echo "Error: libplay_launch_locks.so not found:" >&2
+  echo "         $LOCKS_SO" >&2
+  echo "       Run 'just build-locks' first, or 'just build', which does it for you." >&2
+  exit 1
+fi
+cp "$LOCKS_SO" "$DEST_ROOT/lib/"
+chmod +x "$DEST_ROOT/lib/libplay_launch_locks.so"
+echo "  libplay_launch_locks.so -> lib/libplay_launch_locks.so"
+copied=$((copied + 1))
+
 # The E2E preload library (`e2e:` in --config; src/play_launch_e2e). Release
 # only, as above.
 E2E_SO="$REPO_ROOT/src/play_launch_e2e/target/release/libplay_launch_e2e.so"

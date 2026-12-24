@@ -36,6 +36,7 @@ mod ffi_ext;
 mod fields;
 mod introspection;
 mod jobs;
+mod locks;
 mod node_identity;
 mod plugin;
 mod plugin_dispatch;
@@ -942,6 +943,7 @@ fn try_open_producer() -> Option<Arc<Mutex<Producer<InterceptionEvent>>>> {
     drop_counter::install_atexit_report();
     let producer = Arc::new(Mutex::new(producer));
     jobs::enable(&producer);
+    locks::enable(&producer);
     spin::enable(&producer);
     Some(producer)
 }

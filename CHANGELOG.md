@@ -8,6 +8,19 @@ allowance heavily.
 
 ## Unreleased
 
+- **Added:** how long the middleware holds its locks, measured (#124, part
+  (a)). With `interception.locks: wall` or `cpu`, the interceptor wraps the
+  pthread mutex, read-write lock and condition-wait calls of the real-time
+  processes, attributes each hold to the library that took the lock (Fast
+  DDS, Cyclone DDS, an rmw, rcl), and play_launch writes
+  `interception/locks.json`: per lock, the holds and the longest, as the
+  largest seen, never a bound and never read into `middleware_locks`. A
+  condition wait is not a hold. `wall` costs about 35 ns per lock and
+  unlock pair; `cpu` also reads the holder's CPU time, about 750 ns. Off by
+  default. Nothing changes how a lock behaves. The wrappers are their own
+  preload library, `libplay_launch_locks.so`, put only into those processes
+  and only when asked; the option is refused on any CPU but x86_64 until it
+  is built and tested there.
 - **Changed:** rlm v0.3.66.
   A platform file's `nice`, multi-CPU `cpus` and `uclamp` reach a launch
   (#39); they used to be accepted, warned about (`sched:not-carried`) and

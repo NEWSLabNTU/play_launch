@@ -143,6 +143,7 @@ build: check-submodules
     just build-interception
     just build-e2e
     just build-memlock
+    just build-locks
     just build-bpf-helper
     just build-partition-helper
     # The layer-2 developer binary. `play_launch` carries every verb a user
@@ -338,6 +339,18 @@ build-memlock:
     mkdir -p target/release
     [ "$dir/release/$so" -ef "target/release/$so" ] || cp -f "$dir/release/$so" target/release/
     echo "Built: src/play_launch_memlock/target/release/$so"
+
+# The library that measures lock holds (#124), preloaded only where
+# `interception.locks` asks. Plain C compiled alone: a Rust cdylib would
+# export only Rust's own symbols, and this one exists to export pthread's.
+build-locks:
+    #!/usr/bin/env bash
+    set -e
+    cd src/play_launch_locks
+    mkdir -p target/release
+    cc -std=gnu11 -O2 -fPIC -shared -Wall -Werror -o target/release/libplay_launch_locks.so \
+        src/locks.c -ldl
+    echo "Built: src/play_launch_locks/target/release/libplay_launch_locks.so"
 
 # Build the helper that watches real-time CPUs, beside the colcon-built ones.
 # Needs clang: its kernel program is compiled from C.
@@ -615,7 +628,7 @@ clean:
     # standalone build, while a fresh container had only colcon's redirected
     # target dir and nothing in the canonical path.
     rm -rf src/ros-launch-resolve/target
-    rm -rf src/play_launch_interception/target src/spsc_shm/target src/play_launch_e2e/target src/play_launch_memlock/target src/play_launch_bpf_helper/target src/play_launch_partition_helper/target
+    rm -rf src/play_launch_interception/target src/spsc_shm/target src/play_launch_e2e/target src/play_launch_memlock/target src/play_launch_locks/target src/play_launch_bpf_helper/target src/play_launch_partition_helper/target
     rm -rf .cargo/config.toml
     rm -rf play_log tmp *.egg-info
     scripts/bundle_wheel.sh --clean
@@ -771,6 +784,7 @@ build-test-fixtures:
     # example it checks only those two, and says so.
     just build-e2e
     just build-memlock
+    just build-locks
     just build-bpf-helper
     just build-partition-helper
     (cd src/play_launch && cargo build --release --example e2e_rclrs_listener 2>&1 | tail -1)
@@ -1466,6 +1480,11 @@ check:
 
     step "play_launch_memlock (clippy + rustfmt + tests)" \
         bash -c 'cd src/play_launch_memlock && cargo +nightly fmt --check && cargo clippy --all-targets -- -D warnings && cargo test -q'
+
+    # The lock measurement library (#124): its test runs the C it ships, in
+    # release, since it also measures what each lock and unlock costs.
+    step "play_launch_locks (clippy + rustfmt + tests)" \
+        bash -c 'cd src/play_launch_locks && cargo +nightly fmt --check && cargo clippy --all-targets -- -D warnings && cargo test -q --release'
 
     step "Python (ruff)" python3 -m ruff check python/
     # #107: the parity comparator reads a node-keyed param section as that

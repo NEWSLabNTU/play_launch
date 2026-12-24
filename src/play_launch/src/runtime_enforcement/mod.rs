@@ -1236,6 +1236,7 @@ impl RuleEngine {
             | EventKind::LifecycleTransition
             | EventKind::FieldValue
             | EventKind::JobEnd
+            | EventKind::LockHolds
             | EventKind::FirstSpin
             | EventKind::ServiceClientInit
             | EventKind::ServiceServerInit

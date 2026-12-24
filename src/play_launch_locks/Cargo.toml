@@ -1,0 +1,20 @@
+[package]
+name = "play_launch_locks"
+version = "0.1.0"
+edition = "2024"
+description = "LD_PRELOAD library that measures how long a process holds its pthread locks"
+license = "Apache-2.0"
+
+# The shipped library is src/locks.c compiled alone (`just build-locks`).
+# This crate links it statically so that `cargo test` measures the same code.
+[lib]
+crate-type = ["rlib"]
+
+# Not part of the main workspace: built standalone (no colcon deps).
+[workspace]
+
+[build-dependencies]
+cc = "1"
+
+[dependencies]
+libc = "0.2"

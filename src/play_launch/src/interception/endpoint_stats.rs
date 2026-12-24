@@ -227,6 +227,8 @@ pub(crate) struct EndpointTracker {
     pub(crate) calls: super::calls::CallBook,
     /// What each real-time callback used (`jobs.rs`).
     pub(super) jobs: super::jobs::JobBook,
+    /// How long locks were held (`locks.rs`, #124).
+    pub(super) locks: super::locks::LockBook,
 }
 
 /// `/clock` as published: its value (the interceptor reads a
@@ -321,6 +323,7 @@ impl EndpointTracker {
             | EventKind::ServiceResponseTaken => self.calls.observe(child, member, event),
             EventKind::TfFramesDeclared => self.tf.observe_names(event),
             EventKind::FieldValue => self.fields.observe(child, event),
+            EventKind::LockHolds => self.locks.observe(child, event),
             EventKind::JobEnd => {
                 let node = self
                     .owners

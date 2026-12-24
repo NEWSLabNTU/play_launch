@@ -1262,6 +1262,107 @@ fn a_real_time_callback_that_blocks_or_overruns_is_reported() {
         "{bad:#}"
     );
     assert_eq!(row("/good")["over_budget"], 0);
+    // #124: lock holds are measured only where asked.
+    assert!(!log.join("interception/locks.json").exists());
+    let _ = proc.try_wait();
+}
+
+/// #124 (a): with `interception.locks: cpu`, the real-time processes report
+/// how long the middleware held each lock, attributed to its library, as the
+/// largest seen. A talker and a listener under SCHED_FIFO, on Fast DDS.
+#[test]
+fn the_middlewares_lock_holds_are_measured_where_asked() {
+    // The wrappers are in a library of their own, preloaded only where asked:
+    // the interceptor, which every intercepted process loads, defines none.
+    let interceptor = fixtures::repo_root()
+        .join("src/play_launch_interception/target/release/libplay_launch_interception.so");
+    let symbols = std::process::Command::new("nm")
+        .args(["-D", "--defined-only"])
+        .arg(&interceptor)
+        .output()
+        .expect("nm runs");
+    let symbols = String::from_utf8_lossy(&symbols.stdout);
+    assert!(
+        !symbols.lines().any(|l| l.contains(" pthread_")),
+        "the interceptor interposes pthread"
+    );
+    let env = fixtures::install_env();
+    let work = tempfile::TempDir::new().unwrap();
+    let launch = work.path().join("pair.launch.xml");
+    std::fs::write(
+        &launch,
+        "<launch><node pkg=\"demo_nodes_cpp\" exec=\"talker\" name=\"talker\"/>\
+         <node pkg=\"demo_nodes_cpp\" exec=\"listener\" name=\"listener\"/></launch>",
+    )
+    .unwrap();
+    let sched = work.path().join("pair.system.posix.yaml");
+    std::fs::write(
+        &sched,
+        "target: posix\npriority_assignment: manual\noverrides:\n  \
+         talker: { sched_class: SCHED_FIFO, priority: 20, core: 0 }\n  \
+         listener: { sched_class: SCHED_FIFO, priority: 21, core: 0 }\n",
+    )
+    .unwrap();
+    let config = work.path().join("config.yaml");
+    std::fs::write(&config, "interception:\n  locks: cpu\n").unwrap();
+    let mut cmd = fixtures::play_launch_cmd(&env);
+    cmd.current_dir(work.path())
+        .args(["launch", "--disable-web-ui", "--sched-apply", "warn"])
+        .args(["--interception", "on", "--config"])
+        .arg(&config)
+        .arg("--sched")
+        .arg(&sched)
+        .env(
+            "PLAY_LAUNCH_INTERCEPTION_SO",
+            fixtures::repo_root()
+                .join("src/play_launch_interception/target/release/libplay_launch_interception.so"),
+        )
+        .arg(&launch)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut proc = ManagedProcess::spawn(&mut cmd).expect("spawn play_launch");
+    let log = work.path().join("play_log/latest");
+    std::thread::sleep(Duration::from_secs(8));
+    // SAFETY: signals the play_launch this test started.
+    unsafe { libc::kill(proc.id() as i32, libc::SIGINT) };
+    let file = log.join("interception/locks.json");
+    let start = std::time::Instant::now();
+    while !file.exists() {
+        assert!(
+            start.elapsed().as_secs() < 20,
+            "locks.json never written: {:?}\n{}\n{}",
+            std::fs::read_dir(log.join("interception"))
+                .map(|d| d.flatten().map(|e| e.file_name()).collect::<Vec<_>>()),
+            std::fs::read_to_string(log.join("play_launch.log"))
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| l.contains("nterception") || l.contains("lock"))
+                .take(20)
+                .collect::<Vec<_>>()
+                .join("\n"),
+            std::fs::read_to_string(log.join("node/talker/cmdline")).unwrap_or_default()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    let locks: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert!(locks["note"].as_str().unwrap().contains("never a bound"));
+    assert_eq!(locks["cpu_time"], true, "{locks:#}");
+    let processes = locks["processes"].as_array().unwrap();
+    assert_eq!(processes.len(), 2, "{locks:#}");
+    for p in processes {
+        eprintln!("locks: {} {}", p["member"], p["by_library"]);
+        let fast = p["by_library"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["library"] == "Fast DDS")
+            .unwrap_or_else(|| panic!("no Fast DDS lock in {p:#}"));
+        assert!(fast["holds"].as_u64().unwrap() > 10, "{p:#}");
+        assert!(fast["largest_hold_us"].as_f64().unwrap() > 0.0, "{p:#}");
+        assert!(fast["largest_hold_cpu_us"].as_f64().is_some(), "{p:#}");
+    }
     let _ = proc.try_wait();
 }
 

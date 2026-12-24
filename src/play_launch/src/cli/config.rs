@@ -478,6 +478,18 @@ fn default_stale_after_ms() -> u64 {
 /// When enabled, play_launch injects `libplay_launch_interception.so` via
 /// LD_PRELOAD into all managed nodes, giving transparent data flow visibility
 /// without modifying user code.
+/// What `interception.locks` measures (play_launch #124).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LockHolds {
+    #[default]
+    Off,
+    /// Wall time of each hold.
+    Wall,
+    /// Wall time and the holder's CPU time.
+    Cpu,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct InterceptionSettings {
     /// Enable interception. Unset (the default) leaves the decision to
@@ -519,6 +531,17 @@ pub struct InterceptionSettings {
     /// events to record.
     #[serde(default)]
     pub events: bool,
+
+    /// How long the middleware holds its locks, in the real-time processes
+    /// (play_launch #124): `off` (default), `wall` or `cpu`. Written to
+    /// `interception/locks.json` at the end of the run, per lock: holds and
+    /// the longest, as the largest seen, never a bound. `wall` costs about
+    /// 35 ns per lock and unlock pair and counts time the holder was
+    /// preempted; `cpu` also reads the holder's CPU time, about 750 ns per
+    /// pair, for a measurement run. Needs interception and a plan with
+    /// real-time nodes.
+    #[serde(default)]
+    pub locks: LockHolds,
 
     /// SPSC ring buffer capacity per child process (default: 65536)
     #[serde(default = "default_ring_capacity")]
@@ -594,6 +617,7 @@ impl Default for InterceptionSettings {
             stats: default_true(),
             trace: false,
             events: false,
+            locks: LockHolds::Off,
             ring_capacity: default_ring_capacity(),
             declared_fields: Vec::new(),
         }
