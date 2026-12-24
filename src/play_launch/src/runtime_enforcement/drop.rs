@@ -91,8 +91,15 @@ impl LossWindow {
 /// How one sample reached a subscription that should have taken it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lost {
-    /// Not taken by the time it was settled.
+    /// Still not taken when the run ended and every ring was drained.
     Never,
+    /// Not taken when it was settled, `waited_ns` after its publish (read
+    /// up to, on a timed link; on the local clock, on an untimed one). A
+    /// take may still follow, and would be late, so this says only what was
+    /// seen, never that the sample was not delivered (#199). `timed` says
+    /// whether the wait was the subscription's `max_latency` (synced clocks)
+    /// or the settle window (an untimed link, where a late take is on time).
+    NotTaken { waited_ns: u64, timed: bool },
     /// Taken this long after its publish, past the bound.
     Late { latency_ns: u64 },
     /// Taken this long after its publish, within the clocks' offset of the
@@ -238,7 +245,14 @@ impl LossMonitor {
                 done.push(sub);
                 let took = self.taken.get_mut(&sub).and_then(|t| t.remove(&stamp));
                 let lost = match took.map(|at| at.saturating_sub(pub_ns)) {
-                    None => Some(Lost::Never),
+                    None if all_read => Some(Lost::Never),
+                    None => {
+                        let seen_to = if bound.timed { read_to_ns } else { now_ns };
+                        Some(Lost::NotTaken {
+                            waited_ns: seen_to.saturating_sub(pub_ns),
+                            timed: bound.timed,
+                        })
+                    }
                     Some(_) if !bound.timed => None,
                     Some(latency_ns)
                         if latency_ns > bound.max_latency_ns.saturating_add(bound.offset_ns) =>
@@ -337,7 +351,15 @@ mod tests {
         assert_eq!(
             v,
             vec![
-                (7, 2, Lost::Never, Some(60)),
+                (
+                    7,
+                    2,
+                    Lost::NotTaken {
+                        waited_ns: 40 + SETTLE_NS - 30,
+                        timed: true
+                    },
+                    Some(60)
+                ),
                 (7, 3, Lost::Late { latency_ns: 50 }, Some(70))
             ]
         );
@@ -428,7 +450,15 @@ mod tests {
         let b = |s| Some(bound(if s == 1 { 10 } else { SETTLE_NS }));
         assert_eq!(
             m.settle(20, 20, false, b),
-            vec![(1, 5, Lost::Never, Some(10))]
+            vec![(
+                1,
+                5,
+                Lost::NotTaken {
+                    waited_ns: 20,
+                    timed: true
+                },
+                Some(10)
+            )]
         );
         assert_eq!(m.pending.len(), 1);
         m.take(2, Some(5), 30);
@@ -454,7 +484,42 @@ mod tests {
         };
         assert_eq!(
             m.settle(10 + SETTLE_NS, 10 + SETTLE_NS, false, untimed),
-            vec![(1, 6, Lost::Never, None)]
+            vec![(
+                1,
+                6,
+                Lost::NotTaken {
+                    waited_ns: SETTLE_NS,
+                    timed: false
+                },
+                None
+            )]
+        );
+    }
+
+    /// A sample settled while the run goes on is "not taken" for as long as
+    /// was seen; only one still untaken once the run has ended and every
+    /// ring is drained is "never" taken (#199).
+    #[test]
+    fn only_a_sample_untaken_at_the_end_is_never_taken() {
+        let mut m = LossMonitor::default();
+        m.subscribe(1, 0);
+        m.publish(Some(5), 0);
+        m.publish(Some(6), 100);
+        assert_eq!(
+            m.settle(50, 50, false, |_| Some(bound(10))),
+            vec![(
+                1,
+                5,
+                Lost::NotTaken {
+                    waited_ns: 50,
+                    timed: true
+                },
+                Some(10)
+            )]
+        );
+        assert_eq!(
+            m.settle(200, 200, true, |_| Some(bound(10))),
+            vec![(1, 6, Lost::Never, Some(110))]
         );
     }
 }
