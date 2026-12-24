@@ -163,8 +163,9 @@ note = "A link whose stated or measured latency exceeds the hop's bound is repor
 status = "planned"
 [property.monitor]
 status = "partial"
-note = "A late take is not reported by itself: it counts as not on time for `max_outage` and as lost on a `lossless` topic. The Health page reports slow delivery against its own threshold, not the contract's."
+note = "A take later than its link's `max_transport` after its publish is reported (`transport-runtime`), across a link whose clocks are synchronised or whose offset the target states; across any other link it is unverified. A take past the subscriber's `max_latency` is not reported by itself: it counts as not on time for `max_outage` and as lost on a `lossless` topic. The Health page reports slow delivery against its own threshold, not the contract's."
 evidence = [
+  { kind = "monitor-key", ref = "transport-runtime" },
   { kind = "monitor-key", ref = "outage-runtime" },
   { kind = "monitor-key", ref = "lossless-runtime" },
   { kind = "health", ref = "delivery_latency" },

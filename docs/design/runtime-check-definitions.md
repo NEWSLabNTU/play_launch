@@ -33,6 +33,7 @@ and no test notices.
 | `sub.availability` | `availability-runtime` | none | `Availability` |
 | `sub.outages` | `outages-runtime` | none | `Outages` |
 | `topics.lossless` | `lossless-runtime` | none | `Lossless` |
+| `links.max_transport` (one take) | `transport-runtime` (take minus publish by stamp, widened by the link's ε; untimed link unverified, #141) | none | none |
 | `pub.min_rate` | `rate-hierarchy-runtime` | `rate-hierarchy-runtime` | `MinRate` (nano-ros runs it) |
 | `sub.min_rate` | `sub-rate-runtime` | none | `SubMinRate` |
 | `max_rate` | `max-rate-runtime` | none | none |
