@@ -115,7 +115,10 @@ pub fn callback_conditions(rows: &[CallbackUse]) -> Vec<Condition> {
         }
         if let Some((r, n)) = of_node()
             .filter_map(|r| Some((r, r.blocked.filter(|&n| n > 0)?)))
-            .max_by(|a, b| a.0.blocked_longest_us.total_cmp(&b.0.blocked_longest_us))
+            .max_by(|a, b| {
+                let longest = |r: &CallbackUse| r.blocked_longest_us.unwrap_or_default();
+                longest(a.0).total_cmp(&longest(b.0))
+            })
         {
             out.push(condition(
                 node,
@@ -126,7 +129,10 @@ pub fn callback_conditions(rows: &[CallbackUse]) -> Vec<Condition> {
                     "{}: {n} of {} runs waited for something (a sleep, a lock, a file, a \
                      device); the longest took {:.0} us with {:.0} us of CPU time. Response \
                      times are analysed as if this never happens",
-                    r.callback, r.runs, r.blocked_longest_us, r.blocked_longest_cpu_us
+                    r.callback,
+                    r.runs,
+                    r.blocked_longest_us.unwrap_or_default(),
+                    r.blocked_longest_cpu_us.unwrap_or_default()
                 ),
             ));
         }

@@ -17,6 +17,48 @@ allowance heavily.
   that if the node creates a `TransformListener(spin_thread=True)`, that
   spins it, so endpoints created after the listener come after the node's
   first spin.
+- **Fixed:** the interception monitor's CPU time grew with the length of a
+  run (#201): 2% to 45% of a core over 20 minutes at a constant 650
+  events/s, past its 2 ms-per-period limit. Each callback end (`JobEnd`),
+  lock report and field value made a new per-topic entry keyed by a value
+  that is no topic (the callback's elapsed time), and every 10 ms sweep
+  walked them all. They make no topic state now; on `rt_av_demo` the
+  monitor stays at about 0.5% of a core.
+- **Fixed:** timer-path verdicts in multi-threaded containers no longer
+  include the executor-lock wait (#202, rlm K53). A thread of a
+  multi-threaded executor whose timer callback has returned waits on the
+  executor's lock until its next `rcl_wait`, and the callback's recorded
+  window only closes there, so `path-latency-runtime` judged a controller
+  that publishes 2.6 ms into its tick as taking up to 1324 ms. A timer
+  path's response now runs from the callback's start to its latest publish
+  of the path's outputs on its thread, as rlm defines it, and a callback
+  that publishes none of them is not a job of the path (no verdict, no job
+  counted). Which callbacks are a path's is told by the timer's id, not
+  its thread (a multi-threaded executor runs one timer on many threads):
+  a callback is the path's only if it published an output of the path no
+  other timer published, so a diagnostic updater's ticks publishing
+  `diagnostics` are not jobs of a controller path that lists it, and a
+  path whose outputs all have several timers is reported unverified
+  ("published by callbacks of more than one timer"). A job attributed
+  through an output is held for 10 s after that output's first publish
+  and judged only if the output still has one timer then (or at the end
+  of the run), so a second timer that starts publishing within that time
+  cannot be mistaken. `measure` reads the same:
+  `measured.paths` for a timer path is start to the latest publish for
+  `max` and the percentiles, start to the earliest for `min`, over the
+  callbacks that published (its `n`), never the callback's elapsed time;
+  the cost stays every callback's CPU time. In `callbacks.json`,
+  `elapsed_max_us`, `blocked_longest_us` and `blocked_longest_cpu_us` are
+  now `null` for a process whose executor has several threads, as
+  `blocked` already was, since they hold the same wait. Unchanged, because
+  the wait is not in them: `over_budget` and `rt_budget_exceeded` (CPU
+  time; a thread waiting on the lock sleeps), `rt_callback_blocked`
+  (already skipped such processes), `measured.timers` jitter (read from the
+  callback's start), and a non-timer callback's end used to pair a
+  restamped output with its take (a later callback on the thread cannot
+  start before it). `events.jsonl` still records each callback's raw
+  elapsed time.
+
 - **Fixed:** `path-latency-runtime` judges paths it used to give up on
   (#186, the judging half). A path's verdict is reached at the end of the
   run: one whose node published before its first take (a validator's
@@ -54,6 +96,22 @@ allowance heavily.
   path it triggers. The scheduler (rlm derive) already routed them, so
   `check` and the plan now take the same route. On the autoware-contract
   trees no chain moves today: none routes through a call yet.
+- **Fixed:** a node's own take inside a callback no longer ends the
+  callback's job (#186). The interception layer treated every `rcl_take`
+  as the start of a new callback, but nodes also poll subscriptions from
+  inside a callback (Autoware's `take_data()`, `take_and_update()`,
+  `sub->take()`). A timer's job therefore ended at its first poll, and a
+  poll that found nothing left no job open. A take now counts as a
+  callback boundary only when an executor could have made it: its handle
+  is in a wait set the process waited on. On an Autoware planning
+  simulator run this left 18 timer paths, among them mrm_handler's,
+  vehicle_cmd_gate's and behavior_path_planner's, with no publish inside
+  their timer's job, so their `max_latency` was not judged. **Every reader
+  of a job's cost changes for polling callbacks:** `callbacks.json` and
+  Health's `rt_budget_exceeded` and `rt_callback_blocked` now charge the
+  work after the poll to the callback that did it. Before, they charged it
+  to the poll's own short job or to nothing, so their numbers were too
+  low. Expect them to rise for any node that polls.
 - **Changed:** rlm v0.3.67. The scheduler now routes an event chain
   through a service call (rlm K51), so a chain that crosses one is ranked
   as a chain rather than its nodes as unchained work. Four fixture plans

@@ -6,11 +6,30 @@
 //!   publish, on the same thread, of an output carrying the same
 //!   `header.stamp` (`measure`'s pairing): the latest such take before the
 //!   publish starts the job.
-//! - A timer path's job is one timer callback, from the interceptor's
-//!   `JobEnd` (sent for real-time processes, and for every process under
-//!   `--record-events`). A timer is the path's once one of its callbacks
-//!   published one of the path's outputs on its thread and inside it; from
-//!   then on every callback of that timer is a job of the path.
+//! - A timer path's job is one timer callback that publishes one of the
+//!   path's outputs, from the interceptor's `JobEnd` (sent for real-time
+//!   processes, and for every process under `--record-events`). Its response
+//!   runs from the callback's start to the latest publish of the path's
+//!   outputs on its thread inside it (rlm register K53: a path's measured
+//!   response runs from its callback's start to its publish), never to the
+//!   job's end: in a multi-threaded executor a thread whose callback has
+//!   returned waits on the executor's lock before its next `rcl_wait`, and
+//!   the job only closes there (play_launch #202).
+//! - Which timer's callbacks are the path's is told by the timer's id, not
+//!   by the thread, since a multi-threaded executor runs one timer on many
+//!   threads. Each output records the timer ids whose callbacks published
+//!   it. A callback is a job of the path only if it published an output of
+//!   the path that no other timer has published: an output two timers
+//!   publish (a controller's `diagnostics`, also published by its
+//!   diagnostic updater's timer) says nothing about whose callback it is.
+//!   A path whose outputs all are such is unverified, never judged.
+//! - A second timer may publish a shared output only after the first has
+//!   ticked for a while. So a job attributed through an output is held for
+//!   [`SETTLE_NS`] after that output's first publish, and judged when it is
+//!   released (or at the end of the run) only if the output still has one
+//!   timer. Only a timer whose first publish of an output comes later than
+//!   that can still be mistaken for another; from then on that output no
+//!   longer attributes.
 //!
 //! - A path that takes an input and publishes with another stamp (a node
 //!   that restamps, or a service handler: requests carry none) is paired
@@ -28,13 +47,17 @@
 //! first take) used to be latched unverified by its early publishes.
 
 use super::view::PathLatencyWatch;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 
 /// Takes remembered per thread, newest last: enough for a node that takes
 /// several inputs before it publishes.
 pub const TAKES_PER_THREAD: usize = 64;
 /// Output publishes of timer paths remembered per thread.
 pub const PUBLISHES_PER_THREAD: usize = 32;
+/// How long after an output's first publish a timer job attributed through
+/// it is held, in case another timer publishes it too: ten periods of
+/// diagnostic_updater's default 1 s.
+pub const SETTLE_NS: u64 = 10_000_000_000;
 
 /// One take of a path input.
 #[derive(Debug, Clone)]
@@ -85,6 +108,36 @@ pub enum Unverified {
     NoTakeCarried,
     /// No timer callback was seen to publish its outputs.
     NoTimerCallback,
+    /// Each of its outputs that a timer callback published was published
+    /// by callbacks of two or more timers, so none tells its callbacks.
+    AmbiguousTimer,
+}
+
+/// One output of timer paths.
+#[derive(Debug, Default)]
+struct TimerOutput {
+    /// The timer paths that list it.
+    paths: Vec<usize>,
+    /// The rcl timer ids whose callbacks published it.
+    timers: Vec<u64>,
+    /// When a timer callback first published it.
+    first_ns: Option<u64>,
+}
+
+impl TimerOutput {
+    /// Only timer `id` was seen to publish it.
+    fn only(&self, id: u64) -> bool {
+        self.timers == [id]
+    }
+}
+
+/// A timer job waiting for its outputs to settle.
+#[derive(Debug)]
+struct Held {
+    job: Job,
+    timer: u64,
+    /// The outputs that attributed it.
+    by: Vec<usize>,
 }
 
 /// The monitor's state.
@@ -96,10 +149,13 @@ pub struct PathLatencyBook {
     by_output: HashMap<String, Vec<usize>>,
     /// Thread -> its recent takes of path inputs.
     takes: HashMap<u32, VecDeque<Take>>,
-    /// Thread -> its recent publishes on timer paths' outputs.
+    /// Output publisher ref of a timer path -> its index in `timer_outputs`.
+    timer_output_of: HashMap<String, usize>,
+    timer_outputs: Vec<TimerOutput>,
+    /// Thread -> its recent publishes on timer paths' outputs (time, output).
     timer_pubs: HashMap<u32, VecDeque<(u64, usize)>>,
-    /// (thread, rcl timer id) -> the timer paths it runs.
-    timers: HashMap<(u32, u64), Vec<usize>>,
+    /// Timer jobs held until their outputs settle, oldest first.
+    held: VecDeque<Held>,
     /// Thread -> when its latest callback ended.
     callback_end: HashMap<u32, u64>,
     pub state: Vec<PathState>,
@@ -117,6 +173,14 @@ impl PathLatencyBook {
             }
             for r in &p.outputs {
                 b.by_output.entry(r.clone()).or_default().push(i);
+                if p.inputs.is_empty() {
+                    let n = b.timer_outputs.len();
+                    let o = *b.timer_output_of.entry(r.clone()).or_insert(n);
+                    if o == n {
+                        b.timer_outputs.push(TimerOutput::default());
+                    }
+                    b.timer_outputs[o].paths.push(i);
+                }
             }
         }
         b
@@ -186,17 +250,20 @@ impl PathLatencyBook {
     ) -> Vec<Job> {
         let mut jobs = Vec::new();
         let mut missed = Vec::new();
-        for i in Self::paths_of(&self.by_output, refs) {
+        let refs: Vec<&String> = refs.collect();
+        // A timer path's output: remembered for the callback that ends later.
+        if tid != 0 {
+            for o in refs.iter().filter_map(|r| self.timer_output_of.get(*r)) {
+                let q = self.timer_pubs.entry(tid).or_default();
+                if q.len() == PUBLISHES_PER_THREAD {
+                    q.pop_front();
+                }
+                q.push_back((t_ns, *o));
+            }
+        }
+        for i in Self::paths_of(&self.by_output, refs.into_iter()) {
             self.state[i].publishes += 1;
             if paths[i].inputs.is_empty() {
-                // A timer path: remembered for the callback that ends later.
-                if tid != 0 {
-                    let q = self.timer_pubs.entry(tid).or_default();
-                    if q.len() == PUBLISHES_PER_THREAD {
-                        q.pop_front();
-                    }
-                    q.push_back((t_ns, i));
-                }
                 continue;
             }
             let takes = self.takes.get(&tid);
@@ -242,39 +309,96 @@ impl PathLatencyBook {
         jobs
     }
 
-    /// A timer callback ended: `id` on `tid`, `elapsed_ns` long, ending at
-    /// `end_ns`. Returns the jobs it is, one per path its timer runs.
+    /// A callback of timer `id` ended on `tid`, `elapsed_ns` long, ending at
+    /// `end_ns`. Returns the jobs judged now: this callback's, for each path
+    /// with an output it published on `tid` inside it that only timer `id`
+    /// has published, once that output has settled, and earlier held jobs
+    /// that settle now. Each runs from its callback's start to its latest
+    /// publish of the path's outputs. The window's end is not the
+    /// callback's: a thread of a multi-threaded executor waits on the
+    /// executor's lock after the callback returns, inside the window
+    /// (play_launch #202).
     pub fn timer_job(&mut self, tid: u32, id: u64, elapsed_ns: u64, end_ns: u64) -> Vec<Job> {
         self.callback_ended(tid, end_ns);
-        let key = (tid, id);
-        if !self.timers.contains_key(&key) {
-            let start = end_ns.saturating_sub(elapsed_ns);
-            let found: HashSet<usize> = self
-                .timer_pubs
-                .get(&tid)
-                .into_iter()
-                .flatten()
-                .filter(|(t, _)| (start..=end_ns).contains(t))
-                .map(|(_, i)| *i)
-                .collect();
-            if found.is_empty() {
-                return Vec::new();
+        let start = end_ns.saturating_sub(elapsed_ns);
+        // output -> its latest publish in the window.
+        let mut latest: HashMap<usize, u64> = HashMap::new();
+        if let Some(q) = self.timer_pubs.get_mut(&tid) {
+            for &(t, o) in q.iter().filter(|(t, _)| (start..=end_ns).contains(t)) {
+                let e = latest.entry(o).or_insert(t);
+                *e = (*e).max(t);
             }
-            let mut paths: Vec<usize> = found.into_iter().collect();
-            paths.sort_unstable();
-            self.timers.insert(key, paths);
+            // A later callback on the thread starts after this one ended.
+            q.retain(|&(t, _)| t > end_ns);
         }
-        self.timers[&key]
-            .iter()
-            .map(|&i| {
-                self.state[i].jobs += 1;
-                Job {
+        for (&o, &t) in &latest {
+            let out = &mut self.timer_outputs[o];
+            if !out.timers.contains(&id) {
+                out.timers.push(id);
+            }
+            out.first_ns = Some(out.first_ns.map_or(t, |f| f.min(t)));
+        }
+        let mut paths: Vec<usize> = latest
+            .keys()
+            .flat_map(|&o| self.timer_outputs[o].paths.iter().copied())
+            .collect();
+        paths.sort_unstable();
+        paths.dedup();
+        for i in paths {
+            let mine = |o: &usize| self.timer_outputs[*o].paths.contains(&i);
+            let by: Vec<usize> = latest
+                .keys()
+                .copied()
+                .filter(|o| mine(o) && self.timer_outputs[*o].only(id))
+                .collect();
+            if by.is_empty() {
+                continue;
+            }
+            let publish = latest
+                .iter()
+                .filter(|(o, _)| mine(o))
+                .map(|(_, &t)| t)
+                .max()
+                .unwrap_or(start);
+            self.held.push_back(Held {
+                job: Job {
                     path: i,
-                    response_ns: elapsed_ns,
+                    response_ns: publish - start,
                     end_ns,
-                }
-            })
-            .collect()
+                },
+                timer: id,
+                by,
+            });
+        }
+        self.release(Some(end_ns))
+    }
+
+    /// The held jobs whose outputs settled by `now_ns` (all, at the end of
+    /// the run: `None`), each judged only if an output that attributed it
+    /// still has only its timer.
+    fn release(&mut self, now_ns: Option<u64>) -> Vec<Job> {
+        let settled = |out: &TimerOutput| {
+            now_ns.is_none_or(|now| out.first_ns.is_some_and(|f| now >= f + SETTLE_NS))
+        };
+        let mut jobs = Vec::new();
+        let mut keep = VecDeque::new();
+        for h in std::mem::take(&mut self.held) {
+            if !h.by.iter().all(|&o| settled(&self.timer_outputs[o])) {
+                keep.push_back(h);
+            } else if h.by.iter().any(|&o| self.timer_outputs[o].only(h.timer)) {
+                self.state[h.job.path].jobs += 1;
+                jobs.push(h.job);
+            }
+        }
+        self.held = keep;
+        jobs.sort_by_key(|j| (j.end_ns, j.path));
+        jobs
+    }
+
+    /// At the end of the run, before [`Self::unverified`]: every job still
+    /// held, judged by what the whole run saw.
+    pub fn flush(&mut self) -> Vec<Job> {
+        self.release(None)
     }
 
     /// At the end of the run: each path no job was judged for, and why.
@@ -291,7 +415,19 @@ impl PathLatencyBook {
                     // A timer path that never published: nothing to say.
                     continue;
                 }
-                Unverified::NoTimerCallback
+                // Outputs timer callbacks published: all by several timers?
+                let outs: Vec<&TimerOutput> = paths[i]
+                    .outputs
+                    .iter()
+                    .filter_map(|r| self.timer_output_of.get(r))
+                    .map(|&o| &self.timer_outputs[o])
+                    .filter(|o| !o.timers.is_empty())
+                    .collect();
+                if !outs.is_empty() && outs.iter().all(|o| o.timers.len() > 1) {
+                    Unverified::AmbiguousTimer
+                } else {
+                    Unverified::NoTimerCallback
+                }
             } else if st.takes == 0 {
                 Unverified::NotTriggered
             } else if st.unattributed == 0 {
@@ -430,18 +566,114 @@ mod tests {
         );
     }
 
+    /// A callback is a job of the timer path whose output it published on
+    /// its thread inside it; one that published nothing is not judged. The
+    /// job is held until the output settles, or the run ends.
     #[test]
-    fn a_timer_is_the_paths_once_a_callback_of_it_published_its_output() {
+    fn a_timer_callback_is_a_job_of_the_paths_it_published_for() {
         let paths = [watch("/n/tick", &[], &["/n/out"])];
         let mut b = PathLatencyBook::new(&paths);
-        // A callback that published nothing, before the timer is known.
-        assert!(b.timer_job(7, 42, 10, 50).is_empty());
-        // One that published inside itself, on its thread.
+        assert!(b.timer_job(7, 42, 10, 50).is_empty(), "published nothing");
         b.publish(&paths, refs("/n/out").iter(), 7, None, 95);
-        assert_eq!(b.timer_job(7, 42, 10, 100).len(), 1);
-        // From then on every callback of it is a job, publishing or not.
-        assert_eq!(b.timer_job(7, 42, 30, 200)[0].response_ns, 30);
-        // Another timer on the thread is not.
-        assert!(b.timer_job(7, 43, 10, 300).is_empty());
+        assert!(b.timer_job(7, 42, 10, 100).is_empty(), "held to settle");
+        // A later callback that publishes nothing is not a job of it.
+        assert!(b.timer_job(7, 42, 30, 200).is_empty());
+        // A publish on another thread is not this callback's.
+        b.publish(&paths, refs("/n/out").iter(), 8, None, 295);
+        assert!(b.timer_job(7, 42, 10, 300).is_empty());
+        assert_eq!(
+            b.flush(),
+            [Job {
+                path: 0,
+                response_ns: 5,
+                end_ns: 100
+            }]
+        );
+        assert_eq!(b.state[0].jobs, 1);
+    }
+
+    /// play_launch #202: in a multi-threaded executor a thread whose timer
+    /// callback has returned waits on the executor's lock until its next
+    /// `rcl_wait`, where the job closes. The path's response runs from the
+    /// callback's start to its latest publish of the path's outputs (rlm
+    /// K53), not to the job's end, on whichever thread ran the timer.
+    #[test]
+    fn a_timer_paths_response_ends_at_its_publish_not_the_jobs_end() {
+        let ms = 1_000_000;
+        let paths = [watch("/n/control", &[], &["/n/cmd", "/n/debug"])];
+        let mut b = PathLatencyBook::new(&paths);
+        let mut responses = Vec::new();
+        // One timer, its ticks on three threads in turn: each publishes 2.6
+        // ms (and its second output 3 ms) after it starts, then its thread
+        // waits ~150 ms on the executor's lock.
+        for k in 0..6u64 {
+            let tid = 100 + (k % 3) as u32;
+            let start = k * 60 * ms;
+            b.publish(&paths, refs("/n/cmd").iter(), tid, None, start + 2_600_000);
+            b.publish(&paths, refs("/n/debug").iter(), tid, None, start + 3 * ms);
+            let end = start + 150 * ms;
+            responses.extend(
+                b.timer_job(tid, 9, end - start, end)
+                    .iter()
+                    .map(|j| j.response_ns),
+            );
+        }
+        responses.extend(b.flush().iter().map(|j| j.response_ns));
+        assert_eq!(responses, [3 * ms; 6], "start to the latest publish");
+        assert_eq!(b.state[0].jobs, 6);
+    }
+
+    /// #202 review: a controller's `control` path lists `diagnostics`, which
+    /// its diagnostic updater's timer publishes too. Only the control
+    /// timer's callbacks, told by its `control_cmd`, are the path's; a path
+    /// listing only `diagnostics` is unverified, ambiguous, even for the
+    /// control timer's ticks before the updater first published.
+    #[test]
+    fn a_callback_of_another_timer_publishing_a_shared_output_is_not_a_job() {
+        let ms = 1_000_000;
+        let paths = [
+            watch("/n/control", &[], &["/n/control_cmd", "/n/diagnostics"]),
+            watch("/n/diag", &[], &["/n/diagnostics"]),
+        ];
+        let (a, b_id) = (1u64, 2u64);
+        let mut b = PathLatencyBook::new(&paths);
+        let mut jobs = Vec::new();
+        for k in 0..400u64 {
+            // Timer A every 30 ms: control_cmd 2 ms in, diagnostics 3 ms in.
+            let start = k * 30 * ms;
+            b.publish(
+                &paths,
+                refs("/n/control_cmd").iter(),
+                7,
+                None,
+                start + 2 * ms,
+            );
+            b.publish(
+                &paths,
+                refs("/n/diagnostics").iter(),
+                7,
+                None,
+                start + 3 * ms,
+            );
+            jobs.extend(b.timer_job(7, a, 5 * ms, start + 5 * ms));
+            // Timer B every 1 s, first at 0.5 s: diagnostics 40 ms in,
+            // its job closing 50 ms in.
+            if k % 33 == 17 {
+                let start = start + 10 * ms;
+                b.publish(
+                    &paths,
+                    refs("/n/diagnostics").iter(),
+                    7,
+                    None,
+                    start + 40 * ms,
+                );
+                jobs.extend(b.timer_job(7, b_id, 50 * ms, start + 50 * ms));
+            }
+        }
+        jobs.extend(b.flush());
+        assert_eq!(jobs.len(), 400, "A's ticks only: {:?}", &jobs[..3]);
+        assert!(jobs.iter().all(|j| j.path == 0 && j.response_ns == 3 * ms));
+        assert_eq!(b.state[1].jobs, 0);
+        assert_eq!(b.unverified(&paths), [(1, Unverified::AmbiguousTimer)]);
     }
 }

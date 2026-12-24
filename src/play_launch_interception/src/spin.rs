@@ -82,17 +82,48 @@ pub(crate) fn handle_created(node_hash: u64, handle: usize) {
 /// The layout every supported distribution gives `rcl_wait_set_t`: six
 /// (array, size) pairs, then the impl pointer.
 #[repr(C)]
-struct WaitSet {
-    subscriptions: *const *const c_void,
-    size_of_subscriptions: usize,
-    guard_conditions: *const *const c_void,
-    size_of_guard_conditions: usize,
-    timers: *const *const c_void,
-    size_of_timers: usize,
-    clients: *const *const c_void,
-    size_of_clients: usize,
-    services: *const *const c_void,
-    size_of_services: usize,
+pub(crate) struct WaitSet {
+    pub(crate) subscriptions: *const *const c_void,
+    pub(crate) size_of_subscriptions: usize,
+    pub(crate) guard_conditions: *const *const c_void,
+    pub(crate) size_of_guard_conditions: usize,
+    pub(crate) timers: *const *const c_void,
+    pub(crate) size_of_timers: usize,
+    pub(crate) clients: *const *const c_void,
+    pub(crate) size_of_clients: usize,
+    pub(crate) services: *const *const c_void,
+    pub(crate) size_of_services: usize,
+}
+
+/// The ids (each handle's impl pointer, as `rcl_id` reads it) of the
+/// subscriptions, clients and services `wait_set` holds.
+///
+/// # Safety
+///
+/// `wait_set` is null or an `rcl_wait_set_t *`, laid out as `WaitSet`.
+pub(crate) unsafe fn waited_handles(wait_set: *const c_void, mut each: impl FnMut(usize)) {
+    if wait_set.is_null() {
+        return;
+    }
+    // SAFETY: the caller passes rcl_wait's wait set, laid out as `WaitSet`.
+    let ws = unsafe { &*(wait_set as *const WaitSet) };
+    for (array, len) in [
+        (ws.subscriptions, ws.size_of_subscriptions),
+        (ws.clients, ws.size_of_clients),
+        (ws.services, ws.size_of_services),
+    ] {
+        if array.is_null() {
+            continue;
+        }
+        for i in 0..len {
+            // SAFETY: rcl sized the array; an entry may be null.
+            let entry = unsafe { *array.add(i) };
+            if !entry.is_null() {
+                // SAFETY: each handle type is `struct { impl *; }`.
+                each(unsafe { *(entry as *const usize) });
+            }
+        }
+    }
 }
 
 /// The executor is about to wait on `wait_set`.
