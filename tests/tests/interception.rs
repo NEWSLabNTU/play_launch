@@ -1764,6 +1764,11 @@ fn graph_probe_issues(interception: bool) -> (Vec<serde_json::Value>, String) {
         }
     };
     let has = |k: &str| issues.iter().any(|i| i["kind"] == k);
+    // The issues come from a completed read, which the snapshot counts.
+    assert!(
+        graph["completed"].as_u64().is_some(),
+        "the Health snapshot carries no graph read counts: {graph}"
+    );
     let diagnosis = if has("near_miss_topic") && has("foreign_node") {
         String::new()
     } else {
