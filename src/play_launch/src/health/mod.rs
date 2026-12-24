@@ -893,6 +893,10 @@ pub struct HealthInputs {
     /// play_launch #104: the contract errors the run was launched under, each
     /// an open error for the whole run.
     pub accepted_errors: Vec<String>,
+    /// Whether to compare running parameters with the launch, and whether the
+    /// plan has real-time nodes, which that would disturb.
+    pub check_parameters: params::Check,
+    pub real_time_nodes: bool,
     pub shutdown: watch::Receiver<bool>,
 }
 
@@ -907,9 +911,13 @@ pub async fn run_health_task(inputs: HealthInputs) {
         trends,
         model,
         accepted_errors,
+        check_parameters,
+        real_time_nodes,
         mut shutdown,
     } = inputs;
-    let accepted_conds = accepted_error_conditions(&accepted_errors);
+    // What holds for the whole run.
+    let mut run_conds = accepted_error_conditions(&accepted_errors);
+    run_conds.extend(check_parameters.skipped(real_time_nodes));
     let mut book = HealthBook::with_journal(&log_dir);
     let started_ms = unix_ms(SystemTime::now());
     let dds_env = discovery::dds_env_splits(&model);
@@ -988,7 +996,7 @@ pub async fn run_health_task(inputs: HealthInputs) {
             .or(readings.front())
             .map(|r| self_cost::usage(r, readings.back().unwrap()));
 
-        let mut conditions = accepted_conds.clone();
+        let mut conditions = run_conds.clone();
         ticks += 1;
         if ticks.is_multiple_of(sched_audit::AUDIT_PERIOD.as_secs()) {
             let findings = sched_audit::sweep();
@@ -1131,7 +1139,10 @@ pub async fn run_health_task(inputs: HealthInputs) {
             }
 
             let now_i = std::time::Instant::now();
-            if next_probe.is_none() && startup_book.lock().unwrap().is_complete() {
+            if check_parameters.runs(real_time_nodes)
+                && next_probe.is_none()
+                && startup_book.lock().unwrap().is_complete()
+            {
                 next_probe = Some(now_i + params::probe_delay());
             }
             if params_job.as_ref().is_some_and(|j| j.is_finished()) {

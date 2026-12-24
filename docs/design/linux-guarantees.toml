@@ -426,7 +426,7 @@ note = "With `--block-unauthorized-endpoints` a node cannot create a publisher o
 evidence = [{ kind = "test", ref = "block_unauthorized_endpoints_writes_allowlist_file" }]
 [property.monitor]
 status = "partial"
-note = "Undeclared topics, message types, QoS and parameters are compared with the plan while it runs. The scheduling the kernel holds is P19's."
+note = "Undeclared topics, message types, QoS and parameters are compared with the plan while it runs; the parameters not in a run with real-time nodes, unless `realtime.check_parameters: on`. The scheduling the kernel holds is P19's."
 evidence = [
   { kind = "monitor-key", ref = "consistency-runtime" },
   { kind = "monitor-key", ref = "qos-match-runtime" },

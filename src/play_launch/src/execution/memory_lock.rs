@@ -22,6 +22,9 @@ pub struct RealtimeSettings {
     /// Watch the real-time nodes' CPUs for threads the plan does not have.
     #[serde(default)]
     pub watch_cpus: super::cpu_watch::WatchCpus,
+    /// Ask the running nodes for their parameters, to compare with the launch.
+    #[serde(default)]
+    pub check_parameters: crate::health::params::Check,
     /// How real-time composables run their callbacks.
     #[serde(default)]
     pub executor: super::callback_order::Executor,
