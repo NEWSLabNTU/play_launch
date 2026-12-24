@@ -40,6 +40,7 @@ fn topic(model: &mut SystemModel, t: &str, pubs: &[&str], subs: &[&str]) {
             msg_type: "m/msg/T".into(),
             publishers: pubs.iter().map(|s| s.to_string()).collect(),
             subscribers: subs.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
         },
     );
 }
