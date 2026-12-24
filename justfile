@@ -1510,6 +1510,7 @@ check:
 
     step "phase 98: no retired word in user-facing text" just check-terms
     step "guarantees ledgers: rlm's pointers here, and the Linux ledger and page" just check-guarantees
+    step "changelog: entries go in changelog.d/, not CHANGELOG.md" just check-changelog
 
     echo ""
     echo "──────────────────────────────────────────────────────────────────────"
@@ -1581,6 +1582,16 @@ check-sched-rates:
 # Linux verdict for each of rlm's properties plus the host ones; the second
 # script checks it against the pinned rlm and that docs/guide/guarantees.md
 # is what it generates.
+# Fold changelog.d/ fragments into CHANGELOG.md's Unreleased section and
+# delete them. Run when a release is cut (changelog.d/README.md).
+changelog:
+    python3 scripts/changelog.py fold
+
+# Fail a branch that adds lines to CHANGELOG.md's Unreleased section instead
+# of a changelog.d/ fragment, or a fragment that is not an entry.
+check-changelog:
+    python3 scripts/changelog.py check
+
 check-guarantees:
     python3 scripts/check_guarantees.py
     python3 scripts/linux_guarantees.py --check

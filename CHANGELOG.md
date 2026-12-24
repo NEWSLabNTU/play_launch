@@ -6,6 +6,10 @@ allowance heavily.
 
 [semantic versioning]: https://semver.org/
 
+A pull request does not edit this file: it adds its entry as
+`changelog.d/<issue-or-pr>-<slug>.md`, and `just changelog` folds those into
+"Unreleased" when a release is cut (see `changelog.d/README.md`).
+
 ## Unreleased
 
 - **Fixed:** the interception monitor's CPU time grew with the length of a
