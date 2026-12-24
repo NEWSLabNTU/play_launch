@@ -67,6 +67,10 @@ pub struct TransportSub {
     pub undecided: u64,
     /// Takes whose publish was never read in the settle window.
     pub unpaired: u64,
+    /// Takes dropped unjudged because [`PENDING_MAX`] were already waiting
+    /// for their publish: counted apart, so a monitor that could not keep
+    /// up is not read as one that saw nothing over the bound.
+    pub dropped: u64,
 }
 
 impl TransportSub {
@@ -87,6 +91,7 @@ impl TransportSub {
             worst_ns: 0,
             undecided: 0,
             unpaired: 0,
+            dropped: 0,
         }
     }
 
@@ -98,7 +103,7 @@ impl TransportSub {
             None => {
                 if self.pending.len() >= PENDING_MAX {
                     self.pending.pop_front();
-                    self.unpaired += 1;
+                    self.dropped += 1;
                 }
                 self.pending.push_back((stamp, take_ns));
                 None
@@ -226,5 +231,18 @@ mod tests {
         s.expire(111 * MS + SETTLE_NS, false);
         assert_eq!((s.unpaired, s.timed), (1, 1));
         assert!(s.publish(2, 105 * MS).is_empty(), "expired takes are gone");
+    }
+
+    /// Past [`PENDING_MAX`] waiting takes the oldest is dropped, and
+    /// counted as dropped, not as a take whose publish never came.
+    #[test]
+    fn a_take_dropped_past_the_pending_cap_is_counted() {
+        let mut s = sub(5, 0);
+        for k in 0..PENDING_MAX as u64 + 3 {
+            s.take(k, 100 * MS + k, None);
+        }
+        assert_eq!((s.dropped, s.unpaired, s.timed), (3, 0, 0));
+        assert!(s.publish(0, 100 * MS).is_empty(), "the oldest went");
+        assert_eq!(s.publish(3, 100 * MS).len(), 1);
     }
 }

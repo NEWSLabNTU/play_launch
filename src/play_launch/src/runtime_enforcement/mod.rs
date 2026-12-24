@@ -2023,19 +2023,39 @@ impl RuleEngine {
         let summaries: Vec<(String, String)> = self
             .transport
             .values()
-            .filter(|t| t.over > 1)
+            .filter(|t| t.over > 1 || t.dropped > 0 || t.unpaired > 0)
             .map(|t| {
+                let worst = if t.over > 0 {
+                    format!(", the worst {:.2} ms", t.worst_ns as f64 / 1e6)
+                } else {
+                    String::new()
+                };
+                // Takes not judged, so the count is not read as coverage.
+                let mut unjudged = Vec::new();
+                if t.dropped > 0 {
+                    unjudged.push(format!(
+                        "{} dropped while too many waited for their publish",
+                        t.dropped
+                    ));
+                }
+                if t.unpaired > 0 {
+                    unjudged.push(format!("{} whose publish was never read", t.unpaired));
+                }
+                let unjudged = if unjudged.is_empty() {
+                    String::new()
+                } else {
+                    format!("; not judged: {}", unjudged.join(", "))
+                };
                 (
                     t.sub_ref.clone(),
                     format!(
                         "[runtime] subscriber '{}' on '{}': {} of {} timed take(s) past its \
-                         max_transport {:.2} ms, the worst {:.2} ms (transport-runtime)",
+                         max_transport {:.2} ms{worst}{unjudged} (transport-runtime)",
                         t.sub_ref,
                         t.topic,
                         t.over,
                         t.timed,
                         t.bound.max_ns as f64 / 1e6,
-                        t.worst_ns as f64 / 1e6
                     ),
                 )
             })
@@ -9428,6 +9448,8 @@ mod tests {
         re.observe(&ev(Publish, "/t", 1, 200, 2));
         re.observe(&ev(Publish, "/t", 1, 300, 3));
         re.observe(&ev(Take, "/t", 5, 312, 3));
+        // A take whose publish is never read is not judged, and counted.
+        re.observe(&ev(Take, "/t", 5, 320, 9));
         re.finish(400 * 1_000_000);
         let out = violations(&mut re, &tmp);
         assert_eq!(out.matches("transport-runtime").count(), 1, "{out}");
@@ -9435,6 +9457,7 @@ mod tests {
         assert!(out.contains("\"breach_ns\":209000000"), "{out}");
         let t = &re.transport[&(fnv1a(b"/t"), 5)];
         assert_eq!((t.timed, t.over, t.worst_ns), (3, 2, 12_000_000));
+        assert_eq!((t.unpaired, t.dropped), (1, 0));
         assert!(
             re.seen
                 .contains_key(&("transport-summary".into(), "/n/in".into()))
