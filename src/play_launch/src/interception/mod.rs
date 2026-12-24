@@ -15,6 +15,7 @@ pub mod fields;
 pub mod jobs;
 mod latency;
 pub(crate) mod live;
+pub mod locks;
 pub mod monitor;
 mod tf;
 pub use calls::{CallSnapshot, ClientRow, ServerRow};
@@ -150,6 +151,12 @@ pub enum EventKind {
     /// node's own handles for the first time. `topic_hash` = the node's
     /// hash, as `EndpointOwner` carries it.
     FirstSpin = 31,
+    /// How long a lock was held (play_launch #124, `locks.rs`): one per lock
+    /// a second. `handle` = the lock, `topic_hash` = its longest hold in
+    /// wall ns, `cpu_ns` = in CPU ns, `stamp_sec` = holds since the last,
+    /// `stamp_nanosec` = of them off the CPU, `_pad` = library, kind, and 1
+    /// for a count of holds no slot was left for.
+    LockHolds = 32,
 }
 
 /// Interception event (56 bytes, matches play_launch_interception::event::InterceptionEvent).
@@ -917,6 +924,22 @@ pub async fn run_interception_task(
     if let Err(e) = endpoints.write_jobs(&log_dir.join("interception"), &members, &names.names) {
         warn!("Interception: {} not written: {e:#}", jobs::FILE_NAME);
     }
+    let member_of = |ring: usize| members.get(ring).cloned().unwrap_or_default();
+    match endpoints
+        .locks
+        .write(&log_dir.join("interception"), &member_of)
+    {
+        Ok(()) => {
+            if let Some((us, lib)) = endpoints.locks.largest() {
+                info!(
+                    "Interception: the longest lock hold seen was {us:.1} us ({lib}); per lock \
+                     in interception/{}, the largest seen, not a bound",
+                    locks::FILE_NAME
+                );
+            }
+        }
+        Err(e) => warn!("Interception: {} not written: {e:#}", locks::FILE_NAME),
+    }
 
     // Declared fields (phase 102 M0): one row per field the model asked for.
     if !config.declared_fields.is_empty() {
@@ -1095,6 +1118,9 @@ fn process_event(
         }
         EventKind::JobEnd => {
             // Totalled by `jobs::JobBook`.
+        }
+        EventKind::LockHolds => {
+            // Totalled by `locks::LockBook`.
         }
         EventKind::FirstSpin => {
             // Judged by the contract monitor (`runtime_enforcement::creation`).

@@ -1296,6 +1296,22 @@ preempted by any other, so its wait has no bound. Both, and a lock with no
 `longest` was charged once whatever the lock, which is sound only for the
 first two.)
 
+To see how long the middleware holds its locks on the target, set
+`interception.locks: wall` (or `cpu`) in the `--config` file and run with
+`--interception on` and a plan with real-time nodes. Each real-time process
+then reports, per lock, how many times it was held and the longest hold,
+attributed to the library that took it (Fast DDS, Cyclone DDS, an rmw, rcl),
+in `interception/locks.json`. It is the largest hold seen, not a bound, and
+it is never read into `middleware_locks`: a stated `longest` is judged
+against it. Long holds come from rare paths (discovery, a peer joining,
+history growth), so run with nodes starting and stopping. `wall` costs about
+35 ns per lock and unlock pair and counts time the holder was preempted;
+`cpu` also reads the holder's CPU time, about 750 ns per pair, and counts the
+holds that spent more than 20 us off the CPU. On a talker and listener under
+`SCHED_FIFO` the longest Fast DDS hold was about 1 ms and the longest rmw
+hold about 1.6 ms, at startup. A lock taken by code of another library
+(inside `libstdc++.so`) is attributed to that one, or not seen.
+
 **Reservations** (`reservations: required`) are analysed together, by earliest
 deadline across their partition: a node's callback ends within its
 reservation's deadline when the partition's reservations pass a density test

@@ -17,6 +17,9 @@ crate-type = ["cdylib"]
 humble = ["rcl_interception_sys/humble"]
 jazzy = ["rcl_interception_sys/jazzy"]
 
+[build-dependencies]
+cc = "1"
+
 [dependencies]
 rcl_interception_sys = { path = "../vendor/rcl_interception_sys" }
 spsc_shm = { path = "../spsc_shm" }

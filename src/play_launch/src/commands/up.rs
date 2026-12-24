@@ -1344,9 +1344,22 @@ pub(crate) async fn play(
                     expected.extend(inside);
                 }
                 let real_time = |fqn: Option<&str>| fqn.is_some_and(|f| expected.contains_key(f));
+                // #124: how long the middleware holds its locks, only where
+                // asked, since every lock and unlock then costs more.
+                let locks = match runtime_config.interception.locks {
+                    crate::cli::config::LockHolds::Off => None,
+                    crate::cli::config::LockHolds::Wall => Some("1"),
+                    crate::cli::config::LockHolds::Cpu => Some("cpu"),
+                };
+                let mark = |env: &mut std::collections::HashMap<String, String>| {
+                    env.insert(jobs::ENV.into(), "1".into());
+                    if let Some(l) = locks {
+                        env.insert(crate::interception::locks::ENV.into(), l.into());
+                    }
+                };
                 for ctx in &mut pure_node_contexts {
                     if real_time(ctx.model_fqn.as_deref()) {
-                        ctx.cmdline.env.insert(jobs::ENV.into(), "1".into());
+                        mark(&mut ctx.cmdline.env);
                     }
                 }
                 for ctx in &mut container_contexts {
@@ -1357,8 +1370,7 @@ pub(crate) async fn play(
                                 && real_time(l.model_fqn.as_deref())
                         });
                     if has_one {
-                        let env = &mut ctx.node_context.cmdline.env;
-                        env.insert(jobs::ENV.into(), "1".into());
+                        mark(&mut ctx.node_context.cmdline.env);
                     }
                 }
                 jobs::expect(expected);

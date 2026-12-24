@@ -184,6 +184,16 @@ pub enum EventKind {
     /// time. Field overload: `topic_hash` = the node's hash (as
     /// `EndpointOwner` carries it), `monotonic_ns` = when.
     FirstSpin = 31,
+    /// How long a lock was held (`crate::locks`, play_launch #124): one per
+    /// lock held since the last such event, once a second. Field overload:
+    /// `handle` = the lock's address, `topic_hash` = its longest hold so far
+    /// in wall ns, `cpu_ns` = its longest hold so far in the holder's CPU
+    /// ns, `stamp_sec` = holds since the last event, `stamp_nanosec` = of
+    /// them, those more than 20 us off the CPU, `_pad[0]` = the library
+    /// (`locks.c`: 1 Fast DDS, 2 Cyclone, 3 an rmw, 4 iceoryx, 5 rcl), `_pad[1]`
+    /// = 1 a mutex, 2 a read-write lock. `_pad[2]` = 1: holds no slot was
+    /// left for, `topic_hash` their count.
+    LockHolds = 32,
 }
 
 /// A single interception event (56 bytes, `#[repr(C)]`).
