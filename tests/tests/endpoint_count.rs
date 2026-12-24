@@ -191,7 +191,7 @@ fn an_rclpy_transform_listener_on_the_node_itself_is_named() {
     let c = counts(&v);
     assert!(
         c.iter()
-            .any(|m| m.contains("TransformListener(spin_thread=True) spins this node")),
+            .any(|m| m.contains("creates a TransformListener(spin_thread=True), that spins it")),
         "{v:?}"
     );
 }

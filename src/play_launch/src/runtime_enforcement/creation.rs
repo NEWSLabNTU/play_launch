@@ -80,8 +80,8 @@ pub struct Creations {
 /// Added to an `init` finding on an rclpy node: its TransformListener with
 /// `spin_thread=True` spins the node itself (C++ tf2_ros spins a node of its
 /// own), so endpoints created after it come after the first spin.
-const RCLPY_HINT: &str = " An rclpy TransformListener(spin_thread=True) spins this node \
-     itself; create these endpoints before the listener, or state `created: deferred`.";
+const RCLPY_HINT: &str = " If this node creates a TransformListener(spin_thread=True), that \
+     spins it; create these endpoints before the listener, or state `created: deferred`.";
 
 impl Creations {
     pub fn new(view: &ContractView) -> Self {

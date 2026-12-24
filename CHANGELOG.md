@@ -13,9 +13,9 @@ allowance heavily.
   already were: each `ServiceServerInit` / `ServiceClientInit` is counted
   against its node's declaration, keyed by the service, with the same
   over-count, init under-count and created-after-first-spin rules.
-- **Changed:** an `endpoint-count-runtime` refusal on an rclpy node names
-  the likely cause: rclpy's `TransformListener(spin_thread=True)` spins the
-  node it is given, so endpoints created after it come after the node's
+- **Changed:** an `endpoint-count-runtime` refusal on an rclpy node says
+  that if the node creates a `TransformListener(spin_thread=True)`, that
+  spins it, so endpoints created after the listener come after the node's
   first spin.
 - **Changed:** `max_outage`, `availability` and `outages` take the link's
   clock offset ε at run time (#99 step 3), as `lossless` already did. A take
