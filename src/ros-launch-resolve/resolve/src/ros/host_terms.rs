@@ -8,7 +8,10 @@
 use ros_launch_manifest_types::duration::Duration;
 use ros_launch_rt_engine::{Arrival, Blocking, Fact, Load, Ns};
 use serde::Deserialize;
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 const MS: Ns = 1_000_000;
 /// Linux 6.12 and later: a server above every fixed priority gives ordinary
@@ -35,6 +38,12 @@ struct File {
 struct Model {
     #[serde(default)]
     facts: BTreeMap<String, Reading>,
+    /// The CPUs of each core type, where there is more than one.
+    #[serde(default)]
+    core_types: BTreeMap<String, Vec<u32>>,
+    /// The online CPUs of each core that has several.
+    #[serde(default)]
+    core_siblings: Vec<Vec<u32>>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -101,13 +110,38 @@ enum Protocol {
     None,
 }
 
-/// At most `cost` of CPU time in any `period`, on each CPU.
+/// At most `cost` of CPU time in any `period`, on each CPU; or, with
+/// `windows:`, several such pairs measured on the same work (#161), each a
+/// bound, of which the least is charged in each window.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Work {
+    cost: Option<Duration>,
+    period: Option<Duration>,
+    windows: Option<Vec<Pair>>,
+    source: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pair {
     cost: Duration,
     period: Duration,
-    source: String,
+}
+
+impl Work {
+    /// Its pairs, `(cost, period)`, or why it states none it may.
+    fn pairs(&self) -> Result<Vec<(Duration, Duration)>, &'static str> {
+        match (&self.cost, &self.period, &self.windows) {
+            (Some(c), Some(p), None) => Ok(vec![(*c, *p)]),
+            (None, None, Some(w)) if !w.is_empty() => {
+                Ok(w.iter().map(|p| (p.cost, p.period)).collect())
+            }
+            (None, None, Some(_)) => Err("`windows:` lists no pair"),
+            (_, _, Some(_)) => Err("states both `cost`/`period` and `windows:`"),
+            _ => Err("needs `cost` and `period`, or `windows:`"),
+        }
+    }
 }
 
 impl Host {
@@ -137,9 +171,21 @@ impl Host {
                     ("middleware_threads", &t.middleware_threads),
                     ("parameter_services", &t.parameter_services),
                 ] {
-                    if d.as_ref().is_some_and(|w| w.period.as_nanos() <= 0) {
+                    let Some(w) = d else { continue };
+                    let pairs = w.pairs().map_err(|why| {
+                        eyre::eyre!("--host {}: terms.{key} {why}", path.display())
+                    })?;
+                    if pairs.iter().any(|(_, p)| p.as_nanos() <= 0) {
                         eyre::bail!(
                             "--host {}: terms.{key}.period is not positive",
+                            path.display()
+                        );
+                    }
+                    // One more callback on the node's own thread: one pair.
+                    if key == "parameter_services" && pairs.len() > 1 {
+                        eyre::bail!(
+                            "--host {}: terms.parameter_services takes one `cost` and `period`, \
+                             not `windows:`",
                             path.display()
                         );
                     }
@@ -188,6 +234,25 @@ impl Host {
         Some(out)
     }
 
+    /// The CPUs of each core type; empty where they are alike or unread.
+    pub fn core_types(&self) -> &BTreeMap<String, Vec<u32>> {
+        static NONE: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+        self.model.as_ref().map_or(&NONE, |m| &m.core_types)
+    }
+
+    /// The online CPUs of each core that has several.
+    pub fn core_siblings(&self) -> &[Vec<u32>] {
+        self.model.as_ref().map_or(&[], |m| &m.core_siblings)
+    }
+
+    /// The CPUs of the partition the run's `SCHED_DEADLINE` threads had.
+    pub fn partition_cpus(&self) -> Option<BTreeSet<u32>> {
+        self.value("reservation_partition_cpus")?
+            .split(',')
+            .map(|c| c.trim().parse().ok())
+            .collect()
+    }
+
     /// How many CPUs the partition of the `SCHED_DEADLINE` threads has, and
     /// where that was read: a stated term, else the run's probe, else what is
     /// missing.
@@ -217,7 +282,8 @@ impl Host {
     /// can fall at the end of one period and the start of the next.
     pub fn parameter_services(&self) -> Option<(Ns, Arrival, String)> {
         let t = self.terms.parameter_services.as_ref()?;
-        let (cost, period) = (nanos(&t.cost), nanos(&t.period));
+        let (cost, period) = *t.pairs().ok()?.first()?;
+        let (cost, period) = (nanos(&cost), nanos(&period));
         Some((
             cost,
             Arrival {
@@ -349,6 +415,7 @@ impl Host {
             out.push(Load {
                 name: FAIR_SERVER_NAME.into(),
                 above: None,
+                also: Vec::new(),
                 // It can run at the end of one period and the start of the next.
                 work: Fact::Known((
                     cost,
@@ -382,22 +449,31 @@ fn longest(term: &Option<Longest>, missing: &str) -> Fact<Ns> {
 }
 
 fn load(what: &str, term: &Option<Work>, missing: &str) -> Load {
+    // Each pair's cost can fall at the end of one period and the start of the
+    // next. `read` refused a term with no pair.
+    let pairs: Vec<(Ns, Arrival)> = term
+        .iter()
+        .flat_map(|t| t.pairs().unwrap_or_default())
+        .map(|(c, p)| {
+            let (cost, period) = (nanos(&c), nanos(&p));
+            (
+                cost,
+                Arrival {
+                    period,
+                    jitter: period.saturating_sub(cost),
+                },
+            )
+        })
+        .collect();
     Load {
         name: match term {
             Some(t) => format!("{what} ({})", t.source),
             None => what.into(),
         },
         above: None,
-        work: match term {
-            // The cost can fall at the end of one period and the start of the
-            // next.
-            Some(t) => Fact::Known((
-                nanos(&t.cost),
-                Arrival {
-                    period: nanos(&t.period),
-                    jitter: nanos(&t.period).saturating_sub(nanos(&t.cost)),
-                },
-            )),
+        also: pairs.iter().skip(1).copied().collect(),
+        work: match pairs.first() {
+            Some(w) => Fact::Known(*w),
             None => Fact::Missing(missing.into()),
         },
     }
@@ -501,5 +577,42 @@ pub(crate) mod tests {
         assert!(host(&["terms: { kernel_blocking_us: 3 }"]).is_err());
         let zero = "terms: { interrupts: { cost: 1us, period: 0us, source: x } }";
         assert!(host(&[zero]).is_err());
+    }
+
+    /// #161: a term may list several windows; the first is the load's pair,
+    /// the rest are charged beside it. A term stating both forms, or none,
+    /// is refused, and so is a list for the parameter services, which are
+    /// one more callback.
+    #[test]
+    fn a_host_term_may_state_several_windows() {
+        let terms = "terms: { middleware_threads: { windows: [{ cost: 1666us, period: 10ms }, \
+                     { cost: 3882us, period: 100ms }], source: trace } }";
+        let h = host(&[terms]).unwrap();
+        let mw = h
+            .loads()
+            .into_iter()
+            .find(|l| l.name.starts_with("the middleware"))
+            .unwrap();
+        let pair = |cost: Ns, period: Ns| {
+            (
+                cost,
+                Arrival {
+                    period,
+                    jitter: period - cost,
+                },
+            )
+        };
+        assert_eq!(mw.work, Fact::Known(pair(1_666_000, 10 * MS)));
+        assert_eq!(mw.also, vec![pair(3_882_000, 100 * MS)]);
+        for bad in [
+            "terms: { interrupts: { cost: 1us, period: 1ms, windows: [], source: x } }",
+            "terms: { interrupts: { windows: [], source: x } }",
+            "terms: { interrupts: { source: x } }",
+            "terms: { interrupts: { windows: [{ cost: 1us, period: 0us }], source: x } }",
+            "terms: { parameter_services: { windows: [{ cost: 1us, period: 1ms }, \
+             { cost: 2us, period: 3ms }], source: x } }",
+        ] {
+            assert!(host(&[bad]).is_err(), "{bad}");
+        }
     }
 }

@@ -750,6 +750,20 @@ pub fn rt_helper_bin() -> PathBuf {
 
 /// Does `cap` sit in a file's permitted capability set?
 ///
+/// The CPU partition helper of the install.
+pub fn partition_helper_bin() -> PathBuf {
+    repo_root().join("install/play_launch/lib/play_launch/play_launch_partition_helper")
+}
+
+/// Why this host cannot give a launch CPUs of its own, if it cannot.
+pub fn no_cpu_partition() -> Option<String> {
+    if !file_has_cap(&partition_helper_bin(), 1) {
+        return Some("needs `play_launch setcap --partition-cpus`".into());
+    }
+    let isolated = std::fs::read_to_string("/sys/devices/system/cpu/isolated").unwrap_or_default();
+    (!isolated.trim().is_empty()).then(|| format!("CPUs {} are isolated at boot", isolated.trim()))
+}
+
 /// Reads the `security.capability` xattr directly rather than shelling out to
 /// `getcap(8)`, which is not installed everywhere. Layout (`struct
 /// vfs_cap_data`, revision 2): `magic_etc` u32, then `permitted`/`inheritable`
@@ -821,4 +835,21 @@ pub fn host_can_apply_rt_sched() -> bool {
         }
     }
     false
+}
+
+/// The CPUs this process may use, in order. A node pinned to any other is
+/// refused (`EINVAL`) or not reported: a host with SMT off has gaps in its
+/// numbers (0, 2, 4, ...), and `isolcpus` takes CPUs out of this set.
+pub fn usable_cpus() -> Vec<usize> {
+    // SAFETY: a zeroed set is valid, and the kernel fills it.
+    let set = unsafe {
+        let mut set: libc::cpu_set_t = std::mem::zeroed();
+        let size = std::mem::size_of::<libc::cpu_set_t>();
+        assert_eq!(libc::sched_getaffinity(0, size, &mut set), 0);
+        set
+    };
+    (0..libc::CPU_SETSIZE as usize)
+        // SAFETY: the index is below CPU_SETSIZE.
+        .filter(|&c| unsafe { libc::CPU_ISSET(c, &set) })
+        .collect()
 }

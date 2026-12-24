@@ -476,8 +476,8 @@ fn read_attr(tid: u32) -> std::io::Result<SchedAttr> {
     }
 }
 
-/// `sched_getaffinity(2)` for one thread.
-fn read_affinity(tid: u32) -> std::io::Result<CpuSet> {
+/// `sched_getaffinity(2)` for one thread; 0 is the calling one.
+pub fn read_affinity(tid: u32) -> std::io::Result<CpuSet> {
     // SAFETY: cpu_set_t is a plain bitmask the call fills, and CPU_ISSET stays
     // within CPU_SETSIZE.
     unsafe {
@@ -1181,6 +1181,21 @@ mod tests {
     use super::*;
     use std::process::Command;
 
+    /// Whether the kernel lets this process set `priority` on its own threads:
+    /// by capability, or by the real-time priority limit a host set up for
+    /// real-time work gives an ordinary user. `has_sched_privilege` reads the
+    /// capability alone, so a test that expected a refusal from it failed on
+    /// every such host.
+    fn may_set_priority(priority: u64) -> bool {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: limit is a valid out-pointer for getrlimit.
+        let read = unsafe { libc::getrlimit(libc::RLIMIT_RTPRIO, &mut limit) } == 0;
+        has_sched_privilege() || (read && limit.rlim_cur >= priority)
+    }
+
     fn other_task(cpus: Option<CpuSet>) -> AppliedTask {
         AppliedTask {
             policy: SchedPolicy::Other,
@@ -1323,7 +1338,7 @@ mod tests {
             let task = fifo_task(10);
             let result = apply_task(pid, &task);
 
-            if has_sched_privilege() {
+            if may_set_priority(10) {
                 result.expect("apply_task should succeed when privileged");
 
                 // SAFETY: pid is a valid child pid we just spawned.
@@ -1840,12 +1855,12 @@ mod tests {
 
     #[test]
     fn per_tid_apply_reaches_every_thread_unprivileged() {
-        if has_sched_privilege() {
+        if may_set_priority(10) {
             // This test asserts the unprivileged (PermissionDenied) path;
             // under privilege the syscall would actually succeed instead,
             // so there's nothing meaningful to assert here.
             eprintln!(
-                "SKIP: per_tid_apply_reaches_every_thread_unprivileged: running with CAP_SYS_NICE/root"
+                "SKIP: per_tid_apply_reaches_every_thread_unprivileged: this user may set real-time priority"
             );
             return;
         }

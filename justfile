@@ -144,6 +144,7 @@ build: check-submodules
     just build-e2e
     just build-memlock
     just build-bpf-helper
+    just build-partition-helper
     # The layer-2 developer binary. `play_launch` carries every verb a user
     # needs, so this is NOT bundled into the wheel — but the integration
     # tests, `just compare-dumps` and the layer-2 isolation gate all run it,
@@ -353,6 +354,21 @@ build-bpf-helper:
     cmp -s "$dir/release/play_launch_bpf_helper" "$dest/play_launch_bpf_helper" \
         || install -D "$dir/release/play_launch_bpf_helper" "$dest/play_launch_bpf_helper"
     echo "Built: install/play_launch/lib/play_launch/play_launch_bpf_helper"
+
+# The helper that keeps other programs off the real-time CPUs. No ROS needed.
+build-partition-helper:
+    #!/usr/bin/env bash
+    set -e
+    cd src/play_launch_partition_helper
+    cargo build --release
+    dir=$(cargo metadata --format-version 1 --no-deps 2>/dev/null \
+        | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+    dest=../../install/play_launch/lib/play_launch
+    # Replaced only when it differs, so an unchanged helper keeps its
+    # capabilities.
+    cmp -s "$dir/release/play_launch_partition_helper" "$dest/play_launch_partition_helper" \
+        || install -D "$dir/release/play_launch_partition_helper" "$dest/play_launch_partition_helper"
+    echo "Built: install/play_launch/lib/play_launch/play_launch_partition_helper"
 
 # Bundle colcon artifacts + build wheel (no colcon rebuild)
 build-wheel:
@@ -599,7 +615,7 @@ clean:
     # standalone build, while a fresh container had only colcon's redirected
     # target dir and nothing in the canonical path.
     rm -rf src/ros-launch-resolve/target
-    rm -rf src/play_launch_interception/target src/spsc_shm/target src/play_launch_e2e/target src/play_launch_memlock/target src/play_launch_bpf_helper/target
+    rm -rf src/play_launch_interception/target src/spsc_shm/target src/play_launch_e2e/target src/play_launch_memlock/target src/play_launch_bpf_helper/target src/play_launch_partition_helper/target
     rm -rf .cargo/config.toml
     rm -rf play_log tmp *.egg-info
     scripts/bundle_wheel.sh --clean
@@ -756,6 +772,7 @@ build-test-fixtures:
     just build-e2e
     just build-memlock
     just build-bpf-helper
+    just build-partition-helper
     (cd src/play_launch && cargo build --release --example e2e_rclrs_listener 2>&1 | tail -1)
 
 
@@ -940,10 +957,14 @@ test-lean-rta:
     if [ -x "$exe" ]; then
         RTA_CHECK="$exe" RTA_CHECK_CASES="$cases" \
             cargo test -p ros-launch-rt-engine --test lean_certificates -- --nocapture
+        # A plan's own certificates, through `check`'s path.
+        RTA_CHECK="$exe" cargo test -p ros-launch-resolve --lib the_lean_checker -- --nocapture
     else
         echo "SKIP: lean-rta: no rta-check executable at $exe; cases written to $cases, not checked"
         env -u RTA_CHECK RTA_CHECK_CASES="$cases" \
             cargo test -p ros-launch-rt-engine --test lean_certificates -- --nocapture
+        env -u RTA_CHECK -u RLM_PROOFS \
+            cargo test -p ros-launch-resolve --lib the_lean_checker -- --nocapture
     fi
 
 # Every submodule pin is on its tracking branch on the remote (CI runs it).
@@ -1439,6 +1460,9 @@ check:
 
     step "play_launch_bpf_helper (clippy + rustfmt + tests)" \
         bash -c 'cd src/play_launch_bpf_helper && cargo +nightly fmt --check && cargo clippy --all-targets -- -D warnings && cargo test -q'
+
+    step "play_launch_partition_helper (clippy + rustfmt + tests)" \
+        bash -c 'cd src/play_launch_partition_helper && cargo +nightly fmt --check && cargo clippy --all-targets -- -D warnings && cargo test -q'
 
     step "play_launch_memlock (clippy + rustfmt + tests)" \
         bash -c 'cd src/play_launch_memlock && cargo +nightly fmt --check && cargo clippy --all-targets -- -D warnings && cargo test -q'

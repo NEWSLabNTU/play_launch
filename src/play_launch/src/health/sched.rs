@@ -203,6 +203,22 @@ pub fn monitor_conditions(findings: &[monitor::Finding]) -> Vec<Condition> {
         .collect()
 }
 
+/// Other programs can run on the real-time CPUs again.
+pub fn partition_condition(why: String) -> Condition {
+    Condition {
+        key: "rt_partition_lost".to_string(),
+        kind: "rt_partition_lost",
+        severity: Severity::Error,
+        subject: Subject {
+            kind: "host",
+            name: "CPU partition".to_string(),
+        },
+        title: "other programs are no longer kept off the real-time CPUs".to_string(),
+        detail: format!("The partition does not hold: {why}. Restart the launch to make it again"),
+        link: None,
+    }
+}
+
 /// Real-time CPUs doing work the plan does not have: one issue per process and
 /// CPU, and one per CPU whose planned threads were kept off it.
 pub fn cpu_conditions(findings: &[CpuFinding]) -> Vec<Condition> {

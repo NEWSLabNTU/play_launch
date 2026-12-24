@@ -328,11 +328,10 @@ jobs:
   # Humble image, so a Jazzy-only defect reached a release unseen: rosidl's
   # introspection structs gained members on Jazzy, so play_launch_e2e's
   # hand-declared Humble layout made every node publishing an e2e topic
-  # segfault at start. Not under `gate`'s needs yet: main is red on Jazzy
-  # (the e2e layout, the GID size of #132, sched_apply's CPU pinning,
-  # test_payload). It joins them once those fixes are in and it has run
-  # green a few times, as lean-rta will. Each test step runs whatever the
-  # step before it did, so one run lists every failure.
+  # segfault at start. Under `gate`'s needs since it ran green on main
+  # after those fixes (the e2e layout, the GID size of #132, sched_apply's
+  # CPU pinning, test_payload). Each test step runs whatever the step
+  # before it did, so one run lists every failure.
   jazzy:
     runs-on: ubuntu-24.04
     container:
@@ -403,7 +402,7 @@ jobs:
   # a required check that does not run blocks a PR forever.
   gate:
     if: always()
-    needs: [layer2-isolation, unit, integration, check]
+    needs: [layer2-isolation, unit, integration, check, jazzy]
     runs-on: ubuntu-latest
     steps:
     - name: Every needed job passed
@@ -413,3 +412,4 @@ jobs:
         test "${{ needs.unit.result }}" = success
         test "${{ needs.integration.result }}" = success
         test "${{ needs.check.result }}" = success
+        test "${{ needs.jazzy.result }}" = success

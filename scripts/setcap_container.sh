@@ -104,13 +104,14 @@ try_docker_like() {
 
 try_sudo() {
   command -v sudo >/dev/null 2>&1 || { REASONS+=("sudo: not installed"); return 1; }
-  if ! sudo -n true 2>/dev/null; then
+  # Try the command itself, not `sudo -n true`: a rule may allow these setcap
+  # calls and nothing else.
+  if ! sudo -n setcap cap_sys_nice+ep "$RT_HELPER" 2>/dev/null; then
     REASONS+=("sudo: needs a password (no non-interactive rule for setcap)")
     return 1
   fi
   [ -f "$MAIN" ] && [ -n "$(getcap "$MAIN" 2>/dev/null)" ] && sudo -n setcap -r "$MAIN"
   sudo -n setcap cap_sys_ptrace+ep "$IO_HELPER" || return 1
-  sudo -n setcap cap_sys_nice+ep "$RT_HELPER" || return 1
   sudo -n setcap cap_bpf,cap_perfmon+ep "$BPF_HELPER" || return 1
   VIA="sudo (non-interactive)"
   return 0

@@ -340,7 +340,7 @@ Two exemptions and one refusal, all deliberate:
   refuses an affinity mask narrower than its root domain, so a derived
   reservation drops any `core:`/`cpus:` pin, with a warning.
 
-**The cpuset precondition — `play_launch` creates nothing.** Because of that
+**The cpuset precondition — for a reservation, `play_launch` creates nothing.** Because of that
 same affinity rule, confining reserved nodes to a CPU subset requires a
 restricted *root domain*: an exclusive cgroup v2 cpuset **partition**, which
 validates only as a **top-level** cgroup, and which nothing can migrate into
@@ -1015,12 +1015,22 @@ Kernel-level notes:
 
 A schedule alone does not bound a delay. At launch play_launch reads what else
 real-time work depends on and names each weakness: a kernel that is not
-PREEMPT_RT, a CPU frequency that changes with load, a deep idle state, other
-work or device interrupts on the real-time CPUs, transparent huge pages, and
-memory that is not locked. The same list is in `play_launch verify` (for all
+PREEMPT_RT, a CPU frequency that changes with load, a deep idle state, a second
+online CPU on a real-time core, CPUs of different types where a node may run on
+any, device interrupts on the real-time CPUs, transparent huge pages, and memory
+that is not locked. The same list is in `play_launch verify` (for all
 CPUs), on the Health page (`rt_host`) and, with every value read, in
 `play_log/<run>/host_model.json`. It does not stop a launch, `strict` included.
 The values are not yet compared with the ones the plan was made for.
+
+Two of these are judged for each real-time node before a run, when you pass
+`check --host play_log/<run>/host_model.json`:
+
+- `core-types-mixed`: its CPUs are of different types (P-cores and E-cores), so
+  one `budget` does not hold on all of them. Give it CPUs of one type and measure
+  its budget there.
+- `core-shared`: its core has two CPUs online (hyperthreading), and a thread on
+  the other one slows it. Take one of them offline.
 
 `check --explain` prints what the guarantees assume for your plan, and whether
 each assumption is enforced, monitored or only assumed.
@@ -1106,6 +1116,51 @@ with the time of ordinary threads. Interrupts are not counted. The program adds
 `realtime: { watch_cpus: off }` in the `--config` file turns it off. It needs a
 kernel with type information (`/sys/kernel/btf/vmlinux`), which some vendor
 kernels lack, and does not work inside a container.
+
+**Keeping other programs off (experimental).** A launch can also give the
+real-time nodes CPUs that no other program can use. How late a node wakes in
+such a partition has not been measured yet, so `isolcpus` is still the
+recommended way.
+
+```bash
+play_launch setcap --partition-cpus
+```
+
+This grants `CAP_DAC_OVERRIDE` to a fourth helper,
+`play_launch_partition_helper`. **That capability ignores file permissions, so
+treat it as close to root**, and limit who may run the helper as in §2.4:
+whoever can run it can take CPUs from the other users of the machine, all but
+one, and leave the memory and task limits of their own login session. `setcap`
+does not change who may run it, so on a shared machine do that first:
+
+    sudo chgrp realtime play_launch_partition_helper
+    chmod 750 play_launch_partition_helper
+
+The helper takes only CPU numbers. A planned node is started through it: the
+helper moves itself into the partition, gives up its capability and becomes the
+node.
+
+Once granted, `launch` and `up` make the partition by themselves, and it goes
+when play_launch ends, also after a crash. `realtime: { partition_cpus: off }`
+in the `--config` file turns it off. play_launch warns and goes on without one
+when:
+
+- a real-time node has no CPU list, or another node is planned on some of the
+  real-time CPUs and on others too;
+- under `--container-mode isolated`, a composable and its container are not both
+  planned on the real-time CPUs, or both off them;
+- `cgroups.limits` is set, since a node cannot be in both groups;
+- the machine was booted with `isolcpus`: turning partitions on would let every
+  program onto those CPUs until the next reboot;
+- play_launch itself was limited, with `taskset` for example, to real-time CPUs
+  only;
+- no CPU would be left for other programs, or one of the CPUs is offline or in
+  another partition;
+- it runs in a container.
+
+The Health page reports `rt_partition_lost` when the kernel gives the partition
+up during the run. The kernel's own threads and interrupts can still run on
+these CPUs. Reservations (`SCHED_DEADLINE`) do not use this partition yet.
 
 ### 2.8 Callbacks that overrun or block
 
@@ -1231,6 +1286,10 @@ terms:
 ```
 
 A `cost` is the most CPU time in any window of `period`, on one CPU.
+`interrupts` and `middleware_threads` may instead list several such pairs
+measured on the same work, `windows: [{ cost, period }, ...]`, with one
+`source`; in each window the least of what they give is charged (step 5
+below).
 
 `kernel_release_latency` is what `rtla timerlat` measures: how late the kernel
 wakes a thread after what released it. It is charged as release jitter: each
@@ -1254,14 +1313,20 @@ priority, and no callback budget covers them. To measure it on the target:
    `interception/events.jsonl`. Every other thread of those nodes is middleware.
 4. The cost is the largest sum of their CPU time in any window of `period`,
    sliding, not in fixed steps: a burst that crosses a step is cut in two.
-5. Do step 4 for several periods, 10 ms to 200 ms, and state one. Any of them
-   is safe: the analysis charges the whole cost at once, in a window however
-   short, and again for each period begun, so a burst inside a short window is
-   covered. They differ in how tight the result is, so state the one that
-   gives the shortest response times. A short period turns a rare burst into a
-   permanent load: on `examples/rt_av_demo` one burst made it 1666 us in 10 ms,
-   17% of the CPU, which left two nodes `OVERLOADED`, while the same trace's
-   3882 us in 100 ms, 4%, did not.
+5. Do step 4 for several periods, 10 ms to 200 ms, and state them all as
+   `windows:`. Each is safe alone: the analysis charges the whole cost at
+   once, in a window however short, and again for each period begun, so a
+   burst inside a short window is covered. Stated together, each window of
+   the analysis is charged the least of them, so a short period keeps a rare
+   burst small in short windows and a long one keeps the rate low in long
+   ones. Alone, a short period turns a rare burst into a permanent load: on
+   `examples/rt_av_demo` one burst made it 1666 us in 10 ms, 17% of the CPU,
+   which left two nodes `OVERLOADED`, while the same trace's 3882 us in
+   100 ms, 4%, did not; both together give each node the better of the two.
+   A bound stays *proved* where one window alone gives the same numbers
+   (that window is the certificate's task); where the bounds of a CPU take
+   different windows it is *bounded, not proved*, since the proof's task is
+   one pair.
 6. Name the trace, its length and the load in `source`. It is the largest value
    seen, not a proven bound.
 
@@ -1333,9 +1398,19 @@ held a callback for 692 ms.
 - *proved*: the configuration is one rlm's response-time theorem covers
   (`SCHED_FIFO`, one CPU per node, one periodic callback per node, nothing on
   the CPU the theorem leaves out), with tied priorities run first-come. It is
-  proved once the theorem's checker accepts the bound's certificate, which
-  `check` does not run, and once a run keeps the premises the plan cannot
-  show.
+  proved once the theorem's checker accepts the bound's certificate and a
+  run keeps the premises the plan cannot show. `check` writes each CPU's
+  certificate (`--certificates <file>`, rlm's `rta-check` format) and has
+  rlm's Lean checker judge it: give it with `--lean <rlm's proofs/
+  directory>` after `lake build rta-check` there, or `check` uses the one
+  built in the pinned rlm checkout. A bound it accepts reads `proved (R1):
+  rlm's Lean checker accepted its certificate`. With no checker, the table
+  says the plan's certificates were not checked, and the bound reads `not
+  yet proved (R1)`: the word "proved" never stands alone for a bound Lean
+  did not judge. A claim the checker does not accept is an error,
+  `response-certificate-rejected`, naming the path, and the bound is
+  bounded, not proved. The claim is the busy window; the wake-up of the
+  job's own thread, added after, is outside the certificate.
 - *bounded, not proved*: sound by standard response-time analysis, with the
   reason it is not proved: `SCHED_RR` among equals, real-time throttling that
   can engage, the fair server of 6.12 and later, a reservation, several CPUs,

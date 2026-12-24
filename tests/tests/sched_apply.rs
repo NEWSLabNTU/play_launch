@@ -693,14 +693,21 @@ fn composable_task_check_explain_names_the_modes_that_cannot_apply_it() {
 /// themselves run at, so this runs anywhere.
 #[test]
 fn a_schedule_changed_during_the_run_is_reported() {
+    let cpus = fixtures::usable_cpus();
+    let &[first, second, ..] = cpus.as_slice() else {
+        eprintln!("SKIP: a_schedule_changed_during_the_run_is_reported: needs two CPUs");
+        return;
+    };
     let env = fixtures::install_env();
     let tmp = tempfile::TempDir::new().unwrap();
     let sched = tmp.path().join("bringup.system.posix.yaml");
     std::fs::write(
         &sched,
-        "target: posix\npriority_assignment: manual\noverrides:\n  \
-         talker: { sched_class: SCHED_IDLE, core: 0 }\n  \
-         listener: { sched_class: SCHED_IDLE, core: 0 }\n",
+        format!(
+            "target: posix\npriority_assignment: manual\noverrides:\n  \
+             talker: {{ sched_class: SCHED_IDLE, core: {first} }}\n  \
+             listener: {{ sched_class: SCHED_IDLE, core: {first} }}\n"
+        ),
     )
     .unwrap();
     let work = tempfile::TempDir::new().unwrap();
@@ -739,7 +746,8 @@ fn a_schedule_changed_during_the_run_is_reported() {
     assert!(!journal().contains("sched_"), "{}", journal());
 
     let changed = std::process::Command::new("taskset")
-        .args(["--cpu-list", "--pid", "0,1", pid().trim()])
+        .args(["--cpu-list", "--pid", &format!("{first},{second}")])
+        .arg(pid().trim())
         .stdout(Stdio::null())
         .status()
         .expect("taskset");
@@ -751,7 +759,7 @@ fn a_schedule_changed_during_the_run_is_reported() {
     let line = line.lines().find(|l| l.contains("sched_changed")).unwrap();
     assert!(
         line.contains("talker")
-            && line.contains("has cpus 0,1, planned cpus 0")
+            && line.contains(&format!("has cpus {first},{second}, planned cpus {first}"))
             && !line.contains("listener"),
         "{line}"
     );
@@ -1025,6 +1033,9 @@ fn an_unplanned_real_time_thread_on_a_planned_cpu_is_reported() {
         );
         return;
     }
+    // Not the first, where the other tests pin their nodes.
+    let cpus = fixtures::usable_cpus();
+    let cpu = cpus[1.min(cpus.len() - 1)];
     let env = fixtures::install_env();
     let launch = fixtures::test_workspace_path("simple_test").join("launch/pure_nodes.launch.xml");
     let run = |config: &str| {
@@ -1032,8 +1043,10 @@ fn an_unplanned_real_time_thread_on_a_planned_cpu_is_reported() {
         let sched = work.path().join("bringup.system.posix.yaml");
         std::fs::write(
             &sched,
-            "target: posix\npriority_assignment: manual\noverrides:\n  \
-             talker: { sched_class: SCHED_FIFO, priority: 20, core: 1 }\n",
+            format!(
+                "target: posix\npriority_assignment: manual\noverrides:\n  \
+                 talker: {{ sched_class: SCHED_FIFO, priority: 20, core: {cpu} }}\n"
+            ),
         )
         .unwrap();
         let config_file = work.path().join("config.yaml");
@@ -1060,11 +1073,14 @@ fn an_unplanned_real_time_thread_on_a_planned_cpu_is_reported() {
     };
     let read = |p: &std::path::Path| std::fs::read_to_string(p).unwrap_or_default();
 
-    let (watched, _first) = run("realtime: { watch_cpus: auto }\n");
+    // A partition would keep the second launch off the CPU.
+    let (watched, _first) = run("realtime: { watch_cpus: auto, partition_cpus: off }\n");
     let log = watched.path().join("play_log/latest");
     let own = || read(&log.join("node/talker/pid")).trim().to_string();
     let totals = || read(&log.join("rt_cpus.json"));
-    until("the CPU watched", &|| totals().contains("\"cpu\": 1"));
+    until("the CPU watched", &|| {
+        totals().contains(&format!("\"cpu\": {cpu},"))
+    });
     // Two readings with the plan's own node running.
     std::thread::sleep(Duration::from_secs(11));
     let journal = || read(&log.join("health.jsonl"));
@@ -1094,9 +1110,12 @@ fn an_unplanned_real_time_thread_on_a_planned_cpu_is_reported() {
         std::thread::sleep(Duration::from_millis(200));
     }
     until("the unplanned thread reported", &|| {
-        journal().contains(&format!("rt_foreign_thread:1:{}", read(&foreign).trim()))
+        journal().contains(&format!(
+            "rt_foreign_thread:{cpu}:{}",
+            read(&foreign).trim()
+        ))
     });
-    assert!(!journal().contains(&format!("rt_foreign_thread:1:{}", own())));
+    assert!(!journal().contains(&format!("rt_foreign_thread:{cpu}:{}", own())));
     assert!(!totals().contains(&mine), "{}", totals());
     assert!(!other.path().join("play_log/latest/rt_cpus.json").exists());
 }
@@ -1259,8 +1278,13 @@ fn the_contract_is_judged_on_time_while_real_time_nodes_hold_the_cpus() {
         return;
     }
     // The last two, whose numbers are above the count `taskset` leaves.
-    let cpus = std::thread::available_parallelism().unwrap().get();
-    let (first, second) = (cpus - 2, cpus - 1);
+    let cpus = fixtures::usable_cpus();
+    let &[.., first, second] = cpus.as_slice() else {
+        eprintln!(
+            "SKIP: the_contract_is_judged_on_time_while_real_time_nodes_hold_the_cpus: needs two CPUs"
+        );
+        return;
+    };
     let env = fixtures::install_env();
     let judged = |monitor: &str| {
         let work = tempfile::TempDir::new().unwrap();
@@ -1397,6 +1421,15 @@ fn the_contract_is_judged_on_time_while_real_time_nodes_hold_the_cpus() {
 /// container's thread. By rank the urgent one waits for at most the callback
 /// already running, and stays within what `check` computes for it. rclcpp's own
 /// executor lets it wait for all of them, which passes that figure.
+///
+/// The collision is made, not waited for (#144): besides the source's drifting
+/// rates, a small node publishes the three bulk messages back to back once a
+/// second. They keep the thread busy for 24 ms, so the source's urgent message
+/// (every 21 ms) always arrives behind some of them, and rclcpp's executor,
+/// which runs ready callbacks in the order they were registered, the urgent one
+/// last, makes it wait for the rest. On a quiet host the drifting rates alone
+/// could go a whole run without a collision. Once a second keeps the load the
+/// analysis charges (every callback at the node's 9 ms budget) under the CPU.
 #[test]
 fn real_time_composables_run_their_most_urgent_callback_first() {
     if !fixtures::host_can_apply_rt_sched() {
@@ -1406,7 +1439,13 @@ fn real_time_composables_run_their_most_urgent_callback_first() {
         return;
     }
     let env = fixtures::install_env();
-    let cpus = std::thread::available_parallelism().unwrap().get();
+    let cpus = fixtures::usable_cpus();
+    let &[.., before_last, last] = cpus.as_slice() else {
+        eprintln!(
+            "SKIP: real_time_composables_run_their_most_urgent_callback_first: needs two CPUs"
+        );
+        return;
+    };
     let probe = |cpu: usize, setting: &'static str| {
         let env = env.clone();
         std::thread::spawn(move || {
@@ -1416,6 +1455,24 @@ fn real_time_composables_run_their_most_urgent_callback_first() {
                 std::fs::write(&path, text).unwrap();
                 path
             };
+            let burst = write(
+                "burst.py",
+                r#"import rclpy
+from rcl_interfaces.msg import Log
+rclpy.init()
+node = rclpy.create_node("burst")
+pubs = [node.create_publisher(Log, "/probe/" + t, 10)
+        for t in ("bulk_a", "bulk_b", "bulk_c")]
+def burst():
+    for p in pubs:
+        m = Log()
+        m.stamp = node.get_clock().now().to_msg()
+        p.publish(m)
+node.create_timer(1.0, burst)
+rclpy.spin(node)
+"#
+                .into(),
+            );
             let component = |name: &str, source: bool| {
                 format!(
                     r#"<composable_node pkg="play_launch_container"
@@ -1433,24 +1490,29 @@ fn real_time_composables_run_their_most_urgent_callback_first() {
   <node_container pkg="rclcpp_components" exec="component_container" name="outside" namespace="/">
     {}
   </node_container>
+  <node pkg="demo_nodes_cpp" exec="talker" name="burst" launch-prefix="python3 {}"/>
 </launch>"#,
                     component("worker", false),
-                    component("source", true)
+                    component("source", true),
+                    burst.display()
                 ),
             );
+            // A bulk topic: the source's rate plus the burst node's 1 Hz, a
+            // burst of 2, since one message from each may arrive together.
             let topics = [
-                ("bulk_a", 23, 90),
-                ("bulk_b", 17, 91),
-                ("bulk_c", 13, 92),
-                ("urgent", 47, 40),
+                ("bulk_a", 24, 2, 90),
+                ("bulk_b", 18, 2, 91),
+                ("bulk_c", 14, 2, 92),
+                ("urgent", 47, 1, 40),
             ];
             let mut contract = String::from("nodes:\n  worker:\n    sub:\n");
-            for (t, rate, _) in topics {
-                contract +=
-                    &format!("      {t}: {{ arrival_curve: {{ rate: {rate}Hz, burst: 1 }} }}\n");
+            for (t, rate, burst, _) in topics {
+                contract += &format!(
+                    "      {t}: {{ arrival_curve: {{ rate: {rate}Hz, burst: {burst} }} }}\n"
+                );
             }
             contract += "    pub: { done: {} }\n    paths:\n";
-            for (t, _, max) in topics {
+            for (t, _, _, max) in topics {
                 let out = if t == "urgent" {
                     "output: [done], "
                 } else {
@@ -1461,7 +1523,7 @@ fn real_time_composables_run_their_most_urgent_callback_first() {
                 );
             }
             contract += "topics:\n";
-            for (t, _, _) in topics {
+            for (t, _, _, _) in topics {
                 contract += &format!(
                     "  /probe/{t}: {{ type: rcl_interfaces/msg/Log, sub: [worker/{t}], external: {{ side: pub }} }}\n"
                 );
@@ -1538,7 +1600,7 @@ fn real_time_composables_run_their_most_urgent_callback_first() {
             (setting, analysed, longest_answer_ms(&run), started)
         })
     };
-    let runs = [probe(cpus - 1, "auto"), probe(cpus - 2, "stock")];
+    let runs = [probe(last, "auto"), probe(before_last, "stock")];
     let [ranked, stock] = runs.map(|r| r.join().unwrap());
     let (_, bound, (answers, longest), log) = &ranked;
     assert!(*answers > 500, "only {answers} answers\n{log}");

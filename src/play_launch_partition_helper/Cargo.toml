@@ -1,0 +1,17 @@
+[package]
+name = "play_launch_partition_helper"
+version = "0.1.0"
+edition = "2024"
+description = "Keeps the CPUs of real-time nodes from other programs (CAP_DAC_OVERRIDE)"
+license = "BSD-3-Clause"
+
+# Not part of the main workspace, and nothing but libc: what holds this
+# capability must not run code from ROS or from the user's environment.
+[workspace]
+
+[dependencies]
+libc = "0.2"
+
+[profile.release]
+strip = true
+panic = "abort"

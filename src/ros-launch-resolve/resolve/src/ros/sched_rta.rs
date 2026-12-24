@@ -35,17 +35,100 @@ use ros_launch_manifest_types::{
 };
 use ros_launch_rt_engine::{
     Arrival, Callback, Core, Dispatch, Fact, Load, Ns, Outcome, Release, Share, Thread, Verdict,
-    analyse, cluster,
+    analyse,
+    certificate::{self, Case, Premises, Producer},
+    cluster,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
 
 const MS: f64 = 1e6;
 
 /// What "proved" rests on beyond the plan, at the end of the table.
 const PROVED_NOTE: &str = "  Proved: the row names rlm's theorem answer_sound, and the plan \
-    meets its premises. This command does not check the certificate with Lean, and the premises \
-    of a run (no callback suspends or yields partway through, priorities as planned, no \
-    throttling engaged) are checked while it runs (Health).\n";
+    meets its premises. The premises of a run (no callback suspends or yields partway through, \
+    priorities as planned, no throttling engaged) are checked while it runs (Health).\n";
+
+/// Where `check` finds rlm's Lean checker, `rta-check`, or why it did not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Checker {
+    Found(PathBuf),
+    Absent(String),
+}
+
+/// The checker inside an rlm `proofs/` directory, once `lake build rta-check`
+/// has run there.
+fn in_proofs(dir: &Path) -> PathBuf {
+    dir.join(".lake/build/bin/rta-check")
+}
+
+/// rlm's checker: `explicit` (`--lean`: the `proofs/` directory or the
+/// executable) when given, which must exist; else `$RTA_CHECK`, `$RLM_PROOFS`,
+/// or the `proofs/` of the ros-contract checkout this checker was built from.
+pub fn find_checker(explicit: Option<&Path>) -> eyre::Result<Checker> {
+    if let Some(p) = explicit {
+        let exe = if p.is_dir() {
+            in_proofs(p)
+        } else {
+            p.to_path_buf()
+        };
+        if !exe.is_file() {
+            eyre::bail!(
+                "--lean {}: no rta-check executable at {} (run `lake build rta-check` in rlm's \
+                 proofs/ directory)",
+                p.display(),
+                exe.display()
+            );
+        }
+        return Ok(Checker::Found(exe));
+    }
+    let pinned = pinned_proofs();
+    Ok(find_checker_in(
+        std::env::var_os("RTA_CHECK").map(PathBuf::from),
+        std::env::var_os("RLM_PROOFS").map(PathBuf::from),
+        pinned,
+    ))
+}
+
+/// [`find_checker`] without `--lean`, from what the environment gives.
+fn find_checker_in(
+    rta_check: Option<PathBuf>,
+    rlm_proofs: Option<PathBuf>,
+    pinned: Option<PathBuf>,
+) -> Checker {
+    let candidates = rta_check
+        .into_iter()
+        .chain(rlm_proofs.as_deref().map(in_proofs))
+        .chain(pinned.as_deref().map(in_proofs));
+    for exe in candidates {
+        if exe.is_file() {
+            return Checker::Found(exe);
+        }
+    }
+    Checker::Absent(
+        "no rta-check executable was found: pass --lean <rlm's proofs/ directory>, after \
+         `lake build rta-check` there"
+            .into(),
+    )
+}
+
+/// The `proofs/` of the ros-contract checkout cargo keeps for the pinned
+/// revision, when there is one.
+fn pinned_proofs() -> Option<PathBuf> {
+    let rev = crate::producer::RLM_REV;
+    let short = rev.get(..7)?;
+    let home = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")))?;
+    let checkouts = std::fs::read_dir(home.join("git/checkouts")).ok()?;
+    checkouts
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("ros-contract-"))
+        .map(|e| e.path().join(short).join("proofs"))
+        .find(|p| p.is_dir())
+}
 
 /// Why a client's bound can look loose (GitHub #35).
 pub const CLIENT_RESPONSE_PREMISE: &str = "a client's response callback is released once for \
@@ -90,9 +173,11 @@ impl Kind {
     /// How `check --explain` names it.
     pub fn describe(&self) -> String {
         match self {
+            // Never the bare word: until Lean accepts the certificate
+            // (`PathResponse::describe`) it is not yet a proof.
             Kind::Proved { row } => format!(
-                "proved ({row}), once Lean accepts its certificate and the run keeps the \
-                 premises"
+                "not yet proved ({row}): proved once rlm's Lean checker accepts its certificate \
+                 and the run keeps the premises"
             ),
             Kind::Bounded { row, why } => format!("bounded, not proved ({row}): {why}"),
             Kind::NotBounded => "NOT BOUNDED".into(),
@@ -117,6 +202,23 @@ pub struct PathResponse {
     pub max_jitter_ms: Option<f64>,
     /// What backs `outcome`.
     pub kind: Kind,
+    /// The engine's callbacks that make the path.
+    pub callbacks: Vec<String>,
+    /// rlm's Lean checker accepted every claim of this path's certificate.
+    pub lean: bool,
+}
+
+impl PathResponse {
+    /// How `check --explain` names what backs it.
+    pub fn describe(&self) -> String {
+        match &self.kind {
+            Kind::Proved { row } if self.lean => format!(
+                "proved ({row}): rlm's Lean checker accepted its certificate; the run must keep \
+                 the premises"
+            ),
+            k => k.describe(),
+        }
+    }
 }
 
 /// One event chain, with each hop charged its response time.
@@ -152,6 +254,12 @@ pub struct Responses {
     /// The run whose premises back the proved bounds, and its window, from
     /// [`Self::against_run`].
     pub backed_by: Option<String>,
+    /// Each CPU's certificate and the callback of each task.
+    pub cases: Vec<(Case, Vec<String>)>,
+    /// What [`Self::check_with_lean`] found, for the closing note.
+    pub lean: Option<String>,
+    /// Claims rlm's checker did not accept, and checker failures: errors.
+    pub lean_rejected: Vec<(String, String)>,
 }
 
 /// `premises.json` of a run (play_launch's `health::premises`, format 1).
@@ -261,6 +369,8 @@ struct Builder<'a> {
     /// Each callback's row of the realization map, and why it is not proved
     /// where it is not, as [`Self::solve`] found its CPU.
     rows: std::cell::RefCell<BTreeMap<String, (&'static str, Option<String>)>>,
+    /// Each CPU's certificate, with the callback each claim's task is.
+    cases: std::cell::RefCell<Vec<(Case, Vec<String>)>>,
 }
 
 impl<'a> Builder<'a> {
@@ -314,6 +424,7 @@ impl<'a> Builder<'a> {
             callbacks,
             clustered: Default::default(),
             rows: Default::default(),
+            cases: Default::default(),
         }
     }
 
@@ -882,6 +993,7 @@ impl<'a> Builder<'a> {
                 core.loads.extend(roaming.iter().flatten().map(|t| Load {
                     name: t.name.clone(),
                     above: Some(t.priority),
+                    also: Vec::new(),
                     work: Fact::Missing(no_cpu(&t.name)),
                 }));
                 // A thread free on a set holding this CPU can run here too;
@@ -894,6 +1006,7 @@ impl<'a> Builder<'a> {
                         .map(|(set, t)| Load {
                             name: t.name.clone(),
                             above: Some(t.priority),
+                            also: Vec::new(),
                             work: Fact::Missing(format!(
                                 "how much of CPU {c} {} takes: it is free on CPUs {set:?}, \
                                  which global analysis bounds only where nothing is pinned",
@@ -983,6 +1096,7 @@ impl<'a> Builder<'a> {
             .map(|(node, r)| Load {
                 name: format!("{node}'s reservation"),
                 above: None,
+                also: Vec::new(),
                 work: match r {
                     Some((q, _, p)) => Fact::Known((
                         q,
@@ -1136,6 +1250,7 @@ impl<'a> Builder<'a> {
         Some(Load {
             name: "play_launch's monitor (no CPU is left for it alone)".into(),
             above: None,
+            also: Vec::new(),
             work: Fact::Known((
                 cost,
                 Arrival {
@@ -1171,12 +1286,70 @@ impl<'a> Builder<'a> {
                 cores[c].loads.push(Load {
                     name: "the kernel's limit on real-time work (sched_rt_runtime_us)".into(),
                     above: None,
+                    also: Vec::new(),
                     work: Fact::Known((period - runtime, Arrival { period, jitter: 0 })),
                 });
             }
         };
         for (c, core) in cores.iter().enumerate() {
             self.note_rows(core, limited.contains(&c));
+            // A host term of several windows (#161) is charged the least of
+            // its pairs. One pair is what the proof's task states, so a core
+            // whose verdicts no single pair gives is bounded, not proved.
+            if core.loads.iter().any(|l| !l.also.is_empty())
+                && let Err(ros_launch_rt_engine::certificate::Unfit::SeveralPairs(name)) =
+                    ros_launch_rt_engine::certificate::case(
+                        core,
+                        &found.verdicts[c],
+                        "",
+                        ros_launch_rt_engine::certificate::Producer {
+                            name: String::new(),
+                            version: String::new(),
+                        },
+                        ros_launch_rt_engine::certificate::Premises {
+                            budgeted: false,
+                            suspends: false,
+                        },
+                    )
+            {
+                let mut rows = self.rows.borrow_mut();
+                for cb in core.threads.iter().flat_map(|t| &t.callbacks) {
+                    if let Some((_, why)) = rows.get_mut(&cb.name)
+                        && why.is_none()
+                    {
+                        *why = Some(format!(
+                            "{name} is charged the least of several windows, and no one of them \
+                             gives the same bound, while the proof's task is one"
+                        ));
+                    }
+                }
+            }
+            // The bounded verdicts as a case rlm's Lean checker reads: the
+            // premises are the run's to keep, so stated false here.
+            let producer = Producer {
+                name: "play_launch check".into(),
+                version: crate::producer::DEFAULT_VERSION.into(),
+            };
+            let premises = Premises {
+                budgeted: false,
+                suspends: false,
+            };
+            if let Ok(case) = certificate::case(
+                core,
+                &found.verdicts[c],
+                &format!("cpu-{c}"),
+                producer,
+                premises,
+            ) && !case.claims.is_empty()
+            {
+                // `case` lists the threads first, in order, one callback each.
+                let names = core
+                    .threads
+                    .iter()
+                    .map(|t| t.callbacks[0].name.clone())
+                    .collect();
+                self.cases.borrow_mut().push((case, names));
+            }
         }
         let mut out: BTreeMap<String, (Option<u32>, Verdict)> = cpus
             .iter()
@@ -1385,7 +1558,14 @@ pub fn responses(
                 }
                 _ => Kind::NotBounded,
             };
+            let names: Vec<String> = callbacks
+                .iter()
+                .filter(|c| c.paths.contains(path))
+                .map(|c| format!("{node}/{}", c.name))
+                .collect();
             out.paths.push(PathResponse {
+                callbacks: names,
+                lean: false,
                 node: node.to_string(),
                 path: path.clone(),
                 cpu: *cpu,
@@ -1408,6 +1588,7 @@ pub fn responses(
         out.premises.insert(CLIENT_BLOCKING_PREMISE.to_string());
     }
     out.chains = chains(index, &graph, &out.paths);
+    out.cases = builder.cases.take();
     out.parameter_services = host.parameter_services().map(|(_, _, from)| from);
     if builder.placed.values().any(|p| p.cluster.is_some()) {
         out.premises.insert(cluster::GLOBAL_FP_PREMISE.to_string());
@@ -1609,6 +1790,111 @@ impl Responses {
     /// What the plan does not keep. A warning and never an error: a response
     /// time is an upper bound, so one past its limit shows that the limit is
     /// not proved, not that it will be missed.
+    /// The certificates as JSON Lines, rlm's `rta-check` format.
+    pub fn certificates(&self) -> String {
+        self.cases
+            .iter()
+            .map(|(c, _)| serde_json::to_string(c).expect("a case serializes") + "\n")
+            .collect()
+    }
+
+    /// Have rlm's Lean checker judge the certificate of every proved bound:
+    /// a path is accepted only when every claim of its callbacks is answered
+    /// `bounded`. A claim it does not accept makes the path bounded, not
+    /// proved, and is an error; with no checker, the closing note says the
+    /// plan was not checked.
+    pub fn check_with_lean(&mut self, checker: &Checker) {
+        if !self
+            .paths
+            .iter()
+            .any(|p| matches!(p.kind, Kind::Proved { .. }))
+        {
+            return;
+        }
+        let exe = match checker {
+            Checker::Absent(why) => {
+                self.lean = Some(format!(
+                    "Lean: the certificates of this plan were not checked ({why}), so no bound \
+                     is reported as accepted"
+                ));
+                return;
+            }
+            Checker::Found(exe) => exe,
+        };
+        let answers = match run_checker(exe, &self.certificates()) {
+            Ok(a) => a,
+            Err(e) => {
+                self.lean_rejected
+                    .push(("rta-check".into(), format!("{}: {e}", exe.display())));
+                self.lower_proved("rlm's Lean checker could not be run");
+                return;
+            }
+        };
+        // (callback, answer)
+        let mut by_callback: BTreeMap<&str, String> = BTreeMap::new();
+        for (case, names) in &self.cases {
+            for claim in &case.claims {
+                let answer = answers
+                    .get(&(case.id.clone(), claim.task))
+                    .cloned()
+                    .unwrap_or_else(|| "no answer".into());
+                if let Some(n) = names.get(claim.task) {
+                    by_callback.insert(n, answer);
+                }
+            }
+        }
+        let (mut accepted, mut claimed) = (0, 0);
+        for p in &mut self.paths {
+            let Kind::Proved { row } = p.kind else {
+                continue;
+            };
+            let answered: Vec<(&String, Option<&String>)> = p
+                .callbacks
+                .iter()
+                .map(|c| (c, by_callback.get(c.as_str())))
+                .collect();
+            claimed += answered.len();
+            let refused: Vec<String> = answered
+                .iter()
+                .filter(|(_, a)| a.is_some_and(|a| a != "bounded") || a.is_none())
+                .map(|(c, a)| format!("{c}: {}", a.map_or("no claim", |a| a.as_str())))
+                .collect();
+            if refused.is_empty() {
+                p.lean = true;
+                accepted += answered.len();
+                continue;
+            }
+            self.lean_rejected.push((
+                format!("nodes.{}.paths.{}", p.node, p.path),
+                format!(
+                    "{}/{}: rlm's Lean checker did not accept its certificate ({})",
+                    p.node,
+                    p.path,
+                    refused.join(", ")
+                ),
+            ));
+            p.kind = Kind::Bounded {
+                row,
+                why: "rlm's Lean checker did not accept its certificate".into(),
+            };
+        }
+        self.lean = Some(format!(
+            "Lean: rlm's checker ({}) accepted {accepted} of {claimed} claims of the proved bounds",
+            exe.display()
+        ));
+    }
+
+    fn lower_proved(&mut self, why: &str) {
+        for p in &mut self.paths {
+            if let Kind::Proved { row } = p.kind {
+                p.kind = Kind::Bounded {
+                    row,
+                    why: why.into(),
+                };
+            }
+        }
+    }
+
     pub fn diagnostics(&self) -> Vec<Diagnostic> {
         let warning = |rule: &str, path: String, message: String| Diagnostic {
             rule_id: rule.into(),
@@ -1618,6 +1904,15 @@ impl Responses {
             span: None,
         };
         let mut out = Vec::new();
+        for (path, message) in &self.lean_rejected {
+            out.push(Diagnostic {
+                rule_id: "response-certificate-rejected".into(),
+                severity: Severity::Error,
+                message: message.clone(),
+                path: path.clone(),
+                span: None,
+            });
+        }
         for p in &self.paths {
             let at = format!("nodes.{}.paths.{}.max_latency", p.node, p.path);
             let reasons = || {
@@ -1671,7 +1966,7 @@ impl Responses {
             out.push(Diagnostic {
                 rule_id: "response-kind".into(),
                 severity: Severity::Info,
-                message: format!("{}/{}: {}", p.node, p.path, p.kind.describe()),
+                message: format!("{}/{}: {}", p.node, p.path, p.describe()),
                 path: format!("nodes.{}.paths.{}", p.node, p.path),
                 span: None,
             });
@@ -1818,7 +2113,7 @@ impl Responses {
                 p.node, p.path
             ));
             if p.kind != Kind::NotBounded {
-                out.push_str(&format!("             {}\n", p.kind.describe()));
+                out.push_str(&format!("             {}\n", p.describe()));
             }
             let shares: Vec<String> = p.shares.iter().map(share).collect();
             if !shares.is_empty() {
@@ -1875,11 +2170,55 @@ impl Responses {
         {
             out.push_str(PROVED_NOTE);
         }
+        if let Some(l) = &self.lean {
+            out.push_str(&format!("  {l}.\n"));
+        }
         if let Some(b) = &self.backed_by {
             out.push_str(&format!("  Against a run: {b}.\n"));
         }
         out
     }
+}
+
+/// Run `rta-check` on `input`: each claim's answer by (case id, task), an
+/// `unanalysable` reason as `unanalysable: <why>`.
+fn run_checker(exe: &Path, input: &str) -> eyre::Result<BTreeMap<(String, usize), String>> {
+    use std::io::Write;
+    let mut child = std::process::Command::new(exe)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+    // Written from a thread: the checker answers as it reads.
+    let mut stdin = child.stdin.take().expect("piped");
+    let owned = input.to_string();
+    let writer = std::thread::spawn(move || stdin.write_all(owned.as_bytes()));
+    let out = child.wait_with_output()?;
+    writer
+        .join()
+        .map_err(|_| eyre::eyre!("writing to it panicked"))??;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut answers = BTreeMap::new();
+    for line in text.lines() {
+        let v: serde_json::Value = serde_json::from_str(line)?;
+        if let Some(e) = v.get("error") {
+            eyre::bail!("it refused a case: {e}");
+        }
+        let id = v["id"].as_str().unwrap_or_default().to_string();
+        let task = v["task"].as_u64().unwrap_or(u64::MAX) as usize;
+        let answer = match &v["answer"] {
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Object(o) => o
+                .iter()
+                .map(|(k, why)| format!("{k}: {}", why.as_str().unwrap_or_default()))
+                .collect(),
+            other => other.to_string(),
+        };
+        answers.insert((id, task), answer);
+    }
+    if !out.status.success() {
+        eyre::bail!("it exited with {}", out.status);
+    }
+    Ok(answers)
 }
 
 fn share(s: &Share) -> String {
@@ -2403,6 +2742,154 @@ overrides:
         }
     }
 
+    /// lidar alone on CPU 2, proved (R1); detect and brake on CPU 3.
+    fn proved_plan() -> Responses {
+        let apart = PLAN
+            .replace(
+                "detect: { sched_class: SCHED_FIFO, priority: 20, core: 2,",
+                "detect: { sched_class: SCHED_FIFO, priority: 20, core: 3,",
+            )
+            .replace(
+                "brake: { sched_class: SCHED_FIFO, priority: 25, core: 2,",
+                "brake: { sched_class: SCHED_FIFO, priority: 25, core: 3,",
+            );
+        on_quiet(CONTRACT, &apart)
+    }
+
+    /// A stand-in for `rta-check` that answers `answer` to every claim, so
+    /// the mapping from answers to paths is tested where Lean is not built.
+    fn fake_checker(dir: &Path, answer: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let exe = dir.join(format!("rta-check-{answer}"));
+        std::fs::write(
+            &exe,
+            format!(
+                "#!/usr/bin/env python3\nimport json, sys\nfor line in sys.stdin:\n    c = \
+                 json.loads(line)\n    for k in c['claims']:\n        \
+                 print(json.dumps({{'id': c['id'], 'task': k['task'], 'answer': '{answer}'}}))\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        exe
+    }
+
+    /// rlm's real checker, from `$RTA_CHECK` or `$RLM_PROOFS` (as `just
+    /// test-lean-rta` finds it); `None` says why the test skips.
+    fn real_checker(test: &str) -> Option<PathBuf> {
+        match find_checker_in(
+            std::env::var_os("RTA_CHECK").map(PathBuf::from),
+            std::env::var_os("RLM_PROOFS").map(PathBuf::from),
+            None,
+        ) {
+            Checker::Found(exe) => Some(exe),
+            Checker::Absent(_) => {
+                eprintln!(
+                    "SKIP: lean-plan: {test}: neither $RTA_CHECK nor $RLM_PROOFS names a built \
+                     rta-check"
+                );
+                None
+            }
+        }
+    }
+
+    /// The plan's bounded verdicts are its certificates, and no proved bound
+    /// reads as accepted when no checker was found.
+    #[test]
+    fn with_no_checker_no_bound_is_reported_as_accepted() {
+        let mut r = proved_plan();
+        assert!(
+            r.certificates().contains("\"format\":1"),
+            "{}",
+            r.certificates()
+        );
+        let absent = find_checker_in(None, Some("/nonexistent".into()), None);
+        assert!(matches!(absent, Checker::Absent(_)), "{absent:?}");
+        r.check_with_lean(&absent);
+        assert_eq!(kind(&r, "/lidar"), Kind::Proved { row: "R1" });
+        assert!(r.paths.iter().all(|p| !p.lean));
+        let t = r.render();
+        assert!(t.contains("were not checked"), "{t}");
+        assert!(!t.contains("accepted its certificate"), "{t}");
+        assert!(
+            !r.diagnostics()
+                .iter()
+                .any(|d| d.severity == Severity::Error),
+        );
+        assert!(find_checker(Some(Path::new("/nonexistent/proofs"))).is_err());
+    }
+
+    /// Each answer reaches the path whose callback the claim is: `bounded`
+    /// makes it accepted, anything else lowers it and is an error naming it.
+    #[test]
+    fn a_claims_answer_reaches_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = proved_plan();
+        r.check_with_lean(&Checker::Found(fake_checker(dir.path(), "bounded")));
+        let lidar = r.paths.iter().find(|p| p.node == "/lidar").unwrap();
+        assert!(lidar.lean, "{lidar:?}");
+        assert!(r.render().contains("Lean checker accepted its certificate"));
+        assert!(r.lean_rejected.is_empty(), "{:?}", r.lean_rejected);
+
+        let mut r = proved_plan();
+        r.check_with_lean(&Checker::Found(fake_checker(dir.path(), "not_shown")));
+        assert!(matches!(
+            kind(&r, "/lidar"),
+            Kind::Bounded { row: "R1", .. }
+        ));
+        let d = r.diagnostics();
+        let e = d
+            .iter()
+            .find(|d| d.rule_id == "response-certificate-rejected")
+            .expect("an error");
+        assert_eq!(e.severity, Severity::Error);
+        assert!(
+            e.message.contains("/lidar") && e.message.contains("not_shown"),
+            "{}",
+            e.message
+        );
+    }
+
+    /// rlm's Lean checker accepts the plan's own certificate.
+    #[test]
+    fn the_lean_checker_accepts_a_proved_plan() {
+        let Some(exe) = real_checker("the_lean_checker_accepts_a_proved_plan") else {
+            return;
+        };
+        let mut r = proved_plan();
+        r.check_with_lean(&Checker::Found(exe));
+        assert!(r.lean_rejected.is_empty(), "{:?}", r.lean_rejected);
+        assert!(r.paths.iter().find(|p| p.node == "/lidar").unwrap().lean);
+        eprintln!("lean-plan: {}", r.lean.as_deref().unwrap_or_default());
+    }
+
+    /// A certificate claiming less than the busy period is refused by rlm's
+    /// Lean checker, and named.
+    #[test]
+    fn the_lean_checker_refuses_a_tampered_certificate() {
+        let Some(exe) = real_checker("the_lean_checker_refuses_a_tampered_certificate") else {
+            return;
+        };
+        let mut r = proved_plan();
+        let mut tampered = 0;
+        for (case, names) in &mut r.cases {
+            for claim in &mut case.claims {
+                if names[claim.task].starts_with("/lidar/") {
+                    claim.r = 1;
+                    tampered += 1;
+                }
+            }
+        }
+        assert!(tampered > 0);
+        r.check_with_lean(&Checker::Found(exe));
+        assert!(matches!(kind(&r, "/lidar"), Kind::Bounded { .. }));
+        assert!(
+            r.lean_rejected.iter().any(|(_, m)| m.contains("/lidar")),
+            "{:?}",
+            r.lean_rejected
+        );
+    }
+
     /// The realization map's rows (docs/design/linux-realization-map.md): a
     /// CPU is proved only where every thread on it runs one periodic callback
     /// under SCHED_FIFO with nothing the proof leaves out, and each reason it
@@ -2427,8 +2914,12 @@ overrides:
             k => panic!("{k:?}"),
         }
         let t = r.render();
-        assert!(t.contains("proved (R1), once Lean accepts"), "{t}");
-        assert!(t.contains("does not check the certificate"), "{t}");
+        assert!(
+            t.contains("not yet proved (R1): proved once rlm's Lean checker accepts"),
+            "{t}"
+        );
+        // Not checked here: nothing reads as accepted.
+        assert!(!t.contains("accepted its certificate"), "{t}");
 
         // All three on CPU 2: detect's message keeps lidar from being proved.
         let r = on_quiet(CONTRACT, PLAN);

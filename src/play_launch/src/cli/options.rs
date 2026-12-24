@@ -129,6 +129,14 @@ pub enum Command {
         /// them up once its one program is attached.
         #[arg(long)]
         watch_cpus: bool,
+
+        /// Also grant CAP_DAC_OVERRIDE to play_launch_partition_helper, which
+        /// keeps every other program off the real-time nodes' CPUs while a
+        /// launch runs. That capability ignores file permissions, which makes
+        /// it close to root, so it is asked for separately. Anyone who can run
+        /// the helper can take CPUs from other users of this machine.
+        #[arg(long)]
+        partition_cpus: bool,
     },
 
     /// Check capabilities: the I/O helper has CAP_SYS_PTRACE, and the main
@@ -542,6 +550,19 @@ pub struct CheckArgs {
     /// (repeat the flag). Without it no response time is bounded.
     #[arg(long, value_name = "FILE")]
     pub host: Vec<std::path::PathBuf>,
+
+    /// rlm's Lean checker, which judges the certificate of every proved
+    /// response time: rlm's `proofs/` directory (after `lake build
+    /// rta-check` there) or the `rta-check` executable. Without it, the
+    /// checker of the pinned rlm checkout is used when built; with none,
+    /// `check` says the plan was not checked.
+    #[arg(long, value_name = "PATH")]
+    pub lean: Option<std::path::PathBuf>,
+
+    /// Write the plan's response-time certificates (rlm's `rta-check`
+    /// format, JSON Lines) to this file.
+    #[arg(long, value_name = "FILE")]
+    pub certificates: Option<std::path::PathBuf>,
 
     /// Output format: terminal (default, with source excerpts) or json
     #[arg(long, default_value = "terminal")]
