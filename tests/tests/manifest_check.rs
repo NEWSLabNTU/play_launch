@@ -6525,7 +6525,7 @@ fn a_node_no_contract_states_leaves_closure_unknown() {
         .unwrap_or_else(|| panic!("no closure-unknown:\n{out}"));
     assert!(line.contains("'/v/grid'"), "{line}");
     assert!(line.contains("/v/helper"), "{line}");
-    assert!(line.contains("mapping.contract.yaml"), "{line}");
+    assert!(line.contains("scope 'mapping.launch.xml'"), "{line}");
     let Some(model) = resolve_fixture_model("contract_visibility") else {
         eprintln!("skip: ros-launch-resolve not built");
         return;
@@ -6535,7 +6535,8 @@ fn a_node_no_contract_states_leaves_closure_unknown() {
     assert_eq!(
         grid.closed,
         Some(ros_launch_manifest_model::Closure::Unknown {
-            unknown_endpoints: vec!["/v/helper".to_string()],
+            // rlm's `wiring_facts` names the node and why.
+            unknown_endpoints: vec!["/v/helper (endpoints not stated)".to_string()],
         })
     );
 }
@@ -6567,7 +6568,7 @@ fn a_kept_topic_read_from_another_file_is_refused_on_the_merged_tree() {
         .find(|l| l.contains("error[export-violated]"))
         .unwrap_or_else(|| panic!("no export-violated:\n{out}"));
     assert!(line.contains("'/v/planner/debug'"), "{line}");
-    assert!(line.contains("perception.contract.yaml"), "{line}");
+    assert!(line.contains("scope 'perception.launch.xml'"), "{line}");
     assert!(line.contains("exports.out"), "{line}");
 }
 

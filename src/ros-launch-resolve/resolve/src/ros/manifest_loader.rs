@@ -1066,6 +1066,12 @@ pub fn load_manifests(
                 && d.rule_id != "depends-on-cycle"
                 && d.rule_id != "e2e-required-undeclared"
                 && d.rule_id != "e2e-data-id-duplicate"
+                // rlm K55: an `external:` side of the contract's ROOT is
+                // judged on the merged tree (`super::visibility`), against
+                // this file's exports and every closed file around it; an
+                // inline include's stays here, the merged view not mapping
+                // inline scopes.
+                && !(d.rule_id == "external-not-exported" && !d.path.starts_with("includes."))
         });
         check_result.diagnostics.extend(realization_diags);
         // Links are judged per target (register K11): the designed bound is

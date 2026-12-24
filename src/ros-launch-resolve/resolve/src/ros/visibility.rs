@@ -2,39 +2,20 @@
 //! `docs/design/visibility-and-exports.md` in ros-launch-manifest; the Linux
 //! realizer's side is `docs/design/topic-visibility-linux.md`).
 //!
-//! rlm judges one contract file at a time
-//! (`types::visibility::findings`, run per file by its five rules) and says
-//! "a consumer that merges a launch tree re-judges on its merged view": an
-//! endpoint in another file can lie outside a scope the one-file view calls
-//! closed. This module is that re-judgment. Its scopes are the launch tree's
-//! FILE scopes that have a contract: a contract whose root states `exports:`
-//! closes its launch file and every launch scope under it, and a root-level
-//! `topics.<t>.visibility: private` bounds `t` to that subtree. A node lies
-//! inside a scope when its launch scope is that scope or under it.
+//! rlm judges one contract file with `types::visibility::findings`, and a
+//! realizer that merges a launch tree with `findings_merged` over a
+//! `MergedView` it builds (rlm #133). This module builds that view and calls
+//! rlm; it judges no rule and derives no closure itself.
 //!
-//! What stays rlm's per-file judgment, unchanged: inline `includes:` scopes
-//! (play_launch does not map them onto launch scopes), `visibility-and-exports`
-//! (one declaration, nothing to merge), a `private` topic that is also
-//! `external:`, and `closure-unknown` for a `$(...)` name. What is judged
-//! here, and only here:
-//!
-//! - `export-violated` (error): a contract-declared endpoint outside a closed
-//!   file scope uses a name inside it that the scope does not export on that
-//!   side, or a root-level `private` topic has a declared endpoint outside its
-//!   file scope.
-//! - `external-not-exported` (error): an `external:` side inside a closed
-//!   ENCLOSING file scope (another file) that the enclosing scope does not
-//!   export.
-//! - `closure-unknown` (warning): a non-public name whose closure is unknown
-//!   because a node's endpoints are not all stated (below).
-//! - `export-unused` (info): a closed file scope's export that names nothing
-//!   inside it, or that no endpoint outside it uses. The launch tree's root
-//!   file scope is not judged: its outside is other trees.
-//!
-//! It also derives each name's model fields, `visibility` (the scope that
-//! bounds it) and `closed`, which [`super::model_builder`] writes into
-//! `TopicWiring`/`ServiceWiring`. `closed` is unknown, and never closed, when
-//! a node that may touch the name has endpoints no contract fully states:
+//! The view's scopes are the launch tree's FILE scopes (group scopes fold
+//! into their file, as in the model), named by their model scope keys along
+//! the include chain; the launch tree's root file is the view's root. A
+//! scope's `exports:` is its contract's root `exports:`. Declarations are
+//! every contract's root `topics:`/`services:`/`actions:` entries; uses are
+//! every endpoint of the merged wiring, contract-listed or derived from the
+//! launch file's remaps, owned by its node's file scope. A scope's
+//! `unstated_endpoints` are its launch nodes whose endpoints no contract
+//! fully states:
 //!
 //! - a launch node no contract declares (its wiring, if any, is derived from
 //!   remaps: `ManifestIndex::derived_nodes`, or not known at all);
@@ -43,28 +24,44 @@
 //! - a declared node the launch file remaps to a name its contract never
 //!   wires it to (the contract omits that endpoint).
 //!
-//! Such a node makes every non-public name of a scope that holds it unknown
-//! (rlm: "for every topic of its scope"), and so does one, anywhere, whose
-//! launch remaps name the topic.
+//! `findings_merged` gives the diagnostics; `wiring_facts` gives each name's
+//! model `visibility` (the deepest restricting scope) and `closed`, which
+//! [`super::model_builder`] writes into `TopicWiring`/`ServiceWiring` through
+//! `model::Closure`'s conversion.
+//!
+//! rlm still judges each contract file alone as well (its five rules run per
+//! file), and that is the only judgment of inline `includes:` scopes, which
+//! this view does not map. Two per-file answers would repeat a merged one
+//! and are dropped on one side: `visibility-and-exports` is kept from the
+//! per-file rules only, and a root-level `external-not-exported` from the
+//! merged view only (see `manifest_loader`).
+//!
+//! **`closed: { unknown_endpoints }` must never be treated as closed**, by
+//! any consumer of the model: play_launch, nano-ros or anything else. Only
+//! `closed: true` permits an optimization (dropping the wire side,
+//! restricting it to a scope). Unknown means "not proven closed": treat the
+//! name as open. rlm's `Closure::is_closed` and `model::locality` already
+//! answer that way. Use them instead of matching on the field.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use ros_launch_manifest_check::{Diagnostic, Severity};
 use ros_launch_manifest_model::Closure;
 use ros_launch_manifest_types::{
-    ExportsDecl, ExternalEndpointSide, ExternalSide, Visibility,
-    visibility::{Kind, Side},
+    ExternalEndpointSide, ExternalSide,
+    visibility::{
+        Kind, MergedView, NameDecl, NameUse, ScopeNode, Side, findings_merged, wiring_facts,
+    },
 };
 
 use super::{
     launch_dump::LaunchDump,
-    manifest_loader::{
-        ManifestIndex, ancestor_chain, qualify_name, resolve_endpoint_ref, resolve_node_fqn,
-    },
+    manifest_loader::{ManifestIndex, resolve_endpoint_ref, resolve_node_fqn},
 };
 
-/// A non-public name's model facts: the launch scope id that bounds it and
-/// whether every endpoint the model knows lies inside.
+/// A non-public name's model facts: the launch file scope id that bounds it
+/// and whether every endpoint the model knows lies inside (rlm's
+/// `wiring_facts`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bound {
     pub scope: usize,
@@ -80,28 +77,6 @@ pub struct VisibilityFacts {
     pub actions: BTreeMap<String, Bound>,
 }
 
-/// One endpoint on a name in the merged wiring.
-#[derive(Debug, Clone)]
-struct Use {
-    kind: Kind,
-    fqn: String,
-    side: Side,
-    node: String,
-    endpoint: String,
-    /// Listed by a contract, not derived from the launch file's remaps.
-    declared: bool,
-}
-
-/// One `topics:`/`services:`/`actions:` entry of a contract's root.
-#[derive(Debug, Clone)]
-struct Decl {
-    kind: Kind,
-    fqn: String,
-    scope: usize,
-    private: bool,
-    external: Vec<Side>,
-}
-
 fn section(kind: Kind) -> &'static str {
     match kind {
         Kind::Topic => "topics",
@@ -110,174 +85,104 @@ fn section(kind: Kind) -> &'static str {
     }
 }
 
-fn word(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Topic => "topic",
-        Kind::Service => "service",
-        Kind::Action => "action",
-    }
-}
-
-fn side_word(kind: Kind, side: Side) -> &'static str {
-    match (kind, side) {
-        (Kind::Topic, Side::Producer) => "publisher",
-        (Kind::Topic, Side::Consumer) => "subscriber",
-        (_, Side::Producer) => "server",
-        (_, Side::Consumer) => "client",
-    }
-}
-
-/// The export list that lets an endpoint OUTSIDE the scope, on `outside`,
-/// use a name of `kind` (as rlm's `visibility::export_list`).
-fn export_list(e: &ExportsDecl, kind: Kind, outside: Side) -> (&Vec<String>, &'static str) {
-    match (kind, outside) {
-        (Kind::Topic, Side::Consumer) => (&e.out, "exports.out"),
-        (Kind::Topic, Side::Producer) => (&e.inbound, "exports.in"),
-        (Kind::Service, Side::Consumer) => (&e.services.server, "exports.services.server"),
-        (Kind::Service, Side::Producer) => (&e.services.client, "exports.services.client"),
-        (Kind::Action, Side::Consumer) => (&e.actions.server, "exports.actions.server"),
-        (Kind::Action, Side::Producer) => (&e.actions.client, "exports.actions.client"),
-    }
-}
-
 fn node_of(endpoint: &str) -> &str {
     endpoint.rsplit_once('/').map_or(endpoint, |(n, _)| n)
 }
 
-/// A closed file scope: its contract's root `exports:`.
-struct Closed<'a> {
-    scope: usize,
-    ns: &'a str,
-    exports: &'a ExportsDecl,
-    file: String,
-}
-
-impl Closed<'_> {
-    fn exports(&self, kind: Kind, outside: Side, fqn: &str) -> bool {
-        export_list(self.exports, kind, outside)
-            .0
-            .iter()
-            .any(|n| qualify_name(self.ns, n) == fqn)
+/// The nearest file scope of a launch scope (itself, if it is one).
+fn file_scope(index: &ManifestIndex, mut id: usize) -> Option<usize> {
+    loop {
+        let s = index.launch_scopes.get(&id)?;
+        if s.is_file_scope() {
+            return Some(id);
+        }
+        id = s.parent?;
     }
 }
 
-struct Tree<'a> {
-    index: &'a ManifestIndex,
-    /// Node FQN to its launch scope id.
-    node_scope: HashMap<String, usize>,
-    /// Nodes whose endpoints no contract fully states, with their launch
-    /// scope (if known) and the absolute names their remaps target.
-    unstated: BTreeMap<String, (Option<usize>, BTreeSet<String>)>,
-    closed: Vec<Closed<'a>>,
-    decls: Vec<Decl>,
-    uses: Vec<Use>,
-}
-
-impl Tree<'_> {
-    /// Whether launch scope `inner` is `outer` or lies under it.
-    fn within(&self, outer: usize, inner: usize) -> bool {
-        inner == outer || ancestor_chain(self.index, inner).contains(&outer)
+/// The merged view of `index`, and the launch file scope id of each view
+/// path.
+fn view(dump: &LaunchDump, index: &ManifestIndex) -> (MergedView, HashMap<Vec<String>, usize>) {
+    // File scopes, by the include chain of their model keys from the tree's
+    // root file (path []).
+    let keys: HashMap<usize, String> = super::model_builder::scope_keys_by_key(dump)
+        .into_iter()
+        .map(|(k, id)| (id, k))
+        .collect();
+    let mut path_of: HashMap<usize, Vec<String>> = HashMap::new();
+    for &id in keys.keys() {
+        let mut chain = vec![id];
+        let mut cur = index.launch_scopes.get(&id).and_then(|s| s.parent);
+        while let Some(p) = cur {
+            if let Some(f) = file_scope(index, p) {
+                chain.push(f);
+                cur = index.launch_scopes.get(&f).and_then(|s| s.parent);
+            } else {
+                break;
+            }
+        }
+        chain.reverse();
+        // The outermost file is the root, path [].
+        let path = chain[1..].iter().map(|c| keys[c].clone()).collect();
+        path_of.insert(id, path);
     }
+    let owner = |scope: Option<usize>| -> Vec<String> {
+        scope
+            .and_then(|s| file_scope(index, s))
+            .and_then(|f| path_of.get(&f).cloned())
+            .unwrap_or_default()
+    };
 
-    fn scope_of(&self, node: &str) -> Option<usize> {
-        self.node_scope.get(node).copied()
-    }
-
-    /// Whether `u`'s node is known to lie outside `scope`.
-    fn outside(&self, scope: usize, u: &Use) -> bool {
-        self.scope_of(&u.node)
-            .is_some_and(|n| !self.within(scope, n))
-    }
-
-    /// rlm's "inside": declared in the scope's subtree, or used by a node
-    /// in it.
-    fn inside(&self, scope: usize, kind: Kind, fqn: &str) -> bool {
-        self.decls
-            .iter()
-            .any(|d| d.kind == kind && d.fqn == fqn && self.within(scope, d.scope))
-            || self.uses.iter().any(|u| {
-                u.kind == kind
-                    && u.fqn == fqn
-                    && self
-                        .scope_of(&u.node)
-                        .is_some_and(|n| self.within(scope, n))
-            })
-    }
-
-    fn file(&self, scope: usize) -> String {
-        self.index.manifests.get(&scope).map_or_else(
-            || format!("scope {scope}"),
-            |m| m.contract_path.display().to_string(),
-        )
-    }
-}
-
-fn build<'a>(dump: &LaunchDump, index: &'a ManifestIndex) -> Tree<'a> {
     let mut manifests: Vec<_> = index.manifests.values().collect();
     manifests.sort_by_key(|m| m.scope_id);
 
-    // Every launch node, and the containers among them (a container's own
-    // endpoints are its loader's, never a topic of the system).
+    // Every launch node with its scope; containers are not endpoints.
     let records = super::sched_loader::scheduled_records_from_dump(dump);
     let containers: HashSet<String> = dump
         .container
         .iter()
         .map(|c| super::sched_loader::fqn_for(dump, Some(c.namespace.as_str()), &c.name, c.scope))
         .collect();
-    let mut node_scope: HashMap<String, usize> = HashMap::new();
+    let mut node_scope: HashMap<String, Option<usize>> = HashMap::new();
     for r in &records {
-        if let Some(s) = r.scope_id {
-            node_scope.entry(r.fqn.clone()).or_insert(s);
-        }
+        node_scope.entry(r.fqn.clone()).or_insert(r.scope_id);
     }
 
-    // Contract nodes, with whether their own declaration states endpoints.
+    // Contract nodes, whether their own declaration states endpoints, and
+    // the names the contracts wire each node to.
     let mut declared: HashMap<String, bool> = HashMap::new();
+    let mut wired: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut decls = Vec::new();
     for m in &manifests {
         for (key, decl) in &m.manifest.nodes {
             let fqn = resolve_node_fqn(index, m.scope_id, &m.ns, key);
-            node_scope.entry(fqn.clone()).or_insert(m.scope_id);
+            node_scope.entry(fqn.clone()).or_insert(Some(m.scope_id));
             let own = !(decl.publishers.is_empty()
                 && decl.subscribers.is_empty()
                 && decl.srv.is_empty()
                 && decl.cli.is_empty());
             *declared.entry(fqn).or_default() |= own;
         }
-    }
-
-    let mut decls = Vec::new();
-    // Contract-listed endpoints, and the names each node is wired to.
-    let mut listed: HashSet<(Kind, String, String)> = HashSet::new();
-    let mut wired: HashMap<String, HashSet<String>> = HashMap::new();
-    let mut closed = Vec::new();
-    for m in &manifests {
-        if let Some(e) = &m.manifest.exports {
-            closed.push(Closed {
-                scope: m.scope_id,
-                ns: &m.ns,
-                exports: e,
-                file: m.contract_path.display().to_string(),
-            });
-        }
-        let mut note = |kind: Kind, key: &str, refs: [&Vec<String>; 2]| -> String {
-            let fqn = qualify_name(&m.ns, key);
+        let scope = owner(Some(m.scope_id));
+        let mut note = |key: &str, refs: [&Vec<String>; 2]| -> String {
+            let fqn = super::manifest_loader::qualify_name(&m.ns, key);
             for r in refs.into_iter().flatten() {
                 let ep = resolve_endpoint_ref(index, m.scope_id, &m.ns, r);
                 wired
                     .entry(node_of(&ep).to_string())
                     .or_default()
                     .insert(fqn.clone());
-                listed.insert((kind, fqn.clone(), ep));
             }
             fqn
         };
         for (key, t) in &m.manifest.topics {
-            let fqn = note(Kind::Topic, key, [&t.publishers, &t.subscribers]);
-            decls.push(Decl {
+            let fqn = note(key, [&t.publishers, &t.subscribers]);
+            decls.push(NameDecl {
                 kind: Kind::Topic,
+                at: format!("topics.{fqn}"),
                 fqn,
-                scope: m.scope_id,
-                private: t.visibility == Some(Visibility::Private),
+                scope: scope.clone(),
+                visibility: t.visibility,
                 external: match t.external {
                     Some(ExternalSide::Pub) => vec![Side::Producer],
                     Some(ExternalSide::Sub) => vec![Side::Consumer],
@@ -292,39 +197,39 @@ fn build<'a>(dump: &LaunchDump, index: &'a ManifestIndex) -> Tree<'a> {
             Some(ExternalEndpointSide::Both) => vec![Side::Producer, Side::Consumer],
             None => vec![],
         };
-        for (key, d) in &m.manifest.services {
-            let fqn = note(Kind::Service, key, [&d.server, &d.client]);
-            decls.push(Decl {
-                kind: Kind::Service,
+        let mut entry = |kind: Kind,
+                         key: &str,
+                         server: &Vec<String>,
+                         client: &Vec<String>,
+                         ext: Option<ExternalEndpointSide>| {
+            let fqn = note(key, [server, client]);
+            decls.push(NameDecl {
+                kind,
+                at: format!("{}.{fqn}", section(kind)),
                 fqn,
-                scope: m.scope_id,
-                private: false,
-                external: sides(d.external),
+                scope: scope.clone(),
+                visibility: None,
+                external: sides(ext),
             });
+        };
+        for (key, d) in &m.manifest.services {
+            entry(Kind::Service, key, &d.server, &d.client, d.external);
         }
         for (key, d) in &m.manifest.actions {
-            let fqn = note(Kind::Action, key, [&d.server, &d.client]);
-            decls.push(Decl {
-                kind: Kind::Action,
-                fqn,
-                scope: m.scope_id,
-                private: false,
-                external: sides(d.external),
-            });
+            entry(Kind::Action, key, &d.server, &d.client, d.external);
         }
     }
-
-    // Every endpoint the merged wiring knows, contract-listed or derived.
+    // Every endpoint of the merged wiring, contract-listed or derived.
     let mut uses = Vec::new();
     let mut add = |kind: Kind, fqn: &str, side: Side, eps: &[String]| {
         for ep in eps {
-            uses.push(Use {
+            uses.push(NameUse {
                 kind,
                 fqn: fqn.to_string(),
                 side,
-                node: node_of(ep).to_string(),
+                owner: owner(node_scope.get(node_of(ep)).copied().flatten()),
                 endpoint: ep.clone(),
-                declared: listed.contains(&(kind, fqn.to_string(), ep.clone())),
+                at: format!("{}.{fqn}", section(kind)),
             });
         }
     };
@@ -341,297 +246,111 @@ fn build<'a>(dump: &LaunchDump, index: &'a ManifestIndex) -> Tree<'a> {
         add(Kind::Action, fqn, Side::Consumer, &a.clients);
     }
 
-    // The launch nodes whose endpoints no contract fully states.
-    let mut unstated = BTreeMap::new();
+    // The launch nodes whose endpoints no contract fully states, by scope.
+    let mut unstated: HashMap<Vec<String>, BTreeSet<String>> = HashMap::new();
     for r in records.iter().filter(|r| !containers.contains(&r.fqn)) {
-        let targets: BTreeSet<String> = r
-            .remaps
-            .iter()
-            .filter(|(from, to)| to.starts_with('/') && !from.starts_with("__"))
-            .map(|(_, to)| to.clone())
-            .collect();
         let names = wired.get(&r.fqn);
-        let stated = match declared.get(&r.fqn) {
-            None => false,
-            Some(own) => {
-                (*own || names.is_some())
-                    && targets.iter().all(|t| names.is_some_and(|n| n.contains(t)))
-            }
-        };
+        let stated = declared.get(&r.fqn).is_some_and(|own| {
+            (*own || names.is_some())
+                && r.remaps
+                    .iter()
+                    .filter(|(from, to)| to.starts_with('/') && !from.starts_with("__"))
+                    .all(|(_, to)| names.is_some_and(|n| n.contains(to)))
+        });
         if !stated {
-            unstated.insert(r.fqn.clone(), (r.scope_id, targets));
+            unstated
+                .entry(owner(r.scope_id))
+                .or_default()
+                .insert(r.fqn.clone());
         }
     }
 
-    Tree {
-        index,
-        node_scope,
-        unstated,
-        closed,
-        decls,
-        uses,
-    }
-}
-
-/// Every name the tree declares or wires, sorted.
-fn names(t: &Tree<'_>) -> Vec<(Kind, String)> {
-    let mut out: Vec<(Kind, String)> = t
-        .decls
-        .iter()
-        .map(|d| (d.kind, d.fqn.clone()))
-        .chain(t.uses.iter().map(|u| (u.kind, u.fqn.clone())))
-        .collect();
-    out.sort();
-    out.dedup();
-    out
-}
-
-/// The scope that bounds `(kind, fqn)`, if any: a closed file scope it is
-/// inside that exports it on neither side, or the file scope of a root-level
-/// `private` declaration. Of several, the innermost: an endpoint can lie no
-/// further out than the tightest bound.
-fn bound_scope(t: &Tree<'_>, kind: Kind, fqn: &str) -> Option<usize> {
-    let closed = t
-        .closed
-        .iter()
-        .filter(|c| {
-            t.inside(c.scope, kind, fqn)
-                && !c.exports(kind, Side::Producer, fqn)
-                && !c.exports(kind, Side::Consumer, fqn)
+    let mut scopes: Vec<(Vec<String>, usize)> =
+        path_of.iter().map(|(id, p)| (p.clone(), *id)).collect();
+    scopes.sort_by(|a, b| (a.0.len(), &a.0).cmp(&(b.0.len(), &b.0)));
+    let ids: HashMap<Vec<String>, usize> = scopes.iter().cloned().collect();
+    let scopes = scopes
+        .into_iter()
+        .map(|(path, id)| {
+            let m = index.manifests.get(&id);
+            ScopeNode {
+                at: if path.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}:", path.join("/"))
+                },
+                namespace: m.map_or_else(
+                    || {
+                        index
+                            .launch_scopes
+                            .get(&id)
+                            .map_or("/".to_string(), |s| s.ns.clone())
+                    },
+                    |m| m.ns.clone(),
+                ),
+                exports: m.and_then(|m| m.manifest.exports.clone()),
+                unresolved: Vec::new(),
+                unstated_endpoints: unstated
+                    .remove(&path)
+                    .map(|s| s.into_iter().collect())
+                    .unwrap_or_default(),
+                path,
+            }
         })
-        .map(|c| c.scope);
-    let private = t
-        .decls
-        .iter()
-        .filter(|d| d.kind == kind && d.fqn == fqn && d.private)
-        .map(|d| d.scope);
-    closed
-        .chain(private)
-        .max_by_key(|s| (ancestor_chain(t.index, *s).len(), std::cmp::Reverse(*s)))
+        .collect();
+    (
+        MergedView {
+            scopes,
+            decls,
+            uses,
+        },
+        ids,
+    )
 }
 
-fn closure(t: &Tree<'_>, kind: Kind, fqn: &str, scope: usize) -> Closure {
-    let eps: Vec<&Use> = t
-        .uses
-        .iter()
-        .filter(|u| u.kind == kind && u.fqn == fqn)
-        .collect();
-    if eps.iter().any(|u| t.outside(scope, u)) {
-        return Closure::Known(false);
-    }
-    let mut unknown: BTreeSet<String> = eps
-        .iter()
-        .filter(|u| t.scope_of(&u.node).is_none())
-        .map(|u| u.node.clone())
-        .collect();
-    for (node, (at, targets)) in &t.unstated {
-        if at.is_some_and(|s| t.within(scope, s)) || targets.contains(fqn) {
-            unknown.insert(node.clone());
-        }
-    }
-    if unknown.is_empty() {
-        Closure::Known(true)
-    } else {
-        Closure::Unknown {
-            unknown_endpoints: unknown.into_iter().collect(),
-        }
-    }
-}
-
-/// Judge the merged tree: set [`ManifestIndex::visibility`] and append the
-/// merged-view findings to `merge_diagnostics`. Call once every contract is
-/// merged and the remap-derived wiring is in.
+/// Judge the merged tree through rlm (`findings_merged`, `wiring_facts`):
+/// set [`ManifestIndex::visibility`] and append the findings to
+/// `merge_diagnostics`. Call once every contract is merged and the
+/// remap-derived wiring is in.
 pub fn judge(dump: &LaunchDump, index: &mut ManifestIndex) {
-    let (facts, diags) = {
-        let t = build(dump, index);
-        let mut facts = VisibilityFacts::default();
-        for (kind, fqn) in names(&t) {
-            let Some(scope) = bound_scope(&t, kind, &fqn) else {
-                continue;
-            };
-            let b = Bound {
-                scope,
-                closed: closure(&t, kind, &fqn, scope),
-            };
-            match kind {
-                Kind::Topic => facts.topics.insert(fqn, b),
-                Kind::Service => facts.services.insert(fqn, b),
-                Kind::Action => facts.actions.insert(fqn, b),
-            };
-        }
-        let diags = findings(&t, &facts);
-        (facts, diags)
-    };
+    let (view, ids) = view(dump, index);
+    let mut facts = VisibilityFacts::default();
+    for ((kind, fqn), w) in wiring_facts(&view) {
+        let (Some(path), Some(closed)) = (w.visibility, w.closed) else {
+            continue;
+        };
+        let Some(&scope) = ids.get(&path) else {
+            continue;
+        };
+        let b = Bound {
+            scope,
+            closed: closed.into(),
+        };
+        match kind {
+            Kind::Topic => facts.topics.insert(fqn, b),
+            Kind::Service => facts.services.insert(fqn, b),
+            Kind::Action => facts.actions.insert(fqn, b),
+        };
+    }
+    let diags = findings_merged(&view)
+        .into_iter()
+        // One declaration's two forms: rlm's per-file rule reports it, for
+        // root and inline scopes alike.
+        .filter(|f| f.rule != "visibility-and-exports")
+        .map(|f| Diagnostic {
+            rule_id: f.rule.to_string(),
+            severity: match f.rule {
+                "closure-unknown" => Severity::Warning,
+                "export-unused" => Severity::Info,
+                _ => Severity::Error,
+            },
+            message: format!("{} (merged launch tree)", f.message),
+            path: f.at,
+            span: None,
+        })
+        .collect::<Vec<_>>();
     index.visibility = facts;
     index.merge_diagnostics.extend(diags);
-}
-
-fn findings(t: &Tree<'_>, facts: &VisibilityFacts) -> Vec<Diagnostic> {
-    let mut out: Vec<Diagnostic> = Vec::new();
-    let mut push = |rule: &str, severity: Severity, path: String, message: String| {
-        out.push(Diagnostic {
-            rule_id: rule.to_string(),
-            severity,
-            message,
-            path,
-            span: None,
-        });
-    };
-    let all = names(t);
-
-    // Closed file scopes: a declared use from outside is exported on its side.
-    for c in &t.closed {
-        for (kind, fqn) in all.iter().filter(|(k, f)| t.inside(c.scope, *k, f)) {
-            for u in t
-                .uses
-                .iter()
-                .filter(|u| u.declared && u.kind == *kind && &u.fqn == fqn && t.outside(c.scope, u))
-            {
-                if !c.exports(*kind, u.side, fqn) {
-                    let (_, list) = export_list(c.exports, *kind, u.side);
-                    push(
-                        "export-violated",
-                        Severity::Error,
-                        format!("{}.{fqn}", section(*kind)),
-                        format!(
-                            "{} '{}' outside the scope of {} uses {} '{fqn}' declared inside \
-                             it, which is closed and does not list it in `{list}` (merged \
-                             launch tree): export it there, or move the endpoint inside the \
-                             scope",
-                            side_word(*kind, u.side),
-                            u.endpoint,
-                            c.file,
-                            word(*kind),
-                        ),
-                    );
-                }
-            }
-        }
-    }
-    // A root-level `private` topic: no declared use outside its file scope.
-    for d in t.decls.iter().filter(|d| d.private) {
-        for u in t
-            .uses
-            .iter()
-            .filter(|u| u.declared && u.kind == d.kind && u.fqn == d.fqn && t.outside(d.scope, u))
-        {
-            push(
-                "export-violated",
-                Severity::Error,
-                format!("{}.{}", section(d.kind), d.fqn),
-                format!(
-                    "{} '{}' outside the scope of {} uses topic '{}', which is \
-                     `visibility: private` there (merged launch tree): make it public, or \
-                     move the endpoint inside the scope",
-                    side_word(d.kind, u.side),
-                    u.endpoint,
-                    t.file(d.scope),
-                    d.fqn,
-                ),
-            );
-        }
-    }
-    // `external:` must be exported by every closed scope of ANOTHER file
-    // around it (its own file is rlm's per-file judgment).
-    for d in t.decls.iter().filter(|d| !d.external.is_empty()) {
-        for c in t
-            .closed
-            .iter()
-            .filter(|c| c.scope != d.scope && t.within(c.scope, d.scope))
-        {
-            for side in &d.external {
-                if !c.exports(d.kind, *side, &d.fqn) {
-                    let (_, list) = export_list(c.exports, d.kind, *side);
-                    push(
-                        "external-not-exported",
-                        Severity::Error,
-                        format!("{}.{}", section(d.kind), d.fqn),
-                        format!(
-                            "{} '{}' has an external {} (declared in {}), but the enclosing \
-                             scope of {} is closed and does not list it in `{list}`: an \
-                             external side lies outside the scope, so the launch tree \
-                             contradicts itself. Export it there",
-                            word(d.kind),
-                            d.fqn,
-                            side_word(d.kind, *side),
-                            t.file(d.scope),
-                            c.file,
-                        ),
-                    );
-                }
-            }
-        }
-    }
-    // A non-public name whose closure cannot be said.
-    for (kind, map) in [
-        (Kind::Topic, &facts.topics),
-        (Kind::Service, &facts.services),
-        (Kind::Action, &facts.actions),
-    ] {
-        for (fqn, b) in map {
-            let Closure::Unknown { unknown_endpoints } = &b.closed else {
-                continue;
-            };
-            push(
-                "closure-unknown",
-                Severity::Warning,
-                format!("{}.{fqn}", section(kind)),
-                format!(
-                    "{} '{fqn}' is not public in the scope of {}, but whether every endpoint \
-                     lies inside cannot be said: no contract fully states the endpoints of {}. \
-                     It is treated as open, never as closed",
-                    word(kind),
-                    t.file(b.scope),
-                    unknown_endpoints.join(", "),
-                ),
-            );
-        }
-    }
-    // An export nothing outside uses. The launch tree's root file scope is
-    // not judged: its outside is other trees.
-    for c in &t.closed {
-        let enclosed = ancestor_chain(t.index, c.scope).iter().any(|a| {
-            t.index
-                .launch_scopes
-                .get(a)
-                .is_some_and(|s| s.is_file_scope())
-        });
-        if !enclosed {
-            continue;
-        }
-        for kind in [Kind::Topic, Kind::Service, Kind::Action] {
-            for side in [Side::Consumer, Side::Producer] {
-                let (list, key) = export_list(c.exports, kind, side);
-                for n in list {
-                    let fqn = qualify_name(c.ns, n);
-                    let message = if !t.inside(c.scope, kind, &fqn) {
-                        format!(
-                            "`{key}` of {} lists '{n}', but no {} '{fqn}' is declared or used \
-                             inside its scope",
-                            c.file,
-                            word(kind)
-                        )
-                    } else if !t.uses.iter().any(|u| {
-                        u.kind == kind && u.fqn == fqn && u.side == side && t.outside(c.scope, u)
-                    }) {
-                        format!(
-                            "`{key}` of {} lists {} '{fqn}', and no {} outside its scope uses \
-                             it in this launch tree",
-                            c.file,
-                            word(kind),
-                            side_word(kind, side),
-                        )
-                    } else {
-                        continue;
-                    };
-                    push("export-unused", Severity::Info, key.to_string(), message);
-                }
-            }
-        }
-    }
-    out.sort_by(|a, b| (&a.rule_id, &a.path, &a.message).cmp(&(&b.rule_id, &b.path, &b.message)));
-    out.dedup_by(|a, b| a.rule_id == b.rule_id && a.path == b.path && a.message == b.message);
-    out
 }
 
 /// The Linux realizer's grouping of model nodes into processes
@@ -639,6 +358,10 @@ fn findings(t: &Tree<'_>, facts: &VisibilityFacts) -> Vec<Diagnostic> {
 /// shares its container's process, every other node is its own. With
 /// `process_per_composable` (isolated container mode) each composable is a
 /// process of its own too.
+///
+/// Grouping alone never makes a name local: [`linux_localities`] passes it to
+/// rlm's `locality`, which classes a name `open` unless its closure is
+/// `true`. A closure that is `Unknown` is never treated as closed.
 pub fn linux_grouping(
     model: &ros_launch_manifest_model::SystemModel,
     process_per_composable: bool,
@@ -670,6 +393,11 @@ pub fn linux_grouping(
 /// here). play_launch launches on one host, so every node is placed on it:
 /// a closed name is `local` or `host`, never `bounded`, until placement
 /// spans hosts.
+///
+/// A name whose `closed` is `Unknown` is `open`, never `local` or `host`:
+/// unknown closure is never treated as closed. A consumer that acts on these
+/// classes (an ACL, a partition, an intra-process-only publisher) must not
+/// read `Unknown` as closed either.
 pub fn linux_localities(
     model: &ros_launch_manifest_model::SystemModel,
     process_per_composable: bool,
