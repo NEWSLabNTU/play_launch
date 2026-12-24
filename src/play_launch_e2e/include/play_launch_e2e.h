@@ -56,7 +56,7 @@ typedef struct play_launch_e2e_verdict {
   uint32_t refused_so_far;  /* refused frames on this subscription */
   uint64_t stamp_ns;        /* the frame's CLOCK_REALTIME stamp */
   int64_t age_ns;           /* receive time minus stamp, both UTC; 0 for skew ahead */
-  uint8_t publisher_gid[24];
+  uint8_t publisher_gid[24];  /* rmw_gid_t.data, then zeros where that is shorter */
   const char * topic;       /* the protected topic; never freed */
 } play_launch_e2e_verdict;
 
@@ -65,7 +65,7 @@ typedef struct play_launch_e2e_verdict {
 __attribute__((weak)) int play_launch_e2e_last_verdict(play_launch_e2e_verdict * out);
 
 /* The verdict of the sample whose message info carried this publisher GID
- * (24 bytes), source timestamp and publication sequence number, for a client
+ * (rmw_gid_t.data, RMW_GID_STORAGE_SIZE bytes), source timestamp and publication sequence number, for a client
  * library that runs a callback after taking other samples. The last 4096
  * verdicts are kept. 0: filled. -1: no kept verdict has that key. -2: gid
  * or out is null, or out->size too small. */

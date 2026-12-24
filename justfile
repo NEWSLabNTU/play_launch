@@ -299,6 +299,8 @@ build-interception:
 build-e2e:
     #!/usr/bin/env bash
     set -e
+    # build.rs reads the publisher GID's size from this distribution's rmw.
+    source /opt/ros/{{ ros_distro }}/setup.bash
     (cd src/play_launch_e2e && cargo build --release)
     canonical="src/play_launch_e2e/target/release/libplay_launch_e2e.so"
     target_dir=$(cd src/play_launch_e2e \

@@ -18,6 +18,14 @@ allowance heavily.
   the bound is lowered to bounded. With no checker the table says the
   plan's certificates were not checked, and no bound reads as accepted.
 
+- **Added:** a server's `max_response` is judged at run time
+  (`max-response-runtime`, #138): each request from the server's take to
+  its response, paired by sequence number and writer, and one still
+  unanswered when the bound passes. A client's `timeout` passing with no
+  answer is written as a `call-timeout` observation naming the server's
+  verdict (#139); it is the degraded path the contract declares, so it is
+  never counted and never fails a strict run. A response taken after the
+  timeout is counted. Whether `on_timeout` followed is not judged yet.
 - **Added:** a node path's `max_latency` is judged at run time, job by
   job (`path-latency-runtime`, #140), from the records `measure` reads. An
   input-triggered path's job runs from the take of an input to the same

@@ -116,7 +116,8 @@ pub enum Judgement<'a> {
     Refused(FrameFault),
 }
 
-/// A publisher's GID, as `rmw_gid_t.data` (24 bytes on Humble).
+/// A publisher's GID, as `rmw_gid_t.data`: 24 bytes on Humble, 16 from Jazzy
+/// on, zero after those.
 pub type Gid = [u8; 24];
 
 /// One subscription's sequence state.

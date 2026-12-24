@@ -213,6 +213,12 @@ pub struct ContractView {
     pub srv_arrival: HashMap<String, super::timing::ArrivalCurve>,
     /// Service FQN -> its declared server endpoints (`"<node>/<ep>"`).
     pub service_servers: BTreeMap<String, Vec<String>>,
+    /// Service FQN -> its client endpoint refs.
+    pub service_clients: BTreeMap<String, Vec<String>>,
+    /// Server ref -> its `max_response`, ms (play_launch #138).
+    pub srv_max_response_ms: HashMap<String, f64>,
+    /// Client ref -> its `timeout`, ms (play_launch #139).
+    pub cli_timeout_ms: HashMap<String, f64>,
     /// `"<node FQN>/<endpoint>"` → the subscriber's transmission bounds,
     /// for every subscriber that states `max_latency`, `max_outage` or
     /// `availability` (rlm v0.3.48; `max_age` before).
@@ -555,6 +561,7 @@ impl ContractView {
 
         for (fqn, s) in &index.services {
             view.service_servers.insert(fqn.clone(), s.servers.clone());
+            view.service_clients.insert(fqn.clone(), s.clients.clone());
         }
         for (fqn, t) in &index.topics {
             view.topics.insert(
@@ -647,7 +654,16 @@ impl ContractView {
                         *slot = slot.max(jitter);
                     }
                 }
+                for (ep, props) in &node.cli {
+                    if let Some(ms) = props.timeout.as_ref().and_then(|t| t.ms()) {
+                        view.cli_timeout_ms.insert(format!("{node_fqn}/{ep}"), ms);
+                    }
+                }
                 for (ep, props) in &node.srv {
+                    if let Some(ms) = props.max_response.as_ref().and_then(|b| b.ms()) {
+                        view.srv_max_response_ms
+                            .insert(format!("{node_fqn}/{ep}"), ms);
+                    }
                     if let Some(d) = props.min_interarrival {
                         view.srv_arrival.insert(
                             format!("{node_fqn}/{ep}"),
@@ -924,8 +940,17 @@ impl ContractView {
 
         for (fqn, w) in &m.structure.services {
             view.service_servers.insert(fqn.clone(), w.server.clone());
+            view.service_clients.insert(fqn.clone(), w.client.clone());
+        }
+        for (ep_ref, c) in &m.contracts.cli_endpoints {
+            if let Some(ms) = c.timeout_ms {
+                view.cli_timeout_ms.insert(ep_ref.clone(), ms);
+            }
         }
         for (ep_ref, c) in &m.contracts.srv_endpoints {
+            if let Some(ms) = c.max_response_ms {
+                view.srv_max_response_ms.insert(ep_ref.clone(), ms);
+            }
             if let Some(ms) = c.min_interarrival_ms {
                 view.srv_arrival.insert(
                     ep_ref.clone(),
