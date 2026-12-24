@@ -2369,12 +2369,33 @@ fn test_startup_timeline_shows_lifecycle_activation() {
             break row.unwrap_or_else(|| panic!("no lc_talker row: {t}"));
         }
     };
+    // #211: where the driver stopped, when the node never activated. It
+    // prints each step, and bounds each call with a logged retry.
+    let play_log = work_dir.path().join("play_log/latest");
+    let why = if row["active_ms"].is_null() {
+        let read = |p: &str| std::fs::read_to_string(play_log.join(p)).unwrap_or_default();
+        format!(
+            "\n--- lifecycle_driver status: {} ---\n--- its err ---\n{}\n--- its out ---\n{}\n\
+             --- lc_talker err ---\n{}",
+            match read("node/lifecycle_driver/status").trim() {
+                "" => "still running".to_string(),
+                s => s.to_string(),
+            },
+            read("node/lifecycle_driver/err"),
+            read("node/lifecycle_driver/out"),
+            read("node/lc_talker/err"),
+        )
+    } else {
+        String::new()
+    };
     drop(proc);
 
     let inactive = row["inactive_ms"]
         .as_u64()
-        .unwrap_or_else(|| panic!("{row}"));
-    let active = row["active_ms"].as_u64().unwrap_or_else(|| panic!("{row}"));
+        .unwrap_or_else(|| panic!("{row}{why}"));
+    let active = row["active_ms"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{row}{why}"));
     assert!(
         active >= inactive + 900,
         "activated about a second after configure: {row}"
