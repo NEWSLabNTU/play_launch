@@ -20,6 +20,14 @@ allowance heavily.
   recorded; service-request takes now start jobs. A path never triggered
   says "its trigger was never taken" instead of blaming its stamps, and a
   zero stamp no longer reads as a missing header.
+- **Changed:** `max_outage`, `availability` and `outages` take the link's
+  clock offset ε at run time (#99 step 3), as `lossless` already did. A take
+  within ε of the subscriber's `max_latency` is undecided: the monitors
+  judge with it on time (what they report, at rlm's breach instant) and with
+  it late, and a bound only the late reading breaks is noted once at the end
+  as `outage-unverified`, `availability-unverified` or
+  `outages-unverified`, never a violation. A link that is not synchronised
+  but has a stated ε is now timed; before, every take on it was on time.
 - **Added:** what a client does once its timeout passes is judged at run
   time (`on-timeout-runtime`, rlm K52, #139), by rlm's one definition
   (`call_timeout_verdict`). A retry sent after an attempt's timeout but
