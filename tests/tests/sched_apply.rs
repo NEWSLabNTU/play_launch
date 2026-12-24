@@ -771,17 +771,27 @@ fn a_schedule_changed_during_the_run_is_reported() {
 /// test ends at what the kernel holds for every thread of the node.
 #[test]
 fn a_nice_value_and_a_cpu_set_reach_the_kernel() {
-    if std::thread::available_parallelism().map_or(1, |n| n.get()) < 2 {
-        eprintln!("SKIP: a CPU set of two needs two CPUs");
+    // CPU 1 is offline on a host with SMT off, and the kernel drops it from a
+    // set in silence (#177).
+    let [a, b, ..] = fixtures::usable_cpus()[..] else {
+        eprintln!("SKIP: a CPU set of two needs two CPUs this process may use");
         return;
-    }
+    };
+    // As the kernel prints the set.
+    let set = if b == a + 1 {
+        format!("{a}-{b}")
+    } else {
+        format!("{a},{b}")
+    };
     let env = fixtures::install_env();
     let tmp = tempfile::TempDir::new().unwrap();
     let sched = tmp.path().join("bringup.system.posix.yaml");
     std::fs::write(
         &sched,
-        "target: posix\npriority_assignment: manual\noverrides:\n  \
-         talker: { sched_class: SCHED_OTHER, nice: 5, cpus: [0, 1] }\n",
+        format!(
+            "target: posix\npriority_assignment: manual\noverrides:\n  \
+             talker: {{ sched_class: SCHED_OTHER, nice: 5, cpus: [{a}, {b}] }}\n"
+        ),
     )
     .unwrap();
     let work = tempfile::TempDir::new().unwrap();
@@ -821,12 +831,12 @@ fn a_nice_value_and_a_cpu_set_reach_the_kernel() {
     let start = std::time::Instant::now();
     loop {
         let t = threads();
-        if !t.is_empty() && t.iter().all(|(n, c)| n == "5" && c == "0-1") {
+        if !t.is_empty() && t.iter().all(|(n, c)| n == "5" && *c == set) {
             break;
         }
         assert!(
             start.elapsed() < Duration::from_secs(25),
-            "the talker's threads hold {t:?}, not nice 5 on CPUs 0-1\n{}",
+            "the talker's threads hold {t:?}, not nice 5 on CPUs {set}\n{}",
             text()
         );
         std::thread::sleep(Duration::from_millis(200));
