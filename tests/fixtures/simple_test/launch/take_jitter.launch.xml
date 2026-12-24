@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<!-- Two 100 ms timers, one released 30 ms late every tenth tick
+     (play_launch #185); see the script. -->
+<launch>
+  <executable cmd="python3 $(dirname)/../scripts/take_jitter.py late" name="take_late" output="screen"/>
+  <executable cmd="python3 $(dirname)/../scripts/take_jitter.py steady" name="take_steady" output="screen"/>
+</launch>

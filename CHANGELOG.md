@@ -17,6 +17,18 @@ allowance heavily.
   that if the node creates a `TransformListener(spin_thread=True)`, that
   spins it, so endpoints created after the listener come after the node's
   first spin.
+- **Fixed:** `path-latency-runtime` judges paths it used to give up on
+  (#186, the judging half). A path's verdict is reached at the end of the
+  run: one whose node published before its first take (a validator's
+  diagnostics, a gate's startup stop commands) used to be latched
+  unverified after 20 such publishes, although thousands of its jobs
+  paired later. Publishes before a path's first take, and those that ended
+  another path's job, no longer count against it. A node that restamps,
+  and a service handler (a request carries no stamp), are paired with
+  their own take inside the same callback, where callback ends are
+  recorded; service-request takes now start jobs. A path never triggered
+  says "its trigger was never taken" instead of blaming its stamps, and a
+  zero stamp no longer reads as a missing header.
 - **Changed:** `max_outage`, `availability` and `outages` take the link's
   clock offset ε at run time (#99 step 3), as `lossless` already did. A take
   within ε of the subscriber's `max_latency` is undecided: the monitors
@@ -56,6 +68,15 @@ allowance heavily.
   than broken. But the model carried no ε, so a run read every link as
   before. `launch`, `resolve` and `up` now carry the resolve target's ε on
   the model's link (rlm `LinkContract::clock_offset_ms`).
+- **Changed:** `play_launch measure` measures each timer path's take jitter:
+  how late a callback started after its nominal instant, without its own run
+  time (part of #185). A path's `measured.timers` entry now writes `jitter` as
+  the larger of that and the longest publish gap less the period, which was
+  the whole figure before; both are printed under the entry. Ticks that were
+  all equally late used to read as almost no jitter. The lateness comes from
+  rcl itself, so it is exact for a tick more than one period late too. A
+  run recorded with an older version gets no `jitter` entry, only its publish
+  gap as a comment: record it again.
 - **Added:** each line of `runtime_violations.jsonl` says how late its
   own report can be (#148). `detection_delay_ms` runs from the instant up
   to which the contract monitor had judged everything before the sweep

@@ -28,7 +28,11 @@ fn interception_so_path() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-const PUB: &str = r#"import rclpy
+/// Publishes only once the subscriber has matched: a sample sent before the
+/// match is never taken, so it is lost whatever ε is, and the run with ε
+/// must report nothing lost.
+const PUB: &str = r#"import time
+import rclpy
 from rcl_interfaces.msg import Log
 rclpy.init()
 node = rclpy.create_node("eps_pub")
@@ -37,6 +41,10 @@ def send():
     m = Log()
     m.stamp = node.get_clock().now().to_msg()
     pub.publish(m)
+while pub.get_subscription_count() == 0:
+    time.sleep(0.02)
+# The subscriber's side of the match can follow the publisher's.
+time.sleep(0.5)
 node.create_timer(0.05, send)
 rclpy.spin(node)
 "#;
@@ -49,9 +57,8 @@ node.create_subscription(Log, "/eps", lambda m: None, 10)
 rclpy.spin(node)
 "#;
 
-/// The rule ids of the violations for a late take, and the launcher's log,
-/// from a run whose
-/// platform file states ε `offset` (or none) for the link.
+/// The rule ids of the run's violations, and the launcher's log, from a run
+/// whose platform file states ε `offset` (or none) for the link.
 fn run(offset: Option<&str>, tag: &str) -> Option<(Vec<String>, String)> {
     let env = fixtures::install_env();
     if env.is_empty() {
@@ -137,13 +144,10 @@ fn run(offset: Option<&str>, tag: &str) -> Option<(Vec<String>, String)> {
         .unwrap_or_default()
         .lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        // Only the late takes: a sample never taken (one published before
-        // the subscription matched) is lost whatever ε is.
-        .filter(|v| {
-            v["message"]
-                .as_str()
-                .is_some_and(|m| m.contains("past its max_latency"))
-        })
+        // The message is not read. A sample is judged 1 us after its publish,
+        // so one whose take the engine has not read by then is reported as
+        // never taken, and one it has read as taken late: which of the two
+        // depends on where the engine's sweep falls.
         .map(|v| v["rule_id"].as_str().unwrap_or_default().to_string())
         .collect();
     Some((rules, text))

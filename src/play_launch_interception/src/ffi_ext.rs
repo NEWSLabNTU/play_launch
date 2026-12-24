@@ -172,3 +172,5 @@ pub type FnRclTimerCall = unsafe extern "C" fn(timer: *mut c_void) -> i32;
 /// `rcl_timer_call_with_info(timer, info)`, from Jazzy on.
 pub type FnRclTimerCallWithInfo =
     unsafe extern "C" fn(timer: *mut c_void, info: *mut c_void) -> i32;
+/// `rcl_timer_get_time_until_next_call(timer, ns)`: negative once it is due.
+pub type FnRclTimerUntilNextCall = unsafe extern "C" fn(timer: *const c_void, ns: *mut i64) -> i32;

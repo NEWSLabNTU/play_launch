@@ -146,7 +146,8 @@ pub enum EventKind {
     /// One callback ended (`jobs`): `handle` = what started it, `_pad[0]` =
     /// `jobs::Trigger`, `_pad[1]` = 1 with a multi-threaded executor,
     /// `topic_hash` = elapsed ns, `cpu_ns` = CPU ns, `stamp_sec` = times its
-    /// thread left the CPU by itself, `stamp_nanosec` = times preempted.
+    /// thread left the CPU by itself, `stamp_nanosec` = times preempted,
+    /// `_pad[2]` = 1 when `payload_bytes` is a timer tick's lateness in us.
     JobEnd = 30,
     /// A node's first spin (rlm register K36): a wait set held one of the
     /// node's own handles for the first time. `topic_hash` = the node's
@@ -601,6 +602,7 @@ impl EventLog {
                     e: event.topic_hash,
                     c: event.cpu_ns,
                     tid: event.tid,
+                    l: (event._pad[2] == 1).then_some(event.payload_bytes),
                 }));
                 return;
             }
