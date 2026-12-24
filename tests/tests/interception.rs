@@ -1648,10 +1648,52 @@ fn test_triggered_edges_form_a_chain_and_an_old_stamp_is_reported() {
     assert_eq!(written["version"], 2, "phase 98 M6 format: {written}");
 }
 
+/// What a graph-probe run left, for a failed assertion (#198): the run's
+/// `health.jsonl`, its own log's health lines, the nodes' stderr, and the
+/// stranger's state. A run that saw neither the stranger nor the near miss
+/// says here whether the graph was read at all.
+fn graph_probe_diagnosis(
+    bundle: &std::path::Path,
+    stranger: &mut ManagedProcess,
+    stranger_err: &std::path::Path,
+) -> String {
+    let read = |p: std::path::PathBuf| std::fs::read_to_string(p).unwrap_or_default();
+    let tail = |s: String, n: usize| {
+        let lines: Vec<&str> = s.lines().collect();
+        lines[lines.len().saturating_sub(n)..].join("\n")
+    };
+    let health_log: Vec<String> = read(bundle.join("play_launch.log"))
+        .lines()
+        .filter(|l| l.contains("health"))
+        .map(str::to_string)
+        .collect();
+    let mut out = format!(
+        "\n--- health.jsonl ---\n{}\n--- play_launch.log, health lines (last 40) ---\n{}",
+        tail(read(bundle.join("health.jsonl")), 60),
+        tail(health_log.join("\n"), 40),
+    );
+    for node in ["nm_pub", "nm_sub"] {
+        out.push_str(&format!(
+            "\n--- node/{node}/err (last 20) ---\n{}",
+            tail(read(bundle.join("node").join(node).join("err")), 20)
+        ));
+    }
+    out.push_str(&format!(
+        "\n--- stranger: {} ---\n{}",
+        match stranger.try_wait() {
+            Some(s) => format!("exited, {s}"),
+            None => "running".to_string(),
+        },
+        tail(read(stranger_err.to_path_buf()), 20)
+    ));
+    out
+}
+
 /// Run `graph_probe.launch.xml` with a node started outside it on the same
-/// domain, and return the open Health issues once the near miss is reported
-/// (or after 50 s).
-fn graph_probe_issues(interception: bool) -> Vec<serde_json::Value> {
+/// domain, and return the open Health issues once the near miss and the
+/// stranger are reported (or at the deadline), with what the run left when
+/// either is not (#198).
+fn graph_probe_issues(interception: bool) -> (Vec<serde_json::Value>, String) {
     let env = fixtures::install_env();
     let launch = fixtures::test_workspace_path("simple_test").join("launch/graph_probe.launch.xml");
     let script = fixtures::test_workspace_path("simple_test").join("scripts/graph_probe.py");
@@ -1685,8 +1727,9 @@ fn graph_probe_issues(interception: bool) -> Vec<serde_json::Value> {
     stranger.env("ROS_DOMAIN_ID", &domain);
     stranger.args([script.to_str().unwrap(), "stranger"]);
     stranger.stdout(Stdio::null());
-    stranger.stderr(Stdio::null());
-    let stranger = ManagedProcess::spawn(&mut stranger).expect("failed to spawn stranger");
+    let stranger_err = work_dir.path().join("stranger.err");
+    stranger.stderr(std::fs::File::create(&stranger_err).unwrap());
+    let mut stranger = ManagedProcess::spawn(&mut stranger).expect("failed to spawn stranger");
 
     let deadline = std::time::Instant::now() + POLL_DEADLINE;
     let issues = loop {
@@ -1709,9 +1752,19 @@ fn graph_probe_issues(interception: bool) -> Vec<serde_json::Value> {
             break open;
         }
     };
+    let has = |k: &str| issues.iter().any(|i| i["kind"] == k);
+    let diagnosis = if has("near_miss_topic") && has("foreign_node") {
+        String::new()
+    } else {
+        graph_probe_diagnosis(
+            &work_dir.path().join("play_log/latest"),
+            &mut stranger,
+            &stranger_err,
+        )
+    };
     drop(stranger);
     drop(proc);
-    issues
+    (issues, diagnosis)
 }
 
 fn issues_of<'a>(issues: &'a [serde_json::Value], kind: &str) -> Vec<&'a serde_json::Value> {
@@ -1723,13 +1776,13 @@ fn issues_of<'a>(issues: &'a [serde_json::Value], kind: &str) -> Vec<&'a serde_j
 /// typo of a published topic is a near miss naming the published one.
 #[test]
 fn test_health_compares_the_graph_with_the_run() {
-    let issues = graph_probe_issues(true);
+    let (issues, why) = graph_probe_issues(true);
     let foreign = issues_of(&issues, "foreign_node");
-    assert_eq!(foreign.len(), 1, "{issues:?}");
+    assert_eq!(foreign.len(), 1, "{issues:?}{why}");
     assert_eq!(foreign[0]["subject"]["name"], "/stranger", "{foreign:?}");
 
     let near = issues_of(&issues, "near_miss_topic");
-    assert_eq!(near.len(), 1, "{issues:?}");
+    assert_eq!(near.len(), 1, "{issues:?}{why}");
     assert_eq!(near[0]["subject"]["name"], "/near_miss/pointz");
     let detail = near[0]["detail"].as_str().unwrap();
     assert!(detail.contains("`/near_miss/points`"), "{detail}");
@@ -1742,9 +1795,9 @@ fn test_health_compares_the_graph_with_the_run() {
 /// how to name them.
 #[test]
 fn test_health_counts_unnamed_nodes_by_namespace_without_interception() {
-    let issues = graph_probe_issues(false);
+    let (issues, why) = graph_probe_issues(false);
     let foreign = issues_of(&issues, "foreign_node");
-    assert_eq!(foreign.len(), 1, "{issues:?}");
+    assert_eq!(foreign.len(), 1, "{issues:?}{why}");
     assert_eq!(
         foreign[0]["subject"]["name"], "/ (1 unaccounted)",
         "{foreign:?}"
@@ -1756,7 +1809,11 @@ fn test_health_counts_unnamed_nodes_by_namespace_without_interception() {
             .contains("--interception on"),
         "{foreign:?}"
     );
-    assert_eq!(issues_of(&issues, "near_miss_topic").len(), 1, "{issues:?}");
+    assert_eq!(
+        issues_of(&issues, "near_miss_topic").len(),
+        1,
+        "{issues:?}{why}"
+    );
 }
 
 /// The startup timeline (W7): in a container loading a composable whose

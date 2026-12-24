@@ -936,6 +936,11 @@ pub async fn run_health_task(inputs: HealthInputs) {
     // The graph comparison: a read every GRAPH_PERIOD on a blocking thread,
     // its conditions reported every tick until the next read replaces them.
     let mut graph_job: Option<tokio::task::JoinHandle<eyre::Result<graph::GraphFacts>>> = None;
+    // When the outstanding graph read started, and whether its being slow
+    // was logged (#198: a run with no graph condition at all needs to say
+    // whether the read finished).
+    let mut graph_started = std::time::Instant::now();
+    let mut graph_slow_logged = false;
     let mut graph_conds: Vec<Condition> = Vec::new();
     let mut dangling: std::collections::HashSet<String> = Default::default();
     // Since when each member has been up, and as which pid: a respawn starts
@@ -1058,6 +1063,12 @@ pub async fn run_health_task(inputs: HealthInputs) {
             if graph_job.as_ref().is_some_and(|j| j.is_finished()) {
                 match graph_job.take().unwrap().await {
                     Ok(Ok(facts)) => {
+                        tracing::debug!(
+                            "health: graph read: {} nodes, {} topics in {} ms",
+                            facts.nodes.len(),
+                            facts.topics.len(),
+                            graph_started.elapsed().as_millis()
+                        );
                         let fqns = handle.node_fqn_map().read().await.clone();
                         let expected = expected_members(&list, &fqns, &up_since, mono);
                         let ours = graph::Ours {
@@ -1081,13 +1092,27 @@ pub async fn run_health_task(inputs: HealthInputs) {
                     Err(e) => tracing::debug!("health: graph read panicked: {e}"),
                 }
             }
-            if graph_job.is_none()
-                && ticks.is_multiple_of(graph::GRAPH_PERIOD.as_secs())
-                && let Some(node) = handle.ros_node()
+            if graph_job.is_some()
+                && !graph_slow_logged
+                && graph_started.elapsed() > 3 * graph::GRAPH_PERIOD
             {
-                graph_job = Some(tokio::task::spawn_blocking(move || {
-                    graph::read_graph(&node)
-                }));
+                graph_slow_logged = true;
+                tracing::debug!(
+                    "health: graph read still running after {} s",
+                    graph_started.elapsed().as_secs()
+                );
+            }
+            if graph_job.is_none() && ticks.is_multiple_of(graph::GRAPH_PERIOD.as_secs()) {
+                match handle.ros_node() {
+                    Some(node) => {
+                        graph_started = std::time::Instant::now();
+                        graph_slow_logged = false;
+                        graph_job = Some(tokio::task::spawn_blocking(move || {
+                            graph::read_graph(&node)
+                        }));
+                    }
+                    None => tracing::debug!("health: no ROS node yet, graph not read"),
+                }
             }
             conditions.extend(graph_conds.iter().cloned());
 
