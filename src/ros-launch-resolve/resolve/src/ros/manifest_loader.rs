@@ -3626,10 +3626,7 @@ fn fallback_route(
         .iter()
         .find(|m| m.scope_id == h.scope_id && m.name == target)
         .map_or(Some(target.to_string()), |m| m.decl.reaction.clone())?;
-    let sp = index
-        .scope_paths
-        .iter()
-        .find(|p| p.scope_id == h.scope_id && p.path_name == path_name)?;
+    let sp = reaction_chain(index, &index.scope_paths, h.scope_id, &path_name)?;
     let guards: Vec<String> = h.guards.iter().flat_map(|g| g.members.clone()).collect();
     let sinks: HashSet<&str> = sp.output_topics.iter().map(String::as_str).collect();
     match walk_reaction(
@@ -3647,7 +3644,7 @@ fn fallback_route(
         None => sp.path.max_latency.ms().map(|ms| {
             (
                 ms,
-                vec![(h.scope_id, format!("event_chains.{path_name}.max_latency"))],
+                vec![(sp.scope_id, format!("event_chains.{path_name}.max_latency"))],
             )
         }),
     }
@@ -4925,11 +4922,7 @@ fn check_fault_reaction(
         // Phase 93: where a supervision's node-path reaction may land.
         let hazard_sinks: HashSet<String> = rungs
             .iter()
-            .filter_map(|(_, p)| {
-                scope_paths
-                    .iter()
-                    .find(|sp| sp.scope_id == h.scope_id && &sp.path_name == p)
-            })
+            .filter_map(|(_, p)| reaction_chain(index, &scope_paths, h.scope_id, p))
             .flat_map(|sp| sp.output_topics.iter().cloned())
             .collect();
         // Phase 10 B7: the stated keys inside DETECT.
@@ -5010,10 +5003,7 @@ fn check_fault_reaction(
                 });
                 continue;
             }
-            let Some(rp) = scope_paths
-                .iter()
-                .find(|p| p.scope_id == h.scope_id && &p.path_name == rung_path)
-            else {
+            let Some(rp) = reaction_chain(index, &scope_paths, h.scope_id, rung_path) else {
                 continue;
             };
             let sinks: HashSet<&str> = rp.output_topics.iter().map(String::as_str).collect();
@@ -5060,7 +5050,7 @@ fn check_fault_reaction(
                     .path
                     .max_latency
                     .as_ref()
-                    .map(|_| (h.scope_id, format!("event_chains.{rung_path}.max_latency")))
+                    .map(|_| (rp.scope_id, format!("event_chains.{rung_path}.max_latency")))
                     .into_iter()
                     .collect(),
             };
@@ -5353,16 +5343,21 @@ fn check_fault_reaction(
             }
         }
 
-        let Some(reaction) = scope_paths
-            .iter()
-            .find(|p| p.scope_id == h.scope_id && p.path_name == terminal)
-        else {
+        note_reaction_shadowing(
+            index,
+            &scope_paths,
+            h,
+            &terminal,
+            &format!("{at}.{rk}"),
+            &mut diags,
+        );
+        let Some(reaction) = reaction_chain(index, &scope_paths, h.scope_id, &terminal) else {
             diags.push(Diagnostic {
                 rule_id: "reaction-unreachable".to_string(),
                 severity: Severity::Error,
                 message: format!(
                     "hazard '{}' names reaction '{terminal}', which is not an event chain in its \
-                     scope",
+                     scope or an enclosing one",
                     h.name
                 ),
                 path: format!("{at}.{rk}"),
@@ -5674,7 +5669,10 @@ fn check_fault_reaction(
                 Some(_) if floor_call_terms.is_some() => floor_call_terms.clone().unwrap(),
                 Some(w) => walk_keys(index, w, floor_after_deadline),
                 None if declared_ms.is_some() => {
-                    vec![(h.scope_id, format!("event_chains.{terminal}.max_latency"))]
+                    vec![(
+                        reaction.scope_id,
+                        format!("event_chains.{terminal}.max_latency"),
+                    )]
                 }
                 None => Vec::new(),
             },
@@ -6523,10 +6521,7 @@ fn derive_criticality_from_hazards(
                 .unwrap_or_default();
             let guards: Vec<String> = h.guards.iter().flat_map(|g| g.members.clone()).collect();
             for (rung, path) in &levels {
-                let Some(reaction) = scope_paths
-                    .iter()
-                    .find(|p| p.scope_id == h.scope_id && &p.path_name == path)
-                else {
+                let Some(reaction) = reaction_chain(index, &scope_paths, h.scope_id, path) else {
                     continue;
                 };
                 let sinks: HashSet<&str> =
@@ -8311,6 +8306,76 @@ fn check_path_budget_overflow(index: &mut ManifestIndex) {
             }
         }
     }
+}
+
+/// The event chain a hazard's `reaction:` names (rlm K48, v0.3.66): the
+/// hazard's own scope first, then each enclosing scope, nearest first. A
+/// reaction route that leaves the hazard's scope (an emergency stop ending at
+/// the control command) is declared at the scope that holds its route while the
+/// hazard stays where its integrity is owned.
+pub fn reaction_chain<'a>(
+    index: &ManifestIndex,
+    paths: &'a [ResolvedScopePath],
+    scope_id: usize,
+    name: &str,
+) -> Option<&'a ResolvedScopePath> {
+    reaction_chains(index, paths, scope_id, name)
+        .into_iter()
+        .next()
+}
+
+/// Every chain of this name the hazard's scope and its enclosing scopes
+/// declare, nearest first. More than one is a shadowing
+/// (`reaction-chain-shadowed`).
+fn reaction_chains<'a>(
+    index: &ManifestIndex,
+    paths: &'a [ResolvedScopePath],
+    scope_id: usize,
+    name: &str,
+) -> Vec<&'a ResolvedScopePath> {
+    std::iter::once(scope_id)
+        .chain(ancestor_chain(index, scope_id))
+        .filter_map(|s| {
+            paths
+                .iter()
+                .find(|p| p.scope_id == s && p.path_name == name)
+        })
+        .collect()
+}
+
+/// `reaction-chain-shadowed` (K48, info): the nearer chain is taken; the
+/// message names both chains and both contract files.
+fn note_reaction_shadowing(
+    index: &ManifestIndex,
+    paths: &[ResolvedScopePath],
+    h: &ResolvedHazard,
+    name: &str,
+    at: &str,
+    diags: &mut Vec<Diagnostic>,
+) {
+    let found = reaction_chains(index, paths, h.scope_id, name);
+    let [taken, shadowed, ..] = found.as_slice() else {
+        return;
+    };
+    let file = |scope: usize| {
+        index.manifests.get(&scope).map_or_else(
+            || format!("scope {scope}"),
+            |m| m.contract_path.display().to_string(),
+        )
+    };
+    diags.push(Diagnostic {
+        rule_id: "reaction-chain-shadowed".to_string(),
+        severity: Severity::Info,
+        message: format!(
+            "hazard '{}' names reaction '{name}': the chain in {} is taken; it shadows the \
+             chain of the same name in the enclosing scope's {}",
+            h.name,
+            file(taken.scope_id),
+            file(shadowed.scope_id),
+        ),
+        path: at.to_string(),
+        span: None,
+    });
 }
 
 /// Build the ancestor chain for a scope ID by walking parent links.

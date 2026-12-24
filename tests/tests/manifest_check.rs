@@ -6416,6 +6416,52 @@ fn a_scope_chain_is_routed_only_within_its_subtree() {
     }
 }
 
+/// rlm K48 (v0.3.66, autoware-contract #144): a hazard's `reaction:` may
+/// name an event chain of an enclosing scope, nearest first. The hazard sits
+/// in the system scope, where its integrity is owned; its stop route ends at
+/// the brake controller, outside that scope, so `safety.stop` is declared at
+/// the root. The reaction used to be `reaction-unreachable` ("not an event
+/// chain in its scope"); it is found at the root and judged now.
+#[test]
+fn a_hazard_reaction_names_a_chain_of_an_enclosing_scope() {
+    let (_, out) = check_fixture_out("contract_reaction_enclosing_chain");
+    assert!(!out.contains("reaction-unreachable"), "{out}");
+    assert!(!out.contains("reaction-chain-shadowed"), "{out}");
+    assert!(out.contains("drive_blind"), "{out}");
+    assert!(
+        out.contains("/safety/brake_controller/emergency_stop"),
+        "{out}"
+    );
+}
+
+/// K48: a chain of the hazard's own scope shadows an enclosing scope's chain
+/// of the same name. The nearer one is taken, and the shadowing is reported
+/// (`reaction-chain-shadowed`, info) naming both contract files.
+#[test]
+fn a_reaction_chain_of_the_hazards_scope_shadows_an_enclosing_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = fixtures::repo_root().join("tests/fixtures/contract_reaction_enclosing_chain/launch");
+    for f in std::fs::read_dir(&src).unwrap() {
+        let f = f.unwrap().path();
+        std::fs::copy(&f, tmp.path().join(f.file_name().unwrap())).unwrap();
+    }
+    let system = tmp.path().join("system.contract.yaml");
+    let mut text = std::fs::read_to_string(&system).unwrap();
+    text.push_str(
+        "\nevent_chains:\n  safety.stop:\n    trigger: { input: [/safety/scan] }\n    \
+         output: [/safety/obstacles]\n    max_latency: 100ms\n",
+    );
+    std::fs::write(&system, text).unwrap();
+    let (_, out) = check_launch(&tmp.path().join("bringup.launch.xml"), &[]);
+    let line = out
+        .lines()
+        .find(|l| l.contains("info[reaction-chain-shadowed]"))
+        .unwrap_or_else(|| panic!("no shadowing reported:\n{out}"));
+    assert!(line.contains("system.contract.yaml"), "{line}");
+    assert!(line.contains("bringup.contract.yaml"), "{line}");
+    assert!(!out.contains("reaction-unreachable"), "{out}");
+}
+
 /// autoware-contract #47: a chain's route crosses the fewest sampled reads.
 /// Through one read, `s.plan` is 115ms; a detour through a 1 Hz monitor's
 /// read is not the chain (1116ms before). Across a service call, `s.stop` is
