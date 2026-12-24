@@ -76,6 +76,17 @@ pub enum OutageFinding {
     },
 }
 
+impl OutageFinding {
+    /// The rule a finding is reported under.
+    pub fn rule(&self) -> &'static str {
+        match self {
+            Self::Outage { .. } => "outage-runtime",
+            Self::Outages { .. } => "outages-runtime",
+            Self::Availability { .. } => "availability-runtime",
+        }
+    }
+}
+
 /// Per-subscription state.
 #[derive(Debug, Clone)]
 pub struct OutageMonitor {

@@ -125,6 +125,14 @@ realizer, and rlm's reference judge can compute it.
 | `fault_reaction.within` | the violation plus `within` |
 | `count` / `created` | the creation past `count`; for `init`, the first spin (under-count) or the late creation |
 
+Across a link with a stated clock offset ε, a take within ε of `max_latency`
+is undecided (rlm #108). `t_b` counts it on time, so the instant is one the
+trace decides whatever it was. play_launch judges `max_outage`, `availability`
+and `outages` twice, as rlm's `undecided` does: with the undecided takes on
+time (what it reports) and with them late. A bound only the second breaks is
+reported at the end of the run as `outage-unverified`,
+`availability-unverified` or `outages-unverified`, never as a violation (#99).
+
 `t_b` is a consequence, in the sense of `contract-primitives.md`: computed from
 facts and requirements, never written. It belongs in rlm beside `judge_trace`,
 which already holds the predicates as code.
