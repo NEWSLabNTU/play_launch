@@ -16,6 +16,15 @@ allowance heavily.
   late retry without the client path's release jitter, a reaction chain
   (#187) and a mode. rlm's K52 traces run against the same judging code;
   the one recording a timeout before its deadline cannot arise here.
+- **Changed:** `check`'s event chain routes cross a service call (rlm
+  K51, through rlm's one definition `types::services::service_hops`): a
+  client endpoint named in a path's `output` reaches the server path its
+  request triggers, or, where none is triggered, the paths that read the
+  latched request (`reads:` naming the server, else the node's timer
+  paths), a hop of the sampled search; the response returns to a client
+  path it triggers. The scheduler (rlm derive) already routed them, so
+  `check` and the plan now take the same route. On the autoware-contract
+  trees no chain moves today: none routes through a call yet.
 - **Changed:** rlm v0.3.67. The scheduler now routes an event chain
   through a service call (rlm K51), so a chain that crosses one is ranked
   as a chain rather than its nodes as unchained work. Four fixture plans
