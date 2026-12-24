@@ -8,6 +8,15 @@ allowance heavily.
 
 ## Unreleased
 
+- **Added:** a service server's and client's `count` and `created` are
+  judged at run time (#69, rlm K36), as publishers' and subscriptions'
+  already were: each `ServiceServerInit` / `ServiceClientInit` is counted
+  against its node's declaration, keyed by the service, with the same
+  over-count, init under-count and created-after-first-spin rules.
+- **Changed:** an `endpoint-count-runtime` refusal on an rclpy node names
+  the likely cause: rclpy's `TransformListener(spin_thread=True)` spins the
+  node it is given, so endpoints created after it come after the node's
+  first spin.
 - **Added:** what a client does once its timeout passes is judged at run
   time (`on-timeout-runtime`, rlm K52, #139), by rlm's one definition
   (`call_timeout_verdict`). A retry sent after an attempt's timeout but
