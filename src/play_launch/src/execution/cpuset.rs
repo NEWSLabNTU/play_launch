@@ -3,6 +3,12 @@
 //!
 //! # Why this module mutates nothing
 //!
+//! It reads, for a run that was STARTED in a partition. A run can also have one
+//! made for its real-time nodes by `play_launch_partition_helper`
+//! (`super::partition`), which `play_launch setcap --partition-cpus` allows.
+//! That one is not used for reservations yet, so what follows still holds for
+//! them.
+//!
 //! `SCHED_DEADLINE` refuses an affinity mask narrower than the root domain the
 //! thread was created on (`sched_setattr` returns `EPERM`), so confining a
 //! reserved node to a CPU subset requires a restricted *root domain* — an
@@ -16,8 +22,8 @@
 //! 2. cgroup v2 migration requires write access to the *common ancestor* of
 //!    source and destination. A top-level slice's common ancestor with a login
 //!    session is the cgroup root, which no unprivileged user can write —
-//!    and `clone3(CLONE_INTO_CGROUP)` inherits the same rule. So nothing can
-//!    move itself in; a process must be **started** inside.
+//!    and `clone3(CLONE_INTO_CGROUP)` inherits the same rule. So nothing
+//!    unprivileged can move itself in; a process must be **started** inside.
 //! 3. Once it is started inside, there is nothing left to do. Children inherit
 //!    the cgroup, so every spawned node already has `affinity == root domain`,
 //!    which is precisely the precondition `SCHED_DEADLINE` wants.
@@ -26,9 +32,9 @@
 //! v2 forbids a cgroup from holding processes *and* enabling controllers for
 //! its children ("no internal processes"), so enabling `cpuset` in our own
 //! cgroup would return `EBUSY` and force a `main/` sub-cgroup plus a
-//! self-migration first. Provisioning is therefore the operator's job, done
-//! out of band, and this module's entire contribution is to tell the truth
-//! about the result.
+//! self-migration first. Provisioning for reservations is therefore the
+//! operator's job, done out of band, and this module's entire contribution is
+//! to tell the truth about the result.
 //!
 //! # The failure that motivates the readback check
 //!

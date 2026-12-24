@@ -161,3 +161,7 @@ serde_json = "1"
 serde_yaml_ng = "0.10"
 tempfile = "3"
 which = "6"
+
+[[test]]
+name = "partition"
+path = "tests/partition.rs"

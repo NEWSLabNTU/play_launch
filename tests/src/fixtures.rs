@@ -750,6 +750,20 @@ pub fn rt_helper_bin() -> PathBuf {
 
 /// Does `cap` sit in a file's permitted capability set?
 ///
+/// The CPU partition helper of the install.
+pub fn partition_helper_bin() -> PathBuf {
+    repo_root().join("install/play_launch/lib/play_launch/play_launch_partition_helper")
+}
+
+/// Why this host cannot give a launch CPUs of its own, if it cannot.
+pub fn no_cpu_partition() -> Option<String> {
+    if !file_has_cap(&partition_helper_bin(), 1) {
+        return Some("needs `play_launch setcap --partition-cpus`".into());
+    }
+    let isolated = std::fs::read_to_string("/sys/devices/system/cpu/isolated").unwrap_or_default();
+    (!isolated.trim().is_empty()).then(|| format!("CPUs {} are isolated at boot", isolated.trim()))
+}
+
 /// Reads the `security.capability` xattr directly rather than shelling out to
 /// `getcap(8)`, which is not installed everywhere. Layout (`struct
 /// vfs_cap_data`, revision 2): `magic_etc` u32, then `permitted`/`inheritable`

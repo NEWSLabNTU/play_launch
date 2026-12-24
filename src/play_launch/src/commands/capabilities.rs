@@ -158,7 +158,7 @@ pub fn rt_privilege_report() -> Option<String> {
 /// Each helper is granted independently: if one can't be resolved (e.g. not
 /// built/installed), this warns and skips it rather than failing the whole
 /// command, so `just setcap` still does what it can.
-pub fn handle_setcap(watch_cpus: bool) -> eyre::Result<()> {
+pub fn handle_setcap(watch_cpus: bool, partition_cpus: bool) -> eyre::Result<()> {
     println!("This requires sudo privileges.\n");
 
     // Self-heal: a file capability on the main binary is ALWAYS wrong (it sets
@@ -210,22 +210,35 @@ pub fn handle_setcap(watch_cpus: bool) -> eyre::Result<()> {
         }
     }
 
-    if watch_cpus {
-        use crate::execution::cpu_watch;
-        match cpu_watch::find_helper() {
-            Some(helper) => {
-                if let Err(e) = grant_cap(&helper, cpu_watch::CAPS, "CPU watch helper") {
-                    println!("! {e:#}");
-                    any_failed = true;
-                }
-            }
-            None => {
-                println!(
-                    "! {} was not found, so nothing was granted to it",
-                    cpu_watch::HELPER
-                );
-                any_failed = true;
-            }
+    use crate::execution::{cpu_watch, partition};
+    for (asked, helper, name, caps, label) in [
+        (
+            watch_cpus,
+            cpu_watch::find_helper(),
+            cpu_watch::HELPER,
+            cpu_watch::CAPS,
+            "CPU watch helper",
+        ),
+        (
+            partition_cpus,
+            partition::find_helper(),
+            partition::HELPER,
+            partition::CAPS,
+            "CPU partition helper",
+        ),
+    ] {
+        if !asked {
+            continue;
+        }
+        let granted = match helper {
+            Some(helper) => grant_cap(&helper, caps, label),
+            None => Err(eyre::eyre!(
+                "{name} was not found, so nothing was granted to it"
+            )),
+        };
+        if let Err(e) = granted {
+            println!("! {e:#}");
+            any_failed = true;
         }
     }
 
@@ -314,6 +327,7 @@ pub fn handle_verify() -> eyre::Result<()> {
     report_reservation_readiness();
     report_real_time_host();
     report_cpu_watch();
+    report_partition();
 
     if !all_ok {
         std::process::exit(1);
@@ -372,6 +386,18 @@ fn report_cpu_watch() {
             "· Real-time CPUs are not watched: {} was not found",
             cpu_watch::HELPER
         ),
+    }
+}
+
+/// Say whether real-time nodes would have their CPUs to themselves. Off is an
+/// ordinary state here too.
+fn report_partition() {
+    use crate::execution::partition;
+
+    if partition::find_helper().is_some_and(|p| partition::has_capability(&p)) {
+        println!("✓ Other programs can be kept off the real-time CPUs");
+    } else {
+        println!("· Other programs are not kept off the real-time CPUs");
     }
 }
 

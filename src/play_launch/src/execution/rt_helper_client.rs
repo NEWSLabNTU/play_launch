@@ -480,6 +480,12 @@ pub async fn apply_sched(
     // not held, naming the threads still off. A thread started after the
     // apply has settled is the audit's (`sched_audit`, every 5 s:
     // `sched_changed`, `sched_not_applied`), not this loop's.
+    //
+    // Outside the CPU partition its CPUs cannot be set.
+    if let Err(e) = crate::execution::partition::wait_inside(pid, task.cpus.as_ref()).await {
+        crate::execution::sched_audit::register(member, pid, task, false);
+        return Err(e);
+    }
     let started = std::time::Instant::now();
     // The threads before the first apply: unchanged after it and read back
     // as planned, one sweep settles.

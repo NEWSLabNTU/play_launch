@@ -1419,6 +1419,38 @@ pub(crate) async fn play(
                 rt_runtime_us: read("rt_runtime_us").and_then(|v| v.trim().parse().ok()),
                 rt_period_us: read("rt_period_us").and_then(|v| v.trim().parse().ok()),
             });
+            // Under `isolated` a composable is a process its container starts.
+            let own_process: Vec<(&str, &str)> = load_node_contexts
+                .iter()
+                .filter(|_| container_mode == crate::cli::options::ContainerMode::Isolated)
+                .filter_map(|l| {
+                    Some((
+                        l.model_fqn.as_deref()?,
+                        l.record.target_container_name.as_str(),
+                    ))
+                })
+                .collect();
+            match crate::execution::partition::start(
+                runtime_config.realtime.partition_cpus,
+                &plan,
+                &own_process,
+                !runtime_config.cgroups.limits.is_empty(),
+            )
+            .await
+            {
+                Ok(Some(cpus)) => {
+                    info!("CPUs {cpus} are kept for the real-time nodes");
+                    let containers = container_contexts.iter_mut().map(|c| &mut c.node_context);
+                    for ctx in pure_node_contexts.iter_mut().chain(containers) {
+                        let task = ctx.model_fqn.as_deref().and_then(|fqn| plan.for_fqn(fqn));
+                        ctx.cmdline.cpus = task.and_then(|t| t.cpus.clone());
+                    }
+                }
+                Ok(None) => {}
+                Err(why) => {
+                    warn!("Other programs are not kept off the real-time CPUs: {why}")
+                }
+            }
             // Without a CPU list the nodes may run anywhere, so no thread is
             // foreign to a CPU of theirs.
             if runtime_config.realtime.watch_cpus != cpu_watch::WatchCpus::Off

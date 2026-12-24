@@ -20,6 +20,8 @@ ARTIFACTS=(
   "play_launch/lib/play_launch/play_launch_rt_helper:bin/"
   # Built by `just build-bpf-helper` into the same directory.
   "play_launch/lib/play_launch/play_launch_bpf_helper:bin/"
+  # Built by `just build-partition-helper`, likewise.
+  "play_launch/lib/play_launch/play_launch_partition_helper:bin/"
   "play_launch_msgs/lib/libplay_launch_msgs*.so:lib/"
   "play_launch_container/lib/play_launch_container/component_container:lib/play_launch_container/"
   "play_launch_container/lib/play_launch_container/component_node:lib/play_launch_container/"

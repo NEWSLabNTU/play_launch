@@ -258,6 +258,11 @@ impl SchedPlan {
         self.budgets.get(fqn).copied()
     }
 
+    /// Every node the plan places.
+    pub fn tasks(&self) -> impl Iterator<Item = (&str, &AppliedTask)> {
+        self.by_fqn.iter().map(|(fqn, t)| (fqn.as_str(), t))
+    }
+
     /// The nodes with a real-time policy.
     pub fn real_time_nodes(&self) -> impl Iterator<Item = (&str, &AppliedTask)> {
         self.by_fqn

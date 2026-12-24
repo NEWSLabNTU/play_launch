@@ -5,7 +5,7 @@ use ros_launch_resolve::ros::launch_dump::{NodeRecord, ParamSource};
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::{Borrow, Cow},
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -55,6 +55,10 @@ pub struct NodeCommandLine {
     /// is play_launch's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<PathBuf>,
+    /// The CPUs the plan gives the node. When they are the CPU partition's,
+    /// the process is started through the partition helper.
+    #[serde(skip)]
+    pub cpus: Option<play_launch::sched::CpuSet>,
 }
 
 /// The parts of a [`NodeCommandLine`] a record's `ProcessSpawn` fields give.
@@ -717,6 +721,7 @@ impl NodeCommandLine {
             env_unset,
             prefix,
             cwd,
+            cpus: None,
         })
     }
 
@@ -763,6 +768,7 @@ impl NodeCommandLine {
             env_unset,
             prefix,
             cwd,
+            cpus: None,
         })
     }
 
@@ -785,6 +791,7 @@ impl NodeCommandLine {
             env_unset: _,
             prefix,
             cwd: _,
+            cpus: _,
         } = self;
 
         let has_ros_args = !(remaps.is_empty()
@@ -974,6 +981,10 @@ impl NodeCommandLine {
             command.env("AMENT_PREFIX_PATH", ament_prefix_path);
         }
 
+        if let Some(entry) = super::partition::entry(self.cpus.as_ref()) {
+            command = through(&entry, command);
+        }
+
         // Everything the child does between fork() and exec() is one hook
         // with NAMED steps — see [`PreExec`]. The process group used to be
         // std's `process_group()`, which runs before any `pre_exec` closure
@@ -1008,6 +1019,39 @@ impl NodeCommandLine {
         .flatten()
         .collect()
     }
+}
+
+/// The same process, started through the CPU partition helper.
+fn through(entry: &super::partition::Entry, node: Command) -> Command {
+    let changes: Vec<_> = node
+        .get_envs()
+        .map(|(k, v)| (k.to_owned(), v.map(|v| v.to_owned())))
+        .collect();
+    let mut environment: BTreeMap<_, _> = std::env::vars_os().collect();
+    for (name, value) in &changes {
+        match value {
+            Some(v) => environment.insert(name.clone(), v.clone()),
+            None => environment.remove(name),
+        };
+    }
+    let words = entry.words(environment.into_iter());
+    let mut command = Command::new(&words[0]);
+    command.args(&words[1..]);
+    // env(1) would take such a program for one more variable.
+    if node.get_program().as_encoded_bytes().contains(&b'=') {
+        command.args(["/bin/sh", "-c", r#"exec "$0" "$@""#]);
+    }
+    command.arg(node.get_program()).args(node.get_args());
+    for (name, value) in changes {
+        match value {
+            Some(v) => command.env(name, v),
+            None => command.env_remove(name),
+        };
+    }
+    if let Some(cwd) = node.get_current_dir() {
+        command.current_dir(cwd);
+    }
+    command
 }
 
 /// Default OOM badness bias applied to every spawned node.
@@ -1340,6 +1384,28 @@ mod tests {
     use yaml_rust2::Yaml;
 
     #[test]
+    fn a_program_with_an_equals_sign_starts_through_the_helper() {
+        let dir = tempfile::TempDir::new().unwrap();
+        // `sh join 0 ...` in place of the helper.
+        std::fs::write(dir.path().join("join"), "shift; exec \"$@\"").unwrap();
+        let entry = super::super::partition::Entry {
+            helper: "/bin/sh".into(),
+            number: "0".into(),
+        };
+        std::fs::create_dir(dir.path().join("a=b")).unwrap();
+        for name in ["printenv", "a=b/printenv"] {
+            let program = dir.path().join(name);
+            std::os::unix::fs::symlink("/usr/bin/printenv", &program).unwrap();
+            let mut node = Command::new(program);
+            node.arg("TMPDIR")
+                .env("TMPDIR", "/x y")
+                .current_dir(dir.path());
+            let out = through(&entry, node).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), "/x y\n", "{out:?}");
+        }
+    }
+
+    #[test]
     fn test_generate_cmdline_with_remaps() {
         let cmdline = NodeCommandLine {
             command: vec!["cmd".to_string()],
@@ -1358,6 +1424,7 @@ mod tests {
             env_unset: Vec::new(),
             prefix: Vec::new(),
             cwd: None,
+            cpus: None,
         };
         let result = cmdline.to_cmdline(false);
         assert!(result.contains(&"--ros-args".to_string()));
@@ -1393,6 +1460,7 @@ mod tests {
             env_unset: Vec::new(),
             prefix: Vec::new(),
             cwd: None,
+            cpus: None,
         };
         let out = cmdline.to_cmdline(false);
         let pos = |needle: &str| out.iter().position(|a| a == needle);
@@ -1434,6 +1502,7 @@ mod tests {
             env_unset: Vec::new(),
             prefix: Vec::new(),
             cwd: None,
+            cpus: None,
         };
         let out = cmdline.to_cmdline(false);
         let a = out.iter().position(|x| x == "/p/a.yaml").expect("file");
@@ -1467,6 +1536,7 @@ mod tests {
             env_unset: Vec::new(),
             prefix: Vec::new(),
             cwd: None,
+            cpus: None,
         };
         let _ = cmdline.to_command(false, None, None);
     }
@@ -1621,6 +1691,7 @@ mod tests {
             env_unset: Vec::new(),
             prefix: Vec::new(),
             cwd: None,
+            cpus: None,
         };
         let result = cmdline.to_cmdline(false);
         assert!(
@@ -1657,6 +1728,7 @@ mod tests {
             env_unset: Vec::new(),
             prefix: Vec::new(),
             cwd: None,
+            cpus: None,
         };
         let result = cmdline.to_cmdline(false);
         assert!(
@@ -1767,6 +1839,7 @@ mod tests {
             env_unset: Vec::new(),
             prefix: Vec::new(),
             cwd: None,
+            cpus: None,
         };
         let result = cmdline.to_cmdline(false);
         // Find positions of --params-file args
@@ -2359,6 +2432,7 @@ mod tests {
             env_unset: Vec::new(),
             prefix: Vec::new(),
             cwd: None,
+            cpus: None,
         }
     }
 
