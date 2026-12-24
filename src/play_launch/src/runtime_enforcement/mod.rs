@@ -2534,7 +2534,7 @@ impl RuleEngine {
             return;
         }
         let what = if timer {
-            "a timer callback of it ran"
+            "a timer callback of it took, from its start to its output's publish,"
         } else {
             "a job took, from its input's take to its output's publish,"
         };
@@ -2554,6 +2554,10 @@ impl RuleEngine {
     /// why. Judged at the end, so a path that pairs late is judged, not
     /// latched unverified by what came before its first job.
     fn report_unjudged_paths(&mut self, now_ns: u64) {
+        // Timer jobs still held for their outputs to settle are judged first.
+        for job in self.path_latency.flush() {
+            self.judge_path_job(job, true);
+        }
         let view = self.view.clone();
         for (i, why) in self.path_latency.unverified(&view.path_latency) {
             let key = &view.path_latency[i].key;
@@ -2581,6 +2585,11 @@ impl RuleEngine {
                     "no timer callback of it was seen to publish its outputs: callback \
                      boundaries are recorded for real-time processes and under \
                      --record-events"
+                        .to_string()
+                }
+                path_latency::Unverified::AmbiguousTimer => {
+                    "each of its outputs a timer callback published was published by callbacks \
+                     of more than one timer, so none tells which callbacks are its"
                         .to_string()
                 }
             };
@@ -7627,8 +7636,8 @@ mod tests {
 
     /// play_launch #140: an input path's job runs from the take of an input
     /// to the publish, on the same thread, of an output carrying its stamp;
-    /// a timer path's job is a callback of a timer that published its
-    /// output; each over `max_latency` is a violation.
+    /// a timer path's job is a timer callback that published its output, to
+    /// that publish; each over `max_latency` is a violation.
     #[test]
     fn each_job_of_a_path_is_judged_against_its_max_latency() {
         use crate::interception::EventKind::{Publish, Take};
@@ -7639,11 +7648,15 @@ mod tests {
         // Past: 8 ms.
         re.observe(&tev(Take, "/i", 7, 10_000, 2));
         re.observe(&tev(Publish, "/o", 7, 18_000, 2));
-        // A timer callback that published its output, 9 ms long.
-        re.observe(&tev(Publish, "/b", 9, 25_000, 0));
+        // A timer callback 9 ms long that published its output 7 ms in: the
+        // job ends at the publish (#202).
+        re.observe(&tev(Publish, "/b", 9, 26_000, 0));
         re.observe(&job_end(9, 42, 9_000, 28_000));
-        // A later callback of it that published nothing, 2 ms long.
-        re.observe(&job_end(9, 42, 2_000, 40_000));
+        // A later callback of it that published nothing: not judged.
+        re.observe(&job_end(9, 42, 20_000, 60_000));
+        // The timer job is held for its output to settle; the end of the run
+        // judges it.
+        re.finish(100 * 1_000_000);
         let out = violations(&mut re, &tmp);
         assert_eq!(out.matches("path-latency-runtime").count(), 2, "{out}");
         assert!(
@@ -7651,7 +7664,7 @@ mod tests {
             "{out}"
         );
         assert!(
-            out.contains("path '/n/tick'") && out.contains("9.00 ms"),
+            out.contains("path '/n/tick'") && out.contains("7.00 ms"),
             "{out}"
         );
         assert!(!re.seen.keys().any(|(r, _)| r == "path-latency-unverified"));

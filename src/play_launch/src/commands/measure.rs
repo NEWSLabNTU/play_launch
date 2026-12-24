@@ -654,7 +654,8 @@ fn render_measured_paths(results: &[PathResult], events_path: &Path) -> String {
                 r.key,
                 ms(s.response.max),
                 ms(s.response.min),
-                s.samples
+                // A timer path's response is over its publishing callbacks.
+                s.timer_published.unwrap_or(s.samples)
             )),
             Outcome::NotMeasured(_) => None,
         })
