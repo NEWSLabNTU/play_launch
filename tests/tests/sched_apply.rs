@@ -1352,6 +1352,15 @@ fn the_contract_is_judged_on_time_while_real_time_nodes_hold_the_cpus() {
 /// container's thread. By rank the urgent one waits for at most the callback
 /// already running, and stays within what `check` computes for it. rclcpp's own
 /// executor lets it wait for all of them, which passes that figure.
+///
+/// The collision is made, not waited for (#144): besides the source's drifting
+/// rates, a small node publishes the three bulk messages back to back once a
+/// second. They keep the thread busy for 24 ms, so the source's urgent message
+/// (every 21 ms) always arrives behind some of them, and rclcpp's executor,
+/// which runs ready callbacks in the order they were registered, the urgent one
+/// last, makes it wait for the rest. On a quiet host the drifting rates alone
+/// could go a whole run without a collision. Once a second keeps the load the
+/// analysis charges (every callback at the node's 9 ms budget) under the CPU.
 #[test]
 fn real_time_composables_run_their_most_urgent_callback_first() {
     if !fixtures::host_can_apply_rt_sched() {
@@ -1377,6 +1386,24 @@ fn real_time_composables_run_their_most_urgent_callback_first() {
                 std::fs::write(&path, text).unwrap();
                 path
             };
+            let burst = write(
+                "burst.py",
+                r#"import rclpy
+from rcl_interfaces.msg import Log
+rclpy.init()
+node = rclpy.create_node("burst")
+pubs = [node.create_publisher(Log, "/probe/" + t, 10)
+        for t in ("bulk_a", "bulk_b", "bulk_c")]
+def burst():
+    for p in pubs:
+        m = Log()
+        m.stamp = node.get_clock().now().to_msg()
+        p.publish(m)
+node.create_timer(1.0, burst)
+rclpy.spin(node)
+"#
+                .into(),
+            );
             let component = |name: &str, source: bool| {
                 format!(
                     r#"<composable_node pkg="play_launch_container"
@@ -1394,24 +1421,29 @@ fn real_time_composables_run_their_most_urgent_callback_first() {
   <node_container pkg="rclcpp_components" exec="component_container" name="outside" namespace="/">
     {}
   </node_container>
+  <node pkg="demo_nodes_cpp" exec="talker" name="burst" launch-prefix="python3 {}"/>
 </launch>"#,
                     component("worker", false),
-                    component("source", true)
+                    component("source", true),
+                    burst.display()
                 ),
             );
+            // A bulk topic: the source's rate plus the burst node's 1 Hz, a
+            // burst of 2, since one message from each may arrive together.
             let topics = [
-                ("bulk_a", 23, 90),
-                ("bulk_b", 17, 91),
-                ("bulk_c", 13, 92),
-                ("urgent", 47, 40),
+                ("bulk_a", 24, 2, 90),
+                ("bulk_b", 18, 2, 91),
+                ("bulk_c", 14, 2, 92),
+                ("urgent", 47, 1, 40),
             ];
             let mut contract = String::from("nodes:\n  worker:\n    sub:\n");
-            for (t, rate, _) in topics {
-                contract +=
-                    &format!("      {t}: {{ arrival_curve: {{ rate: {rate}Hz, burst: 1 }} }}\n");
+            for (t, rate, burst, _) in topics {
+                contract += &format!(
+                    "      {t}: {{ arrival_curve: {{ rate: {rate}Hz, burst: {burst} }} }}\n"
+                );
             }
             contract += "    pub: { done: {} }\n    paths:\n";
-            for (t, _, max) in topics {
+            for (t, _, _, max) in topics {
                 let out = if t == "urgent" {
                     "output: [done], "
                 } else {
@@ -1422,7 +1454,7 @@ fn real_time_composables_run_their_most_urgent_callback_first() {
                 );
             }
             contract += "topics:\n";
-            for (t, _, _) in topics {
+            for (t, _, _, _) in topics {
                 contract += &format!(
                     "  /probe/{t}: {{ type: rcl_interfaces/msg/Log, sub: [worker/{t}], external: {{ side: pub }} }}\n"
                 );
