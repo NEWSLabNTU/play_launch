@@ -8,6 +8,13 @@ allowance heavily.
 
 ## Unreleased
 
+- **Fixed:** the interception monitor's CPU time grew with the length of a
+  run (#201): 2% to 45% of a core over 20 minutes at a constant 650
+  events/s, past its 2 ms-per-period limit. Each callback end (`JobEnd`),
+  lock report and field value made a new per-topic entry keyed by a value
+  that is no topic (the callback's elapsed time), and every 10 ms sweep
+  walked them all. They make no topic state now; on `rt_av_demo` the
+  monitor stays at about 0.5% of a core.
 - **Fixed:** `path-latency-runtime` judges paths it used to give up on
   (#186, the judging half). A path's verdict is reached at the end of the
   run: one whose node published before its first take (a validator's
