@@ -1019,12 +1019,22 @@ Kernel-level notes:
 
 A schedule alone does not bound a delay. At launch play_launch reads what else
 real-time work depends on and names each weakness: a kernel that is not
-PREEMPT_RT, a CPU frequency that changes with load, a deep idle state, other
-work or device interrupts on the real-time CPUs, transparent huge pages, and
-memory that is not locked. The same list is in `play_launch verify` (for all
+PREEMPT_RT, a CPU frequency that changes with load, a deep idle state, a second
+online CPU on a real-time core, CPUs of different types where a node may run on
+any, device interrupts on the real-time CPUs, transparent huge pages, and memory
+that is not locked. The same list is in `play_launch verify` (for all
 CPUs), on the Health page (`rt_host`) and, with every value read, in
 `play_log/<run>/host_model.json`. It does not stop a launch, `strict` included.
 The values are not yet compared with the ones the plan was made for.
+
+Two of these are judged for each real-time node before a run, when you pass
+`check --host play_log/<run>/host_model.json`:
+
+- `core-types-mixed`: its CPUs are of different types (P-cores and E-cores), so
+  one `budget` does not hold on all of them. Give it CPUs of one type and measure
+  its budget there.
+- `core-shared`: its core has two CPUs online (hyperthreading), and a thread on
+  the other one slows it. Take one of them offline.
 
 `check --explain` prints what the guarantees assume for your plan, and whether
 each assumption is enforced, monitored or only assumed.
@@ -1347,9 +1357,19 @@ held a callback for 692 ms.
 - *proved*: the configuration is one rlm's response-time theorem covers
   (`SCHED_FIFO`, one CPU per node, one periodic callback per node, nothing on
   the CPU the theorem leaves out), with tied priorities run first-come. It is
-  proved once the theorem's checker accepts the bound's certificate, which
-  `check` does not run, and once a run keeps the premises the plan cannot
-  show.
+  proved once the theorem's checker accepts the bound's certificate and a
+  run keeps the premises the plan cannot show. `check` writes each CPU's
+  certificate (`--certificates <file>`, rlm's `rta-check` format) and has
+  rlm's Lean checker judge it: give it with `--lean <rlm's proofs/
+  directory>` after `lake build rta-check` there, or `check` uses the one
+  built in the pinned rlm checkout. A bound it accepts reads `proved (R1):
+  rlm's Lean checker accepted its certificate`. With no checker, the table
+  says the plan's certificates were not checked, and the bound reads `not
+  yet proved (R1)`: the word "proved" never stands alone for a bound Lean
+  did not judge. A claim the checker does not accept is an error,
+  `response-certificate-rejected`, naming the path, and the bound is
+  bounded, not proved. The claim is the busy window; the wake-up of the
+  job's own thread, added after, is outside the certificate.
 - *bounded, not proved*: sound by standard response-time analysis, with the
   reason it is not proved: `SCHED_RR` among equals, real-time throttling that
   can engage, the fair server of 6.12 and later, a reservation, several CPUs,

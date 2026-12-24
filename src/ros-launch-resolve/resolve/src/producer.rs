@@ -40,6 +40,9 @@ pub fn set(tool: impl Into<String>, version: impl Into<String>) {
 /// The `ros-launch-manifest` tag this crate was built against (phase 85 I3).
 pub const RLM_TAG: &str = env!("RLM_PINNED_TAG");
 
+/// The commit of that tag, from the lockfile; empty when it is not known.
+pub const RLM_REV: &str = env!("RLM_PINNED_REV");
+
 static CHECKER: OnceLock<String> = OnceLock::new();
 
 /// Name the binary that is checking contracts, as its `--version` reads

@@ -15,6 +15,7 @@ pub mod dds_env;
 pub mod extensions;
 pub mod graph_identity;
 pub mod hazard_sentence;
+pub mod host_cores;
 pub mod host_terms;
 pub(crate) mod independence;
 pub mod launch_dump;

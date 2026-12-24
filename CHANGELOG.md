@@ -8,6 +8,10 @@ allowance heavily.
 
 ## Unreleased
 
+- **Changed:** a proved row that rlm's Lean checker did not judge reads
+  `not yet proved (R1): proved once rlm's Lean checker accepts its
+  certificate ...`, so the verdict column never shows a bare "proved" for
+  an unchecked bound.
 - **Added:** a host term may state several windows (#161).
   `terms.interrupts` and `terms.middleware_threads` take `windows: [{ cost,
   period }, ...]`, pairs measured on the same work, and each window of the
@@ -17,6 +21,15 @@ allowance heavily.
   one pair has to be chosen. A certificate states the one window that gives
   the same bounds; where a CPU's bounds take different windows, they are
   bounded, not proved.
+- **Added:** `check` has rlm's Lean checker judge the plan's own proved
+  response times. Each CPU's bounded verdicts are written as a certificate
+  in rlm's `rta-check` format (`--certificates <file>`); with a checker
+  (`--lean <rlm's proofs/ directory>`, or the one built in the pinned rlm
+  checkout) a proved bound reads `rlm's Lean checker accepted its
+  certificate` only for claims it answers `bounded`. A claim it does not
+  accept is an error, `response-certificate-rejected`, naming the path, and
+  the bound is lowered to bounded. With no checker the table says the
+  plan's certificates were not checked, and no bound reads as accepted.
 
 - **Added:** a server's `max_response` is judged at run time
   (`max-response-runtime`, #138): each request from the server's take to
