@@ -3203,7 +3203,9 @@ fn walk_with(
     /// not as a trigger, goes next. The ones whose `reads:` names it, else
     /// the node's timer paths.
     fn reading_paths<'a>(node_fqn: &str, ep: &str, cx: &WalkCtx<'a>) -> Vec<&'a ResolvedNodePath> {
-        let names = cx.graph.paths_reading(node_fqn, ep);
+        // A selector read carries no content, so no reaction goes on
+        // through it (register K56).
+        let names = cx.graph.paths_reading_content(node_fqn, ep);
         cx.node_paths
             .iter()
             .filter(|p| p.node_fqn == node_fqn && names.contains(&p.path_name))
@@ -7912,18 +7914,23 @@ pub(crate) fn reaction_facts(
     props: &ros_launch_manifest_types::EndpointProps,
     ov: &ros_launch_manifest_types::OnViolation,
 ) -> ros_launch_manifest_types::consequence::ReactionFacts {
-    use ros_launch_manifest_types::consequence::{
-        ReactionFacts, silence_is_noticed_by_the_node, timer_polls,
+    use ros_launch_manifest_types::{
+        FaultKind,
+        consequence::{ReactionFacts, silence_is_noticed_by_the_node, timer_polls},
     };
     let readers = graph.paths_reading(node_fqn, ep);
     let readers: Vec<&str> = readers.iter().map(String::as_str).collect();
+    // rlm `NodeDecl::reaction_facts_in` (K54): a QoS event trigger detects
+    // within the subscription's effective deadline or lease.
+    let qos = graph.sub_qos(node_fqn, ep, props.qos.as_ref());
+    let covers = |k: FaultKind| ov.on.is_empty() || ov.on.contains(&k);
     ReactionFacts {
         polls: timer_polls(&ov.reaction, props.state == Some(true), &readers),
         silent: silence_is_noticed_by_the_node(&ov.on, ov.mechanism, props.max_outage.is_some()),
-        // rlm K54's QoS event facts (deadline, lease, classes covered) are
-        // not filled yet: play_launch does not lower event-triggered
-        // reaction paths until its rlm v0.3.68 bump.
-        ..Default::default()
+        deadline_ms: qos.deadline.map(|d| d.as_millis_f64()),
+        lease_ms: qos.lease_duration.map(|d| d.as_millis_f64()),
+        covers_late: covers(FaultKind::Late),
+        covers_omission: covers(FaultKind::Omission),
     }
 }
 
