@@ -330,15 +330,13 @@ impl ComposableSupervisor {
 
         // The isolated container redirects the child's stdout/stderr into this
         // directory, and cannot create it itself without knowing it is allowed
-        // to: the service path creates it here too.
-        if !meta.output_dir.as_os_str().is_empty()
-            && let Err(e) = std::fs::create_dir_all(&meta.output_dir)
-        {
-            warn!(
-                "{}: failed to create output dir for {}: {}",
-                self.container_name, name, e
-            );
-        }
+        // to: the service path creates it here too, and both keep the previous
+        // process's files (#181).
+        crate::execution::context::prepare_composable_output_dir(
+            &self.container_name,
+            name,
+            &meta.output_dir,
+        );
 
         let fields = LoadFields {
             package: meta.package.clone(),

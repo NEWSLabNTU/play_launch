@@ -3556,8 +3556,6 @@ impl RuleEngine {
         self.note_violation(rule_id, severity, fqn, message, judged_ns, breach_ns);
     }
 
-    /// Write a violation without counting it: a summary of findings each
-    /// already counted (play_launch #119).
     /// Write a violation, with its detection delay when a monitor sweep
     /// judged it (#148).
     fn report(&mut self, mut v: RuntimeViolation) {
@@ -3575,6 +3573,8 @@ impl RuleEngine {
         self.detection = Some(d);
     }
 
+    /// Write a violation without counting it: a summary of findings each
+    /// already counted (play_launch #119).
     fn note_violation(
         &mut self,
         rule_id: String,
