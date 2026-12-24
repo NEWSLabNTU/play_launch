@@ -86,6 +86,28 @@ static _Atomic(cond_fn) r_wait;
 static _Atomic(cond_timed_fn) r_timedwait;
 static _Atomic(cond_clock_fn) r_clockwait;
 
+// The condition-wait calls exist in two ABI versions on x86_64 (2.2.5, the
+// LinuxThreads one, and 2.3.2), and `dlsym` can return the old one, which
+// deadlocks on a condition variable the new one initialized. They are taken
+// by version; aarch64 has only its base version.
+#if defined(__x86_64__)
+#define COND_VERSION "GLIBC_2.3.2"
+#elif defined(__aarch64__)
+#define COND_VERSION "GLIBC_2.17"
+#endif
+
+#define REAL_COND(var, name)                                                     \
+    ({                                                                           \
+        __typeof__(atomic_load_explicit(&var, memory_order_relaxed)) f =         \
+            atomic_load_explicit(&var, memory_order_relaxed);                    \
+        if (!f) {                                                                \
+            f = (__typeof__(f))dlvsym(RTLD_NEXT, name, COND_VERSION);            \
+            if (!f) f = (__typeof__(f))dlsym(RTLD_NEXT, name);                   \
+            atomic_store_explicit(&var, f, memory_order_relaxed);                \
+        }                                                                        \
+        f;                                                                       \
+    })
+
 #define REAL(var, name)                                                          \
     ({                                                                           \
         __typeof__(atomic_load_explicit(&var, memory_order_relaxed)) f =         \
@@ -267,14 +289,14 @@ int pl_w_pthread_rwlock_unlock(pthread_rwlock_t *l) {
 // wait and a new one begins when it returns, so a wait is never a hold.
 int pl_w_pthread_cond_wait(pthread_cond_t *c, pthread_mutex_t *m) {
     given(m);
-    int r = REAL(r_wait, "pthread_cond_wait")(c, m);
+    int r = REAL_COND(r_wait, "pthread_cond_wait")(c, m);
     taken(m, __builtin_return_address(0), KIND_MUTEX);
     return r;
 }
 
 int pl_w_pthread_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *t) {
     given(m);
-    int r = REAL(r_timedwait, "pthread_cond_timedwait")(c, m, t);
+    int r = REAL_COND(r_timedwait, "pthread_cond_timedwait")(c, m, t);
     taken(m, __builtin_return_address(0), KIND_MUTEX);
     return r;
 }
