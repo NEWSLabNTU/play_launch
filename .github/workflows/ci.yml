@@ -247,8 +247,8 @@ jobs:
       run: just check
 
   # rlm's Lean checker judges every bounded verdict of the textbook domain
-  # (`just test-lean-rta`, #102; ledger P1). Not under `gate`'s needs yet:
-  # it joins them once it has run green for a while. No ROS: the engine and
+  # (`just test-lean-rta`, #102; ledger P1). Under `gate`'s needs since it
+  # ran green on main with the pin at rlm v0.3.66. No ROS: the engine and
   # the checker need neither. ros-contract is checked out at the commit or tag
   # tests/Cargo.toml pins, so the checker is the one the crates come from.
   lean-rta:
@@ -272,22 +272,14 @@ jobs:
         ref: ${{ steps.pin.outputs.rev }}
         path: ros-contract
 
-    # rta-check came in ros-contract #115, after v0.3.65. Until the pin
-    # carries it the job says so and stops, rather than fail.
-    - name: Does the pin carry rta-check?
-      id: has
+    # rta-check came in ros-contract #115 (rlm v0.3.66). A pin without it is
+    # a failure now, since this job is required.
+    - name: The pin carries rta-check
       run: |
-        if grep -q '^name = "rta-check"' ros-contract/proofs/lakefile.toml 2>/dev/null; then
-          echo "ok=true" >> "$GITHUB_OUTPUT"
-        else
-          echo "ok=false" >> "$GITHUB_OUTPUT"
-          msg="rta-check not in ros-contract ${{ steps.pin.outputs.rev }}; waiting for a pin that carries ros-contract #115"
-          echo "::notice title=lean-rta skipped::$msg"
-          echo "SKIP: $msg" >> "$GITHUB_STEP_SUMMARY"
-        fi
+        grep -q '^name = "rta-check"' ros-contract/proofs/lakefile.toml || {
+          echo "rta-check not in ros-contract ${{ steps.pin.outputs.rev }}"; exit 1; }
 
     - name: Cache the Lean toolchain and build
-      if: steps.has.outputs.ok == 'true'
       uses: actions/cache@v4
       with:
         path: |
@@ -298,7 +290,6 @@ jobs:
           lean-rta-${{ runner.os }}-
 
     - name: Install elan
-      if: steps.has.outputs.ok == 'true'
       run: |
         if [ ! -x "$HOME/.elan/bin/elan" ]; then
           curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
@@ -307,15 +298,12 @@ jobs:
         echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
     - name: Build rta-check
-      if: steps.has.outputs.ok == 'true'
       working-directory: ros-contract/proofs
       run: lake build rta-check
 
     - uses: extractions/setup-just@v2
-      if: steps.has.outputs.ok == 'true'
 
     - name: Every bounded verdict is a case the Lean checker accepts
-      if: steps.has.outputs.ok == 'true'
       env:
         RTA_CHECK: ${{ github.workspace }}/ros-contract/proofs/.lake/build/bin/rta-check
       # The recipe skips without the executable; here a missing one fails.
@@ -402,7 +390,7 @@ jobs:
   # a required check that does not run blocks a PR forever.
   gate:
     if: always()
-    needs: [layer2-isolation, unit, integration, check, jazzy]
+    needs: [layer2-isolation, unit, integration, check, jazzy, lean-rta]
     runs-on: ubuntu-latest
     steps:
     - name: Every needed job passed
@@ -413,3 +401,4 @@ jobs:
         test "${{ needs.integration.result }}" = success
         test "${{ needs.check.result }}" = success
         test "${{ needs.jazzy.result }}" = success
+        test "${{ needs.lean-rta.result }}" = success
