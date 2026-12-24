@@ -161,6 +161,30 @@ pub struct HealthSnapshot {
     /// the issues.
     #[serde(skip)]
     pub dds_report: String,
+    /// How the graph comparison is going: its conditions come only from
+    /// completed reads, so a reader waiting for one (a test, #198) waits on
+    /// reads, not on a wall-clock guess at how many fit.
+    pub graph: Option<GraphReads>,
+}
+
+/// The graph reads so far (#198).
+#[derive(Debug, Clone, Default, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(all(test, feature = "bindings"), ts(export))]
+pub struct GraphReads {
+    /// Reads that completed and were compared with the run.
+    pub completed: u64,
+    /// Reads that returned an error or panicked.
+    pub failed: u64,
+    /// Nodes on the domain at the last completed read.
+    pub last_nodes: Option<usize>,
+    /// How long the last completed read took, ms.
+    pub last_read_ms: Option<u64>,
+    /// How long the read in progress has been running, ms; `None` when none
+    /// is.
+    pub running_ms: Option<u64>,
+    /// Ticks skipped because play_launch had no ROS node yet.
+    pub no_node: u64,
 }
 
 fn unix_ms(t: SystemTime) -> u64 {
@@ -319,6 +343,7 @@ impl HealthBook {
             tf: None,
             discovery: None,
             dds_report: String::new(),
+            graph: None,
         }
     }
 }
@@ -942,6 +967,7 @@ pub async fn run_health_task(inputs: HealthInputs) {
     let mut graph_started = std::time::Instant::now();
     let mut graph_slow_logged = false;
     let mut graph_conds: Vec<Condition> = Vec::new();
+    let mut graph_reads = GraphReads::default();
     let mut dangling: std::collections::HashSet<String> = Default::default();
     // Since when each member has been up, and as which pid: a respawn starts
     // the clock again.
@@ -1069,6 +1095,8 @@ pub async fn run_health_task(inputs: HealthInputs) {
                             facts.topics.len(),
                             graph_started.elapsed().as_millis()
                         );
+                        graph_reads.last_nodes = Some(facts.nodes.len());
+                        graph_reads.last_read_ms = Some(graph_started.elapsed().as_millis() as u64);
                         let fqns = handle.node_fqn_map().read().await.clone();
                         let expected = expected_members(&list, &fqns, &up_since, mono);
                         let ours = graph::Ours {
@@ -1087,9 +1115,16 @@ pub async fn run_health_task(inputs: HealthInputs) {
                                 .any(|t| t.name == "/clock" && !t.pubs.is_empty()),
                         );
                         dangling = graph::dangling_subscribed(&facts);
+                        graph_reads.completed += 1;
                     }
-                    Ok(Err(e)) => tracing::debug!("health: graph read failed: {e:#}"),
-                    Err(e) => tracing::debug!("health: graph read panicked: {e}"),
+                    Ok(Err(e)) => {
+                        graph_reads.failed += 1;
+                        tracing::debug!("health: graph read failed: {e:#}");
+                    }
+                    Err(e) => {
+                        graph_reads.failed += 1;
+                        tracing::debug!("health: graph read panicked: {e}");
+                    }
                 }
             }
             if graph_job.is_some()
@@ -1111,10 +1146,16 @@ pub async fn run_health_task(inputs: HealthInputs) {
                             graph::read_graph(&node)
                         }));
                     }
-                    None => tracing::debug!("health: no ROS node yet, graph not read"),
+                    None => {
+                        graph_reads.no_node += 1;
+                        tracing::debug!("health: no ROS node yet, graph not read");
+                    }
                 }
             }
             conditions.extend(graph_conds.iter().cloned());
+            graph_reads.running_ms = graph_job
+                .is_some()
+                .then(|| graph_started.elapsed().as_millis() as u64);
 
             // The startup timeline: rebuilt every tick (O(members + nodes)),
             // judged and written only until startup completes.
@@ -1297,6 +1338,7 @@ pub async fn run_health_task(inputs: HealthInputs) {
         snap.params = params_report.clone();
         snap.tf = tf_view;
         snap.discovery = discovery_view.clone();
+        snap.graph = Some(graph_reads.clone());
         snap.dds_report = dds_report::render(&dds_report::ReportInputs {
             host: host_facts.as_ref(),
             discovery: discovery_view.as_ref(),

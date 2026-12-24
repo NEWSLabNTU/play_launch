@@ -1731,35 +1731,55 @@ fn graph_probe_issues(interception: bool) -> (Vec<serde_json::Value>, String) {
     stranger.stderr(std::fs::File::create(&stranger_err).unwrap());
     let mut stranger = ManagedProcess::spawn(&mut stranger).expect("failed to spawn stranger");
 
-    let deadline = std::time::Instant::now() + POLL_DEADLINE;
-    let issues = loop {
+    // #198: the issues come only from completed graph reads (one every 10
+    // s; a near miss needs two), so the wait is counted in reads, not in
+    // seconds: a slow runner whose reads lag is waited for. It gives up once
+    // GRAPH_READS_ENOUGH reads have completed since the stranger was
+    // started, or, if reads stop completing, at GRAPH_STALL_DEADLINE.
+    const GRAPH_READS_ENOUGH: u64 = 6;
+    const GRAPH_STALL_DEADLINE: Duration = Duration::from_secs(300);
+    let started = std::time::Instant::now();
+    let mut reads_from: Option<u64> = None;
+    let (issues, graph) = loop {
         std::thread::sleep(Duration::from_millis(1000));
         let (status, body) = http(port, "GET", "/api/health/issues", None);
         if status != 200 {
             assert!(
-                std::time::Instant::now() < deadline,
+                started.elapsed() < POLL_DEADLINE,
                 "the web UI on port {port} stopped answering"
             );
             continue;
         }
-        let open: Vec<serde_json::Value> = serde_json::from_str::<serde_json::Value>(&body)
-            .unwrap()["open"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
+        let snap: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let open: Vec<serde_json::Value> = snap["open"].as_array().cloned().unwrap_or_default();
+        let graph = snap["graph"].clone();
+        let completed = graph["completed"].as_u64().unwrap_or(0);
+        let from = *reads_from.get_or_insert(completed);
         let has = |k: &str| open.iter().any(|i| i["kind"] == k);
-        if (has("near_miss_topic") && has("foreign_node")) || std::time::Instant::now() > deadline {
-            break open;
+        if (has("near_miss_topic") && has("foreign_node"))
+            || completed >= from + GRAPH_READS_ENOUGH
+            || started.elapsed() > GRAPH_STALL_DEADLINE
+        {
+            break (open, graph);
         }
     };
     let has = |k: &str| issues.iter().any(|i| i["kind"] == k);
+    // The issues come from a completed read, which the snapshot counts.
+    assert!(
+        graph["completed"].as_u64().is_some(),
+        "the Health snapshot carries no graph read counts: {graph}"
+    );
     let diagnosis = if has("near_miss_topic") && has("foreign_node") {
         String::new()
     } else {
-        graph_probe_diagnosis(
-            &work_dir.path().join("play_log/latest"),
-            &mut stranger,
-            &stranger_err,
+        format!(
+            "\n--- graph reads after {} s: {graph} ---{}",
+            started.elapsed().as_secs(),
+            graph_probe_diagnosis(
+                &work_dir.path().join("play_log/latest"),
+                &mut stranger,
+                &stranger_err,
+            )
         )
     };
     drop(stranger);
