@@ -234,6 +234,10 @@ pub struct GlobalEdge {
     pub is_state: bool,
 }
 
+/// One client-server pair: (service FQN, client `(node, endpoint)`, server
+/// `(node, endpoint)`).
+pub type ServiceLink = (String, (String, String), (String, String));
+
 /// The global dataflow graph spanning all scopes in the merged index.
 #[derive(Debug, Default, Clone)]
 #[allow(dead_code)]
@@ -259,6 +263,12 @@ pub struct GlobalDataflowGraph {
     /// derived rate, else the written one (`consequence::effective_topic_rate`),
     /// absent where neither is known.
     pub topic_rate_hz: HashMap<String, f64>,
+    /// Every (service FQN, client `(node, endpoint)`, server `(node,
+    /// endpoint)`) pair (rlm K51). Not edges: the route searches lower each
+    /// to its path hops through rlm's one definition,
+    /// `types::services::service_hops`, in [`build_path_graph_with`], so
+    /// the node-level rules (cycles, ancestors) are unchanged.
+    pub services: Vec<ServiceLink>,
 }
 
 impl GlobalDataflowGraph {
@@ -424,6 +434,20 @@ pub fn build_global_graph(index: &ManifestIndex) -> GlobalDataflowGraph {
                 servers: Default::default(),
                 concurrency: None,
             });
+    }
+
+    // Step 1c: the client-server pairs a route can cross (rlm K51).
+    for (fqn, svc) in &index.services {
+        for cli in &svc.clients {
+            let Some(c) = split_endpoint_ref(cli) else {
+                continue;
+            };
+            for srv in &svc.servers {
+                if let Some(s) = split_endpoint_ref(srv) {
+                    graph.services.push((fqn.clone(), c.clone(), s));
+                }
+            }
+        }
     }
 
     // Step 2: build edges from merged topics.
@@ -1406,6 +1430,43 @@ fn build_path_graph_with(sg: &ScopeSubgraph, sampled: bool) -> PathGraph {
                     wait,
                 ));
             }
+        }
+    }
+
+    // A service call is a hop too (rlm K51, rlm derive's
+    // `build_path_graph_with`): the path pairs come from the one shared
+    // definition. A request no path is triggered by is latched and read
+    // like a sampled subscription, a hop of the sampled search only; the
+    // response returns to a client path triggered by it.
+    for (_, (cn, cep), (sn, sep)) in &sg.graph.services {
+        if !sg.contains_node(cn) || !sg.contains_node(sn) {
+            continue;
+        }
+        let (Some(client), Some(server)) = (sg.graph.nodes.get(cn), sg.graph.nodes.get(sn)) else {
+            continue;
+        };
+        let hops = ros_launch_manifest_types::services::service_hops(
+            &client.paths_producing(cep),
+            &client.paths_consuming(cep),
+            &server.paths_consuming(sep),
+            &ros_launch_manifest_types::paths_reading(&server.paths, sep),
+        );
+        for (p, c, latched) in hops.request {
+            if latched && !sampled {
+                continue;
+            }
+            let a = (cn.clone(), Some(p));
+            let b = (sn.clone(), Some(c));
+            vset.insert(a.clone());
+            vset.insert(b.clone());
+            raw.push((a, b, 0.0, latched.then(|| sep.clone()), None));
+        }
+        for (p, c) in hops.response {
+            let a = (sn.clone(), Some(p));
+            let b = (cn.clone(), Some(c));
+            vset.insert(a.clone());
+            vset.insert(b.clone());
+            raw.push((a, b, 0.0, None, None));
         }
     }
 
@@ -2869,6 +2930,39 @@ mod longest_or_first_tests {
             self
         }
 
+        /// A service: one server and one client, each `node/endpoint`.
+        fn service(mut self, name: &str, server: &str, client: &str) -> Self {
+            let split = |r: &str| {
+                let (n, e) = r.rsplit_once('/').expect("node/endpoint");
+                (n.to_string(), e.to_string())
+            };
+            self.0
+                .services
+                .push((name.to_string(), split(client), split(server)));
+            self
+        }
+
+        fn try_route(
+            &self,
+            input: &str,
+            output: &str,
+            route: ChainRoute,
+        ) -> Option<(f64, Vec<String>)> {
+            let sg = subgraph_for_scope_path(
+                &self.0,
+                HashSet::from([0usize]),
+                &[input.to_string()],
+                &[output.to_string()],
+            );
+            let cp = critical_path(&sg, route)?;
+            let paths = cp
+                .vertices
+                .into_iter()
+                .map(|(n, p)| format!("{n}/{}", p.unwrap_or_else(|| "?".into())))
+                .collect();
+            Some((cp.total_ms, paths))
+        }
+
         fn route(&self, input: &str, output: &str, route: ChainRoute) -> (f64, Vec<String>) {
             let sg = subgraph_for_scope_path(
                 &self.0,
@@ -2992,6 +3086,102 @@ mod longest_or_first_tests {
             let (ms, paths) = g.route("/p/in", "/p/out", route);
             assert_eq!(ms, 12.0, "{route:?}");
             assert_eq!(paths, ["/p/src/tick", "/p/sink/fwd"], "{route:?}");
+        }
+    }
+
+    /// rlm K51's MRM shape (derive's `mrm_shape`): a sensor's fault reaches
+    /// a handler, which calls the operator's `operate` service; the operator
+    /// publishes `/cmd`. Variants differ in how the operator takes the call.
+    fn mrm_shape(operator: &[(&str, PathDecl)]) -> G {
+        G::default()
+            .node("/sensor", &[("tick", timer(10.0, &["fault"], 1.0))])
+            .node(
+                "/handler",
+                &[("decide", input(&["fault"], &["operate"], 40.0))],
+            )
+            .node("/operator", operator)
+            .topic(
+                "/fault",
+                &["/sensor/fault"],
+                &[("/handler/fault", false, 0.0)],
+            )
+            .topic("/cmd", &["/operator/cmd"], &[])
+            .service("/operate", "/operator/operate", "/handler/operate")
+    }
+
+    fn reads(mut p: PathDecl, eps: &[&str]) -> PathDecl {
+        p.reads = eps.iter().map(|s| s.to_string()).collect();
+        p.reads_stated = true;
+        p
+    }
+
+    /// derive's `an_earliest_route_crosses_a_request_to_its_handler`: a
+    /// request that triggers a path is a triggering hop, and the route
+    /// beats a slower sampled one on an earliest chain.
+    #[test]
+    fn an_earliest_route_crosses_a_request_to_its_handler() {
+        let g = mrm_shape(&[
+            ("serve", input(&["operate"], &["cmd"], 5.0)),
+            ("slow", timer(1.0, &["cmd"], 5.0)),
+        ])
+        .topic(
+            "/fault",
+            &["/sensor/fault"],
+            &[("/operator/fault_cache", true, 0.0)],
+        );
+        let (ms, paths) = g.route("/fault", "/cmd", ChainRoute::Earliest);
+        assert_eq!(
+            paths,
+            ["/sensor/tick", "/handler/decide", "/operator/serve"]
+        );
+        assert_eq!(ms, 45.0, "the stimulus is free, then 40 + 5");
+    }
+
+    /// derive's `a_latched_request_is_read_by_default_and_by_reads`: a
+    /// request no path is triggered by is read by the operator's timer path,
+    /// by default and when it names the server in `reads:`, alike.
+    #[test]
+    fn a_latched_request_is_read_by_default_and_by_reads() {
+        for on_timer in [
+            timer(30.0, &["cmd"], 5.0),
+            reads(timer(30.0, &["cmd"], 5.0), &["operate"]),
+        ] {
+            let g = mrm_shape(&[("on_timer", on_timer)]);
+            let (_, paths) = g.route("/fault", "/cmd", ChainRoute::Latest);
+            assert_eq!(
+                paths,
+                ["/sensor/tick", "/handler/decide", "/operator/on_timer"]
+            );
+        }
+    }
+
+    /// derive's `a_latched_request_no_path_reads_is_no_route`.
+    #[test]
+    fn a_latched_request_no_path_reads_is_no_route() {
+        let g = mrm_shape(&[("on_timer", reads(timer(30.0, &["cmd"], 5.0), &[]))]);
+        assert!(g.try_route("/fault", "/cmd", ChainRoute::Latest).is_none());
+    }
+
+    /// derive's `a_response_returns_only_to_a_waiting_callback`.
+    #[test]
+    fn a_response_returns_only_to_a_waiting_callback() {
+        for waits in [true, false] {
+            let done = if waits {
+                input(&["operate"], &["ack"], 1.0)
+            } else {
+                reads(timer(1.0, &["ack"], 1.0), &[])
+            };
+            let g = mrm_shape(&[("serve", input(&["operate"], &["cmd"], 5.0))])
+                .node(
+                    "/handler",
+                    &[
+                        ("decide", input(&["fault"], &["operate"], 40.0)),
+                        ("done", done),
+                    ],
+                )
+                .topic("/ack", &["/handler/ack"], &[]);
+            let r = g.try_route("/fault", "/ack", ChainRoute::Latest);
+            assert_eq!(r.is_some(), waits, "{r:?}");
         }
     }
 }

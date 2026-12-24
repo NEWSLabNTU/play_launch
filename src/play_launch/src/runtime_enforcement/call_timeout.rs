@@ -1,0 +1,194 @@
+//! `on-timeout-runtime` (rlm register K52, since v0.3.67; play_launch #139):
+//! what a client does once its timeout passes, judged by rlm's one
+//! definition, `ros_launch_manifest_check::conformance::call_timeout_verdict`.
+//!
+//! Attempt k's timeout is at `send_k + timeout` on the client's monotonic
+//! clock (rlm 4.3), so it is computed here, never a separate event. A send
+//! made after an attempt's timeout, while attempts remain, is that call's
+//! next attempt; a send made before it is another call, since a request
+//! carries no mark of being a retry. So a retry sent before its attempt
+//! timed out is not seen as one, and one sent after the timeout but before
+//! the backoff is a violation.
+//!
+//! What a run cannot show is left unverified, never passed: a late retry
+//! without the client path's release jitter, a `{ reaction: <chain> }`
+//! (the route the walk charged it is not in the model, and no output can
+//! be linked back to the timeout), and `{ enters: <mode> }` (no topic
+//! carries the mode).
+
+use ros_launch_manifest_check::conformance::{CallReaction, Verdict, call_timeout_verdict};
+
+/// One client's `timeout` and `on_timeout`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OnTimeoutWatch {
+    pub timeout_ms: f64,
+    /// The tries in all, the first included.
+    pub attempts: u32,
+    pub backoff_ms: f64,
+    pub reaction: CallReaction,
+}
+
+/// One call: its attempts' sends and the responses taken to them, as
+/// `CLOCK_MONOTONIC` ns.
+#[derive(Debug, Clone, Default)]
+pub struct Track {
+    pub sends: Vec<u64>,
+    /// The sequence numbers of `sends`, to pair a response with its call.
+    pub seqs: Vec<i64>,
+    pub responses: Vec<u64>,
+}
+
+/// What the run around a call supplies beyond its sends and responses.
+/// A real run supplies none of these; rlm's traces do.
+#[derive(Debug, Clone, Default)]
+pub struct Evidence {
+    /// The reaction chain's outputs, and those linked back to the timeout.
+    pub outputs: Vec<u64>,
+    pub traced: Vec<u64>,
+    /// The route the walk charged the reaction, ms.
+    pub route_ms: Option<f64>,
+    /// The client path's release jitter, ms.
+    pub epsilon_ms: Option<f64>,
+}
+
+impl Track {
+    /// Attempt k's timeout instant, ns.
+    fn timeout_ns(&self, w: &OnTimeoutWatch, k: usize) -> u64 {
+        self.sends[k] + (w.timeout_ms * 1e6) as u64
+    }
+
+    /// Whether a send at `at_ns` is this call's next attempt: attempts
+    /// remain, and the last one timed out unanswered before it.
+    pub fn takes_retry(&self, w: &OnTimeoutWatch, at_ns: u64) -> bool {
+        let k = self.sends.len() - 1;
+        self.sends.len() < w.attempts as usize
+            && at_ns > self.timeout_ns(w, k)
+            && !self.responses.iter().any(|&r| r > self.sends[k])
+    }
+
+    /// The latest instant after which nothing more can change the verdict:
+    /// the last attempt's timeout, plus the backoff and jitter when attempts
+    /// remain, plus the reaction's route.
+    pub fn horizon_ns(&self, w: &OnTimeoutWatch, e: &Evidence) -> u64 {
+        let k = self.sends.len() - 1;
+        let mut ms = 0.0;
+        if self.sends.len() < w.attempts as usize {
+            ms += w.backoff_ms + e.epsilon_ms.unwrap_or(0.0);
+        }
+        ms += e.route_ms.unwrap_or(0.0);
+        self.timeout_ns(w, k) + (ms * 1e6) as u64
+    }
+
+    /// rlm's verdict on the call as of `end_ns`, with the breach instant
+    /// (ns) when violated. Instants are passed in ms from the first send.
+    pub fn judge(&self, w: &OnTimeoutWatch, e: &Evidence, end_ns: u64) -> (Verdict, Option<u64>) {
+        let first = self.sends[0];
+        let ms = |ns: &u64| ns.saturating_sub(first) / 1_000_000;
+        let rel = |v: &[u64]| v.iter().map(ms).collect::<Vec<_>>();
+        let timeouts: Vec<u64> = (0..self.sends.len())
+            .map(|k| ms(&self.timeout_ns(w, k)))
+            .collect();
+        let (verdict, breach_ms) = call_timeout_verdict(
+            w.timeout_ms,
+            w.attempts,
+            w.backoff_ms,
+            &w.reaction,
+            &rel(&self.sends),
+            &rel(&self.responses),
+            &timeouts,
+            &rel(&e.outputs),
+            &rel(&e.traced),
+            e.route_ms,
+            e.epsilon_ms,
+            ms(&end_ns),
+        );
+        (verdict, breach_ms.map(|b| first + (b * 1e6) as u64))
+    }
+}
+
+/// Why a call ended unverified, for the note.
+pub fn why_unverified(w: &OnTimeoutWatch, t: &Track) -> &'static str {
+    let answered = !t.responses.is_empty();
+    match (&w.reaction, answered) {
+        (_, true) => "a late retry cannot be told without the client path's release jitter",
+        (CallReaction::Mode(_), _) => "the mode it enters is carried by no topic",
+        (CallReaction::Chain(_), _) if t.sends.len() >= w.attempts as usize => {
+            "its reaction's route is not known at run time and no output can be linked back \
+             to the timeout"
+        }
+        _ => "a retry's timing cannot be told without the client path's release jitter",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MS: u64 = 1_000_000;
+
+    fn watch(attempts: u32, reaction: CallReaction) -> OnTimeoutWatch {
+        OnTimeoutWatch {
+            timeout_ms: 10.0,
+            attempts,
+            backoff_ms: 5.0,
+            reaction,
+        }
+    }
+
+    #[test]
+    fn a_retry_is_a_send_after_the_timeout_and_one_before_it_is_another_call() {
+        let w = watch(2, CallReaction::None);
+        let t = Track {
+            sends: vec![100 * MS],
+            seqs: vec![1],
+            responses: vec![],
+        };
+        assert!(
+            !t.takes_retry(&w, 105 * MS),
+            "before the timeout: another call"
+        );
+        assert!(t.takes_retry(&w, 112 * MS));
+        let answered = Track {
+            responses: vec![104 * MS],
+            ..t.clone()
+        };
+        assert!(
+            !answered.takes_retry(&w, 112 * MS),
+            "an answered call takes no retry"
+        );
+    }
+
+    #[test]
+    fn an_early_retry_is_violated_at_its_send() {
+        let w = watch(2, CallReaction::None);
+        let t = Track {
+            sends: vec![100 * MS, 112 * MS],
+            seqs: vec![1, 2],
+            responses: vec![],
+        };
+        let (v, breach) = t.judge(&w, &Evidence::default(), 130 * MS);
+        assert_eq!(v, Verdict::Violated);
+        assert_eq!(breach, Some(112 * MS));
+    }
+
+    #[test]
+    fn a_reaction_chain_on_a_real_run_is_unverified_never_passed() {
+        let w = watch(1, CallReaction::Chain("stop".into()));
+        let t = Track {
+            sends: vec![100 * MS],
+            seqs: vec![1],
+            responses: vec![],
+        };
+        let (v, _) = t.judge(&w, &Evidence::default(), 500 * MS);
+        assert_eq!(v, Verdict::Unverified);
+        assert!(why_unverified(&w, &t).contains("route"));
+        let answered = Track {
+            responses: vec![105 * MS],
+            ..t
+        };
+        assert_eq!(
+            answered.judge(&w, &Evidence::default(), 500 * MS).0,
+            Verdict::Holds
+        );
+    }
+}

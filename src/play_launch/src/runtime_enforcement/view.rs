@@ -226,6 +226,10 @@ pub struct ContractView {
     pub srv_max_response_ms: HashMap<String, f64>,
     /// Client ref -> its `timeout`, ms (play_launch #139).
     pub cli_timeout_ms: HashMap<String, f64>,
+    /// Client ref -> its `timeout` and `on_timeout`, for
+    /// `on-timeout-runtime` (rlm K52, play_launch #139). Only clients that
+    /// state both, with a bounded number of attempts.
+    pub cli_on_timeout: HashMap<String, super::call_timeout::OnTimeoutWatch>,
     /// `"<node FQN>/<endpoint>"` → the subscriber's transmission bounds,
     /// for every subscriber that states `max_latency`, `max_outage` or
     /// `availability` (rlm v0.3.48; `max_age` before).
@@ -664,6 +668,25 @@ impl ContractView {
                 for (ep, props) in &node.cli {
                     if let Some(ms) = props.timeout.as_ref().and_then(|t| t.ms()) {
                         view.cli_timeout_ms.insert(format!("{node_fqn}/{ep}"), ms);
+                        if let Some(o) = &props.on_timeout
+                            && let Some(attempts) = o.attempts()
+                        {
+                            use ros_launch_manifest_check::conformance::CallReaction;
+                            let reaction = match (&o.reaction, o.enters) {
+                                (Some(m), true) => CallReaction::Mode(m.clone()),
+                                (Some(c), false) => CallReaction::Chain(c.clone()),
+                                (None, _) => CallReaction::None,
+                            };
+                            view.cli_on_timeout.insert(
+                                format!("{node_fqn}/{ep}"),
+                                super::call_timeout::OnTimeoutWatch {
+                                    timeout_ms: ms,
+                                    attempts,
+                                    backoff_ms: o.backoff_ms(),
+                                    reaction,
+                                },
+                            );
+                        }
                     }
                 }
                 for (ep, props) in &node.srv {
@@ -962,6 +985,30 @@ impl ContractView {
         for (ep_ref, c) in &m.contracts.cli_endpoints {
             if let Some(ms) = c.timeout_ms {
                 view.cli_timeout_ms.insert(ep_ref.clone(), ms);
+                // A retry with no `attempts` has no last attempt to judge.
+                if let Some(o) = &c.on_timeout
+                    && let Some(attempts) = o.attempts
+                {
+                    use ros_launch_manifest_check::conformance::CallReaction;
+                    // The model writes a mode and an event chain alike; a
+                    // name among its modes is a mode.
+                    let reaction = match &o.reaction {
+                        Some(r) if m.contracts.modes.contains_key(r) => {
+                            CallReaction::Mode(r.clone())
+                        }
+                        Some(r) => CallReaction::Chain(r.clone()),
+                        None => CallReaction::None,
+                    };
+                    view.cli_on_timeout.insert(
+                        ep_ref.clone(),
+                        super::call_timeout::OnTimeoutWatch {
+                            timeout_ms: ms,
+                            attempts,
+                            backoff_ms: o.backoff_ms.unwrap_or(0.0),
+                            reaction,
+                        },
+                    );
+                }
             }
         }
         for (ep_ref, c) in &m.contracts.srv_endpoints {

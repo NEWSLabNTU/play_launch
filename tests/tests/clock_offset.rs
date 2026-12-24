@@ -49,7 +49,8 @@ node.create_subscription(Log, "/eps", lambda m: None, 10)
 rclpy.spin(node)
 "#;
 
-/// The violations' rule ids and the launcher's log, from a run whose
+/// The rule ids of the violations for a late take, and the launcher's log,
+/// from a run whose
 /// platform file states ε `offset` (or none) for the link.
 fn run(offset: Option<&str>, tag: &str) -> Option<(Vec<String>, String)> {
     let env = fixtures::install_env();
@@ -136,6 +137,13 @@ fn run(offset: Option<&str>, tag: &str) -> Option<(Vec<String>, String)> {
         .unwrap_or_default()
         .lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        // Only the late takes: a sample never taken (one published before
+        // the subscription matched) is lost whatever ε is.
+        .filter(|v| {
+            v["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("past its max_latency"))
+        })
         .map(|v| v["rule_id"].as_str().unwrap_or_default().to_string())
         .collect();
     Some((rules, text))
