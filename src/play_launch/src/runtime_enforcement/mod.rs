@@ -433,6 +433,12 @@ struct ChainDeadlines {
 /// Held chain outputs kept at most; the oldest is dropped beyond it.
 const HELD_OUTPUTS_MAX: usize = 4096;
 
+/// The latest publishes kept per output topic of a timeout reaction chain
+/// (#187). A call's window `[T_last, T_last + R]` is judged within one
+/// sweep of its end, so only a topic publishing faster than this many per
+/// window could push an output out before it is read.
+const CALL_OUTPUTS_KEPT: usize = 1024;
+
 pub struct RuleEngine {
     view: Arc<ContractView>,
     /// Phase 73 — live fault detection and reaction, one per hazard.
@@ -573,6 +579,11 @@ pub struct RuleEngine {
     /// (service hash, client id) -> the client's ref and its calls under
     /// `on-timeout-runtime` (K52).
     on_timeout: HashMap<(u64, u64), (String, Vec<call_timeout::Track>)>,
+    /// The publishes on each output topic of a client's timeout reaction
+    /// chain, latest [`CALL_OUTPUTS_KEPT`], for `on-timeout-runtime` (#187).
+    /// Keyed by every such topic from the start, so a publish elsewhere
+    /// costs one lookup.
+    call_outputs: HashMap<String, std::collections::VecDeque<u64>>,
     /// The monitor sweep in progress (#148); `None` for an engine driven
     /// directly.
     detection: Option<SweepDetection>,
@@ -612,6 +623,12 @@ pub struct RuleEngine {
 impl RuleEngine {
     pub fn new(view: Arc<ContractView>, mode: EnforceMode, log_dir: &std::path::Path) -> Self {
         let path_latency = path_latency::PathLatencyBook::new(&view.path_latency);
+        let call_outputs = view
+            .cli_on_timeout
+            .values()
+            .flat_map(|w| w.outputs.iter().cloned())
+            .map(|t| (t, std::collections::VecDeque::new()))
+            .collect();
         // Precompute topic_hash → FQN map for fast event lookup.
         // Include declared topics, external ones (`external:`) too, so the
         // graph-deviation-runtime check (36.5) doesn't flag externally
@@ -717,6 +734,7 @@ impl RuleEngine {
             transport: HashMap::new(),
             publish_age: publish_age::PublishAgeBook::default(),
             on_timeout: HashMap::new(),
+            call_outputs,
             detection: None,
             path_latency,
             path_latency_caps: HashMap::new(),
@@ -861,6 +879,16 @@ impl RuleEngine {
         {
             let fqn = fqn.clone();
             self.levels.note_publish(&fqn, event.monotonic_ns);
+        }
+        if matches!(event.kind, EventKind::Publish)
+            && !self.call_outputs.is_empty()
+            && let Some(fqn) = self.topic_hash_to_fqn.get(&event.topic_hash)
+            && let Some(q) = self.call_outputs.get_mut(fqn)
+        {
+            if q.len() >= CALL_OUTPUTS_KEPT {
+                q.pop_front();
+            }
+            q.push_back(event.monotonic_ns);
         }
         if matches!(event.kind, EventKind::FirstSpin) {
             // `topic_hash` is the NODE's hash: no topic state.
@@ -3703,7 +3731,19 @@ impl RuleEngine {
         if self.on_timeout.is_empty() {
             return;
         }
-        let evidence = call_timeout::Evidence::default();
+        let call_outputs = &self.call_outputs;
+        // #187: a chain reaction is judged on its outputs within R.
+        let evidence_of = |w: &call_timeout::OnTimeoutWatch| call_timeout::Evidence {
+            outputs: w
+                .outputs
+                .iter()
+                .filter_map(|t| call_outputs.get(t))
+                .flatten()
+                .copied()
+                .collect(),
+            route_ms: w.route_ms,
+            ..Default::default()
+        };
         let all_read = self.all_read;
         let mut violated = Vec::new();
         let mut unverified = Vec::new();
@@ -3716,6 +3756,7 @@ impl RuleEngine {
                 .get(&key.0)
                 .cloned()
                 .unwrap_or_default();
+            let evidence = evidence_of(w);
             tracks.retain(|t| {
                 let (verdict, breach) = t.judge(w, &evidence, now_ns);
                 if verdict == ros_launch_manifest_check::conformance::Verdict::Violated {
@@ -7672,7 +7713,7 @@ mod tests {
             ServiceRequestSent as Sent, ServiceResponseTaken as Got,
         };
         use ros_launch_manifest_check::conformance::CallReaction;
-        let view_with = |reaction: CallReaction| {
+        let view_routed = |reaction: CallReaction, route_ms: Option<f64>| {
             let mut view = call_view();
             view.srv_max_response_ms.clear();
             view.cli_on_timeout.insert(
@@ -7682,10 +7723,15 @@ mod tests {
                     attempts: 2,
                     backoff_ms: 5.0,
                     reaction,
+                    route_ms,
+                    outputs: vec!["/stop".into()],
                 },
             );
+            view.topics
+                .insert("/stop".into(), view::TopicView::default());
             view
         };
+        let view_with = |reaction: CallReaction| view_routed(reaction, None);
 
         // Early: timeout at 110, retry at 112 < 115.
         let (mut re, tmp) = trace_engine(view_with(CallReaction::None), "k52_early");
@@ -7713,6 +7759,41 @@ mod tests {
             trace_engine(view_with(CallReaction::Chain("stop".into())), "k52_chain");
         re.observe(&sev(Sent, 4, 1, 0, 100));
         re.observe(&sev(Sent, 4, 2, 0, 116));
+        re.finish(1_000 * 1_000_000);
+        assert!(!violations(&mut re, &tmp).contains("on-timeout-runtime"));
+        assert!(
+            re.seen
+                .keys()
+                .any(|(r, c)| r == "on-timeout-unverified" && c == "/c/cli")
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // #187: with R = 30 ms in the model, a chain that publishes nothing
+        // on its outputs within [126, 156] is violated at 156.
+        let stop_at = |t_ms: u64| {
+            let mut e = sev(crate::interception::EventKind::Publish, 7, 0, 0, t_ms);
+            e.topic_hash = fnv1a(b"/stop");
+            e
+        };
+        let routed = || view_routed(CallReaction::Chain("stop".into()), Some(30.0));
+        let (mut re, tmp) = trace_engine(routed(), "k52_chain_silent");
+        re.observe(&sev(Sent, 4, 1, 0, 100));
+        re.observe(&sev(Sent, 4, 2, 0, 116));
+        re.observe(&stop_at(120)); // before the last timeout: not its output
+        re.tick(150 * 1_000_000);
+        assert!(!violations(&mut re, &tmp).contains("on-timeout-runtime"));
+        re.tick(160 * 1_000_000);
+        let out = violations(&mut re, &tmp);
+        assert_eq!(out.matches("on-timeout-runtime").count(), 1, "{out}");
+        assert!(out.contains("\"breach_ns\":156000000"), "{out}");
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // An output within R does not make it hold: nothing links it back
+        // to the timeout, so it is unverified, naming why.
+        let (mut re, tmp) = trace_engine(routed(), "k52_chain_published");
+        re.observe(&sev(Sent, 4, 1, 0, 100));
+        re.observe(&sev(Sent, 4, 2, 0, 116));
+        re.observe(&stop_at(140));
         re.finish(1_000 * 1_000_000);
         assert!(!violations(&mut re, &tmp).contains("on-timeout-runtime"));
         assert!(
@@ -8684,6 +8765,8 @@ mod tests {
                         attempts: *attempts,
                         backoff_ms: *backoff_ms,
                         reaction: reaction.clone(),
+                        route_ms: *route_ms,
+                        outputs: Vec::new(),
                     };
                     let t = call_timeout::Track {
                         sends: ns(sends_ms),

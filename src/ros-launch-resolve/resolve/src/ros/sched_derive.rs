@@ -1383,6 +1383,17 @@ mod tests {
             index_of(&dump_of(&launch), fixture)
         };
         let s5 = budgets("contract_call_timeout_budget");
+        // #187: the reaction's route, R, is kept per client for the model.
+        assert_eq!(
+            s5.call_reaction_routes
+                .iter()
+                .filter(|(k, _)| k.ends_with("/operate"))
+                .map(|(_, ms)| *ms)
+                .collect::<Vec<_>>(),
+            vec![10.0],
+            "{:?}",
+            s5.call_reaction_routes
+        );
         assert!(
             s5.merge_diagnostics
                 .iter()

@@ -589,7 +589,10 @@ fn srv_contract(p: &ros_launch_manifest_types::SrvEndpointProps) -> Option<model
 /// its fallbacks). `service_transport` is the request leg its service
 /// states, taken when the client states none. `None` when nothing is
 /// stated.
-fn cli_contract(p: &ros_launch_manifest_types::EndpointProps) -> Option<model::CliContract> {
+fn cli_contract(
+    p: &ros_launch_manifest_types::EndpointProps,
+    route_ms: Option<f64>,
+) -> Option<model::CliContract> {
     let c = model::CliContract {
         count: p.count,
         created: p.created.map(created_contract),
@@ -603,8 +606,8 @@ fn cli_contract(p: &ros_launch_manifest_types::EndpointProps) -> Option<model::C
                 .as_ref()
                 .and_then(|r| r.backoff)
                 .map(|d| d.as_millis_f64()),
-            // The charged reaction route is filled by #187.
-            route_ms: None,
+            // #187: R, the route the walk charged the reaction (rlm v0.3.68).
+            route_ms,
         }),
         on_rejected: p.on_rejected.clone(),
         max_transport_ms: p.max_transport.ms(),
@@ -1781,7 +1784,8 @@ pub fn build_system_model(
                 // rlm v0.1.69 (nano-ros RFC-0108 D8.3): how the client waits;
                 // v0.2.5 (phase 95): for how long, and what it does then.
                 let ep_ref = format!("{node_fqn}/{ep}");
-                if let Some(mut c) = cli_contract(props) {
+                let route = index.call_reaction_routes.get(&ep_ref).copied();
+                if let Some(mut c) = cli_contract(props, route) {
                     c.sources = value_sources(&m.manifest, &format!("nodes.{name}.cli.{ep}"));
                     contracts.cli_endpoints.insert(ep_ref, c);
                 }
@@ -2509,7 +2513,7 @@ mod tests {
         )
         .unwrap();
         let cli = &m.nodes["n"].cli;
-        let a = cli_contract(&cli["a"]).unwrap();
+        let a = cli_contract(&cli["a"], None).unwrap();
         assert_eq!(a.call, Some(model::CallMode::Blocking));
         assert_eq!(a.timeout_ms, Some(10.0));
         assert_eq!(
@@ -2523,9 +2527,9 @@ mod tests {
         );
         assert_eq!(a.on_rejected.as_deref(), Some("stop"));
         assert_eq!(a.max_transport_ms, None, "no link, no leg");
-        assert_eq!(cli_contract(&cli["b"]), None);
+        assert_eq!(cli_contract(&cli["b"], None), None);
         assert_eq!(
-            cli_contract(&cli["c"]).unwrap().max_transport_ms,
+            cli_contract(&cli["c"], None).unwrap().max_transport_ms,
             Some(2.0),
             "the link's leg"
         );
