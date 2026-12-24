@@ -1276,9 +1276,18 @@ held a callback for 692 ms.
 - *proved*: the configuration is one rlm's response-time theorem covers
   (`SCHED_FIFO`, one CPU per node, one periodic callback per node, nothing on
   the CPU the theorem leaves out), with tied priorities run first-come. It is
-  proved once the theorem's checker accepts the bound's certificate, which
-  `check` does not run, and once a run keeps the premises the plan cannot
-  show.
+  proved once the theorem's checker accepts the bound's certificate and a
+  run keeps the premises the plan cannot show. `check` writes each CPU's
+  certificate (`--certificates <file>`, rlm's `rta-check` format) and has
+  rlm's Lean checker judge it: give it with `--lean <rlm's proofs/
+  directory>` after `lake build rta-check` there, or `check` uses the one
+  built in the pinned rlm checkout. A bound it accepts reads `proved (R1):
+  rlm's Lean checker accepted its certificate`. With no checker, the table
+  says the plan's certificates were not checked, and no bound reads as
+  accepted. A claim the checker does not accept is an error,
+  `response-certificate-rejected`, naming the path, and the bound is
+  bounded, not proved. The claim is the busy window; the wake-up of the
+  job's own thread, added after, is outside the certificate.
 - *bounded, not proved*: sound by standard response-time analysis, with the
   reason it is not proved: `SCHED_RR` among equals, real-time throttling that
   can engage, the fair server of 6.12 and later, a reservation, several CPUs,

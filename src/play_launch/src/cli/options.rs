@@ -543,6 +543,19 @@ pub struct CheckArgs {
     #[arg(long, value_name = "FILE")]
     pub host: Vec<std::path::PathBuf>,
 
+    /// rlm's Lean checker, which judges the certificate of every proved
+    /// response time: rlm's `proofs/` directory (after `lake build
+    /// rta-check` there) or the `rta-check` executable. Without it, the
+    /// checker of the pinned rlm checkout is used when built; with none,
+    /// `check` says the plan was not checked.
+    #[arg(long, value_name = "PATH")]
+    pub lean: Option<std::path::PathBuf>,
+
+    /// Write the plan's response-time certificates (rlm's `rta-check`
+    /// format, JSON Lines) to this file.
+    #[arg(long, value_name = "FILE")]
+    pub certificates: Option<std::path::PathBuf>,
+
     /// Output format: terminal (default, with source excerpts) or json
     #[arg(long, default_value = "terminal")]
     pub format: String,

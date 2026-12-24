@@ -938,10 +938,14 @@ test-lean-rta:
     if [ -x "$exe" ]; then
         RTA_CHECK="$exe" RTA_CHECK_CASES="$cases" \
             cargo test -p ros-launch-rt-engine --test lean_certificates -- --nocapture
+        # A plan's own certificates, through `check`'s path.
+        RTA_CHECK="$exe" cargo test -p ros-launch-resolve --lib the_lean_checker -- --nocapture
     else
         echo "SKIP: lean-rta: no rta-check executable at $exe; cases written to $cases, not checked"
         env -u RTA_CHECK RTA_CHECK_CASES="$cases" \
             cargo test -p ros-launch-rt-engine --test lean_certificates -- --nocapture
+        env -u RTA_CHECK -u RLM_PROOFS \
+            cargo test -p ros-launch-resolve --lib the_lean_checker -- --nocapture
     fi
 
 # Every submodule pin is on its tracking branch on the remote (CI runs it).
