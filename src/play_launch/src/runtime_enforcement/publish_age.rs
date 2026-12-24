@@ -9,8 +9,10 @@
 //! a take is judged by its PUBLISH instant, found by stamp, minus its
 //! stamp. A take is often read before its publish (each process has its
 //! own ring and they drain in turn); it is held here until the publish is
-//! read, and reported unverified if it never is (an external producer, or
-//! a publish before the run began).
+//! read. One whose publish is never read is counted against the
+//! subscriber's judged takes, and the count is reported once, at the end
+//! of the run (play_launch #173): a single unmatched take among thousands
+//! judged used to raise a note that said the bound was not judged.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -39,6 +41,50 @@ pub struct PublishAgeBook {
     pub held: VecDeque<Held>,
     /// Subscriber ref -> its violation cap.
     pub caps: HashMap<String, super::cap::Cap>,
+    /// Subscriber ref -> how many of its takes were judged and how many
+    /// found no publish.
+    pub tally: HashMap<String, Tally>,
+    /// Whether the end-of-run counts have been reported.
+    pub reported: bool,
+}
+
+/// One subscriber's takes, by outcome.
+#[derive(Debug, Default, Clone)]
+pub struct Tally {
+    pub topic: String,
+    pub judged: u64,
+    pub unmatched: u64,
+}
+
+impl Tally {
+    /// The end-of-run note for a subscriber some of whose takes found no
+    /// publish, or `None` when every take was judged. It says "not judged"
+    /// only when none was.
+    pub fn note(&self, sub_ref: &str) -> Option<String> {
+        if self.unmatched == 0 {
+            return None;
+        }
+        let head = format!(
+            "[runtime] subscriber '{sub_ref}' on '{}' states `max_publish_age`, but",
+            self.topic
+        );
+        Some(if self.judged == 0 {
+            format!(
+                "{head} the publish of none of the {} sample(s) it took was observed (an \
+                 external producer, or a publish before the run began), so its publish age is \
+                 not known: not judged (publish-age-unverified)",
+                self.unmatched
+            )
+        } else {
+            format!(
+                "{head} the publish of {} of the {} sample(s) it took was not observed, so \
+                 those were not judged; the other {} were (publish-age-unverified)",
+                self.unmatched,
+                self.unmatched + self.judged,
+                self.judged
+            )
+        })
+    }
 }
 
 impl PublishAgeBook {
@@ -113,6 +159,27 @@ mod tests {
         assert_eq!(b.expire(HOLD_NS, false).len(), 1);
         assert_eq!(b.expire(HOLD_NS, true).len(), 1);
         assert!(b.held.is_empty());
+    }
+
+    #[test]
+    fn the_end_of_run_note_says_not_judged_only_when_none_was() {
+        let t = |judged, unmatched| Tally {
+            topic: "/t".into(),
+            judged,
+            unmatched,
+        };
+        assert_eq!(t(5, 0).note("/s/in"), None);
+        let none = t(0, 3).note("/s/in").unwrap();
+        assert!(
+            none.contains("none of the 3") && none.contains("not judged"),
+            "{none}"
+        );
+        let some = t(30, 1).note("/s/in").unwrap();
+        assert!(
+            some.contains("1 of the 31") && some.contains("other 30 were"),
+            "{some}"
+        );
+        assert!(!some.contains("not judged ("), "{some}");
     }
 
     #[test]

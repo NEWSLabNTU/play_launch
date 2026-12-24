@@ -8,6 +8,16 @@ allowance heavily.
 
 ## Unreleased
 
+- **Fixed:** a take of an intercepted publisher's sample could find no
+  publish, and its subscriber's `max_publish_age` read as not judged
+  (#173). Each topic's map from stamp to publish time was cleared whole
+  when it reached 512 stamps, so a take read just after the clear lost the
+  publish read just before it; on a 30 Hz topic, once every 17 seconds or
+  so. The oldest stamp is now dropped instead. The same map serves
+  `max_latency` and the event chain monitors, which lost the same takes.
+  `publish-age-unverified` is now reported once per subscriber at the end
+  of the run, with how many takes were judged and how many found no
+  publish, and says "not judged" only when none was judged.
 - **Added:** how long the middleware holds its locks, measured (#124, part
   (a)). With `interception.locks: wall` or `cpu`, the interceptor wraps the
   pthread mutex, read-write lock and condition-wait calls of the real-time
