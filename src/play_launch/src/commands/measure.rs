@@ -65,7 +65,7 @@ pub fn handle_measure(args: &MeasureArgs) -> eyre::Result<()> {
     print!("{links}");
     // rlm v0.3.37 (register K12): each timer path's tolerance on this target,
     // under the same `measured:` key when the links opened it.
-    let timers = render_timers(&body, &model, &events_path);
+    let timers = render_timers(&run, &model, &events_path);
     let mut opened = links.contains("\nmeasured:\n");
     print!("{}", under_measured(&timers, "timers", &mut opened));
     // Register K33: the data age each subscriber with a `max_latency` saw, for
@@ -477,45 +477,33 @@ fn render_links(events: &str, model: &SystemModel, events_path: &Path) -> String
 
 /// rlm v0.3.37 (register K9, K12): each timer path's observed tolerance on
 /// this target, as `measured.timers.<node>/<path>.jitter` for the platform
-/// file: the largest gap between two of its publishes on an output topic,
-/// minus the period. That is exactly the slack the run-time `min_rate` gap
-/// bound (`1 / rate + jitter`) needs, so it includes release lateness and the
-/// spread of the callback's own work. Empty when no timer path published
-/// twice in the run.
-fn render_timers(events: &str, model: &SystemModel, events_path: &Path) -> String {
+/// file: the larger of two figures, both printed under it (play_launch #185).
+///
+/// - The publish gap: the largest gap between two of its publishes on an
+///   output topic, minus the period. The run-time `min_rate` gap bound
+///   (`1 / rate + jitter`) needs it; it includes the spread of the callback's
+///   own work.
+/// - The take jitter J: how late a callback started after its nominal
+///   instant. rlm's definition of the key (release jitter), which the sampling
+///   hop, `dwell-expiry` and `outage-within-take-jitter` charge. Ticks all
+///   equally late have an even gap and a large J.
+///
+/// The key takes J alone from rlm v0.3.68 (register K53, ros-contract #127),
+/// whose bounds add the path's response spread themselves. A path whose J the
+/// run did not record gets its publish gap as a comment and no key: that
+/// figure may be below J, and the key's readers would trust it. Empty when no
+/// timer path published twice in the run.
+fn render_timers(recorded: &Run, model: &SystemModel, events_path: &Path) -> String {
+    use crate::interception::measure::Dir;
     use ros_launch_manifest_sched::EffectiveTrigger;
     // (node FQN, topic FQN) -> publish times, ns.
-    let mut topics: HashMap<u64, String> = HashMap::new();
-    let mut pubs: HashMap<(String, String), Vec<u64>> = HashMap::new();
-    for line in events.lines() {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        // Tagged by `r` (`interception::measure::Record`): an event's own
-        // `t` is its time, so the tag decides what a line is.
-        let e = match v["r"].as_str() {
-            Some("t") => {
-                if let (Some(h), Some(n)) = (v["h"].as_u64(), v["n"].as_str()) {
-                    topics.insert(h, n.to_string());
-                }
-                continue;
-            }
-            Some("e") => &v,
-            _ => continue,
-        };
-        if e["d"].as_str() != Some("pub") {
-            continue;
-        }
-        let (Some(h), Some(t), Some(node)) = (e["h"].as_u64(), e["t"].as_u64(), e["n"].as_str())
-        else {
-            continue;
-        };
-        if let Some(topic) = topics.get(&h) {
-            pubs.entry((node.to_string(), topic.clone()))
-                .or_default()
-                .push(t);
+    let mut pubs: HashMap<(&str, &str), Vec<u64>> = HashMap::new();
+    for e in recorded.events.iter().filter(|e| e.d == Dir::Publish) {
+        if let Some(topic) = recorded.topics.get(&e.h) {
+            pubs.entry((&e.n, topic)).or_default().push(e.t);
         }
     }
+    let specs = path_specs(model);
     let run = events_path
         .parent()
         .and_then(|p| {
@@ -529,6 +517,7 @@ fn render_timers(events: &str, model: &SystemModel, events_path: &Path) -> Strin
         .display()
         .to_string();
     let mut rows: Vec<String> = Vec::new();
+    let mut unrecorded: Vec<String> = Vec::new();
     for (key, path) in &model.contracts.node_paths {
         let Some(EffectiveTrigger::Timer { rate_hz }) = path.trigger else {
             continue;
@@ -547,11 +536,11 @@ fn render_timers(events: &str, model: &SystemModel, events_path: &Path) -> Strin
                 .topics
                 .iter()
                 .find(|(_, w)| w.publishers.contains(ep))
-                .map(|(t, _)| t.clone())
+                .map(|(t, _)| t.as_str())
             else {
                 continue;
             };
-            let Some(times) = pubs.get_mut(&(node.to_string(), topic)) else {
+            let Some(times) = pubs.get_mut(&(node, topic)) else {
                 continue;
             };
             times.sort_unstable();
@@ -566,19 +555,55 @@ fn render_timers(events: &str, model: &SystemModel, events_path: &Path) -> Strin
                 _ => (jitter_ms, n),
             });
         }
-        if let Some((jitter_ms, n)) = worst {
+        if let Some((gap_ms, n)) = worst {
+            let late = specs.iter().find(|s| s.key == *key).and_then(|s| {
+                // A timer path's inputs are read, not what starts it.
+                let spec = PathSpec {
+                    inputs: Vec::new(),
+                    ..s.clone()
+                };
+                measure::take_jitter(recorded, &spec)
+            });
+            let Some(l) = late else {
+                unrecorded.push(format!(
+                    "#   {key}: publish gap {gap_ms:.2}ms over the period, n={n}; take jitter J \
+                     was not recorded\n"
+                ));
+                continue;
+            };
+            let j_ms = f64::from(l.max_us) / 1e3;
             rows.push(format!(
-                "    {key}: {{ jitter: {jitter_ms:.2}ms, n: {n}, run: \"{run}\" }}\n"
+                "    {key}: {{ jitter: {:.2}ms, n: {n}, run: \"{run}\" }}\n    \
+                 #   publish gap: {gap_ms:.2}ms over the period\n    \
+                 #   take jitter J: {j_ms:.2}ms (p99 {:.2}ms, n={}; the latest start was \
+                 {:.1}s after the first)\n",
+                gap_ms.max(j_ms),
+                f64::from(l.p99_us) / 1e3,
+                l.n,
+                l.at_s
             ));
         }
     }
-    if rows.is_empty() {
-        return String::new();
+    let mut out = String::new();
+    if !unrecorded.is_empty() {
+        out = format!(
+            "\n# timers without a `jitter`: the run did not record how late these timers' \
+             callbacks started, and\n# the publish gap alone may be below that. Run again with \
+             this version, recording events from the\n# start (`--record-events`), to measure \
+             it:\n{}",
+            unrecorded.concat()
+        );
     }
-    format!(
-        "\n# timers: each timer path's largest gap between publishes, less its period, on \
-         the target this run was on: the\n# tolerance the run-time min_rate gap bound reads. \
-         Merge under the platform file's `measured:`.\nmeasured:\n  timers:\n{}",
+    if rows.is_empty() {
+        return out;
+    }
+    out + &format!(
+        "\n# timers: each timer path's jitter on the target this run was on, the larger of two \
+         figures. Publish gap:\n# the longest gap between two publishes, less the period, which \
+         the run-time min_rate bound needs. Take\n# jitter J: how late a callback started after \
+         its nominal instant, without its own run time, the J in a\n# polled input's outage \
+         bound, period + J. Merge under the platform file's \
+         `measured:`.\nmeasured:\n  timers:\n{}",
         rows.concat()
     )
 }
@@ -587,11 +612,11 @@ fn render_timers(events: &str, model: &SystemModel, events_path: &Path) -> Strin
 /// printed under one `measured:` key: the first section opens it, the rest
 /// continue it, so stdout holds a single mapping a platform file can take.
 fn under_measured(block: &str, section: &str, opened: &mut bool) -> String {
-    if block.is_empty() {
-        return String::new();
-    }
     let head = format!("\nmeasured:\n  {section}:");
-    if *opened {
+    if !block.contains(&head) {
+        // Nothing measured: empty, or comments only.
+        block.to_string()
+    } else if *opened {
         block.replacen(&head, &format!("\n  {section}:"), 1)
     } else {
         *opened = true;
@@ -1048,10 +1073,10 @@ mod tests {
         assert!(out.contains("transport cannot be measured"), "{out}");
     }
 
-    /// rlm v0.3.37: a 10 Hz timer whose publishes are 100, 104 and 98 ms
-    /// apart has a tolerance of 4 ms on this target.
-    #[test]
-    fn measure_proposes_each_timer_paths_tolerance() {
+    /// `render_timers` for a 10 Hz timer path whose callbacks each start at
+    /// `.0`, work for `.1` and then publish, `.2` late (`None`: a run from
+    /// before #185), all in us.
+    fn timers_of(callbacks: &[(u64, u64, Option<u32>)]) -> String {
         use ros_launch_manifest_model::{PathContract, TopicWiring};
         let mut m = SystemModel::default();
         m.structure.topics.insert(
@@ -1071,22 +1096,74 @@ mod tests {
             },
         );
         let mut events = String::from("{\"r\":\"t\",\"h\":7,\"n\":\"/t\"}\n");
-        for t_ms in [0u64, 100, 204, 302] {
+        for (start, work, late) in callbacks {
+            let (end, work) = ((start + work) * 1000, work * 1000);
+            let late = late.map_or(String::new(), |l| format!(",\"l\":{l}"));
             events.push_str(&format!(
-                "{{\"r\":\"e\",\"n\":\"/p\",\"d\":\"pub\",\"h\":7,\"s\":0,\"ns\":0,\"t\":{},\"c\":0,\"tid\":1}}\n",
-                t_ms * 1_000_000
+                "{{\"r\":\"e\",\"n\":\"/p\",\"d\":\"pub\",\"h\":7,\"s\":0,\"ns\":0,\"t\":{end},\"c\":0,\"tid\":1}}\n\
+                 {{\"r\":\"j\",\"n\":\"/p\",\"id\":3,\"t\":{end},\"e\":{work},\"c\":0,\"tid\":1{late}}}\n"
             ));
         }
-        let out = render_timers(
-            &events,
-            &m,
-            Path::new("play_log/r/interception/events.jsonl"),
-        );
+        let path = Path::new("play_log/r/interception/events.jsonl");
+        render_timers(&measure::parse_run(&events), &m, path)
+    }
+
+    /// rlm v0.3.37: a 10 Hz timer whose publishes are 100, 104 and 98 ms
+    /// apart has a tolerance of 4 ms on this target. The late one started
+    /// 1 ms late and worked 3 ms: J leaves the work out (play_launch #185).
+    #[test]
+    fn measure_proposes_each_timer_paths_tolerance() {
+        let out = timers_of(&[
+            (0, 0, Some(0)),
+            (100_000, 0, Some(0)),
+            (201_000, 3_000, Some(1_000)),
+            (302_000, 0, Some(0)),
+        ]);
         assert!(out.contains("measured:\n  timers:\n"), "{out}");
+        for line in [
+            "    /p/tick: { jitter: 4.00ms, n: 4, run: \"play_log/r\" }\n",
+            "    #   publish gap: 4.00ms over the period\n",
+            "    #   take jitter J: 1.00ms (p99 1.00ms, n=4; the latest start was 0.2s",
+        ] {
+            assert!(out.contains(line), "{line}: {out}");
+        }
+    }
+
+    /// Ticks all 20 ms late publish evenly, so their gap shows nothing: the
+    /// key must read J, or its release-jitter readers are charged too little.
+    #[test]
+    fn equally_late_ticks_have_no_gap_and_the_key_reads_their_jitter() {
+        let out = timers_of(&[
+            (20_000, 0, Some(20_000)),
+            (120_000, 0, Some(20_000)),
+            (220_000, 0, Some(20_000)),
+        ]);
+        for line in [
+            "    /p/tick: { jitter: 20.00ms, n: 3, ",
+            "    #   publish gap: 0.00ms over the period\n",
+            "    #   take jitter J: 20.00ms",
+        ] {
+            assert!(out.contains(line), "{line}: {out}");
+        }
+    }
+
+    /// A run that recorded no lateness writes no `jitter`: the publish gap may
+    /// be below J, so it is a comment, and the `measured:` key is left to the
+    /// next section to open.
+    #[test]
+    fn a_run_without_lateness_writes_no_timer_jitter() {
+        let out = timers_of(&[(0, 0, None), (100_000, 0, None), (204_000, 0, None)]);
         assert!(
-            out.contains("    /p/tick: { jitter: 4.00ms, n: 4, run: \"play_log/r\" }"),
+            out.contains("#   /p/tick: publish gap 4.00ms over the period, n=3; take jitter J was not recorded"),
             "{out}"
         );
+        assert!(
+            out.lines().all(|l| l.is_empty() || l.starts_with('#')),
+            "{out}"
+        );
+        let mut opened = false;
+        assert_eq!(under_measured(&out, "timers", &mut opened), out);
+        assert!(!opened);
     }
 
     fn measured(node: &str, name: &str, max_ns: u64) -> PathResult {

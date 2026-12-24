@@ -359,6 +359,89 @@ interception:
     );
 }
 
+/// play_launch #185: `measure` prints each timer path's take jitter, how late
+/// a callback started after its nominal instant. The fixture's `late` node
+/// serves every tenth tick 30 ms late and works 20 ms in it, so 30 ms is the
+/// truth and 50 ms is the slack of its publish gaps. The key is the larger.
+#[test]
+fn test_measure_reports_take_jitter_without_the_callbacks_work() {
+    const MODEL: &str = r#"
+meta:
+  version: 1
+structure:
+  scopes:
+    "0":
+      path: /
+  nodes:
+    /take_late: { scope: "0", exec: python3 }
+    /take_steady: { scope: "0", exec: python3 }
+  topics:
+    /take_jitter/late: { type: std_msgs/msg/String, pub: [/take_late/out] }
+    /take_jitter/steady: { type: std_msgs/msg/String, pub: [/take_steady/out] }
+contracts:
+  node_paths:
+    /take_late/tick:
+      output: [/take_late/out]
+      trigger: { kind: timer, value: { rate_hz: 10.0 } }
+    /take_steady/tick:
+      output: [/take_steady/out]
+      trigger: { kind: timer, value: { rate_hz: 10.0 } }
+"#;
+    let config = "interception:\n  enabled: true\n  events: true\n";
+    // Three injected ticks: 30 timer callbacks of each node.
+    let ready = |log: &Path| {
+        let body = std::fs::read_to_string(log.join("interception/events.jsonl"));
+        body.is_ok_and(|b| b.matches("\"r\":\"j\"").count() >= 60)
+    };
+    let work_dir = run_launch_until(
+        "launch/take_jitter.launch.xml",
+        config,
+        Duration::from_secs(4),
+        ready,
+    );
+    let model = work_dir.path().join("model.yaml");
+    std::fs::write(&model, MODEL).unwrap();
+    let out = fixtures::play_launch_cmd(&fixtures::install_env())
+        .arg("measure")
+        .arg(work_dir.path().join("play_log/latest"))
+        .arg("--model")
+        .arg(&model)
+        .output()
+        .expect("play_launch measure");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{out:?}");
+
+    // (the key, publish gap, J), ms.
+    let row = |key: &str| -> (f64, f64, f64) {
+        let mut lines = stdout
+            .lines()
+            .skip_while(|l| !l.trim_start().starts_with(&format!("{key}: {{ jitter:")));
+        let mut figure = |label: &str| -> f64 {
+            let line = lines.next().unwrap_or_default();
+            line.split(label)
+                .nth(1)
+                .and_then(|rest| rest.split("ms").next()?.trim().parse().ok())
+                .unwrap_or_else(|| panic!("no '{label}' for {key} in '{line}':\n{stdout}"))
+        };
+        (
+            figure("jitter:"),
+            figure("publish gap:"),
+            figure("take jitter J:"),
+        )
+    };
+    let (key, gap, j) = row("/take_late/tick");
+    assert_eq!(key, gap.max(j), "{stdout}");
+    assert!((30.0..45.0).contains(&j), "J is 30 ms: {j}\n{stdout}");
+    // The gap ends 50 ms late and starts at most at the tick before's own
+    // small lateness.
+    assert!(
+        gap > 45.0,
+        "the publish gap holds the work: {gap}\n{stdout}"
+    );
+    let (_, _, steady) = row("/take_steady/tick");
+    assert!(steady < 20.0, "nothing was injected: {steady}\n{stdout}");
+}
+
 /// The file is per-message data, so a run with interception off must not
 /// leave one behind.
 #[test]

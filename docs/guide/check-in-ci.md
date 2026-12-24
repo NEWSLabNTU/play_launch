@@ -499,7 +499,7 @@ target 'posix' (...)`), and every finding that needs a fact uses that
 target's. A link whose target measured nothing is `link-unsourced` (the
 designed bound is unverified there); one measured over its designed
 `max_transport` is `link-measured-exceeds`. A timer's `jitter` here is the
-tolerance the run-time `min_rate` check reads; with none, that check is
+tolerance the run-time `min_rate` check reads (see below); with none, that check is
 unverified and only logged. A path's `max` over its `max_latency` is
 `path-measured-exceeds`, and a subscriber's `max` age over its `max_latency` is
 `age-measured-exceeds`; a path's `min` is its best case on this target,
@@ -513,6 +513,33 @@ still writes `source: { measured: ... }`, a timer `jitter`, a path's
 `min_latency` or a link's `clock` gets `deprecated-spelling`, and `play_launch
 migrate` prints the `measured:` entry for each. The root `version:` key is
 read by nothing and deprecated too; `migrate --write` deletes it.
+
+`measure` takes two different figures for a timer path, prints both as
+comments under its row, and writes the larger one as `jitter`:
+
+- **Publish gap**: the longest gap between two publishes, less the period. It
+  includes how much the callback's own run time varies. The run-time
+  `min_rate` check needs it, because it judges publish gaps.
+- **Take jitter J**: how late a callback started after its nominal instant,
+  the largest start minus `t_0 + k * period`. The callback's run time is not
+  in it. This is the J in a polled input's outage bound, period + J, and the
+  release jitter that a wait for the timer is charged.
+
+Neither covers the other: work that varies widens the gap and not J, and
+ticks that are all equally late have an even gap and a large J. The contract
+format defines `jitter` as release jitter, which is J. It is the maximum of
+the two until the `min_rate` check adds the path's response spread itself, so
+that the check reports no healthy node and no wait is charged too little. For
+J alone, read the comment. A run that did not record J (made with an older
+version, or with events switched on after it started) gets no `jitter` entry:
+its publish gap is only a comment, because it may be below J. Run it again to
+measure J.
+
+J is read from the timer itself, on the timer's own clock, so under
+`use_sim_time` it is simulated time. The comment also says when the latest
+start was: one in the first second or so is start-up, when a node still being
+built serves its first ticks late. It needs a run that recorded events from
+its start (`--record-events`).
 
 ## Extensions: names, locks and deprecations
 

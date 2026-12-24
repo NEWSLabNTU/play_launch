@@ -59,6 +59,15 @@ allowance heavily.
   than broken. But the model carried no ε, so a run read every link as
   before. `launch`, `resolve` and `up` now carry the resolve target's ε on
   the model's link (rlm `LinkContract::clock_offset_ms`).
+- **Changed:** `play_launch measure` measures each timer path's take jitter:
+  how late a callback started after its nominal instant, without its own run
+  time (part of #185). A path's `measured.timers` entry now writes `jitter` as
+  the larger of that and the longest publish gap less the period, which was
+  the whole figure before; both are printed under the entry. Ticks that were
+  all equally late used to read as almost no jitter. The lateness comes from
+  rcl itself, so it is exact for a tick more than one period late too. A
+  run recorded with an older version gets no `jitter` entry, only its publish
+  gap as a comment: record it again.
 - **Added:** each line of `runtime_violations.jsonl` says how late its
   own report can be (#148). `detection_delay_ms` runs from the instant up
   to which the contract monitor had judged everything before the sweep

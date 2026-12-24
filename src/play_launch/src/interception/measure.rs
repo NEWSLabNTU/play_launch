@@ -66,6 +66,11 @@ pub struct JobRecord {
     pub c: u64,
     /// The thread it ran on.
     pub tid: u32,
+    /// How long after its nominal instant it started, us, on the timer's own
+    /// clock (play_launch #185). Absent when rcl did not say, and in a run
+    /// recorded before it was asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub l: Option<u32>,
 }
 
 /// Which side of the wire an event is.
@@ -432,12 +437,16 @@ fn measure_one(run: &Run, spec: &PathSpec, by_name: &HashMap<&str, u64>) -> Outc
     })
 }
 
-/// play_launch #105: a path with no input is costed from its timer's
-/// callbacks. Its timers are those with a callback that published one of the
-/// path's outputs, on the callback's thread and inside it; every callback of
-/// those timers is a sample (cost: CPU time; response: elapsed time), the
-/// ones that published nothing included, since the timer ran them too.
-fn measure_timer(run: &Run, spec: &PathSpec, by_name: &HashMap<&str, u64>) -> Outcome {
+/// The callbacks of a timer path's timers, each with whether it published
+/// one of the path's outputs. Its timers are those with a callback that did,
+/// on the callback's thread and inside it; every callback of those timers is
+/// listed, the ones that published nothing included, since the timer ran
+/// them too.
+fn timer_callbacks<'a>(
+    run: &'a Run,
+    spec: &PathSpec,
+    by_name: &HashMap<&str, u64>,
+) -> Result<Vec<(&'a JobRecord, bool)>, NotMeasured> {
     let out: Vec<u64> = spec
         .outputs
         .iter()
@@ -448,7 +457,7 @@ fn measure_timer(run: &Run, spec: &PathSpec, by_name: &HashMap<&str, u64>) -> Ou
     let relevant = |n: &str| !node_matches || n == spec.node;
     let jobs: Vec<&JobRecord> = run.jobs.iter().filter(|j| relevant(&j.n)).collect();
     if jobs.is_empty() {
-        return Outcome::NotMeasured(NotMeasured::NoInputTrigger);
+        return Err(NotMeasured::NoInputTrigger);
     }
     // Publishes on the outputs, by thread, in time order.
     let mut pubs: HashMap<u32, Vec<u64>> = HashMap::new();
@@ -473,26 +482,76 @@ fn measure_timer(run: &Run, spec: &PathSpec, by_name: &HashMap<&str, u64>) -> Ou
         .map(|j| (j.n.as_str(), j.id))
         .collect();
     if timers.is_empty() {
-        return Outcome::NotMeasured(NotMeasured::NoTimerPublished { jobs: jobs.len() });
+        return Err(NotMeasured::NoTimerPublished { jobs: jobs.len() });
     }
+    Ok(jobs
+        .iter()
+        .filter(|j| timers.contains(&(j.n.as_str(), j.id)))
+        .map(|&j| (j, published_in(j)))
+        .collect())
+}
+
+/// How late a timer path's callbacks started after their nominal instants
+/// t_0 + k * period (play_launch #185): its take jitter J is the largest.
+/// The callback's own run time is no part of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TakeJitter {
+    pub max_us: u32,
+    pub p99_us: u32,
+    /// Callbacks whose lateness is known.
+    pub n: usize,
+    /// When the latest one started, seconds after the path's first callback.
+    /// Near 0 it is start-up: a node still being built serves its first
+    /// ticks late.
+    pub at_s: f64,
+}
+
+/// `None` when no timer callback of the path was recorded with its lateness.
+pub fn take_jitter(run: &Run, spec: &PathSpec) -> Option<TakeJitter> {
+    let by_name: HashMap<&str, u64> = run.topics.iter().map(|(h, n)| (n.as_str(), *h)).collect();
+    let callbacks = timer_callbacks(run, spec, &by_name).ok()?;
+    let start = |j: &JobRecord| j.t.saturating_sub(j.e);
+    let first = callbacks.iter().map(|(j, _)| start(j)).min()?;
+    let mut late: Vec<(u32, u64)> = callbacks
+        .iter()
+        .filter_map(|(j, _)| Some((j.l?, start(j))))
+        .collect();
+    late.sort_unstable();
+    let &(max_us, at) = late.last()?;
+    let us: Vec<u64> = late.iter().map(|&(l, _)| l.into()).collect();
+    Some(TakeJitter {
+        max_us,
+        p99_us: dist(&us).p99 as u32,
+        n: us.len(),
+        at_s: (at - first) as f64 / 1e9,
+    })
+}
+
+/// play_launch #105: a path with no input is costed from its timer's
+/// callbacks ([`timer_callbacks`]), each a sample (cost: CPU time;
+/// response: elapsed time).
+fn measure_timer(run: &Run, spec: &PathSpec, by_name: &HashMap<&str, u64>) -> Outcome {
+    let callbacks = match timer_callbacks(run, spec, by_name) {
+        Ok(c) => c,
+        Err(why) => return Outcome::NotMeasured(why),
+    };
     let mut impossible = 0usize;
     let mut published = 0usize;
     let mut costs = Vec::new();
     let mut resps = Vec::new();
-    for j in jobs
-        .iter()
-        .filter(|j| timers.contains(&(j.n.as_str(), j.id)))
-    {
+    for (j, did_publish) in &callbacks {
         if j.c > j.e && j.c - j.e > CLOCK_SKEW_TOLERANCE_NS {
             impossible += 1;
             continue;
         }
-        published += usize::from(published_in(j));
+        published += usize::from(*did_publish);
         costs.push(j.c.min(j.e));
         resps.push(j.e);
     }
     if costs.is_empty() {
-        return Outcome::NotMeasured(NotMeasured::NoTimerPublished { jobs: jobs.len() });
+        return Outcome::NotMeasured(NotMeasured::NoTimerPublished {
+            jobs: callbacks.len(),
+        });
     }
     costs.sort_unstable();
     resps.sort_unstable();
@@ -882,6 +941,7 @@ mod tests {
             e: elapsed,
             c: cpu,
             tid,
+            l: None,
         }
     }
 
@@ -929,6 +989,46 @@ mod tests {
             r[0].outcome,
             Outcome::NotMeasured(NotMeasured::NoTimerPublished { jobs: 1 })
         );
+    }
+
+    /// play_launch #185: a fast callback released 30 ms late reports 30 ms,
+    /// whatever the callbacks' own run times; another timer's lateness and a
+    /// callback with none known are left out.
+    #[test]
+    fn take_jitter_is_the_latest_start_and_not_the_work() {
+        let ms = 1_000_000;
+        let mut run = run_with(vec![ev("/detector", Dir::Publish, 2, 100, 150 * ms, 0, 7)]);
+        let late = |id, start: u64, work: u64, l| JobRecord {
+            l,
+            ..job("/detector", id, start + work, work, 0, 7)
+        };
+        run.jobs = vec![
+            late(9, 100 * ms, 60 * ms, Some(0)),
+            late(9, 230 * ms, ms, Some(30_000)),
+            late(9, 300 * ms, 20 * ms, Some(10)),
+            late(9, 400 * ms, ms, None),
+            late(5, 450 * ms, ms, Some(90_000)),
+        ];
+        assert_eq!(
+            take_jitter(&run, &timer_spec()),
+            Some(TakeJitter {
+                max_us: 30_000,
+                p99_us: 30_000,
+                n: 3,
+                at_s: 0.13,
+            })
+        );
+        for j in &mut run.jobs {
+            j.l = None;
+        }
+        assert_eq!(take_jitter(&run, &timer_spec()), None);
+    }
+
+    /// An `events.jsonl` written before #185 still reads.
+    #[test]
+    fn a_job_record_without_a_lateness_reads() {
+        let run = parse_run(r#"{"r":"j","n":"/n","id":3,"t":9,"e":4,"c":2,"tid":1}"#);
+        assert_eq!((run.jobs.len(), run.jobs[0].l), (1, None));
     }
 
     /// A job record survives the file: written by the recorder, read by
