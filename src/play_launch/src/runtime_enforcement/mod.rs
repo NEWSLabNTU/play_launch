@@ -1228,6 +1228,7 @@ impl RuleEngine {
             | EventKind::FieldValue
             | EventKind::JobEnd
             | EventKind::LockHolds
+            | EventKind::LockSite
             | EventKind::FirstSpin
             | EventKind::ServiceClientInit
             | EventKind::ServiceServerInit

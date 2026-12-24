@@ -2,10 +2,10 @@
 //!
 //! The library is `src/locks.c`, preloaded only into the processes
 //! `interception.locks` names; play_launch's interceptor reads its table
-//! (`pl_locks_row`) and reports it. This crate links the same file so that
+//! (`pl_locks_take`) and reports it. This crate links the same file so that
 //! its test measures the shipped code: what it keeps and what it costs.
 
-/// One lock's row, as `pl_locks_row` fills it.
+/// One lock's row, as `pl_locks_take` fills it.
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
 pub struct Row {
@@ -14,13 +14,15 @@ pub struct Row {
     pub off_cpu: u64,
     pub max_wall: u64,
     pub max_cpu: u64,
+    pub site: u32,
     pub lib: u8,
     pub kind: u8,
 }
 
 unsafe extern "C" {
     pub fn pl_locks_enable(mode: libc::c_int);
-    pub fn pl_locks_row(i: usize, out: *mut Row) -> libc::c_int;
+    pub fn pl_locks_take(i: usize, out: *mut Row) -> libc::c_int;
+    pub fn pl_locks_site(site: u32) -> *const libc::c_void;
     pub fn pl_locks_lost() -> u64;
     pub fn pl_real_mutex_lock(m: *mut libc::pthread_mutex_t) -> libc::c_int;
     pub fn pl_real_mutex_unlock(m: *mut libc::pthread_mutex_t) -> libc::c_int;
@@ -33,7 +35,7 @@ mod tests {
     fn rows() -> Vec<Row> {
         let mut out = Vec::new();
         let (mut i, mut row) = (0, Row::default());
-        while unsafe { pl_locks_row(i, &mut row) } != 0 {
+        while unsafe { pl_locks_take(i, &mut row) } != 0 {
             i += 1;
             if row.lock != 0 {
                 out.push(row);
@@ -80,6 +82,23 @@ mod tests {
             row.max_wall
         );
         assert!(row.max_cpu >= 1_500_000, "{}", row.max_cpu);
+        assert!(!unsafe { pl_locks_site(row.site) }.is_null(), "its site");
+
+        // A reading takes the longest: the next one has only the holds since.
+        unsafe {
+            libc::pthread_mutex_lock(&mut m);
+            libc::pthread_mutex_unlock(&mut m);
+        }
+        let again = rows()
+            .into_iter()
+            .find(|r| r.lock == addr)
+            .expect("the mutex");
+        assert_eq!(again.holds, 4, "holds count from the start");
+        assert!(
+            (1..2_000_000).contains(&again.max_wall),
+            "the 2 ms hold was read before: {}",
+            again.max_wall
+        );
 
         // The cost: a lock and unlock pair through the wrappers, measuring,
         // against the same pair forwarded directly.

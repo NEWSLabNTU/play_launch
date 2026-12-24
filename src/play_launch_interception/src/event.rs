@@ -186,14 +186,19 @@ pub enum EventKind {
     FirstSpin = 31,
     /// How long a lock was held (`crate::locks`, play_launch #124): one per
     /// lock held since the last such event, once a second. Field overload:
-    /// `handle` = the lock's address, `topic_hash` = its longest hold so far
-    /// in wall ns, `cpu_ns` = its longest hold so far in the holder's CPU
-    /// ns, `stamp_sec` = holds since the last event, `stamp_nanosec` = of
+    /// `handle` = the lock's address, `topic_hash` = its longest hold
+    /// since that event in wall ns, `cpu_ns` = in the holder's CPU ns, `tid` =
+    /// the call site of the longest (`LockSite`; 0 unknown),
+    /// `payload_bytes` = the ms since that event, `stamp_sec` = holds since the last event, `stamp_nanosec` = of
     /// them, those more than 20 us off the CPU, `_pad[0]` = the library
     /// (`locks.c`: 1 Fast DDS, 2 Cyclone, 3 an rmw, 4 iceoryx, 5 rcl), `_pad[1]`
     /// = 1 a mutex, 2 a read-write lock. `_pad[2]` = 1: holds no slot was
     /// left for, `topic_hash` their count.
     LockHolds = 32,
+    /// A chunk of a lock call site's name, "library+0xoffset symbol", keyed by
+    /// the site's number in this process in `topic_hash`; same chunking as
+    /// `TopicNameDeclared`. Sent once, before the first `LockHolds` naming it.
+    LockSite = 33,
 }
 
 /// A single interception event (56 bytes, `#[repr(C)]`).
@@ -450,7 +455,11 @@ impl InterceptionEvent {
     ) -> Self {
         debug_assert!(matches!(
             kind,
-            EventKind::TopicNameDeclared | EventKind::TypeNameDeclared
+            EventKind::TopicNameDeclared
+                | EventKind::TypeNameDeclared
+                | EventKind::NodeNameDeclared
+                | EventKind::TfFramesDeclared
+                | EventKind::LockSite
         ));
         debug_assert!(payload.len() <= TOPIC_NAME_CHUNK_BYTES);
         let mut buf = [0u8; TOPIC_NAME_CHUNK_BYTES];

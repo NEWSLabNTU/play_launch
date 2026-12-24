@@ -14,11 +14,13 @@
 // wall time alone, about 750 ns with the holder's CPU time (two system
 // calls), measured by this crate's test.
 //
-// What is kept: per lock, the number of holds, the longest in wall time and
-// in the holder's CPU time, and how many holds spent more than
+// What is kept: per lock, the number of holds, how many spent more than
 // `PL_OFF_CPU_NS` off the CPU (preempted or suspended; the two cannot be told
-// apart without a system call per hold). Nothing is a bound: the consumer
-// reports the largest seen.
+// apart without a system call per hold), and, since the table was last read,
+// the longest in wall time with the call site that took it and the longest in
+// the holder's CPU time. A reading takes the longest and starts it anew, so
+// the reader can tell in which part of the run a hold ended (play_launch
+// #174). Nothing is a bound: the consumer reports the largest seen.
 
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -32,6 +34,11 @@
 #define PL_CALLERS 4096
 #define PL_DEPTH 32
 #define PL_OFF_CPU_NS 20000
+// `longest` holds wall ns << PL_SITE_BITS | site, so that one atomic maximum
+// keeps a hold and the site that took it together. Site 0 is unknown, else
+// 1 + the caller's index.
+#define PL_SITE_BITS 13
+_Static_assert(PL_CALLERS < (1 << PL_SITE_BITS), "a site fits its bits");
 
 enum { LIB_OTHER = 0, LIB_FASTDDS = 1, LIB_CYCLONE = 2, LIB_RMW = 3, LIB_ICEORYX = 4, LIB_RCL = 5 };
 enum { KIND_MUTEX = 1, KIND_RWLOCK = 2 };
@@ -42,7 +49,7 @@ struct pl_lock_slot {
     _Atomic uint8_t kind;
     _Atomic uint64_t holds;
     _Atomic uint64_t off_cpu;
-    _Atomic uint64_t max_wall;
+    _Atomic uint64_t longest;
     _Atomic uint64_t max_cpu;
 };
 
@@ -63,6 +70,7 @@ struct held {
     const void *lock;
     uint64_t wall;
     uint64_t cpu;
+    uint16_t site;
     uint8_t lib;
     uint8_t kind;
 };
@@ -136,26 +144,29 @@ static uint8_t classify(const char *path) {
     return LIB_OTHER;
 }
 
-// The library a caller address is in, cached by address.
-static uint8_t lib_of(const void *caller) {
+// The library a caller address is in, cached by address, and its site.
+static uint8_t lib_of(const void *caller, uint16_t *site) {
     uintptr_t a = (uintptr_t)caller;
     size_t i = (a >> 4) % PL_CALLERS;
+    *site = 0;
     for (size_t n = 0; n < 16; n++, i = (i + 1) % PL_CALLERS) {
         uintptr_t k = atomic_load_explicit(&callers[i].addr, memory_order_acquire);
         if (k == a) {
             uint8_t l = atomic_load_explicit(&callers[i].lib, memory_order_acquire);
+            *site = (uint16_t)(i + 1);
             if (l) return l - 1;
             break;
         }
         if (k == 0) {
             uintptr_t z = 0;
             if (!atomic_compare_exchange_strong(&callers[i].addr, &z, a) && z != a) continue;
+            *site = (uint16_t)(i + 1);
             break;
         }
     }
     Dl_info info;
     uint8_t lib = dladdr(caller, &info) ? classify(info.dli_fname) : LIB_OTHER;
-    if (atomic_load_explicit(&callers[i].addr, memory_order_relaxed) == a)
+    if (*site)
         atomic_store_explicit(&callers[i].lib, lib + 1, memory_order_release);
     return lib;
 }
@@ -185,10 +196,11 @@ static void taken(const void *lock, const void *caller, uint8_t kind) {
     int mode = atomic_load_explicit(&on, memory_order_relaxed);
     if (!mode || inside || depth >= PL_DEPTH) return;
     inside = 1;
-    uint8_t lib = lib_of(caller);
+    uint16_t site;
+    uint8_t lib = lib_of(caller, &site);
     if (lib != LIB_OTHER || (mode & 2)) {
         uint64_t cpu = (mode & 4) ? ns(CLOCK_THREAD_CPUTIME_ID) : 0;
-        stack[depth++] = (struct held){lock, ns(CLOCK_MONOTONIC), cpu, lib, kind};
+        stack[depth++] = (struct held){lock, ns(CLOCK_MONOTONIC), cpu, site, lib, kind};
     }
     inside = 0;
 }
@@ -212,7 +224,7 @@ static void given(const void *lock) {
         atomic_fetch_add_explicit(&s->holds, 1, memory_order_relaxed);
         if (with_cpu && wall > cpu + PL_OFF_CPU_NS)
             atomic_fetch_add_explicit(&s->off_cpu, 1, memory_order_relaxed);
-        fetch_max(&s->max_wall, wall);
+        fetch_max(&s->longest, wall << PL_SITE_BITS | h.site);
         if (with_cpu) fetch_max(&s->max_cpu, cpu);
     } else {
         atomic_fetch_add_explicit(&lost, 1, memory_order_relaxed);
@@ -318,22 +330,33 @@ struct pl_lock_row {
     uint64_t off_cpu;
     uint64_t max_wall;
     uint64_t max_cpu;
+    uint32_t site;
     uint8_t lib;
     uint8_t kind;
 };
 
-// The slot `i`, when it holds a lock that was held; returns 0 past the end.
-int pl_locks_row(size_t i, struct pl_lock_row *out) {
+// Reads slot `i`, when it holds a lock that was held; returns 0 past the end.
+// `holds` and `off_cpu` count from the start; `max_wall`, its `site` and
+// `max_cpu` are those of the holds since this slot was last read, 0 if none.
+int pl_locks_take(size_t i, struct pl_lock_row *out) {
     if (i >= PL_SLOTS) return 0;
     struct pl_lock_slot *s = &slots[i];
     out->lock = atomic_load_explicit(&s->key, memory_order_acquire);
     out->holds = atomic_load_explicit(&s->holds, memory_order_relaxed);
     out->off_cpu = atomic_load_explicit(&s->off_cpu, memory_order_relaxed);
-    out->max_wall = atomic_load_explicit(&s->max_wall, memory_order_relaxed);
-    out->max_cpu = atomic_load_explicit(&s->max_cpu, memory_order_relaxed);
+    uint64_t longest = atomic_exchange_explicit(&s->longest, 0, memory_order_relaxed);
+    out->max_wall = longest >> PL_SITE_BITS;
+    out->site = (uint32_t)(longest & ((1u << PL_SITE_BITS) - 1));
+    out->max_cpu = atomic_exchange_explicit(&s->max_cpu, 0, memory_order_relaxed);
     out->lib = atomic_load_explicit(&s->lib, memory_order_relaxed);
     out->kind = atomic_load_explicit(&s->kind, memory_order_relaxed);
     return 1;
+}
+
+// The return address a site stands for, 0 when unknown.
+const void *pl_locks_site(uint32_t site) {
+    if (site == 0 || site > PL_CALLERS) return 0;
+    return (const void *)atomic_load_explicit(&callers[site - 1].addr, memory_order_acquire);
 }
 
 uint64_t pl_locks_lost(void) { return atomic_load(&lost); }
