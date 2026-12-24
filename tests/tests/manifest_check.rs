@@ -2329,8 +2329,9 @@ fn a_named_link_is_charged_as_the_inline_value_and_named() {
 }
 
 /// The safety island's emergency-stop chain: its route crosses a service the
-/// server latches for its timer, which the nominal dataflow graph does not
-/// walk. The budget is judged on the reaction walk the hazard rows charge
+/// server latches for its timer, which the route search reads like a sampled
+/// subscription since rlm K51. The budget is judged on the route the hazard
+/// rows charge
 /// (149 + 33.33 = 182.33), not on rlm's per-manifest flat sum of every node
 /// and every subscriber hop (149 + 57 + 143 = 349): 210 ms fits with no
 /// warning, 180 ms is `chain-latency` naming the route, and neither carries
@@ -2346,8 +2347,9 @@ fn a_reaction_chain_budget_is_judged_on_its_walked_route() {
     assert_eq!(chain.len(), 1, "only sys.estop_tight's: {chain:?}");
     assert!(
         chain[0].contains(
-            "event chain 'sys.estop_tight' (scope 0) max_latency_ms (180) is less than its \
-             reaction route: /handler/call_mrm -> /estop_op/on_timer (+33.33ms sampling) = 182.33ms"
+            "event chain 'sys.estop_tight' (scope 0) max_latency_ms (180) is less than critical \
+             path: /handler -> /estop_op = 182.33ms (149.00ms event-segment + 33.33ms \
+             sampling_cost)"
         ),
         "{chain:?}"
     );
@@ -6466,15 +6468,16 @@ fn a_reaction_chain_of_the_hazards_scope_shadows_an_enclosing_one() {
 /// Through one read, `s.plan` is 115ms; a detour through a 1 Hz monitor's
 /// read is not the chain (1116ms before). Across a service call, `s.stop` is
 /// the handler and the operator (10ms), not the detour that reaches the
-/// handler's relay through the monitor (1021ms before).
+/// handler's relay through the monitor (1021ms before). Since rlm K51 the
+/// route search crosses the call itself, so the chain names its stimulus.
 #[test]
 fn a_chain_takes_the_route_with_the_fewest_sampled_reads() {
     let (_, out) = check_fixture_out("contract_chain_sampled_route");
     for want in [
         "event chain 's.plan' (scope 0) max_latency_ms (110) is less than critical path: \
          /s/sensor -> /s/planner -> /s/ctrl = 115.00ms",
-        "event chain 's.stop' (scope 0) max_latency_ms (5) is less than its reaction route: \
-         /s/handler/decide -> /s/operator/operate = 10.00ms",
+        "event chain 's.stop' (scope 0) max_latency_ms (5) is less than critical path: \
+         /s/sensor -> /s/handler -> /s/operator = 10.00ms",
     ] {
         assert!(out.contains(want), "expected `{want}`:\n{out}");
     }
