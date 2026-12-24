@@ -2505,14 +2505,13 @@ impl RuleEngine {
         if self.path_latency.is_empty() {
             return;
         }
-        // `JobEnd`: the timer id in `handle`, the elapsed time in
-        // `topic_hash` (`interception::jobs`).
-        for job in self.path_latency.timer_job(
-            event.tid,
-            event.handle,
-            event.topic_hash,
-            event.monotonic_ns,
-        ) {
+        // `JobEnd`: the elapsed time in `topic_hash` (`interception::jobs`).
+        // The timer's id (`handle`) is not needed: a callback is a job of the
+        // paths whose outputs it published.
+        for job in self
+            .path_latency
+            .timer_job(event.tid, event.topic_hash, event.monotonic_ns)
+        {
             self.judge_path_job(job, true);
         }
     }
@@ -7627,8 +7626,8 @@ mod tests {
 
     /// play_launch #140: an input path's job runs from the take of an input
     /// to the publish, on the same thread, of an output carrying its stamp;
-    /// a timer path's job is a callback of a timer that published its
-    /// output; each over `max_latency` is a violation.
+    /// a timer path's job is a timer callback that published its output, to
+    /// that publish; each over `max_latency` is a violation.
     #[test]
     fn each_job_of_a_path_is_judged_against_its_max_latency() {
         use crate::interception::EventKind::{Publish, Take};
@@ -7639,11 +7638,12 @@ mod tests {
         // Past: 8 ms.
         re.observe(&tev(Take, "/i", 7, 10_000, 2));
         re.observe(&tev(Publish, "/o", 7, 18_000, 2));
-        // A timer callback that published its output, 9 ms long.
-        re.observe(&tev(Publish, "/b", 9, 25_000, 0));
+        // A timer callback 9 ms long that published its output 7 ms in: the
+        // job ends at the publish (#202).
+        re.observe(&tev(Publish, "/b", 9, 26_000, 0));
         re.observe(&job_end(9, 42, 9_000, 28_000));
-        // A later callback of it that published nothing, 2 ms long.
-        re.observe(&job_end(9, 42, 2_000, 40_000));
+        // A later callback of it that published nothing: not judged.
+        re.observe(&job_end(9, 42, 20_000, 60_000));
         let out = violations(&mut re, &tmp);
         assert_eq!(out.matches("path-latency-runtime").count(), 2, "{out}");
         assert!(
@@ -7651,7 +7651,7 @@ mod tests {
             "{out}"
         );
         assert!(
-            out.contains("path '/n/tick'") && out.contains("9.00 ms"),
+            out.contains("path '/n/tick'") && out.contains("7.00 ms"),
             "{out}"
         );
         assert!(!re.seen.keys().any(|(r, _)| r == "path-latency-unverified"));

@@ -66,15 +66,21 @@ pub struct CallbackUse {
     pub runs: u64,
     pub cpu_mean_us: f64,
     pub cpu_max_us: f64,
-    pub elapsed_max_us: f64,
+    /// The longest run, wall time to the thread's next callback boundary;
+    /// `None` when the node's executor has several threads: a thread whose
+    /// callback returned waits there on the executor's lock until its next
+    /// `rcl_wait`, so the figure is not the callback's (play_launch #202).
+    pub elapsed_max_us: Option<f64>,
     pub budget_us: Option<f64>,
+    /// Runs that used more CPU time than `budget_us`: CPU time, so a wait on
+    /// the executor's lock is no part of it.
     pub over_budget: u64,
     /// Runs in which the thread gave up the CPU by itself; `None` when the
     /// node's executor has several threads, where that cannot be told.
     pub blocked: Option<u64>,
-    /// The longest of those: elapsed and CPU time.
-    pub blocked_longest_us: f64,
-    pub blocked_longest_cpu_us: f64,
+    /// The longest of those: elapsed and CPU time; `None` with `blocked`.
+    pub blocked_longest_us: Option<f64>,
+    pub blocked_longest_cpu_us: Option<f64>,
 }
 
 #[derive(Debug, Default)]
@@ -177,18 +183,21 @@ impl JobBook {
                     Trigger::Request => format!("request on {name}"),
                     Trigger::Response => format!("response from {name}"),
                 };
+                // Wall time in a process with several executor threads holds
+                // the wait on the executor's lock (play_launch #202).
+                let own = !self.shared.contains(&ring);
                 Some(CallbackUse {
                     node,
                     callback,
                     runs: t.runs,
                     cpu_mean_us: us(t.cpu_ns) / t.runs as f64,
                     cpu_max_us: us(t.cpu_max),
-                    elapsed_max_us: us(t.elapsed_max),
+                    elapsed_max_us: own.then(|| us(t.elapsed_max)),
                     budget_us: budget.map(us),
                     over_budget: t.over_budget,
-                    blocked: (!self.shared.contains(&ring)).then_some(t.blocked),
-                    blocked_longest_us: us(t.blocked_longest.0),
-                    blocked_longest_cpu_us: us(t.blocked_longest.1),
+                    blocked: own.then_some(t.blocked),
+                    blocked_longest_us: own.then(|| us(t.blocked_longest.0)),
+                    blocked_longest_cpu_us: own.then(|| us(t.blocked_longest.1)),
                 })
             })
             .collect();
@@ -283,8 +292,20 @@ mod tests {
         );
         assert_eq!(
             (rows[0].cpu_max_us, rows[0].blocked_longest_us),
-            (6.0, 90.0)
+            (6.0, Some(90.0))
         );
-        assert_eq!((&rows[1].callback[..], rows[1].blocked), ("timer", None));
+        assert_eq!(rows[0].elapsed_max_us, Some(90.0));
+        // Several threads: no wall-time figure, which holds the wait on the
+        // executor's lock; the CPU time stays.
+        assert_eq!(
+            (
+                &rows[1].callback[..],
+                rows[1].blocked,
+                rows[1].elapsed_max_us,
+                rows[1].blocked_longest_us,
+                rows[1].cpu_max_us
+            ),
+            ("timer", None, None, None, 1.0)
+        );
     }
 }

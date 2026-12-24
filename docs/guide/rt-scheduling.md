@@ -1177,7 +1177,10 @@ one. No privilege is needed. The Health page reports:
 `play_log/<run>/interception/callbacks.json` lists every such callback with its
 runs, CPU time, elapsed time and longest wait. The CPU time includes the take
 and the executor's few microseconds. Blocking is not judged for a node with a
-multi-threaded executor, and a timer inside a container shared by several nodes
+multi-threaded executor, and its elapsed time and longest wait are left out
+(`null`): a thread whose callback returned waits on the executor's lock until
+its next wait, and that wait is not the callback's. The budget is judged on CPU
+time, so it holds there too. A timer inside a container shared by several nodes
 is left out. The cost is about 0.5 us before and after each callback, in
 real-time processes only.
 

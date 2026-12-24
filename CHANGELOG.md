@@ -15,6 +15,32 @@ allowance heavily.
   that is no topic (the callback's elapsed time), and every 10 ms sweep
   walked them all. They make no topic state now; on `rt_av_demo` the
   monitor stays at about 0.5% of a core.
+- **Fixed:** timer-path verdicts in multi-threaded containers no longer
+  include the executor-lock wait (#202, rlm K53). A thread of a
+  multi-threaded executor whose timer callback has returned waits on the
+  executor's lock until its next `rcl_wait`, and the callback's recorded
+  window only closes there, so `path-latency-runtime` judged a controller
+  that publishes 2.6 ms into its tick as taking up to 1324 ms. A timer
+  path's response now runs from the callback's start to its latest publish
+  of the path's outputs on its thread, as rlm defines it, and a callback
+  that publishes none of them is not a job of the path (no verdict, no job
+  counted). No timer is latched to a path per thread any more; each
+  callback is attributed by its own publishes. `measure` reads the same:
+  `measured.paths` for a timer path is start to the latest publish for
+  `max` and the percentiles, start to the earliest for `min`, over the
+  callbacks that published (its `n`), never the callback's elapsed time;
+  the cost stays every callback's CPU time. In `callbacks.json`,
+  `elapsed_max_us`, `blocked_longest_us` and `blocked_longest_cpu_us` are
+  now `null` for a process whose executor has several threads, as
+  `blocked` already was, since they hold the same wait. Unchanged, because
+  the wait is not in them: `over_budget` and `rt_budget_exceeded` (CPU
+  time; a thread waiting on the lock sleeps), `rt_callback_blocked`
+  (already skipped such processes), `measured.timers` jitter (read from the
+  callback's start), and a non-timer callback's end used to pair a
+  restamped output with its take (a later callback on the thread cannot
+  start before it). `events.jsonl` still records each callback's raw
+  elapsed time.
+
 - **Fixed:** `path-latency-runtime` judges paths it used to give up on
   (#186, the judging half). A path's verdict is reached at the end of the
   run: one whose node published before its first take (a validator's

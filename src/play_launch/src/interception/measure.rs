@@ -160,8 +160,9 @@ pub struct PathStats {
     pub samples: usize,
     /// Thread CPU time — the quantity `budget_us` wants.
     pub cost: Dist,
-    /// Wall-clock over the same interval — cost plus everything that
-    /// happened to the thread in between.
+    /// Wall-clock from the take (a timer path: the callback's start) to the
+    /// publish, over the pairs (the callbacks that published) — cost plus
+    /// everything that happened to the thread in between (rlm K53).
     pub response: Dist,
     /// Pairs matched by stamp but rejected because the take and the publish
     /// ran on different threads, so their CPU counters are unrelated.
@@ -173,8 +174,8 @@ pub struct PathStats {
     /// readings did not bracket a single invocation.
     pub impossible_rejected: usize,
     /// A timer path (#105): of `samples`, its timer's callbacks, how many
-    /// published one of its outputs. The rest ran too and are in the cost.
-    /// `None` for an input path.
+    /// published one of its outputs: the response's samples. The rest ran
+    /// too and are in the cost. `None` for an input path.
     pub timer_published: Option<usize>,
 }
 
@@ -437,16 +438,24 @@ fn measure_one(run: &Run, spec: &PathSpec, by_name: &HashMap<&str, u64>) -> Outc
     })
 }
 
-/// The callbacks of a timer path's timers, each with whether it published
-/// one of the path's outputs. Its timers are those with a callback that did,
-/// on the callback's thread and inside it; every callback of those timers is
-/// listed, the ones that published nothing included, since the timer ran
-/// them too.
+/// The publishes of a timer path's outputs in one callback, on its thread:
+/// the earliest and the latest, in ns after the callback's start.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Published {
+    earliest: u64,
+    latest: u64,
+}
+
+/// The callbacks of a timer path's timers, each with its publishes of the
+/// path's outputs (`None`: it published none). Its timers are those with a
+/// callback that did, on the callback's thread and inside it; every callback
+/// of those timers is listed, the ones that published nothing included,
+/// since the timer ran them too.
 fn timer_callbacks<'a>(
     run: &'a Run,
     spec: &PathSpec,
     by_name: &HashMap<&str, u64>,
-) -> Result<Vec<(&'a JobRecord, bool)>, NotMeasured> {
+) -> Result<Vec<(&'a JobRecord, Option<Published>)>, NotMeasured> {
     let out: Vec<u64> = spec
         .outputs
         .iter()
@@ -471,14 +480,16 @@ fn timer_callbacks<'a>(
     }
     let published_in = |j: &JobRecord| {
         let start = j.t.saturating_sub(j.e);
-        pubs.get(&j.tid).is_some_and(|ts| {
-            let i = ts.partition_point(|&t| t < start);
-            ts.get(i).is_some_and(|&t| t <= j.t)
+        let ts = pubs.get(&j.tid)?;
+        let inside = &ts[ts.partition_point(|&t| t < start)..ts.partition_point(|&t| t <= j.t)];
+        Some(Published {
+            earliest: inside.first()? - start,
+            latest: inside.last()? - start,
         })
     };
     let timers: std::collections::HashSet<(&str, u64)> = jobs
         .iter()
-        .filter(|j| published_in(j))
+        .filter(|j| published_in(j).is_some())
         .map(|j| (j.n.as_str(), j.id))
         .collect();
     if timers.is_empty() {
@@ -528,8 +539,13 @@ pub fn take_jitter(run: &Run, spec: &PathSpec) -> Option<TakeJitter> {
 }
 
 /// play_launch #105: a path with no input is costed from its timer's
-/// callbacks ([`timer_callbacks`]), each a sample (cost: CPU time;
-/// response: elapsed time).
+/// callbacks ([`timer_callbacks`]). Cost: each callback's CPU time, the ones
+/// that published nothing included. Response (rlm register K53, play_launch
+/// #202): from the callback's start to its publish, over the callbacks that
+/// publish; with several outputs, the latest publish for every percentile
+/// and `max`, the earliest for `min`. Never the callback's elapsed time: in a
+/// multi-threaded executor that holds the thread's wait on the executor's
+/// lock after the callback returned.
 fn measure_timer(run: &Run, spec: &PathSpec, by_name: &HashMap<&str, u64>) -> Outcome {
     let callbacks = match timer_callbacks(run, spec, by_name) {
         Ok(c) => c,
@@ -539,26 +555,32 @@ fn measure_timer(run: &Run, spec: &PathSpec, by_name: &HashMap<&str, u64>) -> Ou
     let mut published = 0usize;
     let mut costs = Vec::new();
     let mut resps = Vec::new();
-    for (j, did_publish) in &callbacks {
+    let mut earliest = u64::MAX;
+    for (j, publishes) in &callbacks {
         if j.c > j.e && j.c - j.e > CLOCK_SKEW_TOLERANCE_NS {
             impossible += 1;
             continue;
         }
-        published += usize::from(*did_publish);
         costs.push(j.c.min(j.e));
-        resps.push(j.e);
+        if let Some(p) = publishes {
+            published += 1;
+            resps.push(p.latest);
+            earliest = earliest.min(p.earliest);
+        }
     }
-    if costs.is_empty() {
+    if resps.is_empty() {
         return Outcome::NotMeasured(NotMeasured::NoTimerPublished {
             jobs: callbacks.len(),
         });
     }
     costs.sort_unstable();
     resps.sort_unstable();
+    let mut response = dist(&resps);
+    response.min = earliest;
     Outcome::Measured(PathStats {
         samples: costs.len(),
         cost: dist(&costs),
-        response: dist(&resps),
+        response,
         cross_thread_rejected: 0,
         impossible_rejected: impossible,
         timer_published: Some(published),
@@ -976,7 +998,41 @@ mod tests {
         assert_eq!(s.timer_published, Some(1));
         assert_eq!(s.cost.max, 6_000);
         assert_eq!(s.cost.min, 2_000);
-        assert_eq!(s.response.max, 10_000);
+        // From the publishing callback's start (10 us) to its publish.
+        assert_eq!(s.response.max, 5_000);
+    }
+
+    /// play_launch #202: in a multi-threaded executor a thread whose timer
+    /// callback returned waits on the executor's lock until its next
+    /// `rcl_wait`, where the job closes. The response runs from the
+    /// callback's start to its publish (rlm K53): the latest of its outputs'
+    /// for `max`, the earliest for `min`; the cost stays the CPU time.
+    #[test]
+    fn a_timer_paths_response_ends_at_its_publish_not_the_callbacks_end() {
+        let ms = 1_000_000;
+        let mut s = timer_spec();
+        s.outputs.push("/detector/debug".into());
+        let mut run = run_with(vec![
+            // Timer 9 on threads 7 and 8; each tick publishes 2-3 ms in and
+            // its job ends 150 ms after it started.
+            ev("/detector", Dir::Publish, 2, 100, 2 * ms, 0, 7),
+            ev("/detector", Dir::Publish, 2, 101, 103 * ms, 0, 8),
+        ]);
+        run.topics.insert(3, "/detector/debug".into());
+        run.events
+            .push(ev("/detector", Dir::Publish, 3, 101, 3 * ms, 0, 7));
+        run.jobs = vec![
+            job("/detector", 9, 150 * ms, 150 * ms, ms, 7),
+            job("/detector", 9, 250 * ms, 150 * ms, ms, 8),
+        ];
+        let r = measure(&run, &[s]);
+        let Outcome::Measured(s) = &r[0].outcome else {
+            panic!("expected a measurement, got {:?}", r[0].outcome);
+        };
+        assert_eq!(s.timer_published, Some(2));
+        assert_eq!(s.response.max, 3 * ms, "not the 150 ms job");
+        assert_eq!(s.response.min, 2 * ms);
+        assert_eq!(s.cost.max, ms);
     }
 
     /// Timer callbacks were recorded, but none published the path's output.
