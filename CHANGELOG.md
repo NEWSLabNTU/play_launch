@@ -8,6 +8,14 @@ allowance heavily.
 
 ## Unreleased
 
+- **Fixed:** a link's clock offset bound reaches a real run (#99). rlm
+  v0.3.66 made clock agreement a bound (`measured.<target>.clock_offset.<link>`
+  in the platform file, ε), and the run-time engine already reads it: a
+  take is on time within `max_latency − ε`, late past `max_latency + ε` and
+  undecided between, which leaves a `lossless` bound unverified rather
+  than broken. But the model carried no ε, so a run read every link as
+  before. `launch`, `resolve` and `up` now carry the resolve target's ε on
+  the model's link (rlm `LinkContract::clock_offset_ms`).
 - **Fixed:** a take of an intercepted publisher's sample could find no
   publish, and its subscriber's `max_publish_age` read as not judged
   (#173). Each topic's map from stamp to publish time was cleared whole

@@ -557,6 +557,7 @@ pub(crate) fn link_contract(l: &ros_launch_manifest_types::LinkDecl) -> model::L
             .and_then(|s| s.measured.as_ref())
             .and_then(|m| m.run.clone()),
         measured_max_ms: None,
+        clock_offset_ms: None,
         loss: l.loss.count_per().map(|c| model::LossContract {
             max: c.n,
             window: c.w,
@@ -2275,6 +2276,13 @@ pub fn build_system_model(
             contracts.links.entry(name.clone()).or_insert_with(|| {
                 let mut c = link_contract(l);
                 c.measured_max_ms = index.measured.as_ref().and_then(|m| m.link_max_ms(name));
+                // ε on the target the model is resolved for (rlm #108,
+                // play_launch #99): `measured.<target>.clock_offset.<link>`.
+                c.clock_offset_ms = index
+                    .measured
+                    .as_ref()
+                    .zip(index.measured_target.as_ref())
+                    .and_then(|(m, t)| m.targets.get(t)?.clock_offset_ms(name));
                 c
             });
         }
