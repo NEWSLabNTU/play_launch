@@ -34,9 +34,13 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # ---------------------------------------------------------------------------
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
-      software-properties-common curl git build-essential pkg-config ca-certificates && \
-    curl -sSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key \
+      software-properties-common curl git build-essential pkg-config ca-certificates gnupg && \
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-all-errors \
+      https://raw.githubusercontent.com/ros/rosdistro/master/ros.key \
       -o /usr/share/keyrings/ros-archive-keyring.gpg && \
+    gpg --show-keys --with-colons /usr/share/keyrings/ros-archive-keyring.gpg \
+      | grep -q '^fpr:*C1CF6E31E6BADE8868B172B4F42ED6FBAB17C654:' \
+      || { echo 'error: ros.key is not the ROS 2 key C1CF6E31E6BADE8868B172B4F42ED6FBAB17C654' >&2; exit 1; } && \
     echo "deb [signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu $(. /etc/os-release && echo $VERSION_CODENAME) main" \
       > /etc/apt/sources.list.d/ros2.list && \
     apt-get update && \
