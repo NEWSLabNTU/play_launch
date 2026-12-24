@@ -190,10 +190,10 @@ struct TopicRuntimeState {
     /// when init events ship `type_hash` in their overloaded slots).
     /// Used by `consistency-runtime`.
     endpoint_type_hash: HashMap<u64, u64>,
-    /// Latest publish monotonic_ns for the most recent header.stamp
-    /// observed. Used by `max-latency-runtime` to time the stamp from
-    /// pipeline input to output.
-    last_pub_for_stamp: HashMap<u64, u64>,
+    /// Latest publish monotonic_ns for each of the topic's last
+    /// [`StampTimes::CAPACITY`] stamps. Every stamp matcher reads it:
+    /// `max-latency-runtime`, `publish-age-runtime`, the chain monitors.
+    last_pub_for_stamp: StampTimes,
     /// Publisher handle -> the expected time since its latest publish, for
     /// the `min_rate` gap check.
     pub_last_ns: HashMap<u64, GapClock>,
@@ -853,16 +853,7 @@ impl RuleEngine {
                 if event.stamp_sec != 0 || event.stamp_nanosec != 0 {
                     entry.latest_stamp_sec = event.stamp_sec;
                     entry.latest_stamp_nanosec = event.stamp_nanosec;
-                    // Record (stamp → publish monotonic_ns) for
-                    // max-latency tracking. Bounded to last ~512
-                    // unique stamps to cap memory.
                     let stamp_key = pack_stamp(event.stamp_sec, event.stamp_nanosec);
-                    if entry.last_pub_for_stamp.len() >= 512 {
-                        // Drop oldest by clearing — simple bound; rule
-                        // tolerates loss because it only matters when
-                        // the downstream stamp is still recent.
-                        entry.last_pub_for_stamp.clear();
-                    }
                     entry
                         .last_pub_for_stamp
                         .insert(stamp_key, event.monotonic_ns);
@@ -2193,6 +2184,14 @@ impl RuleEngine {
             );
             return;
         };
+        self.publish_age
+            .tally
+            .entry(h.sub_ref.clone())
+            .or_insert_with(|| publish_age::Tally {
+                topic: h.topic.clone(),
+                ..Default::default()
+            })
+            .judged += 1;
         if age_ms <= h.bound_ms {
             return;
         }
@@ -2230,18 +2229,36 @@ impl RuleEngine {
         }
     }
 
-    /// Held takes whose publish was never read are unverified, and each
-    /// subscriber's held-back violations are summarised once
+    /// Held takes whose publish was never read are counted, and the
+    /// counts reported once, at the end of the run, against the takes
+    /// judged; each subscriber's held-back violations are summarised once
     /// [`cap::SUMMARY_NS`] has passed and at the end of the run.
     fn tick_publish_age(&mut self, now_ns: u64) {
         for h in self.publish_age.expire(now_ns, self.all_read) {
-            self.publish_age_unverified(
-                &h.sub_ref,
-                &h.topic,
-                "the publish of a sample it took was not observed (an external producer, or \
-                 a publish before the run began), so its publish age is not known",
-                now_ns,
-            );
+            self.publish_age
+                .tally
+                .entry(h.sub_ref)
+                .or_insert_with(|| publish_age::Tally {
+                    topic: h.topic,
+                    ..Default::default()
+                })
+                .unmatched += 1;
+        }
+        if self.all_read && !self.publish_age.reported {
+            self.publish_age.reported = true;
+            let mut notes: Vec<(String, String)> = self
+                .publish_age
+                .tally
+                .iter()
+                .filter_map(|(r, t)| t.note(r).map(|n| (r.clone(), n)))
+                .collect();
+            notes.sort();
+            for (sub_ref, text) in notes {
+                self.seen
+                    .entry(("publish-age-unverified".to_string(), sub_ref))
+                    .or_insert(now_ns);
+                self.sink.note(Note::Warn(text));
+            }
         }
         let all_read = self.all_read;
         let due: Vec<(String, usize, f64)> = self
@@ -4770,6 +4787,40 @@ pub(crate) fn fnv1a(bytes: &[u8]) -> u64 {
     hash
 }
 
+/// Stamp -> publish instant for one topic's latest stamps, the oldest
+/// evicted first (play_launch #173). It used to be cleared whole at 512
+/// entries, so a take read just after the clear found no publish for a
+/// stamp published just before it: on a 30 Hz topic once every ~17 s, each
+/// time a held take that no publish would ever settle.
+#[derive(Debug, Default)]
+struct StampTimes {
+    at: HashMap<u64, u64>,
+    order: std::collections::VecDeque<u64>,
+}
+
+impl StampTimes {
+    const CAPACITY: usize = 512;
+
+    fn insert(&mut self, stamp_key: u64, pub_ns: u64) {
+        if self.at.insert(stamp_key, pub_ns).is_none() {
+            self.order.push_back(stamp_key);
+            if self.order.len() > Self::CAPACITY
+                && let Some(old) = self.order.pop_front()
+            {
+                self.at.remove(&old);
+            }
+        }
+    }
+
+    fn get(&self, stamp_key: &u64) -> Option<&u64> {
+        self.at.get(stamp_key)
+    }
+
+    fn contains_key(&self, stamp_key: &u64) -> bool {
+        self.at.contains_key(stamp_key)
+    }
+}
+
 /// Pack a `header.stamp` into a u64 key for the per-stamp publish
 /// monotonic_ns map. Combines sec×1e9 + nsec into a single nanosecond
 /// timestamp.
@@ -6731,6 +6782,29 @@ mod tests {
         let out = violations(&mut re, &tmp);
         assert!(out.contains("publish-age-runtime"), "{out}");
         assert!(out.contains("6.00 ms") && out.contains("/s/in"), "{out}");
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // A take whose publish is never read is counted, not judged: no
+        // note until the end of the run.
+        let (mut re, tmp) = trace_engine(view_with(4.0), "pubage_unseen_mid");
+        re.observe(&ev(Take, "/t", 2, 101, 3));
+        re.tick(3_000 * 1_000_000);
+        assert!(!re.seen.keys().any(|(r, _)| r == "publish-age-unverified"));
+        assert_eq!(re.publish_age.tally["/s/in"].unmatched, 1);
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // The publish map keeps the latest stamps across its capacity: a
+        // take of a stamp published just before the 513th still matches.
+        let (mut re, tmp) = trace_engine(view_with(4.0), "pubage_evict");
+        set_age(&mut re, 512, 100, 1);
+        for k in 1..=512u32 {
+            re.observe(&ev(Publish, "/t", 1, 100, k));
+        }
+        re.observe(&ev(Publish, "/t", 1, 100, 513));
+        re.observe(&ev(Take, "/t", 2, 101, 512));
+        re.finish(3_000 * 1_000_000);
+        let t = &re.publish_age.tally["/s/in"];
+        assert_eq!((t.judged, t.unmatched), (1, 0));
         let _ = std::fs::remove_dir_all(&tmp);
 
         // No stamp, and a publish never read: unverified.
