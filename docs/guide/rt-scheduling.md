@@ -1064,6 +1064,21 @@ realtime:
   check_parameters: on   # auto (default) | on | off
 ```
 
+**Delays from the machine's own devices.** Isolating CPUs does not stop all of
+them. Two found on a laptop
+([report](../reports/rt-laptop/README.md)), neither fixed by `isolcpus`:
+
+- An Intel graphics chip that wakes from power saving held one CPU at a time for
+  about 1 ms, every 20 to 39 s. Keep it awake: write `on` to
+  `/sys/bus/pci/devices/0000:00:02.0/power/control` as root, from a udev rule if
+  it is to last. play_launch does not detect this one.
+- Wi-Fi interrupts stayed on the reserved CPUs despite `irqaffinity`. The host
+  check above reports them. Move each with
+  `/proc/irq/<n>/smp_affinity_list`, after every boot.
+
+Look for such delays with `cyclictest` or `rtla timerlat` for an hour under load
+before you trust a real-time plan.
+
 ### 2.7 Unplanned threads on the real-time CPUs
 
 A pinned node still shares its CPU with anything else that runs there. A

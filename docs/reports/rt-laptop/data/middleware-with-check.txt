@@ -1,0 +1,5 @@
+most in any 10 ms: 1666 us
+most in any 20 ms: 2037 us
+most in any 50 ms: 3627 us
+most in any 100 ms: 3882 us
+most in any 200 ms: 4099 us
