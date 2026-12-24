@@ -24,8 +24,17 @@ allowance heavily.
   path's response now runs from the callback's start to its latest publish
   of the path's outputs on its thread, as rlm defines it, and a callback
   that publishes none of them is not a job of the path (no verdict, no job
-  counted). No timer is latched to a path per thread any more; each
-  callback is attributed by its own publishes. `measure` reads the same:
+  counted). Which callbacks are a path's is told by the timer's id, not
+  its thread (a multi-threaded executor runs one timer on many threads):
+  a callback is the path's only if it published an output of the path no
+  other timer published, so a diagnostic updater's ticks publishing
+  `diagnostics` are not jobs of a controller path that lists it, and a
+  path whose outputs all have several timers is reported unverified
+  ("published by callbacks of more than one timer"). A job attributed
+  through an output is held for 10 s after that output's first publish
+  and judged only if the output still has one timer then (or at the end
+  of the run), so a second timer that starts publishing within that time
+  cannot be mistaken. `measure` reads the same:
   `measured.paths` for a timer path is start to the latest publish for
   `max` and the percentiles, start to the earliest for `min`, over the
   callbacks that published (its `n`), never the callback's elapsed time;

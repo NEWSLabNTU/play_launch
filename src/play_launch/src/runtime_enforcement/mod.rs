@@ -2505,13 +2505,14 @@ impl RuleEngine {
         if self.path_latency.is_empty() {
             return;
         }
-        // `JobEnd`: the elapsed time in `topic_hash` (`interception::jobs`).
-        // The timer's id (`handle`) is not needed: a callback is a job of the
-        // paths whose outputs it published.
-        for job in self
-            .path_latency
-            .timer_job(event.tid, event.topic_hash, event.monotonic_ns)
-        {
+        // `JobEnd`: the timer id in `handle`, the elapsed time in
+        // `topic_hash` (`interception::jobs`).
+        for job in self.path_latency.timer_job(
+            event.tid,
+            event.handle,
+            event.topic_hash,
+            event.monotonic_ns,
+        ) {
             self.judge_path_job(job, true);
         }
     }
@@ -2533,7 +2534,7 @@ impl RuleEngine {
             return;
         }
         let what = if timer {
-            "a timer callback of it ran"
+            "a timer callback of it took, from its start to its output's publish,"
         } else {
             "a job took, from its input's take to its output's publish,"
         };
@@ -2553,6 +2554,10 @@ impl RuleEngine {
     /// why. Judged at the end, so a path that pairs late is judged, not
     /// latched unverified by what came before its first job.
     fn report_unjudged_paths(&mut self, now_ns: u64) {
+        // Timer jobs still held for their outputs to settle are judged first.
+        for job in self.path_latency.flush() {
+            self.judge_path_job(job, true);
+        }
         let view = self.view.clone();
         for (i, why) in self.path_latency.unverified(&view.path_latency) {
             let key = &view.path_latency[i].key;
@@ -2580,6 +2585,11 @@ impl RuleEngine {
                     "no timer callback of it was seen to publish its outputs: callback \
                      boundaries are recorded for real-time processes and under \
                      --record-events"
+                        .to_string()
+                }
+                path_latency::Unverified::AmbiguousTimer => {
+                    "each of its outputs a timer callback published was published by callbacks \
+                     of more than one timer, so none tells which callbacks are its"
                         .to_string()
                 }
             };
@@ -7644,6 +7654,9 @@ mod tests {
         re.observe(&job_end(9, 42, 9_000, 28_000));
         // A later callback of it that published nothing: not judged.
         re.observe(&job_end(9, 42, 20_000, 60_000));
+        // The timer job is held for its output to settle; the end of the run
+        // judges it.
+        re.finish(100 * 1_000_000);
         let out = violations(&mut re, &tmp);
         assert_eq!(out.matches("path-latency-runtime").count(), 2, "{out}");
         assert!(
