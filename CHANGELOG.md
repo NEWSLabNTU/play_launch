@@ -45,6 +45,22 @@ allowance heavily.
   path it triggers. The scheduler (rlm derive) already routed them, so
   `check` and the plan now take the same route. On the autoware-contract
   trees no chain moves today: none routes through a call yet.
+- **Fixed:** a node's own take inside a callback no longer ends the
+  callback's job (#186). The interception layer treated every `rcl_take`
+  as the start of a new callback, but nodes also poll subscriptions from
+  inside a callback (Autoware's `take_data()`, `take_and_update()`,
+  `sub->take()`). A timer's job therefore ended at its first poll, and a
+  poll that found nothing left no job open. A take now counts as a
+  callback boundary only when an executor could have made it: its handle
+  is in a wait set the process waited on. On an Autoware planning
+  simulator run this left 18 timer paths, among them mrm_handler's,
+  vehicle_cmd_gate's and behavior_path_planner's, with no publish inside
+  their timer's job, so their `max_latency` was not judged. **Every reader
+  of a job's cost changes for polling callbacks:** `callbacks.json` and
+  Health's `rt_budget_exceeded` and `rt_callback_blocked` now charge the
+  work after the poll to the callback that did it. Before, they charged it
+  to the poll's own short job or to nothing, so their numbers were too
+  low. Expect them to rise for any node that polls.
 - **Changed:** rlm v0.3.67. The scheduler now routes an event chain
   through a service call (rlm K51), so a chain that crosses one is ranked
   as a chain rather than its nodes as unchained work. Four fixture plans

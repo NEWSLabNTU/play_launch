@@ -2124,7 +2124,8 @@ pub unsafe extern "C" fn rcl_wait(wait_set: *mut c_void, timeout: i64) -> rcl_re
     let Some(original) = runtime().and_then(|rt| rt.originals.wait) else {
         return RCL_RET_ERROR;
     };
-    jobs::before_wait(wait_set as usize);
+    // SAFETY: rcl_wait's own wait set.
+    unsafe { jobs::before_wait(wait_set) };
     // SAFETY: rcl_wait's own wait set.
     unsafe { spin::before_wait(wait_set) };
     unsafe { original(wait_set, timeout) }
