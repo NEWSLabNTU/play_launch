@@ -24,7 +24,7 @@
 //! next boundary. That is not the callback's, so such a process is marked.
 
 use crate::event::{EventKind, InterceptionEvent, monotonic_ns, thread_cpu_ns, tid};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use spsc_shm::Producer;
 use std::{
     cell::{Cell, RefCell},
@@ -93,14 +93,19 @@ static SHARED: AtomicBool = AtomicBool::new(false);
 /// Which thread waits on which wait set.
 static WAITERS: Mutex<Option<HashMap<usize, u32>>> = Mutex::new(None);
 /// The subscriptions, clients and services some wait set has held: the
-/// handles an executor takes. A take on any other handle is a poll.
-static WAITED: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
+/// handles an executor takes. A take on any other handle is a poll. Takes
+/// only read it, and readers do not block one another; a wait writes it
+/// only when its wait set holds something new (`LAST_WAITED`).
+static WAITED: RwLock<Option<HashSet<usize>>> = RwLock::new(None);
 
 thread_local! {
     static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
     /// rcl implements one take by calling another through the hooked symbol.
     static INSIDE: Cell<bool> = const { Cell::new(false) };
     static LAST_WAIT_SET: Cell<usize> = const { Cell::new(0) };
+    /// A fingerprint of the handles this thread's last wait set held, so a
+    /// wait whose set is unchanged takes no lock.
+    static LAST_WAITED: Cell<(usize, u64)> = const { Cell::new((0, 0)) };
 }
 
 /// Called once, when the process's ring opens.
@@ -160,7 +165,7 @@ fn before(
 }
 
 fn waited_on(id: usize) -> bool {
-    WAITED.lock().as_ref().is_some_and(|w| w.contains(&id))
+    WAITED.read().as_ref().is_some_and(|w| w.contains(&id))
 }
 
 /// The executor is about to wait on `wait_set`: whatever ran has ended.
@@ -172,12 +177,7 @@ pub(crate) unsafe fn before_wait(wait_set: *const c_void) {
     let Some(sink) = SINK.get() else {
         return;
     };
-    {
-        let mut guard = WAITED.lock();
-        let waited = guard.get_or_insert_default();
-        // SAFETY: as the caller promises.
-        unsafe { crate::spin::waited_handles(wait_set, |id| _ = waited.insert(id)) };
-    }
+    record_waited(wait_set);
     let wait_set = wait_set as usize;
     if LAST_WAIT_SET.with(|l| l.replace(wait_set)) != wait_set {
         let me = tid();
@@ -193,6 +193,32 @@ pub(crate) unsafe fn before_wait(wait_set: *const c_void) {
     if OPEN.with(|o| o.borrow().is_some()) {
         close(sink, &Reading::now());
     }
+}
+
+/// Adds the handles `wait_set` holds to [`WAITED`], unless this thread's
+/// last wait set held the same ones. rclcpp refills its wait set before every
+/// wait, nearly always with the same handles, so the write lock is taken
+/// when an entity is added, not once per wait.
+///
+/// # Safety
+///
+/// `wait_set` is null or an `rcl_wait_set_t *`.
+unsafe fn record_waited(wait_set: *const c_void) {
+    let (mut count, mut print) = (0usize, 0u64);
+    // SAFETY: as the caller promises.
+    unsafe {
+        crate::spin::waited_handles(wait_set, |id| {
+            count += 1;
+            print = print.rotate_left(7) ^ id as u64;
+        })
+    };
+    if LAST_WAITED.with(|l| l.replace((count, print))) == (count, print) {
+        return;
+    }
+    let mut guard = WAITED.write();
+    let waited = guard.get_or_insert_default();
+    // SAFETY: as the caller promises.
+    unsafe { crate::spin::waited_handles(wait_set, |id| _ = waited.insert(id)) };
 }
 
 fn close(sink: &Sink, now: &Reading) {
