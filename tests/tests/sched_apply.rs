@@ -693,14 +693,21 @@ fn composable_task_check_explain_names_the_modes_that_cannot_apply_it() {
 /// themselves run at, so this runs anywhere.
 #[test]
 fn a_schedule_changed_during_the_run_is_reported() {
+    let cpus = fixtures::usable_cpus();
+    let &[first, second, ..] = cpus.as_slice() else {
+        eprintln!("SKIP: a_schedule_changed_during_the_run_is_reported: needs two CPUs");
+        return;
+    };
     let env = fixtures::install_env();
     let tmp = tempfile::TempDir::new().unwrap();
     let sched = tmp.path().join("bringup.system.posix.yaml");
     std::fs::write(
         &sched,
-        "target: posix\npriority_assignment: manual\noverrides:\n  \
-         talker: { sched_class: SCHED_IDLE, core: 0 }\n  \
-         listener: { sched_class: SCHED_IDLE, core: 0 }\n",
+        format!(
+            "target: posix\npriority_assignment: manual\noverrides:\n  \
+             talker: {{ sched_class: SCHED_IDLE, core: {first} }}\n  \
+             listener: {{ sched_class: SCHED_IDLE, core: {first} }}\n"
+        ),
     )
     .unwrap();
     let work = tempfile::TempDir::new().unwrap();
@@ -739,7 +746,8 @@ fn a_schedule_changed_during_the_run_is_reported() {
     assert!(!journal().contains("sched_"), "{}", journal());
 
     let changed = std::process::Command::new("taskset")
-        .args(["--cpu-list", "--pid", "0,1", pid().trim()])
+        .args(["--cpu-list", "--pid", &format!("{first},{second}")])
+        .arg(pid().trim())
         .stdout(Stdio::null())
         .status()
         .expect("taskset");
@@ -751,9 +759,76 @@ fn a_schedule_changed_during_the_run_is_reported() {
     let line = line.lines().find(|l| l.contains("sched_changed")).unwrap();
     assert!(
         line.contains("talker")
-            && line.contains("has cpus 0,1, planned cpus 0")
+            && line.contains(&format!("has cpus {first},{second}, planned cpus {first}"))
             && !line.contains("listener"),
         "{line}"
+    );
+}
+
+/// Beside a real-time node no node is asked for its parameters, since that
+/// takes CPU time from it (#159), and Health says so; `check_parameters: on`
+/// asks. The talker's launch sets a parameter it never declares.
+#[test]
+fn a_run_with_real_time_nodes_asks_none_for_its_parameters() {
+    let env = fixtures::install_env();
+    let launch = fixtures::test_workspace_path("simple_test").join("launch/pure_nodes.launch.xml");
+    let run = |setting: &str| {
+        let work = tempfile::TempDir::new().unwrap();
+        let write = |name: &str, text: String| {
+            let path = work.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let sched = write(
+            "bringup.system.posix.yaml",
+            "target: posix\npriority_assignment: manual\noverrides:\n  \
+             talker: { sched_class: SCHED_FIFO, priority: 20, core: 0 }\n"
+                .to_string(),
+        );
+        let config = write(
+            "config.yaml",
+            format!("realtime: {{ check_parameters: {setting} }}\n"),
+        );
+        let mut cmd = fixtures::play_launch_cmd(&env);
+        cmd.current_dir(work.path())
+            .env("PLAY_LAUNCH_PARAM_PROBE_DELAY_S", "2")
+            .args(["launch", "--disable-web-ui", "--sched-apply", "warn"])
+            .arg("--sched")
+            .arg(&sched)
+            .arg("--config")
+            .arg(&config)
+            .arg(&launch)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let proc = ManagedProcess::spawn(&mut cmd).expect("spawn play_launch");
+        (work, proc)
+    };
+    let (asked, _on) = run("on");
+    let (spared, _auto) = run("auto");
+    let journal = |work: &tempfile::TempDir| {
+        std::fs::read_to_string(work.path().join("play_log/latest/health.jsonl"))
+            .unwrap_or_default()
+    };
+    // The run that asks shows how long the answer takes on this host.
+    let start = std::time::Instant::now();
+    while !journal(&asked).contains("param_ignored") {
+        assert!(
+            start.elapsed() < Duration::from_secs(25),
+            "the parameters were never compared: {}",
+            journal(&asked)
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(
+        !journal(&asked).contains("param_unchecked"),
+        "{}",
+        journal(&asked)
+    );
+    std::thread::sleep(Duration::from_secs(4));
+    let text = journal(&spared);
+    assert!(
+        text.contains("param_unchecked") && !text.contains("param_ignored"),
+        "{text}"
     );
 }
 
@@ -889,6 +964,9 @@ fn an_unplanned_real_time_thread_on_a_planned_cpu_is_reported() {
         );
         return;
     }
+    // Not the first, where the other tests pin their nodes.
+    let cpus = fixtures::usable_cpus();
+    let cpu = cpus[1.min(cpus.len() - 1)];
     let env = fixtures::install_env();
     let launch = fixtures::test_workspace_path("simple_test").join("launch/pure_nodes.launch.xml");
     let run = |config: &str| {
@@ -896,8 +974,10 @@ fn an_unplanned_real_time_thread_on_a_planned_cpu_is_reported() {
         let sched = work.path().join("bringup.system.posix.yaml");
         std::fs::write(
             &sched,
-            "target: posix\npriority_assignment: manual\noverrides:\n  \
-             talker: { sched_class: SCHED_FIFO, priority: 20, core: 1 }\n",
+            format!(
+                "target: posix\npriority_assignment: manual\noverrides:\n  \
+                 talker: {{ sched_class: SCHED_FIFO, priority: 20, core: {cpu} }}\n"
+            ),
         )
         .unwrap();
         let config_file = work.path().join("config.yaml");
@@ -928,7 +1008,9 @@ fn an_unplanned_real_time_thread_on_a_planned_cpu_is_reported() {
     let log = watched.path().join("play_log/latest");
     let own = || read(&log.join("node/talker/pid")).trim().to_string();
     let totals = || read(&log.join("rt_cpus.json"));
-    until("the CPU watched", &|| totals().contains("\"cpu\": 1"));
+    until("the CPU watched", &|| {
+        totals().contains(&format!("\"cpu\": {cpu},"))
+    });
     // Two readings with the plan's own node running.
     std::thread::sleep(Duration::from_secs(11));
     let journal = || read(&log.join("health.jsonl"));
@@ -958,9 +1040,12 @@ fn an_unplanned_real_time_thread_on_a_planned_cpu_is_reported() {
         std::thread::sleep(Duration::from_millis(200));
     }
     until("the unplanned thread reported", &|| {
-        journal().contains(&format!("rt_foreign_thread:1:{}", read(&foreign).trim()))
+        journal().contains(&format!(
+            "rt_foreign_thread:{cpu}:{}",
+            read(&foreign).trim()
+        ))
     });
-    assert!(!journal().contains(&format!("rt_foreign_thread:1:{}", own())));
+    assert!(!journal().contains(&format!("rt_foreign_thread:{cpu}:{}", own())));
     assert!(!totals().contains(&mine), "{}", totals());
     assert!(!other.path().join("play_log/latest/rt_cpus.json").exists());
 }
@@ -1123,8 +1208,13 @@ fn the_contract_is_judged_on_time_while_real_time_nodes_hold_the_cpus() {
         return;
     }
     // The last two, whose numbers are above the count `taskset` leaves.
-    let cpus = std::thread::available_parallelism().unwrap().get();
-    let (first, second) = (cpus - 2, cpus - 1);
+    let cpus = fixtures::usable_cpus();
+    let &[.., first, second] = cpus.as_slice() else {
+        eprintln!(
+            "SKIP: the_contract_is_judged_on_time_while_real_time_nodes_hold_the_cpus: needs two CPUs"
+        );
+        return;
+    };
     let env = fixtures::install_env();
     let judged = |monitor: &str| {
         let work = tempfile::TempDir::new().unwrap();
@@ -1270,7 +1360,13 @@ fn real_time_composables_run_their_most_urgent_callback_first() {
         return;
     }
     let env = fixtures::install_env();
-    let cpus = std::thread::available_parallelism().unwrap().get();
+    let cpus = fixtures::usable_cpus();
+    let &[.., before_last, last] = cpus.as_slice() else {
+        eprintln!(
+            "SKIP: real_time_composables_run_their_most_urgent_callback_first: needs two CPUs"
+        );
+        return;
+    };
     let probe = |cpu: usize, setting: &'static str| {
         let env = env.clone();
         std::thread::spawn(move || {
@@ -1402,7 +1498,7 @@ fn real_time_composables_run_their_most_urgent_callback_first() {
             (setting, analysed, longest_answer_ms(&run), started)
         })
     };
-    let runs = [probe(cpus - 1, "auto"), probe(cpus - 2, "stock")];
+    let runs = [probe(last, "auto"), probe(before_last, "stock")];
     let [ranked, stock] = runs.map(|r| r.join().unwrap());
     let (_, bound, (answers, longest), log) = &ranked;
     assert!(*answers > 500, "only {answers} answers\n{log}");

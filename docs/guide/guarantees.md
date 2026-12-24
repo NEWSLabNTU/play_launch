@@ -319,7 +319,7 @@ Plan conformance: the image realises the plan.
   Evidence: `realization-unmatched` (check), `realization-unstated` (check), `realization-unusable` (check).
 - **Enforced while it runs: partly.** With `--block-unauthorized-endpoints` a node cannot create a publisher or subscription on a topic the plan does not name. It is off by default, and services are not covered. For scheduling see P19.
   Evidence: `block_unauthorized_endpoints_writes_allowlist_file` (test).
-- **Monitored while it runs: partly.** Undeclared topics, message types, QoS and parameters are compared with the plan while it runs. The scheduling the kernel holds is P19's.
+- **Monitored while it runs: partly.** Undeclared topics, message types, QoS and parameters are compared with the plan while it runs; the parameters not in a run with real-time nodes, unless `realtime.check_parameters: on`. The scheduling the kernel holds is P19's.
   Evidence: `graph-deviation-runtime` (monitor), `consistency-runtime` (monitor), `qos-match-runtime` (monitor), `param_drift` (Health page).
 
 ### P17

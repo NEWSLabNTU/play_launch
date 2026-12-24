@@ -7,8 +7,9 @@ the same contract and platform file. Then it adds a more urgent node the first
 analysis does not know: that analysis must now be exceeded, or the comparison
 could not have failed, and the analysis that does know it must hold.
 
-usage: bound.py <play_launch> <out-dir> <cpu> [seconds]
-Needs a CPU for each of the two runs: <cpu> and <cpu> + 1.
+usage: bound.py <play_launch> <out-dir> <cpu>[,<cpu>] [seconds]
+Needs a CPU for each of the two runs: the two given, else <cpu> and <cpu> + 1.
+Name both where the next one is the first one's SMT sibling or is offline.
 """
 
 import json, os, re, signal, subprocess, sys, time
@@ -131,12 +132,17 @@ def observed(where: Path) -> tuple[dict, int, list[str]]:
 
 
 def main() -> int:
-    play, out, cpu = sys.argv[1], Path(sys.argv[2]).resolve(), int(sys.argv[3])
+    play, out = sys.argv[1], Path(sys.argv[2]).resolve()
+    cpus = [int(c) for c in sys.argv[3].split(",")]
+    cpu, second = cpus[0], cpus[1] if len(cpus) > 1 else cpus[0] + 1
+    online = os.sched_getaffinity(0) | {int(c) for c in cpus}
+    if second not in online:
+        sys.exit(f"CPU {second} is not available: name two CPUs, as in `just --set bound_cpus 4,6 bound`")
     seconds = int(sys.argv[4]) if len(sys.argv) > 4 else 30
     quiet, busy, unaware = out / "quiet", out / "busy", out / "unaware"
     write(quiet, cpu, False, False)
-    write(busy, cpu + 1, True, True)
-    write(unaware, cpu + 1, False, False)
+    write(busy, second, True, True)
+    write(unaware, second, False, False)
     runs = [start(play, w, 60 + os.getpid() % 40 + i) for i, w in enumerate((quiet, busy))]
     time.sleep(seconds)
     for r in runs:

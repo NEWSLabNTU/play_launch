@@ -1019,12 +1019,22 @@ Kernel-level notes:
 
 A schedule alone does not bound a delay. At launch play_launch reads what else
 real-time work depends on and names each weakness: a kernel that is not
-PREEMPT_RT, a CPU frequency that changes with load, a deep idle state, other
-work or device interrupts on the real-time CPUs, transparent huge pages, and
-memory that is not locked. The same list is in `play_launch verify` (for all
+PREEMPT_RT, a CPU frequency that changes with load, a deep idle state, a second
+online CPU on a real-time core, CPUs of different types where a node may run on
+any, device interrupts on the real-time CPUs, transparent huge pages, and memory
+that is not locked. The same list is in `play_launch verify` (for all
 CPUs), on the Health page (`rt_host`) and, with every value read, in
 `play_log/<run>/host_model.json`. It does not stop a launch, `strict` included.
 The values are not yet compared with the ones the plan was made for.
+
+Two of these are judged for each real-time node before a run, when you pass
+`check --host play_log/<run>/host_model.json`:
+
+- `core-types-mixed`: its CPUs are of different types (P-cores and E-cores), so
+  one `budget` does not hold on all of them. Give it CPUs of one type and measure
+  its budget there.
+- `core-shared`: its core has two CPUs online (hyperthreading), and a thread on
+  the other one slows it. Take one of them offline.
 
 `check --explain` prints what the guarantees assume for your plan, and whether
 each assumption is enforced, monitored or only assumed.
@@ -1050,6 +1060,34 @@ realtime:
 The Health page reports `rt_memory_not_locked` when a lock was asked for and the
 kernel holds none, and `rt_disk_fault` when a real-time node waited for the disk
 more than a minute after it started.
+
+**Parameters are not compared.** In other runs play_launch asks each node for its
+parameters, 15 s after startup completes and every 10 minutes after that, and
+the Health page reports one that differs from the launch. Asking takes CPU time
+from real-time nodes at their own priority, even when it is another node that is
+asked, so a run with real-time nodes does not do it. The Health page says so
+(`param_unchecked`), and a mix of sim time and wall time then goes unreported
+too. To compare them anyway:
+
+```yaml
+realtime:
+  check_parameters: on   # auto (default) | on | off
+```
+
+**Delays from the machine's own devices.** Isolating CPUs does not stop all of
+them. Two found on a laptop
+([report](../reports/rt-laptop/README.md)), neither fixed by `isolcpus`:
+
+- An Intel graphics chip that wakes from power saving held one CPU at a time for
+  about 1 ms, every 20 to 39 s. Keep it awake: write `on` to
+  `/sys/bus/pci/devices/0000:00:02.0/power/control` as root, from a udev rule if
+  it is to last. play_launch does not detect this one.
+- Wi-Fi interrupts stayed on the reserved CPUs despite `irqaffinity`. The host
+  check above reports them. Move each with
+  `/proc/irq/<n>/smp_affinity_list`, after every boot.
+
+Look for such delays with `cyclictest` or `rtla timerlat` for an hour under load
+before you trust a real-time plan.
 
 ### 2.7 Unplanned threads on the real-time CPUs
 
@@ -1242,11 +1280,11 @@ priority, and no callback budget covers them. To measure it on the target:
    seen, not a proven bound.
 
 Trace the system as it will run. That burst came when play_launch asked the
-nodes for their parameters, which it does 15 s after startup completes and every
-10 minutes after that (#159). With the later checks put off past the end of the
-run (`PLAY_LAUNCH_PARAM_PROBE_PERIOD_S`), the largest was 375 us in 10 ms and
-889 us in 100 ms. A term measured that way holds only for a run started that way,
-and only after its first check.
+nodes for their parameters, which it no longer does beside real-time nodes
+([2.6](#26-the-host-and-locked-memory)). Without it the largest was 375 us in
+10 ms and 889 us in 100 ms. Another program that starts, stops or asks nodes on
+the same DDS domain while the system runs can cause such a burst too, so trace
+with everything that will run beside it.
 
 `middleware_locks` is charged once per job, its `longest` hold, only when
 its `protocol` is `ceiling` or `stack`: those protocols let a job wait for at

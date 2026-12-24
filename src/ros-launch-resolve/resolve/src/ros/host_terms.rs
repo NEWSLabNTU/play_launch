@@ -8,7 +8,10 @@
 use ros_launch_manifest_types::duration::Duration;
 use ros_launch_rt_engine::{Arrival, Blocking, Fact, Load, Ns};
 use serde::Deserialize;
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 const MS: Ns = 1_000_000;
 /// Linux 6.12 and later: a server above every fixed priority gives ordinary
@@ -35,6 +38,12 @@ struct File {
 struct Model {
     #[serde(default)]
     facts: BTreeMap<String, Reading>,
+    /// The CPUs of each core type, where there is more than one.
+    #[serde(default)]
+    core_types: BTreeMap<String, Vec<u32>>,
+    /// The online CPUs of each core that has several.
+    #[serde(default)]
+    core_siblings: Vec<Vec<u32>>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -186,6 +195,25 @@ impl Host {
             out.extend(a.trim().parse::<u32>().ok()?..=b.trim().parse().ok()?);
         }
         Some(out)
+    }
+
+    /// The CPUs of each core type; empty where they are alike or unread.
+    pub fn core_types(&self) -> &BTreeMap<String, Vec<u32>> {
+        static NONE: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+        self.model.as_ref().map_or(&NONE, |m| &m.core_types)
+    }
+
+    /// The online CPUs of each core that has several.
+    pub fn core_siblings(&self) -> &[Vec<u32>] {
+        self.model.as_ref().map_or(&[], |m| &m.core_siblings)
+    }
+
+    /// The CPUs of the partition the run's `SCHED_DEADLINE` threads had.
+    pub fn partition_cpus(&self) -> Option<BTreeSet<u32>> {
+        self.value("reservation_partition_cpus")?
+            .split(',')
+            .map(|c| c.trim().parse().ok())
+            .collect()
     }
 
     /// How many CPUs the partition of the `SCHED_DEADLINE` threads has, and

@@ -419,6 +419,9 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
             }
         }
         index.merge_diagnostics.extend(responses.diagnostics());
+        index
+            .merge_diagnostics
+            .extend(crate::ros::host_cores::check(&derived, &host));
         // Phase 93 S5: the platform file's budgets are a timer's work when
         // its contract states none.
         if let Ok(file) = ros_launch_manifest_sched::parse_platform_file(&resolved.path) {
