@@ -157,8 +157,8 @@ CONSUMING_PATTERNS = [
     # recovery rules; and a hazard's requirement traced into every finding
     # about it and into `--explain`'s sentence, which is the only place the
     # analysis's id meets the verdict.
-    # rlm K55 (#190): `visibility`/`exports` re-judged on the merged tree,
-    # and the model's `visibility`/`closed` derived from them.
+    # rlm K55 (#190): `visibility`/`exports` read into rlm's MergedView of the
+    # merged tree, judged by rlm's findings_merged and wiring_facts.
     (r"resolve/src/ros/visibility\.rs$", "visibility on the merged tree (K55)"),
     (r"resolve/src/ros/safety_function\.rs$", "final-element rules (phase 100)"),
     (r"resolve/src/ros/independence\.rs$", "independence rules (phase 101)"),
