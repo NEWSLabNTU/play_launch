@@ -1268,9 +1268,39 @@ RankedPlan {
 RankedPlan {
     items: [
         RankItem {
+            node: "/s/operator",
+            path: "operate",
+            fine_group: 0,
+            coarse_group: Some(
+                "s.stop",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.stop segment drain 1/2)",
+        },
+        RankItem {
+            node: "/s/handler",
+            path: "decide",
+            fine_group: 0,
+            coarse_group: Some(
+                "s.stop",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.stop segment drain 2/2)",
+        },
+        RankItem {
+            node: "/s/sensor",
+            path: "sample",
+            fine_group: 1,
+            coarse_group: Some(
+                "s.stop",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.stop boundary RM period=1ms)",
+        },
+        RankItem {
             node: "/s/ctrl",
             path: "control",
-            fine_group: 0,
+            fine_group: 2,
             coarse_group: Some(
                 "s.plan",
             ),
@@ -1280,7 +1310,7 @@ RankedPlan {
         RankItem {
             node: "/s/planner",
             path: "plan",
-            fine_group: 1,
+            fine_group: 3,
             coarse_group: Some(
                 "s.plan",
             ),
@@ -1290,7 +1320,7 @@ RankedPlan {
         RankItem {
             node: "/s/sensor",
             path: "sample",
-            fine_group: 2,
+            fine_group: 4,
             coarse_group: Some(
                 "s.plan",
             ),
@@ -1299,41 +1329,21 @@ RankedPlan {
         },
         RankItem {
             node: "/s/handler",
-            path: "decide",
-            fine_group: 3,
-            coarse_group: None,
-            tie_group: Some(
-                3,
-            ),
-            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=5)",
-        },
-        RankItem {
-            node: "/s/handler",
             path: "relay",
-            fine_group: 3,
+            fine_group: 5,
             coarse_group: None,
             tie_group: Some(
-                3,
-            ),
-            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=5)",
-        },
-        RankItem {
-            node: "/s/operator",
-            path: "operate",
-            fine_group: 3,
-            coarse_group: None,
-            tie_group: Some(
-                3,
+                5,
             ),
             provenance: "derived(chain_aware: non-chain criticality=None budget_ms=5)",
         },
         RankItem {
             node: "/s/monitor",
             path: "check",
-            fine_group: 4,
+            fine_group: 6,
             coarse_group: None,
             tie_group: Some(
-                4,
+                6,
             ),
             provenance: "derived(chain_aware: non-chain criticality=None budget_ms=1000)",
         },
@@ -2947,37 +2957,44 @@ RankedPlan {
 RankedPlan {
     items: [
         RankItem {
+            node: "/safety/brake_controller",
+            path: "apply_brake",
+            fine_group: 0,
+            coarse_group: Some(
+                "safety.stop",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: safety.stop boundary RM period=33.333333333333336ms)",
+        },
+        RankItem {
             node: "/safety/obstacle_detector",
             path: "declare_lost",
-            fine_group: 0,
-            coarse_group: None,
-            tie_group: Some(
-                0,
+            fine_group: 1,
+            coarse_group: Some(
+                "safety.stop",
             ),
-            provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=2)",
+            tie_group: None,
+            provenance: "derived(chain_aware: safety.stop segment drain 1/1)",
         },
         RankItem {
             node: "/safety/lidar_driver",
             path: "sample",
-            fine_group: 1,
-            coarse_group: None,
-            tie_group: Some(
-                1,
-            ),
-            provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=20)",
-        },
-        RankItem {
-            node: "/safety/brake_controller",
-            path: "apply_brake",
             fine_group: 2,
-            coarse_group: None,
-            tie_group: Some(
-                2,
+            coarse_group: Some(
+                "safety.stop",
             ),
-            provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=33.333333333333336)",
+            tie_group: None,
+            provenance: "derived(chain_aware: safety.stop boundary RM period=20ms)",
         },
     ],
-    warnings: [],
+    warnings: [
+        ChainFeasibleWithoutWcet {
+            chain: "safety.stop",
+            boundaries_without_wcet: [
+                "/safety/brake_controller/apply_brake",
+            ],
+        },
+    ],
 }
 == contract_fault_late/launch/bringup.launch.xml
 RankedPlan {
@@ -3039,34 +3056,34 @@ RankedPlan {
 RankedPlan {
     items: [
         RankItem {
+            node: "/safety/brake_controller",
+            path: "emergency_stop",
+            fine_group: 0,
+            coarse_group: Some(
+                "safety.stop",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: safety.stop segment drain 1/2)",
+        },
+        RankItem {
             node: "/safety/obstacle_detector",
             path: "declare_lost",
             fine_group: 0,
-            coarse_group: None,
-            tie_group: Some(
-                0,
+            coarse_group: Some(
+                "safety.stop",
             ),
-            provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=2)",
-        },
-        RankItem {
-            node: "/safety/brake_controller",
-            path: "emergency_stop",
-            fine_group: 1,
-            coarse_group: None,
-            tie_group: Some(
-                1,
-            ),
-            provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=5)",
+            tie_group: None,
+            provenance: "derived(chain_aware: safety.stop segment drain 2/2)",
         },
         RankItem {
             node: "/safety/lidar_driver",
             path: "sample",
-            fine_group: 2,
-            coarse_group: None,
-            tie_group: Some(
-                2,
+            fine_group: 1,
+            coarse_group: Some(
+                "safety.stop",
             ),
-            provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=20)",
+            tie_group: None,
+            provenance: "derived(chain_aware: safety.stop boundary RM period=20ms)",
         },
     ],
     warnings: [],
@@ -5302,44 +5319,77 @@ RankedPlan {
             node: "/estop_op",
             path: "on_timer",
             fine_group: 0,
-            coarse_group: None,
-            tie_group: Some(
-                0,
+            coarse_group: Some(
+                "sys.estop_tight",
             ),
-            provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=33.333333333333336)",
+            tie_group: None,
+            provenance: "derived(chain_aware: sys.estop_tight boundary RM period=33.333333333333336ms)",
+        },
+        RankItem {
+            node: "/handler",
+            path: "call_mrm",
+            fine_group: 1,
+            coarse_group: Some(
+                "sys.estop_tight",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: sys.estop_tight segment drain 1/1)",
+        },
+        RankItem {
+            node: "/estop_op",
+            path: "on_timer",
+            fine_group: 2,
+            coarse_group: Some(
+                "sys.estop",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: sys.estop boundary RM period=33.333333333333336ms)",
+        },
+        RankItem {
+            node: "/handler",
+            path: "call_mrm",
+            fine_group: 3,
+            coarse_group: Some(
+                "sys.estop",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: sys.estop segment drain 1/1)",
         },
         RankItem {
             node: "/handler",
             path: "on_timer",
-            fine_group: 1,
+            fine_group: 4,
             coarse_group: None,
             tie_group: Some(
-                1,
+                4,
             ),
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=100)",
         },
         RankItem {
             node: "/handler",
-            path: "call_mrm",
-            fine_group: 2,
-            coarse_group: None,
-            tie_group: Some(
-                2,
-            ),
-            provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=149)",
-        },
-        RankItem {
-            node: "/handler",
             path: "driver_exit",
-            fine_group: 2,
+            fine_group: 5,
             coarse_group: None,
             tie_group: Some(
-                2,
+                5,
             ),
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=149)",
         },
     ],
-    warnings: [],
+    warnings: [
+        ChainFeasibleWithoutWcet {
+            chain: "sys.estop",
+            boundaries_without_wcet: [
+                "/estop_op/on_timer",
+            ],
+        },
+        ChainFeasibleWithoutWcet {
+            chain: "sys.estop_tight",
+            boundaries_without_wcet: [
+                "/estop_op/on_timer",
+            ],
+        },
+    ],
 }
 == contract_takeover_exit/launch/bringup.launch.xml
 RankedPlan {

@@ -8,7 +8,12 @@ allowance heavily.
 
 ## Unreleased
 
-- **Changed:** rlm v0.3.67.
+- **Changed:** rlm v0.3.67. The scheduler now routes an event chain
+  through a service call (rlm K51), so a chain that crosses one is ranked
+  as a chain rather than its nodes as unchained work. Four fixture plans
+  move: `contract_chain_sampled_route` (`s.stop`), `contract_fault_latch`
+  and `contract_fault_service` (`safety.stop`), and
+  `contract_takeover_chain_budget` (`sys.estop`, `sys.estop_tight`).
 - **Fixed:** a link's clock offset bound reaches a real run (#99). rlm
   v0.3.66 made clock agreement a bound (`measured.<target>.clock_offset.<link>`
   in the platform file, ε), and the run-time engine already reads it: a
