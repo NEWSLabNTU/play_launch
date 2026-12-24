@@ -486,6 +486,79 @@ fn test_crashed_composable_is_reloaded() {
     );
 }
 
+/// A reload keeps the crashed process's log (#181): the isolated container
+/// opens a composable's `out`/`err` with `O_TRUNC` at each fork, so the
+/// previous process's files are renamed to `out.1`/`err.1` before the load
+/// is sent again, and the plain names hold the new process's output.
+#[test]
+fn test_a_reload_keeps_the_crashed_process_log() {
+    let run = CrashRun::start(
+        &isolated_launch_file(),
+        "event_container",
+        &["--composable-respawn", "on-crash"],
+        None,
+    );
+    let dir = run
+        .stdout
+        .parent()
+        .unwrap()
+        .join("play_log/latest/load_node/talker");
+    // The talker logs a line a second; wait for one, and keep what the
+    // process wrote before it dies.
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let mut before = String::new();
+    while std::time::Instant::now() < deadline {
+        before = read("out") + &read("err");
+        if before.contains("Publishing") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(
+        before.contains("Publishing"),
+        "the talker wrote nothing into {}",
+        dir.display()
+    );
+
+    // The talker is the child whose log is this directory's: abort the one
+    // whose command line names it.
+    let victim = run
+        .children(2)
+        .into_iter()
+        .find(|pid| {
+            std::fs::read(format!("/proc/{pid}/cmdline"))
+                .is_ok_and(|c| String::from_utf8_lossy(&c).contains("Talker"))
+        })
+        .expect("the talker's process");
+    unsafe {
+        libc::kill(victim as i32, libc::SIGABRT);
+    }
+    assert!(
+        run.wait_for(LOADED, 3, Duration::from_secs(60)),
+        "the crashed composable was not loaded again:\n{}",
+        run.tail()
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while std::time::Instant::now() < deadline
+        && !(read("out") + &read("err")).contains("Publishing")
+    {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    let kept = read("out.1") + &read("err.1");
+    assert!(
+        kept.starts_with(&before),
+        "out.1/err.1 do not hold the crashed process's log.\nbefore the crash:\n{before}\n\
+         kept:\n{kept}"
+    );
+    let now = read("out") + &read("err");
+    assert!(
+        now.contains("Publishing") && !now.starts_with(&before),
+        "the plain names do not hold the new process's output:\n{now}"
+    );
+}
+
 /// The crash-loop bound: with `composable_respawn_max_restarts: 1`, a second
 /// crash inside the window leaves the composable Failed and says so, while
 /// its sibling's first crash is still reloaded.

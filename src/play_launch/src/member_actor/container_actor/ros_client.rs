@@ -252,14 +252,11 @@ pub(super) async fn call_load_node_service(
 
     // Create per-node output directory for isolated container logging
     let output_dir = params.output_dir.clone();
-    if !output_dir.as_os_str().is_empty()
-        && let Err(e) = std::fs::create_dir_all(&output_dir)
-    {
-        warn!(
-            "{}: Failed to create output dir for {}: {}",
-            container_name, params.composable_name, e
-        );
-    }
+    crate::execution::context::prepare_composable_output_dir(
+        &container_name,
+        &params.composable_name,
+        &output_dir,
+    );
 
     // Build LoadNode request
     let mut extra_arguments = crate::ros::parameter_conversion::convert_parameters_to_ros(
