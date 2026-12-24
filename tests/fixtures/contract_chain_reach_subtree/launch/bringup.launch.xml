@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<!-- rlm K49 (autoware-contract #144): a scope's event chain routes within its subtree. -->
+<launch>
+  <node pkg="demo_nodes_cpp" exec="talker" name="driver" namespace="/"/>
+  <include file="$(dirname)/perception.launch.xml"/>
+  <include file="$(dirname)/planning.launch.xml"/>
+</launch>

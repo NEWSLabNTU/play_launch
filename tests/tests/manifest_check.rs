@@ -3726,9 +3726,13 @@ fn v061_exact_joins_reading_reactions_and_included_twice() {
     assert!(!out.contains("reaction-unreachable"), "{out}");
     assert!(!out.contains("reaction-within"), "{out}");
     // #33: the heartbeat timer's tick is charged on the chain's first hop.
+    // The chain is stated at the root since rlm K49 (it spans the handler's
+    // scope and the gate's), where the route search reaches the gate's
+    // timer directly: the same 200ms, its tick as sampling cost.
     assert!(
-        line("warning[chain-latency]: event chain 's.heartbeat_stop'")
-            .is_some_and(|l| l.contains("(+100.00ms sampling) = 200.00ms")),
+        line("warning[chain-latency]: event chain 's.heartbeat_stop'").is_some_and(
+            |l| l.contains("= 200.00ms (100.00ms event-segment + 100.00ms sampling_cost)")
+        ),
         "{out}"
     );
     // #29 and #84: two instances, each deviated by the contract's own key.
@@ -3777,10 +3781,11 @@ fn contracts_roots_are_searched_in_order() {
         let name = format!("{f}.contract.yaml");
         std::fs::copy(dir.join(&name), second.join("_/launch").join(&name)).unwrap();
     }
-    let sys = std::fs::read_to_string(dir.join("sys.contract.yaml")).unwrap();
+    // The chain is the root's since rlm K49.
+    let bringup = std::fs::read_to_string(dir.join("bringup.contract.yaml")).unwrap();
     std::fs::write(
-        first.join("_/launch/sys.contract.yaml"),
-        sys.replace("max_latency: 150ms", "max_latency: 250ms"),
+        first.join("_/launch/bringup.contract.yaml"),
+        bringup.replace("max_latency: 150ms", "max_latency: 250ms"),
     )
     .unwrap();
     let (code, out) = check_launch(
@@ -3798,7 +3803,7 @@ fn contracts_roots_are_searched_in_order() {
         out.contains("4 contract(s): 4 overlay, 0 provider"),
         "{out}"
     );
-    // The deployment's sys contract won: its chain meets 250 ms.
+    // The deployment's bringup contract won: its chain meets 250 ms.
     assert!(!out.contains("event chain 's.heartbeat_stop'"), "{out}");
     // Given the other way round, the shared one wins.
     let (_, out) = check_launch(
@@ -6362,6 +6367,53 @@ fn a_chain_is_routed_beside_a_cycle_elsewhere_in_its_scope() {
         ),
         "{out}"
     );
+}
+
+/// rlm K49 (ros-contract #118, autoware-contract #144): a scope's event
+/// chain is routed only within its scope's subtree, as derive routes it.
+/// The fixture is rlm's shared model
+/// (`chain_reach_subtree.system_model.yaml`, copied beside the launch tree
+/// from derive/tests/fixtures) as a launch tree. `/perception/overreach`
+/// needs the planner, outside `/perception`: it is unrouted, where the
+/// reaction walk used to route it over the planner and judge 55ms against
+/// its 40ms. `end_to_end` spans both children and `detect` stays inside
+/// its scope: both are routed and clean.
+#[test]
+fn a_scope_chain_is_routed_only_within_its_subtree() {
+    // The launch tree is the shared model: the same scopes, nodes, topics
+    // and chains (a drift guard; refresh the copy when rlm regenerates it).
+    let model =
+        std::fs::read_to_string(fixtures::repo_root().join(
+            "tests/fixtures/contract_chain_reach_subtree/chain_reach_subtree.system_model.yaml",
+        ))
+        .unwrap();
+    for name in [
+        "/perception/cropbox:",
+        "/perception/detector:",
+        "/planning/planner:",
+        "/driver:",
+        "/perception/overreach:",
+        "/perception/detect:",
+        "//end_to_end:",
+        "//unbudgeted:",
+    ] {
+        assert!(model.contains(name), "the shared model has no {name}");
+    }
+
+    let (code, out) = check_fixture_out("contract_chain_reach_subtree");
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("warning[chain-unrouted]") && out.contains("'overreach'"),
+        "{out}"
+    );
+    assert!(!out.contains("reaction route"), "{out}");
+    for chain in ["'end_to_end'", "'detect'"] {
+        assert!(
+            !out.lines().any(|l| l.contains(chain)
+                && (l.contains("chain-unrouted") || l.contains("chain-latency"))),
+            "{chain}: {out}"
+        );
+    }
 }
 
 /// autoware-contract #47: a chain's route crosses the fewest sampled reads.

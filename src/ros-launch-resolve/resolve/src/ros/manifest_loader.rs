@@ -6824,12 +6824,24 @@ fn check_scope_path_critical_path(
                 .iter()
                 .map(String::as_str)
                 .collect();
+            // rlm K49 (ros-contract #118): a scope's event chain bounds its
+            // own subtree, "considering only nodes within the scope's
+            // subtree", as derive routes it. The walk used to run over the
+            // whole tree's paths, so a chain whose route left its scope (the
+            // MRM levels, autoware-contract #144) was judged here and skipped
+            // by derive. It walks only the subtree's paths now; a chain that
+            // needs a node outside it is unrouted, as derive's NoEndpoints.
+            let in_scope: Vec<ResolvedNodePath> = node_paths
+                .iter()
+                .filter(|p| subgraph.contains_node(&p.node_fqn))
+                .cloned()
+                .collect();
             let Some(w) = walk_chain(
                 &scope_path.input_topics,
                 &sinks,
                 &index.topics,
                 &index.services,
-                node_paths,
+                &in_scope,
                 graph,
             ) else {
                 // autoware-contract #46: no route at all. Say so, naming the
