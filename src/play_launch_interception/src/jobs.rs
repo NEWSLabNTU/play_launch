@@ -11,6 +11,14 @@
 //! the real-time ones: a boundary costs about 0.5 us, most of it two system
 //! calls.
 //!
+//! A take is a boundary only when an executor took it: its handle is in a
+//! wait set the process waited on. A node may also take a subscription
+//! itself, inside a callback (a polling subscriber: Autoware's
+//! `take_data()`, `take_and_update()`, `sub->take()`), from a callback group
+//! no executor waits on. That take is part of the callback that makes it, so
+//! the job it is in stays open; before, it ended a timer's job at its first
+//! poll, and the job's cost and every publish after the poll were lost to it.
+//!
 //! When several threads wait on one wait set (a multi-threaded executor), a
 //! thread that finished its callback blocks on the executor's lock before the
 //! next boundary. That is not the callback's, so such a process is marked.
@@ -20,7 +28,8 @@ use parking_lot::Mutex;
 use spsc_shm::Producer;
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    ffi::c_void,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering::Relaxed},
@@ -83,6 +92,9 @@ static SINK: OnceLock<Sink> = OnceLock::new();
 static SHARED: AtomicBool = AtomicBool::new(false);
 /// Which thread waits on which wait set.
 static WAITERS: Mutex<Option<HashMap<usize, u32>>> = Mutex::new(None);
+/// The subscriptions, clients and services some wait set has held: the
+/// handles an executor takes. A take on any other handle is a poll.
+static WAITED: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
 
 thread_local! {
     static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
@@ -123,6 +135,10 @@ fn before(
     let Some(sink) = SINK.get() else {
         return call();
     };
+    if trigger != Trigger::Timer && !waited_on(id) {
+        // A poll inside whatever runs: not a callback of its own.
+        return call();
+    }
     if INSIDE.with(|i| i.replace(true)) {
         return call();
     }
@@ -143,11 +159,26 @@ fn before(
     ret
 }
 
+fn waited_on(id: usize) -> bool {
+    WAITED.lock().as_ref().is_some_and(|w| w.contains(&id))
+}
+
 /// The executor is about to wait on `wait_set`: whatever ran has ended.
-pub(crate) fn before_wait(wait_set: usize) {
+///
+/// # Safety
+///
+/// `wait_set` is null or the `rcl_wait_set_t *` rcl_wait was called with.
+pub(crate) unsafe fn before_wait(wait_set: *const c_void) {
     let Some(sink) = SINK.get() else {
         return;
     };
+    {
+        let mut guard = WAITED.lock();
+        let waited = guard.get_or_insert_default();
+        // SAFETY: as the caller promises.
+        unsafe { crate::spin::waited_handles(wait_set, |id| _ = waited.insert(id)) };
+    }
+    let wait_set = wait_set as usize;
     if LAST_WAIT_SET.with(|l| l.replace(wait_set)) != wait_set {
         let me = tid();
         let other = WAITERS
@@ -197,6 +228,79 @@ fn job_event(open: &Open, end: &Reading, shared: bool) -> InterceptionEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::spin::WaitSet;
+    use std::time::Duration;
+
+    /// A handle as rcl lays it out: `struct { impl *; }`.
+    #[repr(C)]
+    struct Handle(usize);
+
+    fn wait_set(subscriptions: &[*const c_void]) -> WaitSet {
+        WaitSet {
+            subscriptions: subscriptions.as_ptr(),
+            size_of_subscriptions: subscriptions.len(),
+            guard_conditions: std::ptr::null(),
+            size_of_guard_conditions: 0,
+            timers: std::ptr::null(),
+            size_of_timers: 0,
+            clients: std::ptr::null(),
+            size_of_clients: 0,
+            services: std::ptr::null(),
+            size_of_services: 0,
+        }
+    }
+
+    /// Autoware's timers poll their inputs (`take_data()`) and then
+    /// publish. The poll's take is on a subscription no executor waits on,
+    /// so it is not a boundary: the timer's job spans the work after it.
+    /// A take the executor makes, on a subscription it waited on, still is.
+    #[test]
+    fn a_poll_inside_a_timer_callback_keeps_the_timer_job_open() {
+        let (fd, _event_fd) = spsc_shm::create::<InterceptionEvent>(64).unwrap();
+        // SAFETY: one producer and one consumer of a ring just made.
+        let (mut ring, producer) = unsafe {
+            (
+                spsc_shm::Consumer::<InterceptionEvent>::from_raw_fd(fd).unwrap(),
+                Producer::<InterceptionEvent>::from_raw_fd(fd).unwrap(),
+            )
+        };
+        assert!(SINK.set(Arc::new(Mutex::new(producer))).is_ok());
+        let executor_sub = Handle(0xA1);
+        let polled_sub = Handle(0xB2);
+        let subscriptions = [&executor_sub as *const Handle as *const c_void];
+        let ws = wait_set(&subscriptions);
+        let ws = &ws as *const WaitSet as *const c_void;
+        let timer = 0xC3;
+
+        // SAFETY: `ws` is laid out as rcl's wait set.
+        unsafe { before_wait(ws) };
+        before_callback(Trigger::Timer, timer, || 0);
+        std::thread::sleep(Duration::from_millis(2));
+        // The poll, which finds no message: the old hook also dropped the
+        // job here, so nothing after it was anyone's.
+        before_callback(Trigger::Message, polled_sub.0, || 1);
+        before_callback(Trigger::Message, polled_sub.0, || 0);
+        std::thread::sleep(Duration::from_millis(20));
+        // The publish, then the executor's next take without waiting again:
+        // a callback of its own.
+        before_callback(Trigger::Message, executor_sub.0, || 0);
+        // SAFETY: as above.
+        unsafe { before_wait(ws) };
+
+        let jobs: Vec<_> = std::iter::from_fn(|| ring.pop())
+            .filter(|e| e.kind == EventKind::JobEnd)
+            .collect();
+        assert_eq!(jobs.len(), 2, "{jobs:?}");
+        let (timer_job, message_job) = (&jobs[0], &jobs[1]);
+        assert_eq!(timer_job._pad[0], Trigger::Timer as u8);
+        assert_eq!(timer_job.handle, timer as u64);
+        assert!(
+            timer_job.topic_hash >= 22_000_000,
+            "the timer's job ends at its first poll: {timer_job:?}"
+        );
+        assert_eq!(message_job._pad[0], Trigger::Message as u8);
+        assert_eq!(message_job.handle, executor_sub.0 as u64);
+    }
 
     fn timer(start: Reading, late_ns: Option<u64>) -> Open {
         Open {
