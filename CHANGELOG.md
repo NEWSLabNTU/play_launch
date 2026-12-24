@@ -8,6 +8,13 @@ allowance heavily.
 
 ## Unreleased
 
+- **Fixed:** a composable's reload no longer destroys the crashed
+  process's log (#181). Under `--container-mode isolated` the container
+  opens each composable's `load_node/<name>/out` and `err` afresh at every
+  fork, so a composable respawn, a restart from the web UI or a resent
+  load truncated the text that explained the crash. play_launch now keeps
+  the previous process's files as `out.N`/`err.N` before every load it
+  sends, as it already did for plain nodes (#0075).
 - **Fixed:** a take of an intercepted publisher's sample could find no
   publish, and its subscriber's `max_publish_age` read as not judged
   (#173). Each topic's map from stamp to publish time was cleared whole

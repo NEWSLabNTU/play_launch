@@ -290,6 +290,35 @@ pub fn rotate_previous_incarnation(output_dir: &Path) -> std::io::Result<Option<
     Ok(Some(n))
 }
 
+/// Make a composable's `load_node/<name>` directory ready for a load, and
+/// keep what the previous process left there (play_launch #181).
+///
+/// Under `isolated` the container forks each composable with its stdout and
+/// stderr opened `O_TRUNC` in this directory, so a reload (a composable
+/// respawn, a restart from the web UI, a rescue or a resend) used to
+/// destroy the log explaining why the previous process died. The container
+/// forks only when a load is sent, never on its own, so rotating here,
+/// before every load is sent, keeps every process's files. A first load
+/// finds no `out`/`err` and renames nothing; a composable in a shared
+/// process (`observable`, `stock`) writes no files here, so it is a no-op.
+pub fn prepare_composable_output_dir(owner: &str, name: &str, output_dir: &Path) {
+    if output_dir.as_os_str().is_empty() {
+        return;
+    }
+    if let Err(e) = fs::create_dir_all(output_dir) {
+        warn!("{owner}: failed to create output dir for {name}: {e}");
+        return;
+    }
+    match rotate_previous_incarnation(output_dir) {
+        Ok(Some(n)) => debug!("{owner}: {name}: previous process's logs kept as out.{n}/err.{n}"),
+        Ok(None) => {}
+        Err(e) => warn!(
+            "{owner}: {name}: could not keep the previous process's logs ({e}); they are \
+             overwritten"
+        ),
+    }
+}
+
 /// The context contains all essential data to execute a node
 /// container.
 pub struct NodeContainerContext {
