@@ -903,6 +903,23 @@ impl RuleEngine {
                 .callback_ended(event.tid, event.monotonic_ns),
             _ => {}
         }
+        // #201: these carry no topic in `topic_hash` (a callback's elapsed
+        // time, a lock site, a field index, a TF pair ...). Topic state made
+        // for one of them is a new entry per distinct value, which every
+        // tick then walks: with one per callback, the monitor's cost grew
+        // with the length of the run.
+        if matches!(
+            event.kind,
+            EventKind::TfEdge
+                | EventKind::TfFramesDeclared
+                | EventKind::LifecycleTransition
+                | EventKind::FieldValue
+                | EventKind::JobEnd
+                | EventKind::LockHolds
+                | EventKind::LockSite
+        ) {
+            return;
+        }
         let entry = self.state.entry(event.topic_hash).or_default();
         match event.kind {
             EventKind::Publish => {
@@ -7538,6 +7555,53 @@ mod tests {
         e.tid = tid;
         e.monotonic_ns = t_us * 1_000;
         e
+    }
+
+    /// #201: events whose `topic_hash` is no topic (a callback's elapsed
+    /// time, a lock site, a field index) make no topic state. They used to
+    /// make one entry per distinct value, so on a real run, with one
+    /// `JobEnd` per callback, every tick walked a map as long as the run
+    /// had callbacks, and the monitor's cost grew from 2% to 45% of a core
+    /// in 20 minutes at a constant event rate. The cost of a tick must not
+    /// grow with the number of events seen.
+    #[test]
+    fn events_that_name_no_topic_make_no_topic_state() {
+        use crate::interception::EventKind::{FieldValue, LockHolds, LockSite};
+        let (mut re, tmp) = trace_engine(path_view(), "no_topic_state");
+        let tick_cost = |re: &mut RuleEngine, at: u64| {
+            (0..5)
+                .map(|k| {
+                    let t0 = std::time::Instant::now();
+                    for n in 0..100 {
+                        re.tick(at + (k * 100 + n) * 10_000_000);
+                    }
+                    t0.elapsed()
+                })
+                .min()
+                .unwrap()
+        };
+        let before_len = re.state.len();
+        let before = tick_cost(&mut re, 1_000_000_000);
+        for k in 0..100_000u64 {
+            re.observe(&job_end(9, 42, 1_000 + k, 10_000_000 + k * 20));
+            let mut other = job_end(9, 0, 0, 10_000_000 + k * 20);
+            for kind in [FieldValue, LockHolds, LockSite] {
+                other.kind = kind;
+                other.topic_hash = 7_000_000 + k;
+                re.observe(&other);
+            }
+        }
+        assert_eq!(
+            re.state.len(),
+            before_len,
+            "topic state for non-topic events"
+        );
+        let after = tick_cost(&mut re, 100_000_000_000);
+        assert!(
+            after < before * 5 + std::time::Duration::from_millis(2),
+            "a tick cost {before:?} before 400000 such events and {after:?} after"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// A timer callback `id` on `tid`, `elapsed_us` long, ending at `end_us`.
