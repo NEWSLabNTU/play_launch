@@ -1215,6 +1215,39 @@ come that much closer together. Files that state it as `kernel_blocking`, its
 name before, are read the same way. (Charged once as blocking, as it was until
 2026-12-23, it missed the second part, so a bound could come out too low.)
 
+`middleware_threads` is the CPU time of the nodes' own middleware threads (DDS
+receiving, events, logging) on a real-time CPU. They run at their node's
+priority, and no callback budget covers them. To measure it on the target:
+
+1. Run the system under its worst load, with `--interception on
+   --record-events`. After startup, list the threads of every planned node on
+   the CPU (`/proc/<pid>/task/*`).
+2. Trace that CPU for 15 minutes or more, as root (`-M` is a CPU mask, 10 is
+   CPU 4):
+   `trace-cmd record -M 10 -b 20000 -e sched:sched_switch sleep 900`.
+   `trace-cmd report --stat` must show no overrun.
+3. Leave out the executor threads: they are the `tid` values in
+   `interception/events.jsonl`. Every other thread of those nodes is middleware.
+4. The cost is the largest sum of their CPU time in any window of `period`,
+   sliding, not in fixed steps: a burst that crosses a step is cut in two.
+5. Do step 4 for several periods, 10 ms to 200 ms, and state one. Any of them
+   is safe: the analysis charges the whole cost at once, in a window however
+   short, and again for each period begun, so a burst inside a short window is
+   covered. They differ in how tight the result is, so state the one that
+   gives the shortest response times. A short period turns a rare burst into a
+   permanent load: on `examples/rt_av_demo` one burst made it 1666 us in 10 ms,
+   17% of the CPU, which left two nodes `OVERLOADED`, while the same trace's
+   3882 us in 100 ms, 4%, did not.
+6. Name the trace, its length and the load in `source`. It is the largest value
+   seen, not a proven bound.
+
+Trace the system as it will run. That burst came when play_launch asked the
+nodes for their parameters, which it does 15 s after startup completes and every
+10 minutes after that (#159). With the later checks put off past the end of the
+run (`PLAY_LAUNCH_PARAM_PROBE_PERIOD_S`), the largest was 375 us in 10 ms and
+889 us in 100 ms. A term measured that way holds only for a run started that way,
+and only after its first check.
+
 `middleware_locks` is charged once per job, its `longest` hold, only when
 its `protocol` is `ceiling` or `stack`: those protocols let a job wait for at
 most one critical section. Under `inherit` (priority inheritance) a job can
