@@ -818,7 +818,8 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   (`init`, the default: exactly `count` by the node's first spin;
   `deferred`: at most `count` in all) are counted from the interceptor's
   publisher and subscription inits, keyed by the creating node
-  (`runtime_enforcement/creation.rs`): `endpoint-count-runtime` (error) for
+  (`runtime_enforcement/creation.rs`), and servers and clients from
+  `ServiceServerInit`/`ServiceClientInit` (#69): `endpoint-count-runtime` (error) for
   an over-count, an `init` under-count at the first spin, and an `init`
   instance created after it. Each subscription instance keeps its own
   outage and loss monitors, named `(instance i)` where `count > 1`. Two

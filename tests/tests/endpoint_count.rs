@@ -29,6 +29,19 @@ fn interception_so_path() -> Option<PathBuf> {
 /// under a contract whose subscriber line is
 /// `sub`, and return the violations' rule ids and messages.
 fn run(gate_args: &str, sub: &str, tag: &str) -> Option<Vec<(String, String)>> {
+    run_with(
+        gate_args,
+        &format!(
+            "nodes:\n  /k36_gate:\n    sub:\n      k36_in: {sub}\n\
+             topics:\n  /k36_in:\n    type: std_msgs/msg/String\n    external: pub\n    \
+             sub: [/k36_gate/k36_in]\n"
+        ),
+        tag,
+    )
+}
+
+/// As [`run`], with the whole contract.
+fn run_with(gate_args: &str, contract: &str, tag: &str) -> Option<Vec<(String, String)>> {
     let env = fixtures::install_env();
     if env.is_empty() {
         eprintln!("SKIP: endpoint_count/{tag}: ROS env not available");
@@ -41,15 +54,7 @@ fn run(gate_args: &str, sub: &str, tag: &str) -> Option<Vec<(String, String)>> {
     let work = tempfile::TempDir::new().expect("tempdir");
     let launch_dir = work.path().join("contracts/_/launch");
     std::fs::create_dir_all(&launch_dir).unwrap();
-    std::fs::write(
-        launch_dir.join("k36_gate.contract.yaml"),
-        format!(
-            "nodes:\n  /k36_gate:\n    sub:\n      k36_in: {sub}\n\
-             topics:\n  /k36_in:\n    type: std_msgs/msg/String\n    external: pub\n    \
-             sub: [/k36_gate/k36_in]\n"
-        ),
-    )
-    .unwrap();
+    std::fs::write(launch_dir.join("k36_gate.contract.yaml"), contract).unwrap();
 
     let mut cmd = Command::new(fixtures::play_launch_bin());
     cmd.env_clear();
@@ -173,4 +178,48 @@ fn a_background_tf_listener_is_not_the_nodes_first_spin() {
         return;
     };
     assert!(counts(&v).is_empty(), "{v:?}");
+}
+
+/// rclpy's TransformListener(spin_thread=True) spins the node itself, so
+/// subscriptions created after it are after the first spin: refused, and
+/// the message says why.
+#[test]
+fn an_rclpy_transform_listener_on_the_node_itself_is_named() {
+    let Some(v) = run("subs:=2 tf:=same", "{ count: 2 }", "tf_same") else {
+        return;
+    };
+    let c = counts(&v);
+    assert!(
+        c.iter()
+            .any(|m| m.contains("creates a TransformListener(spin_thread=True), that spins it")),
+        "{v:?}"
+    );
+}
+
+/// Service clients are counted too (#69): two clients pass under `count:
+/// 2` and are an over-count with none stated.
+#[test]
+fn service_clients_are_counted() {
+    let contract = |cli: &str| {
+        format!(
+            "nodes:\n  /k36_gate:\n    sub:\n      k36_in: {{}}\n    cli:\n      k36_srv: {cli}\n\
+             topics:\n  /k36_in:\n    type: std_msgs/msg/String\n    external: pub\n    \
+             sub: [/k36_gate/k36_in]\n\
+             services:\n  /k36_srv:\n    type: std_srvs/srv/Trigger\n    external: server\n    \
+             client: [/k36_gate/k36_srv]\n"
+        )
+    };
+    let Some(v) = run_with("clients:=2", &contract("{ count: 2 }"), "cli_two") else {
+        return;
+    };
+    assert!(counts(&v).is_empty(), "{v:?}");
+    let Some(v) = run_with("clients:=2", &contract("{}"), "cli_over") else {
+        return;
+    };
+    assert!(
+        counts(&v)
+            .iter()
+            .any(|m| m.contains("service client") && m.contains("2 times")),
+        "{v:?}"
+    );
 }
