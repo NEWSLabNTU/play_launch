@@ -40,6 +40,7 @@ use eyre::{Result, WrapErr, bail};
 use serde::Deserialize;
 
 pub const SO_NAME: &str = "libplay_launch_e2e.so";
+const SO_ENV: &str = "PLAY_LAUNCH_E2E_SO";
 pub const CONFIG_ENV: &str = "PLAY_LAUNCH_E2E_CONFIG";
 
 /// The `e2e:` section of `--config`.
@@ -198,22 +199,11 @@ fn find_library(explicit: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = explicit {
         return p.exists().then(|| p.to_path_buf());
     }
-    if let Ok(p) = std::env::var("PLAY_LAUNCH_E2E_SO") {
-        let p = PathBuf::from(p);
-        if p.exists() {
-            return Some(p);
-        }
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        let c = dir.join("../lib").join(SO_NAME);
-        if c.exists() {
-            return Some(c);
-        }
-    }
-    let dev = PathBuf::from("src/play_launch_e2e/target/release").join(SO_NAME);
-    dev.exists().then_some(dev)
+    crate::util::preload_library::find(SO_ENV, SO_NAME, "play_launch_e2e")
+}
+
+fn not_found() -> String {
+    crate::util::preload_library::not_found(SO_ENV, "just build-e2e")
 }
 
 /// Resolve the section: the table's path against the `--config` file's
@@ -247,9 +237,7 @@ pub fn resolve(
             SO_NAME,
             match &s.library {
                 Some(p) => format!("e2e.library: {}", p.display()),
-                None => "searched $PLAY_LAUNCH_E2E_SO, ../lib beside the binary and \
-                         src/play_launch_e2e/target/release; build it with `just build-e2e`"
-                    .to_string(),
+                None => not_found(),
             }
         );
     };
@@ -320,11 +308,11 @@ pub fn preflight(
     if !topics.is_empty() && configured.is_none() && find_library(None).is_none() {
         bail!(
             "the contracts protect {} topic(s) with E2E (`topics.<t>.e2e`) but {} was not \
-             found (searched $PLAY_LAUNCH_E2E_SO, ../lib beside the binary and \
-             src/play_launch_e2e/target/release); without it no topic would be protected, \
+             found ({}); without it no topic would be protected, \
              so the launch is refused",
             topics.len(),
-            SO_NAME
+            SO_NAME,
+            not_found()
         );
     }
     Ok(())
@@ -354,11 +342,11 @@ pub fn with_model(
             let Some(lib) = find_library(None) else {
                 bail!(
                     "the contracts protect {} topic(s) with E2E (`topics.<t>.e2e`) but {} \
-                     was not found (searched $PLAY_LAUNCH_E2E_SO, ../lib beside the binary \
-                     and src/play_launch_e2e/target/release); without it no topic would be \
+                     was not found ({}); without it no topic would be \
                      protected, so the launch is refused",
                     from_model.len(),
-                    SO_NAME
+                    SO_NAME,
+                    not_found()
                 );
             };
             (

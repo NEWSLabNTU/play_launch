@@ -953,9 +953,9 @@ fn strict_mode_keeps_running_on_warning_severity_violations() {
 /// zero rules and exit 0: a trivially green gate on a broken install, which
 /// is the worst shape a gate can have.
 ///
-/// `PLAY_LAUNCH_INTERCEPTION_SO` is checked for existence before use, so a
-/// nonexistent path falls through the remaining candidates; the run's cwd is
-/// this tempdir, so the repo-relative development paths find nothing either.
+/// `PLAY_LAUNCH_INTERCEPTION_SO` names a file that does not exist, which is
+/// "not found" even where another copy could be: the named one is what was
+/// asked for (#125).
 #[test]
 fn strict_without_the_interception_library_fails_before_spawn() {
     let env = fixtures::install_env();
@@ -1014,6 +1014,10 @@ fn strict_without_the_interception_library_fails_before_spawn() {
     assert!(
         combined.contains("libplay_launch_interception.so"),
         "the refusal must name the missing library, not just the mode; got:\n{combined}"
+    );
+    assert!(
+        combined.contains(missing_so.to_str().unwrap()),
+        "the refusal must name the file that was asked for; got:\n{combined}"
     );
     // Decided beside W1's other precondition, ahead of `create_log_dir`, so
     // the run leaves no bundle and no moved `latest` behind — the same

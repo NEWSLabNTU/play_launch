@@ -202,8 +202,9 @@ measured nothing is worse than one that fails.
 
 **The library is not on disk.** `libplay_launch_interception.so` is a separate
 build artifact (`just build-interception`; the wheel ships it in `lib/`).
-play_launch looks at `$PLAY_LAUNCH_INTERCEPTION_SO`, then `<bin>/../lib/`,
-then the in-tree development paths. Not finding it gets the same ruling: a
+play_launch looks only at `$PLAY_LAUNCH_INTERCEPTION_SO` when that is set;
+otherwise at `<bin>/../lib/`, then in the source tree it was built in. Not
+finding it gets the same ruling: a
 warning under `warn`, a refusal before spawn under `strict`, naming the
 library rather than just the mode.
 
