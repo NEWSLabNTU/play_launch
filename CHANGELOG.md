@@ -8,6 +8,14 @@ allowance heavily.
 
 ## Unreleased
 
+- **Changed:** `max_outage`, `availability` and `outages` take the link's
+  clock offset ε at run time (#99 step 3), as `lossless` already did. A take
+  within ε of the subscriber's `max_latency` is undecided: the monitors
+  judge with it on time (what they report, at rlm's breach instant) and with
+  it late, and a bound only the late reading breaks is noted once at the end
+  as `outage-unverified`, `availability-unverified` or
+  `outages-unverified`, never a violation. A link that is not synchronised
+  but has a stated ε is now timed; before, every take on it was on time.
 - **Changed:** `check`'s event chain routes cross a service call (rlm
   K51, through rlm's one definition `types::services::service_hops`): a
   client endpoint named in a path's `output` reaches the server path its

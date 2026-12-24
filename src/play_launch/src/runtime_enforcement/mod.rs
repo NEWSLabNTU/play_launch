@@ -297,14 +297,26 @@ struct SubOutage {
     /// The declared endpoint whose bounds it judges (`"<node>/<ep>"`).
     sub_ref: String,
     topic: String,
+    /// Judges with every undecided take on time: what it finds the trace
+    /// decides whatever the undecided takes were, so it is reported.
     monitor: outage::OutageMonitor,
-    /// `max_latency`, when a take can be timed against it (a synced link).
-    max_latency_ns: Option<u64>,
+    /// Judges with every undecided take late (#99 step 3), only where an ε
+    /// can leave a take undecided. What it finds and `monitor` does not
+    /// depends on what cannot be decided: unverified, never violated.
+    pessimistic: Option<outage::OutageMonitor>,
+    /// Findings of `pessimistic`, per rule, not reported by `monitor`.
+    undecided_findings: std::collections::BTreeMap<&'static str, u64>,
+    /// Findings `monitor` reported, per rule.
+    reported_findings: std::collections::BTreeMap<&'static str, u64>,
+    /// Takes whose on-time verdict was undecided.
+    undecided_takes: u64,
+    /// `max_latency` with the link's timing, when one is stated.
+    late: Option<drop::LateBound>,
     /// Takes whose on-time verdict waits on their publish being read:
-    /// (stamp, take time, verdict once known), in take order. The monitor
-    /// is advanced no further than the oldest, so no silence is reported
-    /// that a pending take ends.
-    pending: std::collections::VecDeque<(u64, u64, Option<bool>)>,
+    /// (stamp, take time, verdict once known: `Some(None)` undecided), in
+    /// take order. The monitor is advanced no further than the oldest, so
+    /// no silence is reported that a pending take ends.
+    pending: std::collections::VecDeque<(u64, u64, Option<Option<bool>>)>,
     /// How many of its outage episodes were written, and the ones held back
     /// past [`OUTAGE_EPISODES_WRITTEN`] (play_launch #119).
     cap: OutageCap,
@@ -911,7 +923,7 @@ impl RuleEngine {
                             .filter(|p| p.0 == stamp_key && p.2.is_none())
                         {
                             let latency = p.1.saturating_sub(event.monotonic_ns);
-                            p.2 = Some(o.max_latency_ns.is_none_or(|max| latency <= max));
+                            p.2 = Some(o.late.map_or(Some(true), |b| b.on_time(latency)));
                         }
                     }
                 }
@@ -1756,13 +1768,27 @@ impl RuleEngine {
             Some(i) => format!("{sub_ref} (instance {i})"),
             None => sub_ref,
         };
+        // #99 step 3: a take is timed against `max_latency` across a link
+        // whose clocks are synchronised or whose target states an ε, and is
+        // undecided within ε of the bound.
+        let late = t.max_latency_ms.map(|max| drop::LateBound {
+            max_latency_ns: ns(max),
+            timed: t.synced || t.clock_offset_ms.is_some(),
+            offset_ns: t.clock_offset_ms.map_or(0, ns),
+        });
         self.outages.insert(
             (topic_hash, handle),
             SubOutage {
                 sub_ref,
                 topic: fqn,
+                pessimistic: late
+                    .filter(|b| b.timed && b.offset_ns > 0)
+                    .map(|_| outage::OutageMonitor::new(bound, ts)),
                 monitor: outage::OutageMonitor::new(bound, ts),
-                max_latency_ns: t.max_latency_ms.filter(|_| t.synced).map(ns),
+                undecided_findings: Default::default(),
+                reported_findings: Default::default(),
+                undecided_takes: 0,
+                late,
                 pending: Default::default(),
                 cap: OutageCap {
                     last_summary_ns: ts,
@@ -1785,8 +1811,8 @@ impl RuleEngine {
         let Some(o) = self.outages.get_mut(&(topic_hash, handle)) else {
             return;
         };
-        let verdict = match (o.max_latency_ns, published) {
-            (None, _) => Some(true),
+        let verdict = match (o.late.filter(|b| b.timed), published) {
+            (None, _) => Some(Some(true)),
             // No stamp: a take cannot be timed against its publish.
             (Some(_), None) => {
                 let key = ("max-latency-unverified".to_string(), o.sub_ref.clone());
@@ -1799,9 +1825,9 @@ impl RuleEngine {
                         o.sub_ref, o.topic
                     )));
                 }
-                Some(true)
+                Some(Some(true))
             }
-            (Some(max), Some((_, Some(pub_ns)))) => Some(ts.saturating_sub(pub_ns) <= max),
+            (Some(b), Some((_, Some(pub_ns)))) => Some(b.on_time(ts.saturating_sub(pub_ns))),
             (Some(_), Some((_, None))) => None,
         };
         let stamp = published.map_or(0, |(k, _)| k);
@@ -1817,23 +1843,46 @@ impl RuleEngine {
             return;
         };
         let mut found = Vec::new();
+        let mut doubtful = Vec::new();
         while let Some(&(_, at, verdict)) = o.pending.front() {
             // A publish never read in the settle window: the take counts as
             // on time, as the trace cannot say otherwise.
             let verdict = match verdict {
                 Some(v) => v,
-                None if self.all_read || now_ns.saturating_sub(at) >= drop::SETTLE_NS => true,
+                None if self.all_read || now_ns.saturating_sub(at) >= drop::SETTLE_NS => Some(true),
                 None => break,
             };
             o.pending.pop_front();
-            if verdict {
+            if verdict.is_none() {
+                o.undecided_takes += 1;
+            }
+            // An undecided take is on time for the reported monitor, late
+            // for the pessimistic one (rlm `undecided`).
+            if verdict != Some(false) {
                 found.extend(o.monitor.on_time_take(at));
             } else {
                 found.extend(o.monitor.advance(at));
             }
+            if let Some(p) = o.pessimistic.as_mut() {
+                if verdict == Some(true) {
+                    doubtful.extend(p.on_time_take(at));
+                } else {
+                    doubtful.extend(p.advance(at));
+                }
+            }
         }
         let upto = o.pending.front().map_or(now_ns, |p| p.1.min(now_ns));
         found.extend(o.monitor.advance(upto));
+        if let Some(p) = o.pessimistic.as_mut() {
+            doubtful.extend(p.advance(upto));
+            p.take_closed();
+        }
+        for f in &found {
+            *o.reported_findings.entry(f.rule()).or_default() += 1;
+        }
+        for f in &doubtful {
+            *o.undecided_findings.entry(f.rule()).or_default() += 1;
+        }
         // The lengths of the episodes these takes ended. An episode is
         // reported before the take that ends it, so these never belong to
         // an episode `found` reports now.
@@ -1848,6 +1897,41 @@ impl RuleEngine {
         for (topic_hash, handle) in keys {
             self.drain_outage(topic_hash, handle, now_ns);
             self.summarise_held_outages((topic_hash, handle), now_ns);
+            if self.all_read {
+                self.note_undecided_outages((topic_hash, handle), now_ns);
+            }
+        }
+    }
+
+    /// #99 step 3, at the end of the run: a bound the subscriber breaks only
+    /// if its undecided takes (within ε of `max_latency`) were late is
+    /// unverified, as rlm's `undecided` rules, and said once per rule.
+    fn note_undecided_outages(&mut self, key: (u64, u64), now_ns: u64) {
+        let Some(o) = self.outages.get(&key) else {
+            return;
+        };
+        let (sub_ref, topic, takes) = (o.sub_ref.clone(), o.topic.clone(), o.undecided_takes);
+        let open: Vec<&'static str> = o
+            .undecided_findings
+            .keys()
+            .filter(|r| !o.reported_findings.contains_key(*r))
+            .copied()
+            .collect();
+        for rule in open {
+            let unverified = rule.replace("-runtime", "-unverified");
+            let seen_key = (unverified.clone(), format!("{topic} at {sub_ref}"));
+            if self.seen.insert(seen_key, now_ns).is_none() {
+                self.sink.note(Note::Warn(format!(
+                    "[runtime] topic '{topic}': subscriber '{sub_ref}' breaks its {} only if \
+                     its {takes} take(s) within the link's clock offset of max_latency were \
+                     late, which the clocks cannot decide: not judged ({unverified})",
+                    match rule {
+                        "outages-runtime" => "outages",
+                        "availability-runtime" => "availability",
+                        _ => "max_outage",
+                    }
+                )));
+            }
         }
     }
 
@@ -6701,6 +6785,94 @@ mod tests {
             .min()
     }
 
+    /// #99 step 3: `max_outage` and `availability` across a link with a
+    /// stated clock offset ε agree with rlm's definition (`judge_trace`,
+    /// `breach`) on every trace of a sweep: one take moved through surely
+    /// on time, undecided (within ε of `max_latency`) and surely late, at
+    /// each position, with and without a later recovery.
+    #[test]
+    fn outage_and_availability_take_the_clock_offset_as_rlm_defines() {
+        use ros_launch_manifest_check::conformance::{
+            SubTrace, TraceCheck, Verdict, breach, judge_trace,
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        let mut cases = 0;
+        for slow in 0..6usize {
+            for latency in [5u64, 8, 9, 11, 12, 13] {
+                for gap_after in [false, true] {
+                    let publish_at_ms: Vec<u64> = (0..6).map(|k| k * 100).collect();
+                    let latency_ms: Vec<Option<u64>> = (0..6)
+                        .map(|k| {
+                            if gap_after && k == slow + 1 {
+                                None
+                            } else if k == slow {
+                                Some(latency)
+                            } else {
+                                Some(5)
+                            }
+                        })
+                        .collect();
+                    let trace = SubTrace {
+                        endpoint: "/s/in".into(),
+                        max_latency_ms: Some(10.0),
+                        max_outage_ms: Some(150.0),
+                        allowance_ms: None,
+                        synced: false,
+                        clock_offset_ms: Some(2.0),
+                        active_ms: vec![(0, 700)],
+                        publish_at_ms,
+                        latency_ms,
+                        end_ms: 700,
+                    };
+                    let checks = [
+                        ("outage", TraceCheck::Outage(trace.clone())),
+                        (
+                            "availability",
+                            TraceCheck::Availability {
+                                trace,
+                                min: 0.75,
+                                over_ms: 400.0,
+                            },
+                        ),
+                    ];
+                    for (rule, check) in checks {
+                        cases += 1;
+                        let want = judge_trace(&check);
+                        seen.insert(format!("{want:?}"));
+                        let tag = format!("eps_{rule}_{slow}_{latency}_{gap_after}");
+                        let out = match &check {
+                            TraceCheck::Outage(t) => run_sub_trace(t, None, false, &tag),
+                            TraceCheck::Availability {
+                                trace,
+                                min,
+                                over_ms,
+                                ..
+                            } => run_sub_trace(trace, Some((*min, *over_ms)), false, &tag),
+                            _ => unreachable!(),
+                        };
+                        let have = if out.contains(&format!("{rule}-runtime")) {
+                            Verdict::Violated
+                        } else if out.contains(&format!("{rule}-unverified")) {
+                            Verdict::Unverified
+                        } else {
+                            Verdict::Holds
+                        };
+                        assert_eq!(have, want, "{tag}: {out}");
+                        if let Some(b) = breach(&check) {
+                            let at = first_breach_ns(
+                                &LAST_VIOLATIONS.with(|l| l.borrow().clone()),
+                                &format!("{rule}-runtime"),
+                            );
+                            assert_eq!(at, Some((b.at_ms * 1e6).round() as u64), "{tag}: {out}");
+                        }
+                    }
+                }
+            }
+        }
+        // The sweep reaches all three verdicts, or it proves nothing.
+        assert_eq!(seen.len(), 3, "{seen:?} over {cases} traces");
+    }
+
     /// Topic `/t`, published by `/p/out`, taken by `/s/in` with `t`.
     fn sub_view(t: view::SubTransmission, lossless: bool) -> ContractView {
         let mut view = ContractView::default();
@@ -7885,9 +8057,14 @@ mod tests {
         } else {
             t.end_ms * 1_000_000
         };
-        re.tick(end);
+        re.finish(end);
         let mut out = violations(&mut re, &tmp);
-        for rule in ["outages-unverified", "lossless-unverified"] {
+        for rule in [
+            "outages-unverified",
+            "lossless-unverified",
+            "outage-unverified",
+            "availability-unverified",
+        ] {
             if re.seen.keys().any(|(r, _)| r == rule) {
                 out.push('\n');
                 out.push_str(rule);
@@ -7925,6 +8102,8 @@ mod tests {
                     let out = run_sub_trace(t, None, false, &tag);
                     if out.contains("outage-runtime") {
                         Verdict::Violated
+                    } else if out.contains("outage-unverified") {
+                        Verdict::Unverified
                     } else {
                         Verdict::Holds
                     }
@@ -7937,6 +8116,8 @@ mod tests {
                     let out = run_sub_trace(trace, Some((*min, *over_ms)), false, &tag);
                     if out.contains("availability-runtime") {
                         Verdict::Violated
+                    } else if out.contains("availability-unverified") {
+                        Verdict::Unverified
                     } else {
                         Verdict::Holds
                     }
