@@ -898,6 +898,9 @@ impl RuleEngine {
             EventKind::JobEnd if event._pad[0] == crate::interception::measure::TIMER_TRIGGER => {
                 self.path_latency_timer_job(event);
             }
+            EventKind::JobEnd => self
+                .path_latency
+                .callback_ended(event.tid, event.monotonic_ns),
             _ => {}
         }
         let entry = self.state.entry(event.topic_hash).or_default();
@@ -2468,37 +2471,13 @@ impl RuleEngine {
         );
         let stamp = (event.stamp_sec != 0 || event.stamp_nanosec != 0)
             .then(|| pack_stamp(event.stamp_sec, event.stamp_nanosec));
-        let (jobs, unverified) = self.path_latency.publish(
+        let jobs = self.path_latency.publish(
             &view.path_latency,
             refs.into_iter(),
             event.tid,
             stamp,
             event.monotonic_ns,
         );
-        for (i, why) in unverified {
-            let key = &view.path_latency[i].key;
-            let why = match why {
-                path_latency::Unverified::Unstamped => {
-                    "its outputs carry no header.stamp, so a publish names no take"
-                }
-                path_latency::Unverified::NoTakeCarried => {
-                    "none of its outputs carried a stamp it took on the publishing thread (the \
-                     node restamps, or the work crosses threads)"
-                }
-                path_latency::Unverified::NoTimerCallback => {
-                    "no timer callback of it was seen to publish its outputs: callback \
-                     boundaries are recorded for real-time processes and under \
-                     --record-events"
-                }
-            };
-            let seen_key = ("path-latency-unverified".to_string(), key.clone());
-            if self.seen.insert(seen_key, event.monotonic_ns).is_none() {
-                self.sink.note(Note::Warn(format!(
-                    "[runtime] path '{key}' states `max_latency`, but {why}: its jobs are not \
-                     judged (path-latency-unverified)"
-                )));
-            }
-        }
         for job in jobs {
             self.judge_path_job(job, false);
         }
@@ -2554,9 +2533,56 @@ impl RuleEngine {
         );
     }
 
+    /// A path with no job judged, at the end of the run (#186): once, with
+    /// why. Judged at the end, so a path that pairs late is judged, not
+    /// latched unverified by what came before its first job.
+    fn report_unjudged_paths(&mut self, now_ns: u64) {
+        let view = self.view.clone();
+        for (i, why) in self.path_latency.unverified(&view.path_latency) {
+            let key = &view.path_latency[i].key;
+            let st = &self.path_latency.state[i];
+            let why = match why {
+                path_latency::Unverified::NotTriggered => {
+                    "its trigger was never taken in the run".to_string()
+                }
+                path_latency::Unverified::NeverPublished => format!(
+                    "it was triggered {} time(s) and published none of its outputs",
+                    st.takes
+                ),
+                path_latency::Unverified::Unstamped => format!(
+                    "its {} output publish(es) after its first take carry no header.stamp (or a \
+                     zero one), and no recorded callback boundary paired one with its take",
+                    st.unattributed
+                ),
+                path_latency::Unverified::NoTakeCarried => format!(
+                    "none of its {} output publish(es) after its first take carried a stamp it \
+                     took on the publishing thread, and no recorded callback boundary paired one \
+                     with its take (the node restamps, or the work crosses threads)",
+                    st.unattributed
+                ),
+                path_latency::Unverified::NoTimerCallback => {
+                    "no timer callback of it was seen to publish its outputs: callback \
+                     boundaries are recorded for real-time processes and under \
+                     --record-events"
+                        .to_string()
+                }
+            };
+            let seen_key = ("path-latency-unverified".to_string(), key.clone());
+            if self.seen.insert(seen_key, now_ns).is_none() {
+                self.sink.note(Note::Warn(format!(
+                    "[runtime] path '{key}' states `max_latency`, but {why}: its jobs are not \
+                     judged (path-latency-unverified)"
+                )));
+            }
+        }
+    }
+
     /// Each path's held-back violations, once a minute and at the end.
     fn tick_path_latency(&mut self, now_ns: u64) {
         let all_read = self.all_read;
+        if all_read && !self.path_latency.is_empty() {
+            self.report_unjudged_paths(now_ns);
+        }
         let due: Vec<(usize, usize, f64)> = self
             .path_latency_caps
             .iter_mut()
@@ -3499,6 +3525,17 @@ impl RuleEngine {
                 } else {
                     mine
                 };
+                // A path triggered by the service starts a job at the take
+                // (#186); a request carries no stamp, so the job is paired
+                // with a publish in the same callback.
+                if !self.path_latency.is_empty() {
+                    self.path_latency.take(
+                        refs.iter().copied(),
+                        event.tid,
+                        None,
+                        event.monotonic_ns,
+                    );
+                }
                 let bounds: Vec<u64> = refs
                     .iter()
                     .filter_map(|r| self.view.srv_arrival.get(*r)?.min_interarrival_ns)
@@ -7557,18 +7594,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// A path whose outputs no job explains is unverified, never judged
-    /// and never passed: unstamped outputs, a node that restamps, a timer
-    /// whose callbacks are not recorded.
+    /// A path whose outputs no job explains is unverified at the end of the
+    /// run, never judged and never passed: unstamped outputs, a timer whose
+    /// callbacks are not recorded.
     #[test]
     fn a_path_no_job_explains_is_unverified() {
         use crate::interception::EventKind::{Publish, Take};
         let (mut re, tmp) = trace_engine(path_view(), "pathlat_unv");
         re.observe(&tev(Take, "/i", 7, 1_000, 1));
         re.observe(&tev(Publish, "/o", 7, 90_000, 0));
-        for k in 0..path_latency::UNATTRIBUTED_AFTER {
-            re.observe(&tev(Publish, "/b", 9, 100_000 + k as u64, 0));
+        for k in 0..20u64 {
+            re.observe(&tev(Publish, "/b", 9, 100_000 + k, 0));
         }
+        assert!(
+            !re.seen.keys().any(|(r, _)| r == "path-latency-unverified"),
+            "judged at the end, never latched mid-run (#186)"
+        );
+        re.finish(200_000 * 1_000_000);
         assert!(!violations(&mut re, &tmp).contains("path-latency-runtime"));
         let unverified: Vec<&String> = re
             .seen
