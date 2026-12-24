@@ -41,6 +41,9 @@ fn wait_for(path: &Path, needle: &str, timeout: Duration) -> String {
 
 /// Start the fixture with `extra` arguments; returns the work dir and the
 /// stdout path once startup has completed.
+/// How long a test waits for its launch's startup to complete.
+const STARTUP_WAIT: Duration = Duration::from_secs(50);
+
 fn start(extra: &[&str]) -> (tempfile::TempDir, PathBuf, ManagedProcess) {
     let env = fixtures::install_env();
     let tmp = tempfile::TempDir::new().unwrap();
@@ -61,7 +64,9 @@ fn start(extra: &[&str]) -> (tempfile::TempDir, PathBuf, ManagedProcess) {
         std::fs::File::create(tmp.path().join("stderr.log")).unwrap(),
     ));
     let proc = ManagedProcess::spawn(&mut cmd).expect("spawn play_launch");
-    wait_for(&stdout, "Startup complete", Duration::from_secs(60));
+    // Under nextest's 60 s limit for a test (30 s x 2), so a slow startup
+    // fails here, saying what it waited for, rather than as a bare timeout.
+    wait_for(&stdout, "Startup complete", STARTUP_WAIT);
     (tmp, stdout, proc)
 }
 
@@ -127,7 +132,7 @@ fn only_starts_the_selected_inclusion_and_the_container_it_needs() {
 }
 
 #[test]
-fn exclude_removes_a_part_and_start_none_starts_nothing() {
+fn exclude_removes_a_part() {
     let (tmp, stdout, proc) = start(&["--exclude", "pure_nodes.launch.xml"]);
     let text = std::fs::read_to_string(&stdout).unwrap();
     assert!(
@@ -138,7 +143,13 @@ fn exclude_removes_a_part_and_start_none_starts_nothing() {
     );
     assert!(!spawned(tmp.path(), "talker") && !spawned(tmp.path(), "listener"));
     drop(proc);
+}
 
+/// Split from the test above: each starts one launch, so each fits nextest's
+/// 60 s limit for a test even when a loaded host slows startup (the pair
+/// timed out once under `just test-all`).
+#[test]
+fn start_none_starts_nothing() {
     let (tmp, stdout, _proc) = start(&["--start", "none"]);
     let text = std::fs::read_to_string(&stdout).unwrap();
     assert!(text.contains("0 of 7 members kept"), "{text}");
