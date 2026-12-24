@@ -323,7 +323,7 @@ impl EndpointTracker {
             | EventKind::ServiceResponseTaken => self.calls.observe(child, member, event),
             EventKind::TfFramesDeclared => self.tf.observe_names(event),
             EventKind::FieldValue => self.fields.observe(child, event),
-            EventKind::LockHolds => self.locks.observe(child, event),
+            EventKind::LockHolds | EventKind::LockSite => self.locks.observe(child, event),
             EventKind::JobEnd => {
                 let node = self
                     .owners

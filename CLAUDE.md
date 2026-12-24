@@ -572,6 +572,7 @@ play_log/<timestamp>/
 │   ├── callbacks.json              # each real-time callback: runs, CPU time, blocking
 │   ├── locks.json                  # how long the middleware held each lock, per real-time
 │   │                               #   process (`interception.locks`, #124): largest seen
+│   │                               #   per phase of the run, with its call site (#174)
 │   ├── calls.json                  # service clients/servers that called or served:
 │   │                               #   requests, answers, open, request legs (phase 95)
 │   ├── endpoint_stats.json         # every pub/sub created: messages, rate, est. bytes,

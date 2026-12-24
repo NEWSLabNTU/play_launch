@@ -777,6 +777,7 @@ async fn run_direct(
             crate::interception::LiveHandles {
                 events_switch: events_switch.clone(),
                 entities: entities_tx,
+                phases: None,
             },
         )));
     }

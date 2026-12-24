@@ -18,6 +18,13 @@ allowance heavily.
   `publish-age-unverified` is now reported once per subscriber at the end
   of the run, with how many takes were judged and how many found no
   publish, and says "not judged" only when none was judged.
+- **Added:** `interception/locks.json` gives each lock's and library's longest
+  hold per phase of the run (startup, steady, a graph change, shutdown), and
+  the call site that took the lock (#174). Before, one figure covered the
+  whole run, and it was nearly always a startup hold. A second that touches
+  two phases is never counted as steady. Cyclone DDS's own lock wrapper hides
+  its sites, and the file says so. Still off by default, and still the largest
+  seen, never a bound.
 - **Added:** how long the middleware holds its locks, measured (#124, part
   (a)). With `interception.locks: wall` or `cpu`, the interceptor wraps the
   pthread mutex, read-write lock and condition-wait calls of the real-time

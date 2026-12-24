@@ -2458,6 +2458,16 @@ pub(crate) async fn play(
             )
             .await;
         }
+        // #174: the phase of the run each lock hold ended in.
+        let phases = (runtime_config.interception.locks != crate::cli::config::LockHolds::Off)
+            .then(crate::interception::run_phase::Phases::new);
+        if let Some(phases) = &phases {
+            tokio::spawn(crate::interception::run_phase::watch(
+                phases.clone(),
+                member_handle.clone(),
+                shutdown_signal.clone(),
+            ));
+        }
         let interception_task = tokio::spawn(crate::interception::run_interception_task(
             monitored,
             log_dir.clone(),
@@ -2466,6 +2476,7 @@ pub(crate) async fn play(
             crate::interception::LiveHandles {
                 events_switch: events_switch.clone(),
                 entities: entities_tx,
+                phases,
             },
         ));
         named_tasks.push(NamedTask {

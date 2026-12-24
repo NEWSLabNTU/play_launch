@@ -17,6 +17,7 @@ mod latency;
 pub(crate) mod live;
 pub mod locks;
 pub mod monitor;
+pub mod run_phase;
 mod tf;
 pub use calls::{CallSnapshot, ClientRow, ServerRow};
 pub use chains::{
@@ -152,11 +153,15 @@ pub enum EventKind {
     /// hash, as `EndpointOwner` carries it.
     FirstSpin = 31,
     /// How long a lock was held (play_launch #124, `locks.rs`): one per lock
-    /// a second. `handle` = the lock, `topic_hash` = its longest hold in
-    /// wall ns, `cpu_ns` = in CPU ns, `stamp_sec` = holds since the last,
+    /// a second. `handle` = the lock, `topic_hash` = its longest hold
+    /// since the last in wall ns, `cpu_ns` = in CPU ns, `tid` = the longest's
+    /// call site, `payload_bytes` = the ms since the last, `stamp_sec` = holds since the last,
     /// `stamp_nanosec` = of them off the CPU, `_pad` = library, kind, and 1
     /// for a count of holds no slot was left for.
     LockHolds = 32,
+    /// A chunk of a lock call site's name, keyed by the site's number in its
+    /// process.
+    LockSite = 33,
 }
 
 /// Interception event (56 bytes, matches play_launch_interception::event::InterceptionEvent).
@@ -658,6 +663,8 @@ pub struct LiveHandles {
     /// Where the Entities page's 1 Hz snapshot goes; `None` when nothing
     /// reads it.
     pub entities: Option<tokio::sync::watch::Sender<std::sync::Arc<EntitySnapshot>>>,
+    /// The run's phases, watched only while lock holds are measured.
+    pub phases: Option<std::sync::Arc<run_phase::Phases>>,
 }
 
 /// A started monitor thread and what it sends.
@@ -714,6 +721,7 @@ pub async fn run_interception_task(
     let LiveHandles {
         events_switch,
         entities,
+        phases,
     } = live;
     let Monitored {
         thread,
@@ -734,6 +742,7 @@ pub async fn run_interception_task(
     let mut stats: HashMap<u64, TopicStats> = HashMap::new();
     let mut names = NameCatalog::default();
     let mut endpoints = endpoint_stats::EndpointTracker::default();
+    endpoints.locks.watch(phases.clone());
     let mut next_jobs_ns: u64 = 0;
     let mut next_report_ns: u64 = 0;
     // Phase 42.0: per-child (per-process) latest reported cumulative
@@ -806,6 +815,9 @@ pub async fn run_interception_task(
                     count!(child_idx as usize, event);
                 }
                 endpoints.settle(crate::runtime_enforcement::monotonic_now_ns());
+                endpoints
+                    .locks
+                    .settle(crate::runtime_enforcement::monotonic_now_ns());
                 endpoints.calls.expire(crate::runtime_enforcement::monotonic_now_ns());
                 if crate::runtime_enforcement::monotonic_now_ns() >= next_jobs_ns {
                     next_jobs_ns = crate::runtime_enforcement::monotonic_now_ns() + 1_000_000_000;
@@ -847,6 +859,9 @@ pub async fn run_interception_task(
             }
             _ = shutdown_signal.changed() => {
                 if *shutdown_signal.borrow() {
+                    if let Some(p) = &phases {
+                        p.shutdown_began(crate::runtime_enforcement::monotonic_now_ns());
+                    }
                     break;
                 }
             }
@@ -924,16 +939,32 @@ pub async fn run_interception_task(
     if let Err(e) = endpoints.write_jobs(&log_dir.join("interception"), &members, &names.names) {
         warn!("Interception: {} not written: {e:#}", jobs::FILE_NAME);
     }
+    endpoints.locks.settle_all();
     let member_of = |ring: usize| members.get(ring).cloned().unwrap_or_default();
     match endpoints
         .locks
         .write(&log_dir.join("interception"), &member_of)
     {
         Ok(()) => {
-            if let Some((us, lib)) = endpoints.locks.largest() {
+            if let Some((steady, us, lib)) = endpoints.locks.largest() {
+                let steady = match steady {
+                    Some(us) => format!("{us:.1} us in steady state"),
+                    None => "none seen in steady state".into(),
+                };
                 info!(
-                    "Interception: the longest lock hold seen was {us:.1} us ({lib}); per lock \
-                     in interception/{}, the largest seen, not a bound",
+                    "Interception: the longest lock hold seen was {steady}, {us:.1} us over the \
+                     whole run ({lib}); per lock and phase in interception/{}, the largest \
+                     seen, not a bound",
+                    locks::FILE_NAME
+                );
+            }
+            let suspects = endpoints.locks.steady_suspects();
+            if suspects > 0 {
+                warn!(
+                    "Interception: {suspects} lock(s) in interception/{} were held in steady \
+                     state by code that records a node or an endpoint appearing or leaving: a \
+                     graph change was counted as steady, so the steady figures of this run may \
+                     be too high for a system without one",
                     locks::FILE_NAME
                 );
             }
@@ -1119,7 +1150,7 @@ fn process_event(
         EventKind::JobEnd => {
             // Totalled by `jobs::JobBook`.
         }
-        EventKind::LockHolds => {
+        EventKind::LockHolds | EventKind::LockSite => {
             // Totalled by `locks::LockBook`.
         }
         EventKind::FirstSpin => {

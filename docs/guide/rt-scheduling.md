@@ -1355,7 +1355,42 @@ attributed to the library that took it (Fast DDS, Cyclone DDS, an rmw, rcl),
 in `interception/locks.json`. It is the largest hold seen, not a bound, and
 it is never read into `middleware_locks`: a stated `longest` is judged
 against it. Long holds come from rare paths (discovery, a peer joining,
-history growth), so run with nodes starting and stopping. `wall` costs about
+history growth), so run with nodes starting and stopping.
+
+The file splits each lock's and each library's longest hold by phase of the
+run:
+
+- `startup`: until every node is up and the ROS graph has not changed for 5 s.
+- `steady`: between changes of the graph.
+- `graph_change`: within about a second of a node, publisher, subscription,
+  client or server appearing or leaving. On Fast DDS these holds were
+  milliseconds where the steady ones were 0.2 ms.
+- `shutdown`: the last reading, if the run stopped within it.
+
+The holds are read once a second. A second that touches two phases is never
+counted as steady. With `startup_completed: false` the whole run is startup.
+
+**A `longest` taken from `steady` is valid only while no node, endpoint or
+participant appears or leaves.** Otherwise take the larger of `steady` and
+`graph_change`. play_launch itself makes such changes: it creates service
+clients once, some seconds after startup, to ask the nodes of a contract
+whether its QoS took effect; every 10 minutes with
+`realtime.check_parameters: on` (off by default beside real-time nodes); and
+when someone opens a node's parameters in the web UI. So does any `ros2`
+command on the same domain.
+
+A node can discover a change later than play_launch does. A lock held in
+steady state by the code that records such a change
+(`rmw_dds_common::GraphCache`) shows that happened: the lock carries
+`suspect: true`, `steady_suspects` counts them, and play_launch warns. The
+steady figures of that run then may include a graph change.
+
+`site` is where the longest hold's lock was taken: library, offset, and the
+nearest exported symbol, so a function the library does not export carries its
+neighbour's name. Cyclone DDS takes every lock through its own wrappers, so its
+sites read `site_hidden_by: ddsrt_mutex_lock` instead.
+
+`wall` costs about
 35 ns per lock and unlock pair and counts time the holder was preempted;
 `cpu` also reads the holder's CPU time, about 750 ns per pair, and counts the
 holds that spent more than 20 us off the CPU. On a talker and listener under

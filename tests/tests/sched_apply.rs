@@ -1320,9 +1320,30 @@ fn the_middlewares_lock_holds_are_measured_where_asked() {
         .arg(&launch)
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    let domain = cmd
+        .get_envs()
+        .find(|(k, _)| *k == "ROS_DOMAIN_ID")
+        .and_then(|(_, v)| v)
+        .expect("play_launch_cmd sets ROS_DOMAIN_ID")
+        .to_os_string();
     let mut proc = ManagedProcess::spawn(&mut cmd).expect("spawn play_launch");
     let log = work.path().join("play_log/latest");
-    std::thread::sleep(Duration::from_secs(8));
+    // #174: startup ends 5 s after the graph's last change; then a few
+    // steady seconds, and a node that joins and leaves.
+    std::thread::sleep(Duration::from_secs(14));
+    let mut guest = std::process::Command::new("/usr/bin/env");
+    guest
+        .env_clear()
+        .envs(&env)
+        .env("ROS_DOMAIN_ID", domain)
+        .args(["ros2", "run", "demo_nodes_cpp", "talker"])
+        .args(["--ros-args", "-r", "__node:=guest"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let guest = ManagedProcess::spawn(&mut guest).expect("spawn the guest");
+    std::thread::sleep(Duration::from_secs(4));
+    drop(guest);
+    std::thread::sleep(Duration::from_secs(3));
     // SAFETY: signals the play_launch this test started.
     unsafe { libc::kill(proc.id() as i32, libc::SIGINT) };
     let file = log.join("interception/locks.json");
@@ -1363,6 +1384,33 @@ fn the_middlewares_lock_holds_are_measured_where_asked() {
         assert!(fast["largest_hold_us"].as_f64().unwrap() > 0.0, "{p:#}");
         assert!(fast["largest_hold_cpu_us"].as_f64().is_some(), "{p:#}");
     }
+    assert_eq!(locks["startup_completed"], true, "{locks:#}");
+    assert!(locks["graph_changes"].as_u64().unwrap() >= 1, "{locks:#}");
+    for p in processes {
+        let fast = p["by_library"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["library"] == "Fast DDS")
+            .unwrap();
+        for phase in ["startup", "steady", "graph_change"] {
+            let t = &fast["phases"][phase];
+            assert!(t["holds"].as_u64().unwrap_or(0) > 0, "{phase}: {fast:#}");
+            assert!(
+                t["site"].as_str().unwrap_or("").contains(".so"),
+                "{phase} has no call site: {fast:#}"
+            );
+        }
+        let sum: u64 = fast["phases"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|t| t["holds"].as_u64().unwrap())
+            .sum();
+        assert_eq!(Some(sum), fast["holds"].as_u64(), "{fast:#}");
+    }
+    // The run's own detector of a graph change counted as steady.
+    assert_eq!(locks["steady_suspects"], 0, "{locks:#}");
     let _ = proc.try_wait();
 }
 
