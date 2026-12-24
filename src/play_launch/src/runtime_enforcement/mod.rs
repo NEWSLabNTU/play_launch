@@ -7797,7 +7797,10 @@ mod tests {
             let tag = format!("conf{i}");
             LAST_VIOLATIONS.with(|l| l.borrow_mut().clear());
             let got = match &case.check {
-                TraceCheck::Creations { .. } | TraceCheck::SourceLatencyExternal { .. } => {
+                // K52's call timeout (rlm v0.3.67) is wired by its own PR.
+                TraceCheck::Creations { .. }
+                | TraceCheck::SourceLatencyExternal { .. }
+                | TraceCheck::CallTimeout { .. } => {
                     not_realized.push(case.dir.display().to_string());
                     continue;
                 }
