@@ -44,6 +44,7 @@ mod path_latency;
 mod publish_age;
 pub mod sink;
 mod timing;
+mod transport;
 pub mod view;
 
 /// A predicate's operator as a reader writes it.
@@ -562,6 +563,10 @@ pub struct RuleEngine {
     /// `availability` monitor (rlm v0.3.48, register K35), from the
     /// subscription's creation.
     outages: HashMap<(u64, u64), SubOutage>,
+    /// (topic hash, subscription handle) -> its `transport-runtime` monitor
+    /// (play_launch #141), for a subscriber whose hop crosses a link that
+    /// can be timed.
+    transport: HashMap<(u64, u64), transport::TransportSub>,
     /// `publish-age-runtime`: takes waiting for their publish, and each
     /// subscriber's violation cap.
     publish_age: publish_age::PublishAgeBook,
@@ -709,6 +714,7 @@ impl RuleEngine {
             chain_deadlines: HashMap::new(),
             chain_stamps: HashMap::new(),
             outages: HashMap::new(),
+            transport: HashMap::new(),
             publish_age: publish_age::PublishAgeBook::default(),
             on_timeout: HashMap::new(),
             detection: None,
@@ -938,6 +944,7 @@ impl RuleEngine {
         ) {
             return;
         }
+        let mut transport_found: Vec<((u64, u64), transport::Timed, u64)> = Vec::new();
         let entry = self.state.entry(event.topic_hash).or_default();
         match event.kind {
             EventKind::Publish => {
@@ -969,6 +976,16 @@ impl RuleEngine {
                             p.2 = Some(o.late.map_or(Some(true), |b| b.on_time(latency)));
                         }
                     }
+                    // transport-runtime: the takes waiting for this publish.
+                    for (key, t) in self
+                        .transport
+                        .iter_mut()
+                        .filter(|((th, _), _)| *th == event.topic_hash)
+                    {
+                        for (v, take_ns) in t.publish(stamp_key, event.monotonic_ns) {
+                            transport_found.push((*key, v, take_ns));
+                        }
+                    }
                 }
                 // rate-hierarchy-runtime: the gap since this publisher's
                 // previous publish, on every publish; a publisher that
@@ -988,6 +1005,9 @@ impl RuleEngine {
                     self.check_rate_gap(event.topic_hash, event.handle, gap, event.monotonic_ns);
                 }
                 drop_borrow(&mut self.state);
+                for ((th, handle), v, take_ns) in std::mem::take(&mut transport_found) {
+                    self.transport_judged(th, handle, v, take_ns);
+                }
                 self.check_max_rate(event.topic_hash, event.handle, true, event.monotonic_ns);
                 // This publish may start an event chain's instance, whose
                 // output is then due by its deadline (#83).
@@ -1107,6 +1127,14 @@ impl RuleEngine {
                     let key = pack_stamp(event.stamp_sec, event.stamp_nanosec);
                     (key, entry.last_pub_for_stamp.get(&key).copied())
                 });
+
+                drop_borrow(&mut self.state);
+                self.transport_take(
+                    event.topic_hash,
+                    event.handle,
+                    published,
+                    event.monotonic_ns,
+                );
 
                 // max_outage / availability (rlm v0.3.48): an on-time take
                 // ends the subscription's current interval.
@@ -1756,6 +1784,7 @@ impl RuleEngine {
         if self.fed_in_process(topic_hash, handle, &fqn) {
             return;
         }
+        self.transport_created(topic_hash, handle, &fqn, ts);
         let Some(topic) = self.view.topics.get(&fqn) else {
             return;
         };
@@ -1843,6 +1872,180 @@ impl RuleEngine {
                 },
             },
         );
+    }
+
+    /// `transport-runtime` (#141): a subscription whose declared subscriber
+    /// crosses a link is timed against its `max_transport`, widened by the
+    /// link's ε. Where the owner is not known yet the weakest bound among
+    /// the topic's subscribers is taken, never a tighter one. A link whose
+    /// clocks are neither synchronised nor bounded by an ε cannot be timed:
+    /// said once (`transport-unverified`), never a pass.
+    fn transport_created(&mut self, topic_hash: u64, handle: u64, fqn: &str, ts: u64) {
+        let Some(topic) = self.view.topics.get(fqn) else {
+            return;
+        };
+        let refs = refs_of(&self.handle_owner, &topic.subscribers, topic_hash, handle);
+        let each: Vec<(String, view::SubTransport)> = refs
+            .iter()
+            .filter_map(|r| Some(((*r).clone(), self.view.sub_transport.get(*r)?.clone())))
+            .collect();
+        if each.is_empty() {
+            return;
+        }
+        let name = match refs.as_slice() {
+            [one] => (*one).clone(),
+            _ => format!("{fqn} (subscription {handle:#x})"),
+        };
+        let untimed: Vec<&str> = each
+            .iter()
+            .filter(|(_, t)| !t.synced && t.clock_offset_ms.is_none())
+            .map(|(_, t)| t.link.as_str())
+            .collect();
+        if let Some(link) = untimed.first() {
+            let key = ("transport-unverified".to_string(), name.clone());
+            if self.seen.insert(key, ts).is_none() {
+                self.sink.note(Note::Warn(format!(
+                    "[runtime] subscriber '{name}' on '{fqn}' crosses link '{link}', whose \
+                     clocks are not synchronised and whose clock offset the target does not \
+                     state, so a take cannot be timed against its publish: max_transport is \
+                     not judged (transport-unverified)"
+                )));
+            }
+            return;
+        }
+        let ns = |ms: f64| (ms * 1e6) as u64;
+        let Some((_, worst)) = each.into_iter().max_by(|a, b| {
+            (a.1.max_transport_ms + a.1.clock_offset_ms.unwrap_or(0.0))
+                .total_cmp(&(b.1.max_transport_ms + b.1.clock_offset_ms.unwrap_or(0.0)))
+        }) else {
+            return;
+        };
+        let bound = transport::TransportBound {
+            max_ns: ns(worst.max_transport_ms),
+            offset_ns: worst.clock_offset_ms.map_or(0, ns),
+        };
+        self.transport.insert(
+            (topic_hash, handle),
+            transport::TransportSub::new(name, fqn.to_string(), Some(worst.link), bound),
+        );
+    }
+
+    fn transport_take(
+        &mut self,
+        topic_hash: u64,
+        handle: u64,
+        published: Option<(u64, Option<u64>)>,
+        ts: u64,
+    ) {
+        let Some(t) = self.transport.get_mut(&(topic_hash, handle)) else {
+            return;
+        };
+        let Some((stamp, pub_ns)) = published else {
+            let key = ("transport-unverified".to_string(), t.sub_ref.clone());
+            if self.seen.insert(key, ts).is_none() {
+                self.sink.note(Note::Warn(format!(
+                    "[runtime] subscriber '{}' on '{}' crosses a link with a max_transport, \
+                     but the topic's messages carry no header.stamp, so a take cannot be \
+                     matched to its publish: not judged (transport-unverified)",
+                    t.sub_ref, t.topic
+                )));
+            }
+            return;
+        };
+        if let Some(v) = t.take(stamp, ts, pub_ns) {
+            self.transport_judged(topic_hash, handle, v, ts);
+        }
+    }
+
+    /// The first take over the bound is the subscriber's violation, with
+    /// its breach at the take; the count and the worst are summarised at
+    /// the end of the run. A take within ε of the bound is undecided:
+    /// said once, never a violation.
+    fn transport_judged(&mut self, topic_hash: u64, handle: u64, v: transport::Timed, ts: u64) {
+        let Some(t) = self.transport.get(&(topic_hash, handle)) else {
+            return;
+        };
+        let (sub_ref, topic, bound) = (t.sub_ref.clone(), t.topic.clone(), t.bound);
+        let link = t.link.clone().unwrap_or_default();
+        match v {
+            transport::Timed::Within => {}
+            transport::Timed::Undecided(ns) => {
+                let key = ("transport-unverified".to_string(), sub_ref.clone());
+                if self.seen.insert(key, ts).is_none() {
+                    self.sink.note(Note::Warn(format!(
+                        "[runtime] subscriber '{sub_ref}' on '{topic}' took a message {:.2} ms \
+                         after its publish, within link '{link}''s clock offset of its \
+                         max_transport {:.2} ms: within or over depending on how the clocks \
+                         differ, so the bound is unverified (transport-unverified)",
+                        ns as f64 / 1e6,
+                        bound.max_ns as f64 / 1e6
+                    )));
+                }
+            }
+            transport::Timed::Over(ns) => {
+                let message = format!(
+                    "topic '{topic}': subscriber '{sub_ref}' took a message {:.2} ms after its \
+                     publish, past link '{link}''s max_transport {:.2} ms{}",
+                    ns as f64 / 1e6,
+                    bound.max_ns as f64 / 1e6,
+                    if bound.offset_ns > 0 {
+                        format!(
+                            " and its clock offset {:.2} ms",
+                            bound.offset_ns as f64 / 1e6
+                        )
+                    } else {
+                        String::new()
+                    }
+                );
+                self.emit_breach_keyed(
+                    "transport-runtime".to_string(),
+                    Severity::Error,
+                    topic,
+                    sub_ref,
+                    message,
+                    ts,
+                    Some(ts),
+                );
+            }
+        }
+    }
+
+    /// Expire takes whose publish was never read; at the end of the run,
+    /// summarise each subscriber with more than one take over its bound.
+    fn tick_transport(&mut self, now_ns: u64) {
+        let all_read = self.all_read;
+        for t in self.transport.values_mut() {
+            t.expire(now_ns, all_read);
+        }
+        if !all_read {
+            return;
+        }
+        let summaries: Vec<(String, String)> = self
+            .transport
+            .values()
+            .filter(|t| t.over > 1)
+            .map(|t| {
+                (
+                    t.sub_ref.clone(),
+                    format!(
+                        "[runtime] subscriber '{}' on '{}': {} of {} timed take(s) past its \
+                         max_transport {:.2} ms, the worst {:.2} ms (transport-runtime)",
+                        t.sub_ref,
+                        t.topic,
+                        t.over,
+                        t.timed,
+                        t.bound.max_ns as f64 / 1e6,
+                        t.worst_ns as f64 / 1e6
+                    ),
+                )
+            })
+            .collect();
+        for (sub_ref, line) in summaries {
+            let key = ("transport-summary".to_string(), sub_ref);
+            if self.seen.insert(key, now_ns).is_none() {
+                self.sink.note(Note::Warn(line));
+            }
+        }
     }
 
     /// A take by a subscription with an outage monitor: on time when its
@@ -4574,6 +4777,7 @@ impl RuleEngine {
         // A subscriber that stopped taking still owes the settle and its
         // outage: without a take nothing else would call them.
         self.tick_outages(now_ns);
+        self.tick_transport(now_ns);
         self.tick_publish_age(now_ns);
         self.tick_calls(now_ns);
         self.tick_path_latency(now_ns);
@@ -9181,6 +9385,108 @@ mod tests {
         re.tick(120 * 1_000_000);
         let out = violations(&mut re, &tmp);
         assert!(!out.contains("outage-runtime"), "{out}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// #141: `transport-runtime` times each take against its link's
+    /// `max_transport` (5 ms), widened by ε (2 ms) where the target states
+    /// one; a take read before its publish waits for it. An untimed link
+    /// and an unstamped topic are unverified, said once, never passed.
+    #[test]
+    fn transport_runtime_times_each_take_against_its_links_bound() {
+        use crate::interception::EventKind::{Publish, SubscriptionInit, Take};
+        let view_with = |synced: bool, eps: Option<f64>| {
+            let mut view = ContractView::default();
+            view.topics.insert(
+                "/t".into(),
+                view::TopicView {
+                    msg_type: "std_msgs/msg/Header".into(),
+                    publishers: vec![],
+                    subscribers: vec!["/n/in".into()],
+                    lossless: false,
+                },
+            );
+            view.sub_transport.insert(
+                "/n/in".into(),
+                view::SubTransport {
+                    link: "hop".into(),
+                    max_transport_ms: 5.0,
+                    synced,
+                    clock_offset_ms: eps,
+                },
+            );
+            view
+        };
+
+        // Synced, no ε: 4 ms within; 9 ms over (its take read before its
+        // publish); 12 ms over again, counted, not written twice.
+        let (mut re, tmp) = trace_engine(view_with(true, None), "t141a");
+        re.observe(&ev(SubscriptionInit, "/t", 5, 0, 0));
+        re.observe(&ev(Publish, "/t", 1, 100, 1));
+        re.observe(&ev(Take, "/t", 5, 104, 1));
+        re.observe(&ev(Take, "/t", 5, 209, 2));
+        re.observe(&ev(Publish, "/t", 1, 200, 2));
+        re.observe(&ev(Publish, "/t", 1, 300, 3));
+        re.observe(&ev(Take, "/t", 5, 312, 3));
+        re.finish(400 * 1_000_000);
+        let out = violations(&mut re, &tmp);
+        assert_eq!(out.matches("transport-runtime").count(), 1, "{out}");
+        assert!(out.contains("9.00 ms after its publish"), "{out}");
+        assert!(out.contains("\"breach_ns\":209000000"), "{out}");
+        let t = &re.transport[&(fnv1a(b"/t"), 5)];
+        assert_eq!((t.timed, t.over, t.worst_ns), (3, 2, 12_000_000));
+        assert!(
+            re.seen
+                .contains_key(&("transport-summary".into(), "/n/in".into()))
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // ε = 2 ms: 6 ms is undecided (noted), 8 ms over.
+        let (mut re, tmp) = trace_engine(view_with(false, Some(2.0)), "t141b");
+        re.observe(&ev(SubscriptionInit, "/t", 5, 0, 0));
+        re.observe(&ev(Publish, "/t", 1, 100, 1));
+        re.observe(&ev(Take, "/t", 5, 106, 1));
+        let out = violations(&mut re, &tmp);
+        assert!(!out.contains("transport-runtime"), "{out}");
+        assert!(
+            re.seen
+                .contains_key(&("transport-unverified".into(), "/n/in".into()))
+        );
+        re.observe(&ev(Publish, "/t", 1, 200, 2));
+        re.observe(&ev(Take, "/t", 5, 208, 2));
+        assert_eq!(
+            violations(&mut re, &tmp)
+                .matches("transport-runtime")
+                .count(),
+            1
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // Not synced and no ε: not judged, whatever the takes.
+        let (mut re, tmp) = trace_engine(view_with(false, None), "t141c");
+        re.observe(&ev(SubscriptionInit, "/t", 5, 0, 0));
+        re.observe(&ev(Publish, "/t", 1, 100, 1));
+        re.observe(&ev(Take, "/t", 5, 190, 1));
+        re.finish(400 * 1_000_000);
+        assert!(!violations(&mut re, &tmp).contains("transport-runtime"));
+        assert!(re.transport.is_empty());
+        assert!(
+            re.seen
+                .contains_key(&("transport-unverified".into(), "/n/in".into()))
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // No stamp: a take cannot be matched to its publish.
+        let (mut re, tmp) = trace_engine(view_with(true, None), "t141d");
+        re.observe(&ev(SubscriptionInit, "/t", 5, 0, 0));
+        re.observe(&ev(Publish, "/t", 1, 100, 0));
+        re.observe(&ev(Take, "/t", 5, 190, 0));
+        re.finish(400 * 1_000_000);
+        assert!(!violations(&mut re, &tmp).contains("transport-runtime"));
+        assert!(
+            re.seen
+                .contains_key(&("transport-unverified".into(), "/n/in".into()))
+        );
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

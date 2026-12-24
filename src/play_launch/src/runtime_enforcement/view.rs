@@ -80,6 +80,18 @@ pub struct SubTransmission {
 
 use ros_launch_manifest_types::consequence::{TimerProducer, outage_nominal_gap_ms};
 
+/// A subscriber's hop across a declared link (play_launch #141).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubTransport {
+    pub link: String,
+    /// The link's `max_transport`, ms.
+    pub max_transport_ms: f64,
+    /// The link's clocks are synchronised (`clock: synced`).
+    pub synced: bool,
+    /// ε, ms: the target's bound on the clock offset across the link.
+    pub clock_offset_ms: Option<f64>,
+}
+
 /// The timers producing the topic subscriber `sub_ref` takes, in the model:
 /// every timer path whose output is one of the topic's publishers, with its
 /// release jitter (rlm `consequence::topic_timer_producers`, over the whole
@@ -212,6 +224,9 @@ pub struct ContractView {
     /// the link the subscriber's hop crosses, ms; absent when it crosses
     /// none or the target measured none.
     pub sub_link_measured_ms: HashMap<String, f64>,
+    /// `"<node FQN>/<endpoint>"` → the link the subscriber's hop crosses and
+    /// its `max_transport`, for `transport-runtime` (play_launch #141).
+    pub sub_transport: HashMap<String, SubTransport>,
     /// `"<node FQN>/<endpoint>"` -> a subscriber's `arrival_curve` and
     /// `min_interarrival` (register K13).
     pub sub_arrival: HashMap<String, super::timing::ArrivalCurve>,
@@ -753,6 +768,23 @@ impl ContractView {
                     {
                         view.sub_transmission.insert(format!("{node_fqn}/{ep}"), t);
                     }
+                    if let Some(l) = props.link.as_deref()
+                        && let Some(d) = index
+                            .manifests
+                            .values()
+                            .find_map(|m| m.manifest.links.get(l))
+                        && let Some(max) = d.max_transport.ms()
+                    {
+                        view.sub_transport.insert(
+                            ep_ref.clone(),
+                            SubTransport {
+                                link: l.to_string(),
+                                max_transport_ms: max,
+                                synced: d.clock == ros_launch_manifest_types::LinkClock::Synced,
+                                clock_offset_ms: t.clock_offset_ms,
+                            },
+                        );
+                    }
                     if let Some(min) = props.min_rate_hz.hz() {
                         view.sub_min_rate.insert(format!("{node_fqn}/{ep}"), min);
                     }
@@ -1187,6 +1219,19 @@ impl ContractView {
                 || t.outages.is_some()
             {
                 view.sub_transmission.insert(ep_ref.clone(), t);
+            }
+            if let Some(l) = c.link.as_ref()
+                && let Some(lc) = m.contracts.links.get(l)
+            {
+                view.sub_transport.insert(
+                    ep_ref.clone(),
+                    SubTransport {
+                        link: l.clone(),
+                        max_transport_ms: lc.max_transport_ms,
+                        synced: lc.synced,
+                        clock_offset_ms: lc.clock_offset_ms,
+                    },
+                );
             }
             if let Some(min) = c.min_rate_hz {
                 view.sub_min_rate.insert(ep_ref.clone(), min);
@@ -1667,13 +1712,15 @@ mod tests {
         );
         manifest.nodes.insert("filter".to_string(), sub_node);
         // The link's clocks agree within 2 ms on the resolve target (#99).
+        // #141: its max_transport, 3 ms.
         manifest.links.insert(
             "lan".to_string(),
-            ros_launch_manifest_types::LinkDecl {
-                max_transport: None,
-                clock: ros_launch_manifest_types::LinkClock::Synced,
-                loss: None,
-            },
+            ros_launch_manifest_types::parse_manifest_str(
+                "links:\n  lan: { max_transport: 3ms, clock: synced }\n",
+            )
+            .unwrap()
+            .links["lan"]
+                .clone(),
         );
         index.measured = Some(
             serde_json::from_value(serde_json::json!({
@@ -1748,6 +1795,7 @@ mod tests {
         model.contracts.links.insert(
             "lan".to_string(),
             ros_launch_manifest_model::LinkContract {
+                max_transport_ms: 3.0,
                 synced: true,
                 clock_offset_ms: Some(2.0),
                 ..Default::default()
@@ -1786,6 +1834,20 @@ mod tests {
         assert_eq!(
             vm.sub_transmission["/a/filter/points"].clock_offset_ms,
             Some(2.0)
+        );
+        // #141: the hop's link and bound, the same on both paths.
+        assert_eq!(
+            vm.sub_transport.get("/a/filter/points"),
+            Some(&SubTransport {
+                link: "lan".into(),
+                max_transport_ms: 3.0,
+                synced: true,
+                clock_offset_ms: Some(2.0),
+            })
+        );
+        assert_eq!(
+            vi.sub_transport.get("/a/filter/points"),
+            vm.sub_transport.get("/a/filter/points")
         );
         assert_eq!(vi.sub_publish_age_ms.get("/a/filter/points"), Some(&30.0));
         assert_eq!(vm.sub_publish_age_ms.get("/a/filter/points"), Some(&30.0));

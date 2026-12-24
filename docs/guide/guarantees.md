@@ -149,8 +149,8 @@ Hop latency within max_latency.
 
 - **Checked before it runs: partly.** A link whose stated or measured latency exceeds the hop's bound is reported. The time from delivery to take is not analysed.
   Evidence: `link-exceeds-latency` (check), `link-measured-exceeds` (check).
-- **Monitored while it runs: partly.** A late take is not reported by itself: it counts as not on time for `max_outage` and as lost on a `lossless` topic. The Health page reports slow delivery against its own threshold, not the contract's.
-  Evidence: `outage-runtime` (monitor), `lossless-runtime` (monitor), `delivery_latency` (Health page).
+- **Monitored while it runs: partly.** A take later than its link's `max_transport` after its publish is reported (`transport-runtime`), across a link whose clocks are synchronised or whose offset the target states; across any other link it is unverified. A take past the subscriber's `max_latency` is not reported by itself: it counts as not on time for `max_outage` and as lost on a `lossless` topic. The Health page reports slow delivery against its own threshold, not the contract's.
+  Evidence: `transport-runtime` (monitor), `outage-runtime` (monitor), `lossless-runtime` (monitor), `delivery_latency` (Health page).
   Open: [#33](https://github.com/nano-ros-project/play_launch/issues/33).
 
 ### P4b
