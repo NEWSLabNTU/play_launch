@@ -760,7 +760,11 @@ fn dropped_entities(manifest: &Manifest, scope: &ScopeEntry) -> Manifest {
         };
         m
     };
-    ros_launch_manifest_types::filter_manifest(&mut kept);
+    // A condition left unevaluable refuses the file at load (K47), as an
+    // args failure does, so nothing is kept here either.
+    if ros_launch_manifest_types::filter_manifest(&mut kept).is_err() {
+        return Manifest::default();
+    }
     kept
 }
 

@@ -404,7 +404,10 @@ pub fn node_record_from_instance(fqn: &str, inst: &model::NodeInstance) -> NodeR
         .param_sources
         .iter()
         .map(|src| match src {
-            model::ParamSource::Inline { name, value } => ParamSource::Inline {
+            // launch_ros hands a node the globals executed before it as
+            // parameters of its own, so a spawn passes one as an inline value.
+            model::ParamSource::Inline { name, value }
+            | model::ParamSource::Global { name, value } => ParamSource::Inline {
                 name: name.clone(),
                 value: param_value_to_record_string(value),
             },

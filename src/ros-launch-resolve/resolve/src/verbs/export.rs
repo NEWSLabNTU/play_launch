@@ -377,7 +377,8 @@ impl Writer<'_> {
         } else {
             for s in &inst.param_sources {
                 match s {
-                    ParamSource::Inline { name, value } => {
+                    // A bake applies a global exactly as an inline value (rlm).
+                    ParamSource::Inline { name, value } | ParamSource::Global { name, value } => {
                         inline.push((name.clone(), value.clone()))
                     }
                     ParamSource::File { content } => {

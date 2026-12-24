@@ -255,9 +255,13 @@ def issue_link(n: int) -> str:
 def pinned_tag() -> str:
     text = (REPO / "tests/Cargo.toml").read_text()
     m = re.search(r'ros-launch-manifest[\w-]*\s*=\s*\{[^}]*tag\s*=\s*"([^"]+)"', text)
-    if not m:
-        raise SystemExit("linux_guarantees: no ros-launch-manifest tag in tests/Cargo.toml")
-    return m.group(1)
+    if m:
+        return m.group(1)
+    # A commit pin, as a bump prepared before its tag carries.
+    m = re.search(r'ros-launch-manifest[\w-]*\s*=\s*\{[^}]*rev\s*=\s*"([0-9a-f]+)"', text)
+    if m:
+        return m.group(1)[:7]
+    raise SystemExit("linux_guarantees: no ros-launch-manifest tag or rev in tests/Cargo.toml")
 
 
 def self_test(files, tests: set[str]) -> None:

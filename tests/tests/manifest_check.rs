@@ -2492,7 +2492,8 @@ fn an_on_demand_publisher_promises_no_rate() {
     let out = check_fixture("contract_on_demand_bad");
     assert!(
         out.contains(
-            "error[rate-hierarchy]: subscriber 'planner/limit' requires min_rate (10 Hz), but \
+            "error[rate-hierarchy]: design misfit: subscriber 'planner/limit' requires min_rate \
+             (10 Hz), but \
              every publisher of the topic is aperiodic (`aperiodic: true` on 'operator/limit') \
              and promises no rate"
         ),
@@ -6398,14 +6399,16 @@ fn an_unrouted_chain_is_reported() {
 }
 
 /// #114: a contract condition naming an argument the contract does not
-/// declare is refused, naming it, where it used to read as false and drop
+/// declare is refused by rlm's parser (K47), naming it, where it used to read as false and drop
 /// the node in silence. Declared, the same condition keeps the node.
 #[test]
 fn a_condition_on_an_undeclared_argument_is_refused() {
     let (code, out) = check_fixture_out("contract_condition_undeclared");
     assert_ne!(code, 0, "{out}");
     assert!(
-        out.contains("`nodes.sensor.if: $(var main)` reads launch argument `main`, which the contract does not declare under `args:`"),
+        out.contains(
+            "reads launch argument `main`, which the contract does not declare under `args:`"
+        ),
         "{out}"
     );
     let dir = tempfile::tempdir().unwrap();

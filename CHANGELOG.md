@@ -8,6 +8,16 @@ allowance heavily.
 
 ## Unreleased
 
+- **Changed:** rlm v0.3.66.
+  A platform file's `nice`, multi-CPU `cpus` and `uclamp` reach a launch
+  (#39); they used to be accepted, warned about (`sched:not-carried`) and
+  dropped. A priority tie runs under `SCHED_FIFO` and is reported as
+  information, naming the tied nodes: no mapper derives `SCHED_RR` for it,
+  since a round-robin slice that expires partway through a callback is
+  outside what the response-time bound covers. Models are schema 7: a
+  global parameter is its own kind (`ParamSource::Global`), applied as an
+  inline value; a reader older than rlm v0.3.66, nano-ros's included,
+  refuses a schema-7 model.
 - **Changed:** a proved row that rlm's Lean checker did not judge reads
   `not yet proved (R1): proved once rlm's Lean checker accepts its
   certificate ...`, so the verdict column never shows a bare "proved" for

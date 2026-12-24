@@ -473,10 +473,10 @@ evidence = [
 ]
 [property.runtime]
 status = "partial"
-note = "The plan is applied to every thread at spawn, and later threads inherit it, except under a reservation, whose leader's reset-on-fork makes a new thread ordinary: there the threads are looked at again for 15 s and given their SCHED_FIFO. Success is what the kernel reports afterwards. Under `strict` a failed apply fails the member; under the default `warn` the node keeps running with the scheduling it had. A CPU set of two or more, a nice value and a utilization clamp are accepted and not applied, with a warning."
-issues = [39]
+note = "The plan is applied to every thread at spawn, and later threads inherit it, except under a reservation, whose leader's reset-on-fork makes a new thread ordinary: there the threads are looked at again for 15 s and given their SCHED_FIFO. Success is what the kernel reports afterwards. Under `strict` a failed apply fails the member; under the default `warn` the node keeps running with the scheduling it had. A CPU set of two or more, a nice value and a utilization clamp reach the launch through the model and are applied."
 evidence = [
   { kind = "symbol", ref = "sched::apply_task" },
+  { kind = "test", ref = "a_nice_value_and_a_cpu_set_reach_the_kernel" },
   { kind = "test", ref = "per_tid_apply_reaches_every_thread_unprivileged" },
   { kind = "test", ref = "sched_apply_strict_aborts_before_spawn_when_unprivileged" },
   { kind = "test", ref = "a_reserved_nodes_later_threads_are_found_and_the_leader_is_not" },

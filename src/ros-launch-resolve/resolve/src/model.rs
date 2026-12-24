@@ -281,6 +281,9 @@ pub fn build_checked_model_accepting(
             for w in &derived.warnings {
                 tracing::warn!("{w}");
             }
+            for n in &derived.notes {
+                tracing::info!("{n}");
+            }
             Some(derived)
         }
         None => None,

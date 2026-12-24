@@ -972,10 +972,16 @@ fn synthesize_tasks(derived: &DerivedSchedPlan) -> BTreeMap<String, TaskDef> {
         if t.name == DEFAULT_TASK || tasks.contains_key(&t.name) {
             continue;
         }
+        // The whole placement, nice, CPUs and clamp included (rlm v0.3.66,
+        // #0137): a run reads the model alone.
+        let placed = crate::ros::sched_loader::model_placement(t);
         let spec = TaskPlatformSpec {
             priority: t.priority,
             stack_bytes: t.stack_bytes,
-            core: t.core,
+            core: placed.core,
+            cpus: placed.cpus,
+            nice: placed.nice,
+            uclamp: placed.uclamp,
             sched_class: t.sched_class.clone(),
             preempt_threshold: t.preempt_threshold,
             deadline: None,
