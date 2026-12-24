@@ -2492,7 +2492,8 @@ fn an_on_demand_publisher_promises_no_rate() {
     let out = check_fixture("contract_on_demand_bad");
     assert!(
         out.contains(
-            "error[rate-hierarchy]: subscriber 'planner/limit' requires min_rate (10 Hz), but \
+            "error[rate-hierarchy]: design misfit: subscriber 'planner/limit' requires min_rate \
+             (10 Hz), but \
              every publisher of the topic is aperiodic (`aperiodic: true` on 'operator/limit') \
              and promises no rate"
         ),
