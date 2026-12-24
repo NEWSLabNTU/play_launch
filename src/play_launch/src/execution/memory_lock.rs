@@ -7,13 +7,10 @@
 
 use super::sched_plan::SchedPlan;
 use serde::Deserialize;
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-    sync::OnceLock,
-};
+use std::{collections::HashMap, path::PathBuf, sync::OnceLock};
 
 const SO_NAME: &str = "libplay_launch_memlock.so";
+const SO_ENV: &str = "PLAY_LAUNCH_MEMLOCK_SO";
 const ENV: &str = "PLAY_LAUNCH_MEMLOCK";
 
 /// The `realtime:` section of `--config`.
@@ -25,6 +22,9 @@ pub struct RealtimeSettings {
     /// Watch the real-time nodes' CPUs for threads the plan does not have.
     #[serde(default)]
     pub watch_cpus: super::cpu_watch::WatchCpus,
+    /// Ask the running nodes for their parameters, to compare with the launch.
+    #[serde(default)]
+    pub check_parameters: crate::health::params::Check,
     /// How real-time composables run their callbacks.
     #[serde(default)]
     pub executor: super::callback_order::Executor,
@@ -119,7 +119,12 @@ impl MemoryLock {
         if let Decision::Skip(why) = decide(setting, hard_limit()) {
             return Err(why);
         }
-        let library = find_library().ok_or_else(|| format!("{SO_NAME} was not found"))?;
+        let library = find_library().ok_or_else(|| {
+            format!(
+                "{SO_NAME} was not found ({})",
+                crate::util::preload_library::not_found(SO_ENV, "just build-memlock")
+            )
+        })?;
         let _ = ENABLED.set(true);
         Ok(Self {
             library,
@@ -166,18 +171,7 @@ impl MemoryLock {
 }
 
 fn find_library() -> Option<PathBuf> {
-    let beside = std::env::current_exe()
-        .ok()
-        .and_then(|e| Some(e.parent()?.join("../lib").join(SO_NAME)));
-    [
-        std::env::var_os("PLAY_LAUNCH_MEMLOCK_SO").map(PathBuf::from),
-        beside,
-        Some(Path::new("src/play_launch_memlock/target/release").join(SO_NAME)),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|p| p.exists())
-    .map(|p| std::path::absolute(&p).unwrap_or(p))
+    crate::util::preload_library::find(SO_ENV, SO_NAME, "play_launch_memlock")
 }
 
 /// Keep play_launch's own pages in RAM once they are used, for its monitor

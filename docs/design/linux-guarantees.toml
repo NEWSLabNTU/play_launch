@@ -55,8 +55,13 @@ issues = [31, 35]
 [property.runtime]
 status = "planned"
 [property.monitor]
-status = "planned"
-note = "A job's response is not judged. `play_launch measure` records it for input-triggered paths, after the run."
+status = "partial"
+note = "Each job of a node path that states `max_latency` is judged while the run goes (`path-latency-runtime`): an input-triggered path's job from the take of an input to the publish, on the same thread, of an output carrying its stamp; a timer path's job is one callback of a timer that published its output, from the interceptor's callback boundaries, which are recorded for real-time processes and under `--record-events`. A path whose outputs no job explains (no stamp, a node that restamps, work that crosses threads, callbacks not recorded) is logged unverified, never passed. The response is measured, not bounded: a job that never published is not seen, and an input path's job starts at its take, not at the message's arrival."
+evidence = [
+  { kind = "monitor-key", ref = "path-latency-runtime" },
+  { kind = "test", ref = "each_job_of_a_path_is_judged_against_its_max_latency" },
+  { kind = "test", ref = "a_path_no_job_explains_is_unverified" },
+]
 
 [[property]]
 id = "P1a"
@@ -178,8 +183,13 @@ note = "Judged by `play_launch check`, not when a launch starts."
 [property.runtime]
 status = "planned"
 [property.monitor]
-status = "planned"
-note = "The age of each topic's data is recorded in `interception/chains.json` and not judged."
+status = "partial"
+note = "Each span is judged on its own. The publish age at each take (`publish-age-runtime`: the sample's publish minus its stamp, against the subscriber's `max_publish_age`), with no stamp, a stamp that is not wall-clock time, or a publish never observed reported unverified, never passed; `max_outage` (`outage-runtime`), which also counts a take past `max_latency` as not on time. The data age at the take, their sum, is recorded in `interception/chains.json` and not judged."
+evidence = [
+  { kind = "monitor-key", ref = "publish-age-runtime" },
+  { kind = "monitor-key", ref = "outage-runtime" },
+  { kind = "test", ref = "a_take_is_judged_by_the_publish_age_of_its_sample" },
+]
 
 [[property]]
 id = "P4d"
@@ -202,8 +212,13 @@ note = "A server whose `max_response` is below a path of its own node is a warni
 status = "planned"
 [property.monitor]
 status = "partial"
-note = "Requests left unanswered are reported on the Health page. `max_response` is not judged."
-evidence = [{ kind = "health", ref = "call_unanswered" }]
+note = "Each request a server takes is judged against its `max_response`, from the take to its own response (`max-response-runtime`), paired exactly by sequence number and writer in the server's process; one still unanswered when the bound passes is a violation then. A response whose take was not seen is unverified, never passed. A client's `timeout` passing with no answer is written as an observation (`call-timeout`) naming the server's verdict, not a violation: it is the degraded path the contract declares. Whether the client's `on_timeout` then followed is not judged yet (#139, pending an rlm register entry). Requests left unanswered are also reported on the Health page."
+evidence = [
+  { kind = "health", ref = "call_unanswered" },
+  { kind = "monitor-key", ref = "max-response-runtime" },
+  { kind = "test", ref = "a_server_answers_each_request_within_its_max_response" },
+  { kind = "test", ref = "a_client_timeout_is_an_observation_not_a_violation" },
+]
 
 [[property]]
 id = "P5a"
@@ -411,7 +426,7 @@ note = "With `--block-unauthorized-endpoints` a node cannot create a publisher o
 evidence = [{ kind = "test", ref = "block_unauthorized_endpoints_writes_allowlist_file" }]
 [property.monitor]
 status = "partial"
-note = "Undeclared topics, message types, QoS and parameters are compared with the plan while it runs. The scheduling the kernel holds is P19's."
+note = "Undeclared topics, message types, QoS and parameters are compared with the plan while it runs; the parameters not in a run with real-time nodes, unless `realtime.check_parameters: on`. The scheduling the kernel holds is P19's."
 evidence = [
   { kind = "monitor-key", ref = "consistency-runtime" },
   { kind = "monitor-key", ref = "qos-match-runtime" },

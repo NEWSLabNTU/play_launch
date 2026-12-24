@@ -1,0 +1,6 @@
+                                          Operating System Noise
+duration:   0 00:15:00 | time is in us
+CPU Period       Runtime        Noise  % CPU Aval   Max Noise   Max Single          HW          NMI          IRQ      Softirq       Thread
+  4 #89933     809397015        18895    99.99766         105           55           0           70       810490            0         1044
+  6 #89936     809424048        58069    99.99282         428          186           0           70       812828            0         5659
+  8 #89936     809424012        16415    99.99797          60           60           0           70       810289            0          575

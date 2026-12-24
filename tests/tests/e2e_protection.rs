@@ -18,6 +18,9 @@ use std::{
     time::Duration,
 };
 
+/// How long each companion's verifier waits for its frames, seconds.
+const VERIFY_DEADLINE_S: &str = "90";
+
 const TOPICS: [(&str, &str, &str); 3] = [
     ("/chatter", "std_msgs.msg.String", "0x0101"),
     ("/chatter_py", "std_msgs.msg.String", "0x0102"),
@@ -147,7 +150,19 @@ fn run(container_mode: &str, source: Source) -> tempfile::TempDir {
         let mut v = std::process::Command::new("python3");
         fixtures::apply_test_env(&mut v, &env);
         v.env("ROS_DOMAIN_ID", &domain);
-        v.args([verify.to_str().unwrap(), &companion, ty, id, "5"]);
+        // The first verifier starts with the launch, so its deadline also
+        // covers the nodes coming up, which under a full suite's load took
+        // longer than the script's own 30 s (0/5 frames). A verifier ends as
+        // soon as its frames pass, so a longer deadline costs nothing when
+        // the launch is quick.
+        v.args([
+            verify.to_str().unwrap(),
+            &companion,
+            ty,
+            id,
+            "5",
+            VERIFY_DEADLINE_S,
+        ]);
         let out = v.output().expect("run e2e_verify.py");
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         if !out.status.success() {

@@ -3,8 +3,9 @@ tests/tests/e2e_protection.rs): header layout, CRC-32/ISO-HDLC by zlib,
 length, counter sequence, timestamp against the wall clock, and that the
 payload deserializes as TYPE.
 
-usage: e2e_verify.py <companion topic> <pkg.msg.Type> <data_id> <frames>
-exit 0 when <frames> frames passed, 1 on the first bad one or a timeout.
+usage: e2e_verify.py <companion topic> <pkg.msg.Type> <data_id> <frames> [<deadline s>]
+exit 0 when <frames> frames passed, 1 on the first bad one or when the
+deadline (default 30 s) passes first.
 """
 import importlib
 import struct
@@ -19,6 +20,7 @@ from rclpy.serialization import deserialize_message
 from std_msgs.msg import UInt8MultiArray
 
 topic, type_name, want_id, want_n = sys.argv[1], sys.argv[2], int(sys.argv[3], 0), int(sys.argv[4])
+deadline_s = float(sys.argv[5]) if len(sys.argv) > 5 else 30.0
 mod, cls = type_name.rsplit(".", 1)
 msg_type = getattr(importlib.import_module(mod), cls)
 qos = QoSProfile(depth=50, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.VOLATILE)
@@ -52,13 +54,13 @@ def on(m):
         state["fail"] = str(e)
 
 node.create_subscription(UInt8MultiArray, topic, on, qos)
-deadline = time.time() + 30
+deadline = time.time() + deadline_s
 while rclpy.ok() and time.time() < deadline and not state["fail"] and state["n"] < want_n:
     rclpy.spin_once(node, timeout_sec=0.2)
 if state["fail"]:
     print(f"FAIL {topic}: {state['fail']}")
     sys.exit(1)
 if state["n"] < want_n:
-    print(f"FAIL {topic}: {state['n']}/{want_n} frames in 30 s")
+    print(f"FAIL {topic}: {state['n']}/{want_n} frames in {deadline_s:.0f} s")
     sys.exit(1)
 print(f"OK {topic}: {state['n']} frames; last {state['sample']}")

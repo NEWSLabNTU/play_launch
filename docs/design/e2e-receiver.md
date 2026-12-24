@@ -78,7 +78,7 @@ typedef struct play_launch_e2e_verdict {
 } play_launch_e2e_verdict;
 
 int play_launch_e2e_last_verdict(play_launch_e2e_verdict *out);
-int play_launch_e2e_verdict_of(const uint8_t gid[24], int64_t source_timestamp_ns,
+int play_launch_e2e_verdict_of(const uint8_t * gid, int64_t source_timestamp_ns,
                                uint64_t publication_sequence_number,
                                play_launch_e2e_verdict *out);
 ```
@@ -219,8 +219,6 @@ names it. The default library still refuses `PLAY_LAUNCH_E2E_FAULT`.
 ## Not covered
 
 - A sample rclcpp delivers intra-process never reaches `rcl_take`.
-- `verdict_of` keys on Humble's message info layout (the 24-byte GID);
-  Jazzy's GID is 16 bytes, and is not yet handled.
 - The wait in step 4 runs on the executor thread: `match_wait` is the
   worst case a take pays, and only when its frame has not arrived yet. A
   path budget of a few milliseconds needs it set well under that budget.

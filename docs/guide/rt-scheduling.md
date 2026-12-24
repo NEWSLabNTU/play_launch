@@ -1047,6 +1047,34 @@ The Health page reports `rt_memory_not_locked` when a lock was asked for and the
 kernel holds none, and `rt_disk_fault` when a real-time node waited for the disk
 more than a minute after it started.
 
+**Parameters are not compared.** In other runs play_launch asks each node for its
+parameters, 15 s after startup completes and every 10 minutes after that, and
+the Health page reports one that differs from the launch. Asking takes CPU time
+from real-time nodes at their own priority, even when it is another node that is
+asked, so a run with real-time nodes does not do it. The Health page says so
+(`param_unchecked`), and a mix of sim time and wall time then goes unreported
+too. To compare them anyway:
+
+```yaml
+realtime:
+  check_parameters: on   # auto (default) | on | off
+```
+
+**Delays from the machine's own devices.** Isolating CPUs does not stop all of
+them. Two found on a laptop
+([report](../reports/rt-laptop/README.md)), neither fixed by `isolcpus`:
+
+- An Intel graphics chip that wakes from power saving held one CPU at a time for
+  about 1 ms, every 20 to 39 s. Keep it awake: write `on` to
+  `/sys/bus/pci/devices/0000:00:02.0/power/control` as root, from a udev rule if
+  it is to last. play_launch does not detect this one.
+- Wi-Fi interrupts stayed on the reserved CPUs despite `irqaffinity`. The host
+  check above reports them. Move each with
+  `/proc/irq/<n>/smp_affinity_list`, after every boot.
+
+Look for such delays with `cyclictest` or `rtla timerlat` for an hour under load
+before you trust a real-time plan.
+
 ### 2.7 Unplanned threads on the real-time CPUs
 
 A pinned node still shares its CPU with anything else that runs there. A
@@ -1115,7 +1143,15 @@ enforced, play_launch judges the contract on a thread of its own:
 
 The Health page reports `monitor_late` when an event or a silence could have
 waited longer than a bound to be judged, and `monitor_not_scheduled` when the
-thread lost its priority. Both settings are in the `--config` file:
+thread lost its priority. `monitor_late` gives the latest wait, the longest
+over the run and the share of sweeps that were late; it is a warning when the
+thread is real-time, or when 5% or more of the sweeps were late, and then stays
+open for the rest of the run. Without a real-time plan the thread is an
+ordinary one, so on a loaded machine detection time is not bounded: at the end
+of such a run play_launch logs `detection not bounded: ...` and writes the same
+figures to `run_info.json` under `detection` (`bounded`, `late_sweeps`,
+`sweeps`, `late_share`, `max_ms`). A violation's reported time can lag the
+event by up to that `max_ms`. Both settings are in the `--config` file:
 
 ```yaml
 realtime:
@@ -1202,6 +1238,39 @@ callback waits that long for its own thread, and every callback above it may
 come that much closer together. Files that state it as `kernel_blocking`, its
 name before, are read the same way. (Charged once as blocking, as it was until
 2026-12-23, it missed the second part, so a bound could come out too low.)
+
+`middleware_threads` is the CPU time of the nodes' own middleware threads (DDS
+receiving, events, logging) on a real-time CPU. They run at their node's
+priority, and no callback budget covers them. To measure it on the target:
+
+1. Run the system under its worst load, with `--interception on
+   --record-events`. After startup, list the threads of every planned node on
+   the CPU (`/proc/<pid>/task/*`).
+2. Trace that CPU for 15 minutes or more, as root (`-M` is a CPU mask, 10 is
+   CPU 4):
+   `trace-cmd record -M 10 -b 20000 -e sched:sched_switch sleep 900`.
+   `trace-cmd report --stat` must show no overrun.
+3. Leave out the executor threads: they are the `tid` values in
+   `interception/events.jsonl`. Every other thread of those nodes is middleware.
+4. The cost is the largest sum of their CPU time in any window of `period`,
+   sliding, not in fixed steps: a burst that crosses a step is cut in two.
+5. Do step 4 for several periods, 10 ms to 200 ms, and state one. Any of them
+   is safe: the analysis charges the whole cost at once, in a window however
+   short, and again for each period begun, so a burst inside a short window is
+   covered. They differ in how tight the result is, so state the one that
+   gives the shortest response times. A short period turns a rare burst into a
+   permanent load: on `examples/rt_av_demo` one burst made it 1666 us in 10 ms,
+   17% of the CPU, which left two nodes `OVERLOADED`, while the same trace's
+   3882 us in 100 ms, 4%, did not.
+6. Name the trace, its length and the load in `source`. It is the largest value
+   seen, not a proven bound.
+
+Trace the system as it will run. That burst came when play_launch asked the
+nodes for their parameters, which it no longer does beside real-time nodes
+([2.6](#26-the-host-and-locked-memory)). Without it the largest was 375 us in
+10 ms and 889 us in 100 ms. Another program that starts, stops or asks nodes on
+the same DDS domain while the system runs can cause such a burst too, so trace
+with everything that will run beside it.
 
 `middleware_locks` is charged once per job, its `longest` hold, only when
 its `protocol` is `ceiling` or `stack`: those protocols let a job wait for at

@@ -493,7 +493,7 @@ pub(crate) async fn play(
             && !matches!(common.contract_opts.enforce_rules, EnforceMode::Off)
             && crate::interception::find_interception_so().is_none()
         {
-            let detail = "libplay_launch_interception.so was not found (searched                           $PLAY_LAUNCH_INTERCEPTION_SO, the directory of the running                           binary, and ../lib beside it); build it with                           `just build-interception`";
+            let detail = crate::interception::so_not_found();
             if matches!(common.contract_opts.enforce_rules, EnforceMode::Strict) {
                 return Err(eyre::eyre!(
                     "--enforce-rules strict has no event source: {detail}. A strict run                      that measures nothing would pass trivially."
@@ -578,6 +578,46 @@ pub(crate) async fn play(
     let (startup_tx, startup_rx) = tokio::sync::watch::channel(std::sync::Arc::new(
         crate::health::startup::StartupTimeline::default(),
     ));
+    debug!("Log directory created: {}", log_dir.display());
+    // Issue #0023: from here on, play_launch's own account of the run lives
+    // in the bundle too — everything logged before this line was buffered
+    // and lands in the file first.
+    crate::util::run_log::attach_or_warn(
+        &log_dir,
+        crate::util::run_log::RunInfo::capture(common.config.as_deref()),
+    );
+    // Phase 38: resolve the scheduling spec (if any) once, before spawning any
+    // member. Phase 38.10: prefer delegating to the RT helper (works
+    // unprivileged given `play_launch setcap`); only fall back to the
+    // root-or-capped-helper privilege check. Not being root is no longer
+    // grounds to hard-fail — that's the entire point of this wave.
+    // Resolve the platform file through the shipping channels (Phase 41.3):
+    // explicit `--sched <path>` > overlay > provider sidecar. Reuses the
+    // overlay root already discovered for contracts above, so both channels
+    // agree on which root is in play for this invocation.
+    // Phase 43.3/47.B3 — the plan comes from the SystemModel's execution
+    // layer directly (derive/override/band-validate ran at resolve time);
+    // the platform-file channels (`--sched`, overlay, provider sidecar) are
+    // resolve-time-only concerns now — there is no legacy record-only
+    // replay path left to consult them from.
+    let model_plan: Option<crate::execution::sched_plan::SchedPlan> =
+        if !system_model.execution.is_empty() {
+            info!("Scheduling source: SystemModel execution layer");
+            Some(crate::execution::sched_plan::SchedPlan::from_model(
+                &system_model,
+                &common.sched_opts.target,
+                common.sched_opts.sched_apply,
+            )?)
+        } else {
+            info!("SystemModel carries no execution layer — scheduling disabled");
+            None
+        };
+    // Health leaves real-time nodes undisturbed (`health::params::Check`).
+    let real_time_nodes = common.sched_opts.sched_apply
+        != crate::execution::sched_apply::SchedApplyMode::Off
+        && model_plan
+            .as_ref()
+            .is_some_and(|p| p.real_time_nodes().next().is_some());
     tokio::spawn(crate::health::run_health_task(
         crate::health::HealthInputs {
             log_dir: log_dir.clone(),
@@ -589,17 +629,11 @@ pub(crate) async fn play(
             trends: trends_rx,
             model: system_model.clone(),
             accepted_errors: accepted_errors.clone(),
+            check_parameters: runtime_config.realtime.check_parameters,
+            real_time_nodes,
             shutdown: shutdown_signal.clone(),
         },
     ));
-    debug!("Log directory created: {}", log_dir.display());
-    // Issue #0023: from here on, play_launch's own account of the run lives
-    // in the bundle too — everything logged before this line was buffered
-    // and lands in the file first.
-    crate::util::run_log::attach_or_warn(
-        &log_dir,
-        crate::util::run_log::RunInfo::capture(common.config.as_deref()),
-    );
     if !accepted_errors.is_empty() {
         crate::util::run_log::record_accepted_errors(accepted_errors.clone());
     }
@@ -908,33 +942,6 @@ pub(crate) async fn play(
         );
         None
     };
-
-    // Phase 38: resolve the scheduling spec (if any) once, before spawning any
-    // member. Phase 38.10: prefer delegating to the RT helper (works
-    // unprivileged given `play_launch setcap`); only fall back to the
-    // root-or-capped-helper privilege check. Not being root is no longer
-    // grounds to hard-fail — that's the entire point of this wave.
-    // Resolve the platform file through the shipping channels (Phase 41.3):
-    // explicit `--sched <path>` > overlay > provider sidecar. Reuses the
-    // overlay root already discovered for contracts above, so both channels
-    // agree on which root is in play for this invocation.
-    // Phase 43.3/47.B3 — the plan comes from the SystemModel's execution
-    // layer directly (derive/override/band-validate ran at resolve time);
-    // the platform-file channels (`--sched`, overlay, provider sidecar) are
-    // resolve-time-only concerns now — there is no legacy record-only
-    // replay path left to consult them from.
-    let model_plan: Option<crate::execution::sched_plan::SchedPlan> =
-        if !system_model.execution.is_empty() {
-            info!("Scheduling source: SystemModel execution layer");
-            Some(crate::execution::sched_plan::SchedPlan::from_model(
-                &system_model,
-                &common.sched_opts.target,
-                common.sched_opts.sched_apply,
-            )?)
-        } else {
-            info!("SystemModel carries no execution layer — scheduling disabled");
-            None
-        };
 
     // Issue #0062: per-composable scheduling needs `isolated` (one process per
     // composable). `observable` became the default in 0.15, and `strict` then

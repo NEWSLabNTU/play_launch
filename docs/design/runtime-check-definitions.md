@@ -37,10 +37,14 @@ and no test notices.
 | `sub.min_rate` | `sub-rate-runtime` | none | `SubMinRate` |
 | `max_rate` | `max-rate-runtime` | none | none |
 | `arrival_curve`, `srv.min_interarrival` | `arrival-curve-runtime` | none | none |
+| node path `max_latency` (one job) | `path-latency-runtime` (input path: take to the same thread's publish of the take's stamp; timer path: one callback, from `JobEnd`) | none | none |
 | event chain `max_latency` | `max-latency-runtime` | `max-latency-runtime` (path), `route-latency-runtime` (route) | none |
 | `max_jitter` | `max-jitter-runtime` | none (`release-jitter-runtime` is a timer's) | none |
 | `miss` (event chain) | `miss-window-runtime`, `miss-consecutive-runtime` | `deadline-miss-runtime` (single misses only) | `Miss` |
 | feedback loop `max_latency` | `loop-latency-runtime` (end of run only) | none | none |
+| `sub.max_publish_age` | `publish-age-runtime` (each take, by its sample's publish instant minus its stamp; a take read before its publish is held up to 1 s) | none | none |
+| `srv.max_response` | `max-response-runtime` (server take to its response, by sequence number and writer; unanswered when the bound passes) | none | none |
+| `cli.timeout` | `call-timeout` (observation, not counted); `on_timeout` not judged yet (#139, rlm register pending) | none | none |
 | `source_latency` | `source-latency-runtime` | none (recorded, not judged) | `SourceLatencyExternal` (rlm #109, for external topics) |
 | `fault_reaction.within` | `reaction-within-runtime` | `route-deadline-runtime` | none |
 | `hazards` (detect, react, recover), levels, `safe_state` | `hazard-*`, `level-within`, `mode-availability`, `safe-state-violated`, `final-element-silent` | `hazard-*`, `check_rung` | none |

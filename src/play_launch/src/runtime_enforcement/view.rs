@@ -172,6 +172,20 @@ impl ScopePathView {
 }
 
 /// The engine's contract input.
+/// One node path whose job response is judged at run time
+/// (`path-latency-runtime`, play_launch #140).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PathLatencyWatch {
+    /// `<node FQN>/<path>`.
+    pub key: String,
+    /// Its input subscriptions, `<node FQN>/<endpoint>`; empty for a timer
+    /// path.
+    pub inputs: Vec<String>,
+    /// Its output publishers, `<node FQN>/<endpoint>`.
+    pub outputs: Vec<String>,
+    pub max_latency_ms: f64,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ContractView {
     /// Topic FQN → view.
@@ -206,6 +220,12 @@ pub struct ContractView {
     pub srv_arrival: HashMap<String, super::timing::ArrivalCurve>,
     /// Service FQN -> its declared server endpoints (`"<node>/<ep>"`).
     pub service_servers: BTreeMap<String, Vec<String>>,
+    /// Service FQN -> its client endpoint refs.
+    pub service_clients: BTreeMap<String, Vec<String>>,
+    /// Server ref -> its `max_response`, ms (play_launch #138).
+    pub srv_max_response_ms: HashMap<String, f64>,
+    /// Client ref -> its `timeout`, ms (play_launch #139).
+    pub cli_timeout_ms: HashMap<String, f64>,
     /// `"<node FQN>/<endpoint>"` → the subscriber's transmission bounds,
     /// for every subscriber that states `max_latency`, `max_outage` or
     /// `availability` (rlm v0.3.48; `max_age` before).
@@ -218,6 +238,13 @@ pub struct ContractView {
     /// v0.3.55, register K38): how old its samples may be when published,
     /// from the instant their stamp names.
     pub pub_source_latency_ms: HashMap<String, f64>,
+    /// `"<node FQN>/<endpoint>"` -> a subscriber's `max_publish_age`, ms
+    /// (rlm v0.3.55): how old a sample it takes may already be when it is
+    /// published, from the instant its `header.stamp` names to the publish.
+    pub sub_publish_age_ms: HashMap<String, f64>,
+    /// Node paths that state a `max_latency`, triggered by an input or a
+    /// timer, for `path-latency-runtime` (play_launch #140).
+    pub path_latency: Vec<PathLatencyWatch>,
     /// Topic FQN -> its external producer's `source_latency`, ms (rlm
     /// v0.3.55, `topics.<t>.external: { side: pub, source_latency }`). No
     /// in-tree publish times it and rlm defines no check at the take yet
@@ -541,6 +568,7 @@ impl ContractView {
 
         for (fqn, s) in &index.services {
             view.service_servers.insert(fqn.clone(), s.servers.clone());
+            view.service_clients.insert(fqn.clone(), s.clients.clone());
         }
         for (fqn, t) in &index.topics {
             view.topics.insert(
@@ -592,6 +620,32 @@ impl ContractView {
                         view.pub_max_rate.insert(format!("{node_fqn}/{ep}"), max);
                     }
                 }
+                for (name, path) in &node.paths {
+                    let inputs = match path.effective_trigger() {
+                        ros_launch_manifest_types::EffectiveTrigger::Input(eps) => {
+                            Some(eps.iter().map(|e| format!("{node_fqn}/{e}")).collect())
+                        }
+                        ros_launch_manifest_types::EffectiveTrigger::Timer { .. } => {
+                            Some(Vec::new())
+                        }
+                        _ => None,
+                    };
+                    if let (Some(inputs), Some(ms)) =
+                        (inputs, path.max_latency.as_ref().and_then(|b| b.ms()))
+                        && !path.output.is_empty()
+                    {
+                        view.path_latency.push(PathLatencyWatch {
+                            key: format!("{node_fqn}/{name}"),
+                            inputs,
+                            outputs: path
+                                .output
+                                .iter()
+                                .map(|e| format!("{node_fqn}/{e}"))
+                                .collect(),
+                            max_latency_ms: ms,
+                        });
+                    }
+                }
                 for path in node.paths.values() {
                     let Some(jitter) = path
                         .timer_jitter()
@@ -607,7 +661,16 @@ impl ContractView {
                         *slot = slot.max(jitter);
                     }
                 }
+                for (ep, props) in &node.cli {
+                    if let Some(ms) = props.timeout.as_ref().and_then(|t| t.ms()) {
+                        view.cli_timeout_ms.insert(format!("{node_fqn}/{ep}"), ms);
+                    }
+                }
                 for (ep, props) in &node.srv {
+                    if let Some(ms) = props.max_response.as_ref().and_then(|b| b.ms()) {
+                        view.srv_max_response_ms
+                            .insert(format!("{node_fqn}/{ep}"), ms);
+                    }
                     if let Some(d) = props.min_interarrival {
                         view.srv_arrival.insert(
                             format!("{node_fqn}/{ep}"),
@@ -626,6 +689,9 @@ impl ContractView {
                 }
                 for (ep, props) in &node.subscribers {
                     let ep_ref = format!("{node_fqn}/{ep}");
+                    if let Some(ms) = props.max_publish_age.ms() {
+                        view.sub_publish_age_ms.insert(ep_ref.clone(), ms);
+                    }
                     let t = SubTransmission {
                         max_latency_ms: props.max_latency.ms(),
                         max_outage_ms: props.max_outage.ms(),
@@ -882,8 +948,17 @@ impl ContractView {
 
         for (fqn, w) in &m.structure.services {
             view.service_servers.insert(fqn.clone(), w.server.clone());
+            view.service_clients.insert(fqn.clone(), w.client.clone());
+        }
+        for (ep_ref, c) in &m.contracts.cli_endpoints {
+            if let Some(ms) = c.timeout_ms {
+                view.cli_timeout_ms.insert(ep_ref.clone(), ms);
+            }
         }
         for (ep_ref, c) in &m.contracts.srv_endpoints {
+            if let Some(ms) = c.max_response_ms {
+                view.srv_max_response_ms.insert(ep_ref.clone(), ms);
+            }
             if let Some(ms) = c.min_interarrival_ms {
                 view.srv_arrival.insert(
                     ep_ref.clone(),
@@ -969,6 +1044,25 @@ impl ContractView {
                 view.pub_max_rate.insert(ep_ref.clone(), max);
             }
         }
+        for (key, p) in &m.contracts.node_paths {
+            let inputs = match &p.trigger {
+                Some(ros_launch_manifest_sched::EffectiveTrigger::Input(_)) => {
+                    Some(p.input.clone())
+                }
+                Some(ros_launch_manifest_sched::EffectiveTrigger::Timer { .. }) => Some(Vec::new()),
+                _ => None,
+            };
+            if let (Some(inputs), Some(ms)) = (inputs, p.max_latency_ms)
+                && !p.output.is_empty()
+            {
+                view.path_latency.push(PathLatencyWatch {
+                    key: key.clone(),
+                    inputs,
+                    outputs: p.output.clone(),
+                    max_latency_ms: ms,
+                });
+            }
+        }
         for p in m.contracts.node_paths.values() {
             let Some(jitter) = p.timer_jitter_ms else {
                 continue;
@@ -990,6 +1084,9 @@ impl ContractView {
         for (ep_ref, c) in &m.contracts.sub_endpoints {
             if let Some(max) = c.max_rate_hz {
                 view.sub_max_rate.insert(ep_ref.clone(), max);
+            }
+            if let Some(ms) = c.max_publish_age_ms {
+                view.sub_publish_age_ms.insert(ep_ref.clone(), ms);
             }
             let t = SubTransmission {
                 max_latency_ms: c.max_latency_ms,
@@ -1467,6 +1564,26 @@ mod tests {
                     "max_outage",
                     ros_launch_manifest_types::duration::Duration::from_millis_f64(50.0),
                 )),
+                max_publish_age: Some(ros_launch_manifest_types::spelled(
+                    ros_launch_manifest_types::field_table::Context::Endpoint,
+                    "max_publish_age",
+                    ros_launch_manifest_types::duration::Duration::from_millis_f64(30.0),
+                )),
+                ..Default::default()
+            },
+        );
+        sub_node.paths.insert(
+            "filter".to_string(),
+            ros_launch_manifest_types::PathDecl {
+                trigger: Some(ros_launch_manifest_types::Trigger::Input(vec![
+                    "points".to_string(),
+                ])),
+                output: vec!["filtered".to_string()],
+                max_latency: Some(ros_launch_manifest_types::spelled(
+                    ros_launch_manifest_types::field_table::Context::Path,
+                    "max_latency",
+                    ros_launch_manifest_types::duration::Duration::from_millis_f64(4.0),
+                )),
                 ..Default::default()
             },
         );
@@ -1511,11 +1628,24 @@ mod tests {
                 ..Default::default()
             },
         );
+        model.contracts.node_paths.insert(
+            "/a/filter/filter".to_string(),
+            ros_launch_manifest_model::PathContract {
+                input: vec!["/a/filter/points".to_string()],
+                output: vec!["/a/filter/filtered".to_string()],
+                trigger: Some(ros_launch_manifest_sched::EffectiveTrigger::Input(vec![
+                    "/a/filter/points".to_string(),
+                ])),
+                max_latency_ms: Some(4.0),
+                ..Default::default()
+            },
+        );
         model.contracts.sub_endpoints.insert(
             "/a/filter/points".to_string(),
             ros_launch_manifest_model::SubContract {
                 max_latency_ms: Some(5.0),
                 max_outage_ms: Some(50.0),
+                max_publish_age_ms: Some(30.0),
                 ..Default::default()
             },
         );
@@ -1549,6 +1679,18 @@ mod tests {
             vm.sub_transmission.get("/a/filter/points")
         );
         assert!(vm.sub_transmission.contains_key("/a/filter/points"));
+        assert_eq!(vi.sub_publish_age_ms.get("/a/filter/points"), Some(&30.0));
+        assert_eq!(vm.sub_publish_age_ms.get("/a/filter/points"), Some(&30.0));
+        assert_eq!(vi.path_latency, vm.path_latency);
+        assert_eq!(
+            vm.path_latency,
+            [PathLatencyWatch {
+                key: "/a/filter/filter".into(),
+                inputs: vec!["/a/filter/points".into()],
+                outputs: vec!["/a/filter/filtered".into()],
+                max_latency_ms: 4.0,
+            }]
+        );
         assert!(vi.lifecycle_nodes.contains("/a/sensor"));
         assert!(vm.lifecycle_nodes.contains("/a/sensor"));
     }

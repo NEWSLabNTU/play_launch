@@ -18,6 +18,40 @@ allowance heavily.
   global parameter is its own kind (`ParamSource::Global`), applied as an
   inline value; a reader older than rlm v0.3.66, nano-ros's included,
   refuses a schema-7 model.
+- **Added:** a server's `max_response` is judged at run time
+  (`max-response-runtime`, #138): each request from the server's take to
+  its response, paired by sequence number and writer, and one still
+  unanswered when the bound passes. A client's `timeout` passing with no
+  answer is written as a `call-timeout` observation naming the server's
+  verdict (#139); it is the degraded path the contract declares, so it is
+  never counted and never fails a strict run. A response taken after the
+  timeout is counted. Whether `on_timeout` followed is not judged yet.
+- **Added:** a node path's `max_latency` is judged at run time, job by
+  job (`path-latency-runtime`, #140), from the records `measure` reads. An
+  input-triggered path's job runs from the take of an input to the same
+  thread's publish of an output carrying its stamp; a timer path's job is
+  one callback of a timer that published its output (callback boundaries
+  are recorded for real-time processes and under `--record-events`). A
+  path no job explains is `path-latency-unverified`, logged once, never
+  passed. About 200 ns per job.
+- **Fixed:** Health's `monitor_late` tracks the whole run (#142). It gives
+  the longest wait and the share of late sweeps, becomes a warning when 5%
+  or more of the sweeps were late, and stays open while that holds. At the
+  end of a run that judges a contract, `run_info.json` has a `detection`
+  block, and a run whose monitor was ever late logs `detection not
+  bounded: ...`. `health.jsonl` now journals a change of an open issue's
+  severity and every issue still open at the end, in its last state; it
+  used to hold only an issue's first state, which read as one that never
+  refreshed.
+- **Added:** a subscriber's `max_publish_age` is judged at run time
+  (`publish-age-runtime`, #137). Each take is judged by its sample's
+  publish instant minus its `header.stamp`, on the wall clock, against the
+  subscriber's bound; the time from publish to take stays `max_latency`'s.
+  A take read before its publish waits for it up to 1 s. No stamp, a stamp
+  that is not wall-clock time, or a publish never observed is
+  `publish-age-unverified`, logged once per subscription, never passed.
+  The first 10 violations of a subscription are written one by one, the
+  rest summarised, as for outages.
 - **Added:** `measure` costs a timer-triggered path (#105). A run that
   records events from its start (`--record-events`) now records every
   process's timer callbacks too (the interceptor's `JobEnd`, `j` records in

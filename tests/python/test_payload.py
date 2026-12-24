@@ -63,7 +63,7 @@ def test_ros_distro_selects(tmp_path):
 
 def test_ros_distro_not_carried_names_python(tmp_path):
     pkg = make_pkg(tmp_path, "humble")
-    other = next(d for d, v in payload.DISTRO_PYTHON.items() if v != PY)
+    other = next(d for d, v in payload.DISTRO_PYTHON.items() if v != PY and d != "humble")
     with pytest.raises(payload.PayloadError) as e:
         payload.select({"ROS_DISTRO": other}, pkg, make_opt(tmp_path))
     msg = str(e.value)

@@ -15,13 +15,16 @@ pub struct TypeSupport {
 }
 
 /// `rosidl_typesupport_introspection_c__MessageMembers` (the C++ flavour
-/// has the same layout on Humble and Jazzy).
+/// has the same layout). Jazzy added the key flags; `build.rs` says whether
+/// this distribution has them.
 #[repr(C)]
 struct MessageMembers {
     message_namespace: *const c_char,
     message_name: *const c_char,
     member_count: u32,
     size_of: usize,
+    #[cfg(rosidl_keys)]
+    has_any_key_member: bool,
     members: *const MessageMember,
     init_function: *const c_void,
     fini_function: *const c_void,
@@ -34,6 +37,8 @@ struct MessageMember {
     type_id: u8,
     string_upper_bound: usize,
     members: *const TypeSupport,
+    #[cfg(rosidl_keys)]
+    is_key: bool,
     is_array: bool,
     array_size: usize,
     is_upper_bound: bool,

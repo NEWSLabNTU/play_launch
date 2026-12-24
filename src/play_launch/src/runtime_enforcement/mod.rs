@@ -33,10 +33,14 @@ use crate::{
     interception::{EventKind, InterceptionEvent, TopicNameAssembly, decode_topic_name_chunk},
 };
 use sink::{Note, Sink};
+mod call_response;
+mod cap;
 mod creation;
 mod drop;
 mod levels;
 mod outage;
+mod path_latency;
+mod publish_age;
 pub mod sink;
 mod timing;
 pub mod view;
@@ -438,6 +442,11 @@ pub struct RuleEngine {
     /// (service hash, server handle) -> the server's node hash, from
     /// `ServiceServerInit`.
     server_owner: HashMap<(u64, u64), u64>,
+    /// `(service hash, client id)` -> FNV-1a of its node's FQN.
+    client_owner: HashMap<(u64, u64), u64>,
+    /// `max-response-runtime` and the client timeout observation
+    /// (play_launch #138, #139).
+    calls: call_response::CallResponseBook,
     /// (service hash, server handle) -> its request arrivals.
     server_arrivals: HashMap<(u64, u64), timing::ArrivalMonitor>,
     /// Node FQNs by hash, from `NodeNameDeclared` chunks (phase 102 M2), so
@@ -503,6 +512,13 @@ pub struct RuleEngine {
     /// `availability` monitor (rlm v0.3.48, register K35), from the
     /// subscription's creation.
     outages: HashMap<(u64, u64), SubOutage>,
+    /// `publish-age-runtime`: takes waiting for their publish, and each
+    /// subscriber's violation cap.
+    publish_age: publish_age::PublishAgeBook,
+    /// `path-latency-runtime`: takes and timer publishes per thread, the
+    /// timers of timer paths, and each path's violation cap.
+    path_latency: path_latency::PathLatencyBook,
+    path_latency_caps: HashMap<usize, cap::Cap>,
     /// Event chain name -> (outputs seen, whether any output carried a
     /// stamp an input publish had). A chain whose output never carries an
     /// input's stamp cannot be judged, which is said once (register K23).
@@ -534,14 +550,24 @@ pub struct RuleEngine {
 
 impl RuleEngine {
     pub fn new(view: Arc<ContractView>, mode: EnforceMode, log_dir: &std::path::Path) -> Self {
+        let path_latency = path_latency::PathLatencyBook::new(&view.path_latency);
         // Precompute topic_hash → FQN map for fast event lookup.
         // Include declared topics, external ones (`external:`) too, so the
         // graph-deviation-runtime check (36.5) doesn't flag externally
         // wired channels.
+        // A service is watched where a server states `min_interarrival` or
+        // `max_response`, or a client a `timeout` (#138, #139).
         let service_hash_to_fqn: HashMap<u64, String> = view
             .service_servers
             .iter()
-            .filter(|(_, servers)| servers.iter().any(|s| view.srv_arrival.contains_key(s)))
+            .filter(|(fqn, servers)| {
+                servers.iter().any(|s| {
+                    view.srv_arrival.contains_key(s) || view.srv_max_response_ms.contains_key(s)
+                }) || view
+                    .service_clients
+                    .get(*fqn)
+                    .is_some_and(|c| c.iter().any(|r| view.cli_timeout_ms.contains_key(r)))
+            })
             .map(|(fqn, _)| (fnv1a(fqn.as_bytes()), fqn.clone()))
             .collect();
         let mut topic_hash_to_fqn: HashMap<u64, String> = view
@@ -605,6 +631,8 @@ impl RuleEngine {
             creations,
             service_hash_to_fqn,
             server_owner: HashMap::new(),
+            client_owner: HashMap::new(),
+            calls: call_response::CallResponseBook::default(),
             server_arrivals: HashMap::new(),
             node_names: HashMap::new(),
             node_name_chunks: HashMap::new(),
@@ -625,6 +653,9 @@ impl RuleEngine {
             chain_deadlines: HashMap::new(),
             chain_stamps: HashMap::new(),
             outages: HashMap::new(),
+            publish_age: publish_age::PublishAgeBook::default(),
+            path_latency,
+            path_latency_caps: HashMap::new(),
             chain_miss: HashMap::new(),
             topic_name_chunks: HashMap::new(),
             discovered_names: HashMap::new(),
@@ -796,8 +827,19 @@ impl RuleEngine {
         self.observe_hazards(event);
 
         match event.kind {
-            EventKind::Publish => self.check_source_latency(event),
-            EventKind::Take => self.check_external_source_latency(event),
+            EventKind::Publish => {
+                self.check_source_latency(event);
+                self.settle_publish_age(event);
+                self.path_latency_publish(event);
+            }
+            EventKind::Take => {
+                self.check_external_source_latency(event);
+                self.check_publish_age(event);
+                self.path_latency_take(event);
+            }
+            EventKind::JobEnd if event._pad[0] == crate::interception::measure::TIMER_TRIGGER => {
+                self.path_latency_timer_job(event);
+            }
             _ => {}
         }
         let entry = self.state.entry(event.topic_hash).or_default();
@@ -2062,6 +2104,333 @@ impl RuleEngine {
         }
     }
 
+    /// `publish-age-runtime` (rlm v0.3.55, register K38) at a take: the
+    /// sample's publish age, from the instant its `header.stamp` names to
+    /// its publish, is at most the taking subscriber's `max_publish_age`.
+    /// The subscriber's own bound (register K15); with the owner unknown,
+    /// the weakest on the topic, and none if any candidate states none. A
+    /// take whose publish is not read yet is held for it
+    /// ([`publish_age`]); a message with no stamp is reported unverified,
+    /// once per subscriber, never judged.
+    fn check_publish_age(&mut self, event: &InterceptionEvent) {
+        if self.view.sub_publish_age_ms.is_empty() {
+            return;
+        }
+        let Some(fqn) = self.topic_hash_to_fqn.get(&event.topic_hash) else {
+            return;
+        };
+        let Some(topic) = self.view.topics.get(fqn) else {
+            return;
+        };
+        let refs = refs_of(
+            &self.handle_owner,
+            &topic.subscribers,
+            event.topic_hash,
+            event.handle,
+        );
+        let mut bound: Option<(f64, String)> = None;
+        for r in refs {
+            let Some(&ms) = self.view.sub_publish_age_ms.get(r) else {
+                return;
+            };
+            if bound.as_ref().is_none_or(|(b, _)| ms > *b) {
+                bound = Some((ms, r.clone()));
+            }
+        }
+        let Some((bound_ms, sub_ref)) = bound else {
+            return;
+        };
+        let fqn = fqn.clone();
+        if event.stamp_sec == 0 && event.stamp_nanosec == 0 {
+            self.publish_age_unverified(
+                &sub_ref,
+                &fqn,
+                "the topic's messages carry no header.stamp, so a sample names no instant",
+                event.monotonic_ns,
+            );
+            return;
+        }
+        let stamp_key = pack_stamp(event.stamp_sec, event.stamp_nanosec);
+        let held = publish_age::Held {
+            topic_hash: event.topic_hash,
+            stamp_key,
+            stamp_ns: event.stamp_sec as i128 * 1_000_000_000 + event.stamp_nanosec as i128,
+            sub_ref,
+            topic: fqn,
+            bound_ms,
+            take_ns: event.monotonic_ns,
+        };
+        let published = self
+            .state
+            .get(&event.topic_hash)
+            .and_then(|st| st.last_pub_for_stamp.get(&stamp_key).copied());
+        match published {
+            Some(pub_ns) => self.judge_publish_age(held, pub_ns, event.monotonic_ns),
+            None => self.publish_age.held.push_back(held),
+        }
+    }
+
+    /// A publish settles the takes of its stamp that were read before it.
+    fn settle_publish_age(&mut self, event: &InterceptionEvent) {
+        if self.publish_age.held.is_empty() || (event.stamp_sec == 0 && event.stamp_nanosec == 0) {
+            return;
+        }
+        let key = pack_stamp(event.stamp_sec, event.stamp_nanosec);
+        for h in self.publish_age.settle(event.topic_hash, key) {
+            self.judge_publish_age(h, event.monotonic_ns, event.monotonic_ns);
+        }
+    }
+
+    fn judge_publish_age(&mut self, h: publish_age::Held, pub_ns: u64, judged_ns: u64) {
+        let Some(age_ms) = publish_age::age_ms(h.stamp_ns, pub_ns, self.realtime_offset_ns) else {
+            self.publish_age_unverified(
+                &h.sub_ref,
+                &h.topic,
+                "the header.stamp is more than an hour from the wall clock, so it is not \
+                 wall-clock time (use_sim_time, or a stamp counted from boot)",
+                judged_ns,
+            );
+            return;
+        };
+        if age_ms <= h.bound_ms {
+            return;
+        }
+        let write = self
+            .publish_age
+            .caps
+            .entry(h.sub_ref.clone())
+            .or_default()
+            .report(age_ms);
+        if !write {
+            self.violation_count += 1;
+            return;
+        }
+        self.emit_breach_episode(
+            "publish-age-runtime".to_string(),
+            Severity::Error,
+            h.topic.clone(),
+            format!(
+                "topic '{}': subscriber '{}' took a sample published {age_ms:.2} ms after the \
+                 instant its header.stamp names, past its max_publish_age of {:.2} ms",
+                h.topic, h.sub_ref, h.bound_ms
+            ),
+            judged_ns.max(h.take_ns),
+            h.take_ns,
+        );
+    }
+
+    fn publish_age_unverified(&mut self, sub_ref: &str, topic: &str, why: &str, ts: u64) {
+        let key = ("publish-age-unverified".to_string(), sub_ref.to_string());
+        if self.seen.insert(key, ts).is_none() {
+            self.sink.note(Note::Warn(format!(
+                "[runtime] subscriber '{sub_ref}' on '{topic}' states `max_publish_age`, but \
+                 {why}: not judged (publish-age-unverified)"
+            )));
+        }
+    }
+
+    /// Held takes whose publish was never read are unverified, and each
+    /// subscriber's held-back violations are summarised once
+    /// [`cap::SUMMARY_NS`] has passed and at the end of the run.
+    fn tick_publish_age(&mut self, now_ns: u64) {
+        for h in self.publish_age.expire(now_ns, self.all_read) {
+            self.publish_age_unverified(
+                &h.sub_ref,
+                &h.topic,
+                "the publish of a sample it took was not observed (an external producer, or \
+                 a publish before the run began), so its publish age is not known",
+                now_ns,
+            );
+        }
+        let all_read = self.all_read;
+        let due: Vec<(String, usize, f64)> = self
+            .publish_age
+            .caps
+            .iter_mut()
+            .filter_map(|(r, c)| c.due(now_ns, all_read).map(|(n, w)| (r.clone(), n, w)))
+            .collect();
+        for (sub_ref, held, worst) in due {
+            let topic = self
+                .view
+                .topics
+                .iter()
+                .find(|(_, t)| t.subscribers.contains(&sub_ref))
+                .map_or_else(String::new, |(f, _)| f.clone());
+            self.note_violation(
+                "publish-age-runtime".to_string(),
+                Severity::Error,
+                topic.clone(),
+                format!(
+                    "topic '{topic}': subscriber '{sub_ref}' took {held} more sample(s) past its \
+                     max_publish_age after the first {} written one by one, the oldest \
+                     published {worst:.2} ms after its stamp",
+                    cap::WRITTEN
+                ),
+                now_ns,
+                None,
+            );
+        }
+    }
+
+    /// `path-latency-runtime` (play_launch #140): a take of a path input
+    /// may start a job of that path ([`path_latency`]).
+    fn path_latency_take(&mut self, event: &InterceptionEvent) {
+        if self.path_latency.is_empty() {
+            return;
+        }
+        let Some(topic) = self
+            .topic_hash_to_fqn
+            .get(&event.topic_hash)
+            .and_then(|f| self.view.topics.get(f))
+        else {
+            return;
+        };
+        let refs = refs_of(
+            &self.handle_owner,
+            &topic.subscribers,
+            event.topic_hash,
+            event.handle,
+        );
+        let stamp = (event.stamp_sec != 0 || event.stamp_nanosec != 0)
+            .then(|| pack_stamp(event.stamp_sec, event.stamp_nanosec));
+        self.path_latency
+            .take(refs.into_iter(), event.tid, stamp, event.monotonic_ns);
+    }
+
+    /// A publish on a path output ends a job of an input path, or is
+    /// remembered for the timer callback it runs in.
+    fn path_latency_publish(&mut self, event: &InterceptionEvent) {
+        if self.path_latency.is_empty() {
+            return;
+        }
+        let view = self.view.clone();
+        let Some(topic) = self
+            .topic_hash_to_fqn
+            .get(&event.topic_hash)
+            .and_then(|f| view.topics.get(f))
+        else {
+            return;
+        };
+        let refs = refs_of(
+            &self.handle_owner,
+            &topic.publishers,
+            event.topic_hash,
+            event.handle,
+        );
+        let stamp = (event.stamp_sec != 0 || event.stamp_nanosec != 0)
+            .then(|| pack_stamp(event.stamp_sec, event.stamp_nanosec));
+        let (jobs, unverified) = self.path_latency.publish(
+            &view.path_latency,
+            refs.into_iter(),
+            event.tid,
+            stamp,
+            event.monotonic_ns,
+        );
+        for (i, why) in unverified {
+            let key = &view.path_latency[i].key;
+            let why = match why {
+                path_latency::Unverified::Unstamped => {
+                    "its outputs carry no header.stamp, so a publish names no take"
+                }
+                path_latency::Unverified::NoTakeCarried => {
+                    "none of its outputs carried a stamp it took on the publishing thread (the \
+                     node restamps, or the work crosses threads)"
+                }
+                path_latency::Unverified::NoTimerCallback => {
+                    "no timer callback of it was seen to publish its outputs: callback \
+                     boundaries are recorded for real-time processes and under \
+                     --record-events"
+                }
+            };
+            let seen_key = ("path-latency-unverified".to_string(), key.clone());
+            if self.seen.insert(seen_key, event.monotonic_ns).is_none() {
+                self.sink.note(Note::Warn(format!(
+                    "[runtime] path '{key}' states `max_latency`, but {why}: its jobs are not \
+                     judged (path-latency-unverified)"
+                )));
+            }
+        }
+        for job in jobs {
+            self.judge_path_job(job, false);
+        }
+    }
+
+    /// A timer callback ended: a job of the timer paths its timer runs.
+    fn path_latency_timer_job(&mut self, event: &InterceptionEvent) {
+        if self.path_latency.is_empty() {
+            return;
+        }
+        // `JobEnd`: the timer id in `handle`, the elapsed time in
+        // `topic_hash` (`interception::jobs`).
+        for job in self.path_latency.timer_job(
+            event.tid,
+            event.handle,
+            event.topic_hash,
+            event.monotonic_ns,
+        ) {
+            self.judge_path_job(job, true);
+        }
+    }
+
+    fn judge_path_job(&mut self, job: path_latency::Job, timer: bool) {
+        let w = &self.view.path_latency[job.path];
+        let response_ms = job.response_ns as f64 / 1e6;
+        if response_ms <= w.max_latency_ms {
+            return;
+        }
+        let (key, bound) = (w.key.clone(), w.max_latency_ms);
+        let write = self
+            .path_latency_caps
+            .entry(job.path)
+            .or_default()
+            .report(response_ms);
+        if !write {
+            self.violation_count += 1;
+            return;
+        }
+        let what = if timer {
+            "a timer callback of it ran"
+        } else {
+            "a job took, from its input's take to its output's publish,"
+        };
+        self.emit_breach_episode(
+            "path-latency-runtime".to_string(),
+            Severity::Error,
+            key.clone(),
+            format!(
+                "path '{key}': {what} {response_ms:.2} ms, past its max_latency of {bound:.2} ms"
+            ),
+            job.end_ns,
+            job.end_ns,
+        );
+    }
+
+    /// Each path's held-back violations, once a minute and at the end.
+    fn tick_path_latency(&mut self, now_ns: u64) {
+        let all_read = self.all_read;
+        let due: Vec<(usize, usize, f64)> = self
+            .path_latency_caps
+            .iter_mut()
+            .filter_map(|(i, c)| c.due(now_ns, all_read).map(|(n, w)| (*i, n, w)))
+            .collect();
+        for (i, held, worst) in due {
+            let w = &self.view.path_latency[i];
+            let (key, bound) = (w.key.clone(), w.max_latency_ms);
+            self.note_violation(
+                "path-latency-runtime".to_string(),
+                Severity::Error,
+                key.clone(),
+                format!(
+                    "path '{key}': {held} more job(s) past its max_latency of {bound:.2} ms \
+                     after the first {} written one by one, the longest {worst:.2} ms",
+                    cap::WRITTEN
+                ),
+                now_ns,
+                None,
+            );
+        }
+    }
+
     /// An external producer's `source_latency` (rlm v0.3.55, issue #36).
     /// Its own span has no in-tree publish to time, and rlm defines no check
     /// at the take yet (ros-launch-manifest#108), so a take of such a topic
@@ -2638,11 +3007,214 @@ impl RuleEngine {
     /// through the node that created it (`ServiceServerInit` carries the
     /// node hash); with the owner unknown, the weakest bound among the
     /// service's servers, and none when one of them states none.
+    /// The endpoint refs among `list` owned by `owner`, or all of them when
+    /// the owner is unknown or owns none (register K15).
+    fn owned_refs(list: &[String], owner: Option<u64>) -> Vec<String> {
+        let mine: Vec<String> = list
+            .iter()
+            .filter(|r| match (owner, r.rsplit_once('/')) {
+                (Some(o), Some((node, _))) => fnv1a(node.as_bytes()) == o,
+                _ => true,
+            })
+            .cloned()
+            .collect();
+        if mine.is_empty() { list.to_vec() } else { mine }
+    }
+
+    /// The weakest of `refs`' bounds in `bounds`, with the ref stating it;
+    /// `None` when any of them states none.
+    fn weakest(refs: &[String], bounds: &HashMap<String, f64>) -> Option<(f64, String)> {
+        let mut out: Option<(f64, String)> = None;
+        for r in refs {
+            let ms = *bounds.get(r)?;
+            if out.as_ref().is_none_or(|(b, _)| ms > *b) {
+                out = Some((ms, r.clone()));
+            }
+        }
+        out
+    }
+
+    /// play_launch #138, #139: a request taken, answered, sent or answered
+    /// back, for `max-response-runtime` and the client timeout observation.
+    fn observe_call(&mut self, event: &InterceptionEvent) {
+        let key = (event.topic_hash, event.handle);
+        let seq = event.cpu_ns as i64;
+        let Some(fqn) = self.service_hash_to_fqn.get(&event.topic_hash).cloned() else {
+            return;
+        };
+        match event.kind {
+            EventKind::ServiceRequestTaken | EventKind::ServiceResponseSent => {
+                if self.view.srv_max_response_ms.is_empty() {
+                    return;
+                }
+                let Some(servers) = self.view.service_servers.get(&fqn) else {
+                    return;
+                };
+                let refs = Self::owned_refs(servers, self.server_owner.get(&key).copied());
+                let Some((bound_ms, server_ref)) =
+                    Self::weakest(&refs, &self.view.srv_max_response_ms)
+                else {
+                    return;
+                };
+                let writer = ((event.tid as u64) << 32) | event.payload_bytes as u64;
+                if event.kind == EventKind::ServiceRequestTaken {
+                    self.calls.take(
+                        key,
+                        (seq, writer),
+                        call_response::OpenTake {
+                            take_ns: event.monotonic_ns,
+                            server_ref,
+                            service: fqn,
+                            bound_ms,
+                            reported: false,
+                        },
+                    );
+                    return;
+                }
+                let Some(t) = self.calls.respond(key, (seq, writer)) else {
+                    let k = ("max-response-unverified".to_string(), server_ref.clone());
+                    if self.seen.insert(k, event.monotonic_ns).is_none() {
+                        self.sink.note(Note::Warn(format!(
+                            "[runtime] server '{server_ref}' on '{fqn}' states `max_response`, but \
+                             it sent a response whose request it was not seen to take, so that \
+                             response time is not known: not judged (max-response-unverified)"
+                        )));
+                    }
+                    return;
+                };
+                let ms = event.monotonic_ns.saturating_sub(t.take_ns) as f64 / 1e6;
+                let tally = self.calls.tally.entry(fqn.clone()).or_default();
+                if ms <= t.bound_ms {
+                    tally.on_time += 1;
+                    return;
+                }
+                if t.reported {
+                    // Reported when the bound passed; the answer came late
+                    // rather than never.
+                    tally.unanswered = tally.unanswered.saturating_sub(1);
+                    tally.late += 1;
+                    return;
+                }
+                tally.late += 1;
+                self.emit_breach_episode(
+                    "max-response-runtime".to_string(),
+                    Severity::Error,
+                    fqn.clone(),
+                    format!(
+                        "service '{fqn}': server '{}' answered a request {ms:.2} ms after taking \
+                         it, past its max_response of {:.2} ms",
+                        t.server_ref, t.bound_ms
+                    ),
+                    event.monotonic_ns,
+                    t.take_ns + (t.bound_ms * 1e6) as u64,
+                );
+            }
+            EventKind::ServiceRequestSent | EventKind::ServiceResponseTaken => {
+                if self.view.cli_timeout_ms.is_empty() {
+                    return;
+                }
+                if event.kind == EventKind::ServiceResponseTaken {
+                    self.calls.answered(key, seq, event.monotonic_ns);
+                    return;
+                }
+                let Some(clients) = self.view.service_clients.get(&fqn) else {
+                    return;
+                };
+                let refs = Self::owned_refs(clients, self.client_owner.get(&key).copied());
+                let Some((timeout_ms, client_ref)) =
+                    Self::weakest(&refs, &self.view.cli_timeout_ms)
+                else {
+                    return;
+                };
+                self.calls.send(
+                    key,
+                    seq,
+                    call_response::OpenSend {
+                        send_ns: event.monotonic_ns,
+                        client_ref,
+                        service: fqn,
+                        timeout_ms,
+                        timed_out: false,
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// Requests whose server's bound passed unanswered, and calls whose
+    /// client's timeout passed, as of `now_ns`.
+    fn tick_calls(&mut self, now_ns: u64) {
+        for t in self.calls.overdue(now_ns) {
+            self.calls
+                .tally
+                .entry(t.service.clone())
+                .or_default()
+                .unanswered += 1;
+            self.emit_breach_episode(
+                "max-response-runtime".to_string(),
+                Severity::Error,
+                t.service.clone(),
+                format!(
+                    "service '{}': server '{}' took a request and had not answered it when its \
+                     max_response of {:.2} ms passed",
+                    t.service, t.server_ref, t.bound_ms
+                ),
+                now_ns,
+                t.take_ns + (t.bound_ms * 1e6) as u64,
+            );
+        }
+        for s in self.calls.timed_out(now_ns) {
+            // The degraded path the contract declares, charged by the
+            // static walk: written as an observation, never counted and
+            // never failing a strict run (play_launch #139).
+            let bound = self.view.service_servers.get(&s.service).and_then(|refs| {
+                refs.iter()
+                    .filter_map(|r| self.view.srv_max_response_ms.get(r).copied())
+                    .reduce(f64::max)
+            });
+            let verdict = self
+                .calls
+                .tally
+                .get(&s.service)
+                .copied()
+                .unwrap_or_default()
+                .describe(bound);
+            let late = self
+                .calls
+                .late_takes
+                .get(&s.client_ref)
+                .copied()
+                .unwrap_or(0);
+            let late = if late > 0 {
+                format!("; it took {late} response(s) after its timeout so far")
+            } else {
+                String::new()
+            };
+            self.note_violation(
+                "call-timeout".to_string(),
+                Severity::Warning,
+                s.service.clone(),
+                format!(
+                    "client '{}' gave up on '{}' after {:.2} ms with no response, its stated \
+                     timeout, so its on_timeout follows; {verdict}{late}",
+                    s.client_ref, s.service, s.timeout_ms
+                ),
+                now_ns,
+                Some(s.send_ns + (s.timeout_ms * 1e6) as u64),
+            );
+        }
+    }
+
     fn observe_service(&mut self, event: &InterceptionEvent) {
         let key = (event.topic_hash, event.handle);
+        self.observe_call(event);
         match event.kind {
             EventKind::ServiceServerInit => {
                 self.server_owner.insert(key, event.cpu_ns);
+            }
+            EventKind::ServiceClientInit => {
+                self.client_owner.insert(key, event.cpu_ns);
             }
             EventKind::ServiceRequestTaken => {
                 let Some(fqn) = self.service_hash_to_fqn.get(&event.topic_hash).cloned() else {
@@ -3622,6 +4194,9 @@ impl RuleEngine {
         // A subscriber that stopped taking still owes the settle and its
         // outage: without a take nothing else would call them.
         self.tick_outages(now_ns);
+        self.tick_publish_age(now_ns);
+        self.tick_calls(now_ns);
+        self.tick_path_latency(now_ns);
         let topics: Vec<u64> = self.state.keys().copied().collect();
         for topic_hash in topics {
             self.check_lossless(topic_hash, now_ns);
@@ -6113,6 +6688,385 @@ mod tests {
                 .any(|(r, _)| r == "source-latency-unverified")
         );
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// `publish-age-runtime` (rlm v0.3.55): a take is judged by its
+    /// sample's PUBLISH instant minus its stamp, never by the take's own
+    /// time, which also holds `max_latency`'s span. A take read before its
+    /// publish waits for it; one whose publish is never read, a message
+    /// with no stamp and a stamp that is not wall-clock time are
+    /// unverified, never passed and never a violation.
+    #[test]
+    fn a_take_is_judged_by_the_publish_age_of_its_sample() {
+        use crate::interception::EventKind::{Publish, Take};
+        let view_with = |ms: f64| {
+            let mut view = sub_view(view::SubTransmission::default(), false);
+            view.sub_publish_age_ms.insert("/s/in".into(), ms);
+            view
+        };
+        // Stamp k is 1 s + k ns. Publish at `at_ms` with age `age_ms`.
+        let set_age = |re: &mut RuleEngine, stamp: u32, at_ms: u64, age_ms: i128| {
+            re.realtime_offset_ns =
+                1_000_000_000 + stamp as i128 - at_ms as i128 * 1_000_000 + age_ms * 1_000_000;
+        };
+
+        // A fresh sample taken late: its publish age (3 ms) is within 4 ms,
+        // although the take is 50 ms after the publish.
+        let (mut re, tmp) = trace_engine(view_with(4.0), "pubage_fresh");
+        set_age(&mut re, 1, 100, 3);
+        re.observe(&ev(Publish, "/t", 1, 100, 1));
+        re.observe(&ev(Take, "/t", 2, 150, 1));
+        re.tick(150 * 1_000_000);
+        assert!(!violations(&mut re, &tmp).contains("publish-age-runtime"));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // A stale sample, its take read before its publish: held, then
+        // judged when the publish is read.
+        let (mut re, tmp) = trace_engine(view_with(4.0), "pubage_stale");
+        set_age(&mut re, 2, 110, 6);
+        re.observe(&ev(Take, "/t", 2, 111, 2));
+        assert!(!violations(&mut re, &tmp).contains("publish-age-runtime"));
+        re.observe(&ev(Publish, "/t", 1, 110, 2));
+        let out = violations(&mut re, &tmp);
+        assert!(out.contains("publish-age-runtime"), "{out}");
+        assert!(out.contains("6.00 ms") && out.contains("/s/in"), "{out}");
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // No stamp, and a publish never read: unverified.
+        for (tag, stamp, publish) in [("pubage_nostamp", 0, true), ("pubage_unseen", 3, false)] {
+            let (mut re, tmp) = trace_engine(view_with(4.0), tag);
+            if publish {
+                re.observe(&ev(Publish, "/t", 1, 100, stamp));
+            }
+            re.observe(&ev(Take, "/t", 2, 101, stamp));
+            re.finish(3_000 * 1_000_000);
+            assert!(
+                !violations(&mut re, &tmp).contains("publish-age-runtime"),
+                "{tag}"
+            );
+            assert!(
+                re.seen.keys().any(|(r, _)| r == "publish-age-unverified"),
+                "{tag}"
+            );
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
+
+        // A stamp that is not wall-clock time (sim time): unverified.
+        let (mut re, tmp) = trace_engine(view_with(4.0), "pubage_sim");
+        re.realtime_offset_ns = 1_800_000_000_000_000_000;
+        re.observe(&ev(Publish, "/t", 1, 100, 4));
+        re.observe(&ev(Take, "/t", 2, 101, 4));
+        assert!(!violations(&mut re, &tmp).contains("publish-age-runtime"));
+        assert!(re.seen.keys().any(|(r, _)| r == "publish-age-unverified"));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // Every stale take is a violation: the first ten written one by
+        // one, the rest counted and summarised at the end.
+        let (mut re, tmp) = trace_engine(view_with(4.0), "pubage_cap");
+        for k in 1..=15u32 {
+            let at = 100 + k as u64 * 10;
+            set_age(&mut re, k, at, 9);
+            re.observe(&ev(Publish, "/t", 1, at, k));
+            re.observe(&ev(Take, "/t", 2, at + 1, k));
+        }
+        re.finish(1_000 * 1_000_000);
+        let out = violations(&mut re, &tmp);
+        assert_eq!(out.matches("publish-age-runtime").count(), 11, "{out}");
+        assert!(out.contains("5 more sample(s)"), "{out}");
+        assert_eq!(re.violation_count, 15);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Service `/x`: server `/s/srv` with `max_response` 5 ms, client
+    /// `/c/cli` with `timeout` 10 ms.
+    fn call_view() -> ContractView {
+        let mut view = ContractView::default();
+        view.service_servers
+            .insert("/x".into(), vec!["/s/srv".into()]);
+        view.service_clients
+            .insert("/x".into(), vec!["/c/cli".into()]);
+        view.srv_max_response_ms.insert("/s/srv".into(), 5.0);
+        view.cli_timeout_ms.insert("/c/cli".into(), 10.0);
+        view
+    }
+
+    /// A service event: `kind` on service `/x` by endpoint `handle`, request
+    /// `seq` from writer `writer`, at `t_ms`.
+    fn sev(
+        kind: crate::interception::EventKind,
+        handle: u64,
+        seq: u64,
+        writer: u32,
+        t_ms: u64,
+    ) -> crate::interception::InterceptionEvent {
+        crate::interception::InterceptionEvent {
+            kind,
+            _pad: [0; 3],
+            topic_hash: fnv1a(b"/x"),
+            stamp_sec: 0,
+            stamp_nanosec: 0,
+            handle,
+            monotonic_ns: t_ms * 1_000_000,
+            cpu_ns: seq,
+            tid: 0,
+            payload_bytes: writer,
+        }
+    }
+
+    /// play_launch #138: each request a server takes is answered within its
+    /// `max_response`, from its take to its response; one answered late
+    /// and one never answered are each a violation, the second when the
+    /// bound passes.
+    #[test]
+    fn a_server_answers_each_request_within_its_max_response() {
+        use crate::interception::EventKind::{
+            ServiceRequestTaken as Take, ServiceResponseSent as Send,
+        };
+        let (mut re, tmp) = trace_engine(call_view(), "maxresp");
+        re.observe(&sev(Take, 9, 1, 1, 100));
+        re.observe(&sev(Send, 9, 1, 1, 103));
+        re.observe(&sev(Take, 9, 2, 1, 110));
+        re.observe(&sev(Send, 9, 2, 1, 118));
+        re.observe(&sev(Take, 9, 3, 1, 120));
+        re.tick(124 * 1_000_000);
+        assert_eq!(
+            violations(&mut re, &tmp)
+                .matches("max-response-runtime")
+                .count(),
+            1
+        );
+        re.tick(126 * 1_000_000);
+        let out = violations(&mut re, &tmp);
+        assert_eq!(out.matches("max-response-runtime").count(), 2, "{out}");
+        assert!(
+            out.contains("8.00 ms") && out.contains("had not answered"),
+            "{out}"
+        );
+        assert_eq!(re.calls.tally["/x"].on_time, 1);
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // A response whose take was not seen: unverified, not judged.
+        let (mut re, tmp) = trace_engine(call_view(), "maxresp_unv");
+        re.observe(&sev(Send, 9, 7, 1, 50));
+        assert!(!violations(&mut re, &tmp).contains("max-response-runtime"));
+        assert!(re.seen.keys().any(|(r, _)| r == "max-response-unverified"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// play_launch #139: a client that gets no response within its
+    /// `timeout` is written as an observation naming the server's verdict,
+    /// never counted, never failing a strict run, even with warnings
+    /// strict; a response taken after the timeout is counted.
+    #[test]
+    fn a_client_timeout_is_an_observation_not_a_violation() {
+        use crate::interception::EventKind::{
+            ServiceRequestSent as Sent, ServiceRequestTaken as Take, ServiceResponseTaken as Got,
+        };
+        let tmp =
+            std::env::temp_dir().join(format!("play_launch_f4_calltimeout_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut re = RuleEngine::new(Arc::new(call_view()), EnforceMode::Strict, &tmp)
+            .with_strict_threshold(Severity::Warning);
+        re.observe(&sev(Sent, 4, 1, 0, 100));
+        re.observe(&sev(Got, 4, 1, 0, 105));
+        re.observe(&sev(Sent, 4, 2, 0, 200));
+        re.observe(&sev(Take, 9, 2, 1, 201));
+        re.tick(212 * 1_000_000);
+        re.observe(&sev(Got, 4, 2, 0, 230));
+        let out = violations(&mut re, &tmp);
+        assert_eq!(out.matches("call-timeout").count(), 1, "{out}");
+        assert!(
+            out.contains("client '/c/cli' gave up on '/x' after 10.00 ms"),
+            "{out}"
+        );
+        assert!(out.contains("unanswered"), "names the server's miss: {out}");
+        assert_eq!(re.calls.late_takes["/c/cli"], 1);
+        // The server's own miss is a violation; the timeout is not.
+        assert_eq!(re.violation_count, 1);
+        assert_eq!(out.matches("max-response-runtime").count(), 1, "{out}");
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // Alone, a timeout trips nothing, even under strict with warnings.
+        let tmp = std::env::temp_dir().join(format!(
+            "play_launch_f4_calltimeout2_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut view = call_view();
+        view.srv_max_response_ms.clear();
+        let mut re = RuleEngine::new(Arc::new(view), EnforceMode::Strict, &tmp)
+            .with_strict_threshold(Severity::Warning);
+        re.observe(&sev(Sent, 4, 1, 0, 100));
+        re.tick(120 * 1_000_000);
+        assert!(violations(&mut re, &tmp).contains("call-timeout"));
+        assert_eq!(re.violation_count, 0);
+        assert!(!re.strict_violated_handle().load(Ordering::Acquire));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// A node `/n` with path `/n/p` (input `/n/in` on `/i`, output
+    /// `/n/out` on `/o`) and timer path `/n/tick` (output `/n/beat` on
+    /// `/b`), each with `max_latency` 5 ms.
+    fn path_view() -> ContractView {
+        let mut view = ContractView::default();
+        for (t, publishers, subscribers) in [
+            ("/i", vec![], vec!["/n/in".to_string()]),
+            ("/o", vec!["/n/out".to_string()], vec![]),
+            ("/b", vec!["/n/beat".to_string()], vec![]),
+        ] {
+            view.topics.insert(
+                t.into(),
+                view::TopicView {
+                    msg_type: "std_msgs/msg/Header".into(),
+                    publishers,
+                    subscribers,
+                    lossless: false,
+                },
+            );
+        }
+        view.path_latency = vec![
+            view::PathLatencyWatch {
+                key: "/n/p".into(),
+                inputs: vec!["/n/in".into()],
+                outputs: vec!["/n/out".into()],
+                max_latency_ms: 5.0,
+            },
+            view::PathLatencyWatch {
+                key: "/n/tick".into(),
+                inputs: vec![],
+                outputs: vec!["/n/beat".into()],
+                max_latency_ms: 5.0,
+            },
+        ];
+        view
+    }
+
+    /// An event on thread `tid` (`ev` gives every event thread 0).
+    fn tev(
+        kind: crate::interception::EventKind,
+        topic: &str,
+        tid: u32,
+        t_us: u64,
+        stamp: u32,
+    ) -> crate::interception::InterceptionEvent {
+        let mut e = ev(kind, topic, 1, 0, stamp);
+        e.tid = tid;
+        e.monotonic_ns = t_us * 1_000;
+        e
+    }
+
+    /// A timer callback `id` on `tid`, `elapsed_us` long, ending at `end_us`.
+    fn job_end(
+        tid: u32,
+        id: u64,
+        elapsed_us: u64,
+        end_us: u64,
+    ) -> crate::interception::InterceptionEvent {
+        crate::interception::InterceptionEvent {
+            kind: crate::interception::EventKind::JobEnd,
+            _pad: [crate::interception::measure::TIMER_TRIGGER, 0, 0],
+            topic_hash: elapsed_us * 1_000,
+            stamp_sec: 0,
+            stamp_nanosec: 0,
+            handle: id,
+            monotonic_ns: end_us * 1_000,
+            cpu_ns: 0,
+            tid,
+            payload_bytes: 0,
+        }
+    }
+
+    /// play_launch #140: an input path's job runs from the take of an input
+    /// to the publish, on the same thread, of an output carrying its stamp;
+    /// a timer path's job is a callback of a timer that published its
+    /// output; each over `max_latency` is a violation.
+    #[test]
+    fn each_job_of_a_path_is_judged_against_its_max_latency() {
+        use crate::interception::EventKind::{Publish, Take};
+        let (mut re, tmp) = trace_engine(path_view(), "pathlat");
+        // Within: 3 ms from take to publish.
+        re.observe(&tev(Take, "/i", 7, 1_000, 1));
+        re.observe(&tev(Publish, "/o", 7, 4_000, 1));
+        // Past: 8 ms.
+        re.observe(&tev(Take, "/i", 7, 10_000, 2));
+        re.observe(&tev(Publish, "/o", 7, 18_000, 2));
+        // A timer callback that published its output, 9 ms long.
+        re.observe(&tev(Publish, "/b", 9, 25_000, 0));
+        re.observe(&job_end(9, 42, 9_000, 28_000));
+        // A later callback of it that published nothing, 2 ms long.
+        re.observe(&job_end(9, 42, 2_000, 40_000));
+        let out = violations(&mut re, &tmp);
+        assert_eq!(out.matches("path-latency-runtime").count(), 2, "{out}");
+        assert!(
+            out.contains("path '/n/p'") && out.contains("8.00 ms"),
+            "{out}"
+        );
+        assert!(
+            out.contains("path '/n/tick'") && out.contains("9.00 ms"),
+            "{out}"
+        );
+        assert!(!re.seen.keys().any(|(r, _)| r == "path-latency-unverified"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// A path whose outputs no job explains is unverified, never judged
+    /// and never passed: unstamped outputs, a node that restamps, a timer
+    /// whose callbacks are not recorded.
+    #[test]
+    fn a_path_no_job_explains_is_unverified() {
+        use crate::interception::EventKind::{Publish, Take};
+        let (mut re, tmp) = trace_engine(path_view(), "pathlat_unv");
+        re.observe(&tev(Take, "/i", 7, 1_000, 1));
+        re.observe(&tev(Publish, "/o", 7, 90_000, 0));
+        for k in 0..path_latency::UNATTRIBUTED_AFTER {
+            re.observe(&tev(Publish, "/b", 9, 100_000 + k as u64, 0));
+        }
+        assert!(!violations(&mut re, &tmp).contains("path-latency-runtime"));
+        let unverified: Vec<&String> = re
+            .seen
+            .keys()
+            .filter(|(r, _)| r == "path-latency-unverified")
+            .map(|(_, k)| k)
+            .collect();
+        assert_eq!(unverified.len(), 2, "{unverified:?}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// The cost per job, for the issue's "overhead per job is stated": a
+    /// take and a publish through the whole engine. Run with
+    /// `cargo test -p play_launch path_latency_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn path_latency_cost() {
+        use crate::interception::EventKind::{Publish, Take};
+        let n = 200_000u32;
+        let events: Vec<_> = (1..=n)
+            .flat_map(|k| {
+                let t = k as u64 * 100;
+                [tev(Take, "/i", 7, t, k), tev(Publish, "/o", 7, t + 10, k)]
+            })
+            .collect();
+        let run = |view: ContractView| {
+            let (mut re, tmp) = trace_engine(view, "pathlat_cost");
+            let start = std::time::Instant::now();
+            for e in &events {
+                re.observe(e);
+            }
+            let ns = start.elapsed().as_nanos() as f64 / n as f64;
+            let _ = std::fs::remove_dir_all(&tmp);
+            ns
+        };
+        let mut without = path_view();
+        without.path_latency.clear();
+        let base = run(without);
+        let with = run(path_view());
+        println!(
+            "per job (a take and a publish): {with:.0} ns with the monitor, {base:.0} ns without, \
+             {:.0} ns for path-latency-runtime",
+            with - base
+        );
     }
 
     /// An external producer's `source_latency` (issue #36): reported

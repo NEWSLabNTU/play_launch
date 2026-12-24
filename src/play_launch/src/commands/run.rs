@@ -517,10 +517,8 @@ async fn run_direct(
                 );
             }
             None => warn!(
-                "Interception was asked for but libplay_launch_interception.so was not found \
-                 (searched $PLAY_LAUNCH_INTERCEPTION_SO, the directory of the running binary, \
-                 and ../lib beside it) -- this run records no per-message data; build it with \
-                 `just build-interception`"
+                "Interception was asked for but {} -- this run records no per-message data",
+                crate::interception::so_not_found()
             ),
         }
     }
