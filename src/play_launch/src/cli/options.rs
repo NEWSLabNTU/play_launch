@@ -129,6 +129,14 @@ pub enum Command {
         /// them up once its one program is attached.
         #[arg(long)]
         watch_cpus: bool,
+
+        /// Also grant CAP_DAC_OVERRIDE to play_launch_partition_helper, which
+        /// keeps every other program off the real-time nodes' CPUs while a
+        /// launch runs. That capability ignores file permissions, which makes
+        /// it close to root, so it is asked for separately. Anyone who can run
+        /// the helper can take CPUs from other users of this machine.
+        #[arg(long)]
+        partition_cpus: bool,
     },
 
     /// Check capabilities: the I/O helper has CAP_SYS_PTRACE, and the main

@@ -1004,7 +1004,8 @@ fn an_unplanned_real_time_thread_on_a_planned_cpu_is_reported() {
     };
     let read = |p: &std::path::Path| std::fs::read_to_string(p).unwrap_or_default();
 
-    let (watched, _first) = run("realtime: { watch_cpus: auto }\n");
+    // A partition would keep the second launch off the CPU.
+    let (watched, _first) = run("realtime: { watch_cpus: auto, partition_cpus: off }\n");
     let log = watched.path().join("play_log/latest");
     let own = || read(&log.join("node/talker/pid")).trim().to_string();
     let totals = || read(&log.join("rt_cpus.json"));

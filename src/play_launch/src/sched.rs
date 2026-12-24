@@ -476,8 +476,8 @@ fn read_attr(tid: u32) -> std::io::Result<SchedAttr> {
     }
 }
 
-/// `sched_getaffinity(2)` for one thread.
-fn read_affinity(tid: u32) -> std::io::Result<CpuSet> {
+/// `sched_getaffinity(2)` for one thread; 0 is the calling one.
+pub fn read_affinity(tid: u32) -> std::io::Result<CpuSet> {
     // SAFETY: cpu_set_t is a plain bitmask the call fills, and CPU_ISSET stays
     // within CPU_SETSIZE.
     unsafe {

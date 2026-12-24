@@ -344,7 +344,7 @@ Two exemptions and one refusal, all deliberate:
   refuses an affinity mask narrower than its root domain, so a derived
   reservation drops any `core:`/`cpus:` pin, with a warning.
 
-**The cpuset precondition — `play_launch` creates nothing.** Because of that
+**The cpuset precondition — for a reservation, `play_launch` creates nothing.** Because of that
 same affinity rule, confining reserved nodes to a CPU subset requires a
 restricted *root domain*: an exclusive cgroup v2 cpuset **partition**, which
 validates only as a **top-level** cgroup, and which nothing can migrate into
@@ -1120,6 +1120,51 @@ with the time of ordinary threads. Interrupts are not counted. The program adds
 `realtime: { watch_cpus: off }` in the `--config` file turns it off. It needs a
 kernel with type information (`/sys/kernel/btf/vmlinux`), which some vendor
 kernels lack, and does not work inside a container.
+
+**Keeping other programs off (experimental).** A launch can also give the
+real-time nodes CPUs that no other program can use. How late a node wakes in
+such a partition has not been measured yet, so `isolcpus` is still the
+recommended way.
+
+```bash
+play_launch setcap --partition-cpus
+```
+
+This grants `CAP_DAC_OVERRIDE` to a fourth helper,
+`play_launch_partition_helper`. **That capability ignores file permissions, so
+treat it as close to root**, and limit who may run the helper as in §2.4:
+whoever can run it can take CPUs from the other users of the machine, all but
+one, and leave the memory and task limits of their own login session. `setcap`
+does not change who may run it, so on a shared machine do that first:
+
+    sudo chgrp realtime play_launch_partition_helper
+    chmod 750 play_launch_partition_helper
+
+The helper takes only CPU numbers. A planned node is started through it: the
+helper moves itself into the partition, gives up its capability and becomes the
+node.
+
+Once granted, `launch` and `up` make the partition by themselves, and it goes
+when play_launch ends, also after a crash. `realtime: { partition_cpus: off }`
+in the `--config` file turns it off. play_launch warns and goes on without one
+when:
+
+- a real-time node has no CPU list, or another node is planned on some of the
+  real-time CPUs and on others too;
+- under `--container-mode isolated`, a composable and its container are not both
+  planned on the real-time CPUs, or both off them;
+- `cgroups.limits` is set, since a node cannot be in both groups;
+- the machine was booted with `isolcpus`: turning partitions on would let every
+  program onto those CPUs until the next reboot;
+- play_launch itself was limited, with `taskset` for example, to real-time CPUs
+  only;
+- no CPU would be left for other programs, or one of the CPUs is offline or in
+  another partition;
+- it runs in a container.
+
+The Health page reports `rt_partition_lost` when the kernel gives the partition
+up during the run. The kernel's own threads and interrupts can still run on
+these CPUs. Reservations (`SCHED_DEADLINE`) do not use this partition yet.
 
 ### 2.8 Callbacks that overrun or block
 
