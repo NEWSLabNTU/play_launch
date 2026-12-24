@@ -8,6 +8,18 @@ allowance heavily.
 
 ## Unreleased
 
+- **Fixed:** `path-latency-runtime` judges paths it used to give up on
+  (#186, the judging half). A path's verdict is reached at the end of the
+  run: one whose node published before its first take (a validator's
+  diagnostics, a gate's startup stop commands) used to be latched
+  unverified after 20 such publishes, although thousands of its jobs
+  paired later. Publishes before a path's first take, and those that ended
+  another path's job, no longer count against it. A node that restamps,
+  and a service handler (a request carries no stamp), are paired with
+  their own take inside the same callback, where callback ends are
+  recorded; service-request takes now start jobs. A path never triggered
+  says "its trigger was never taken" instead of blaming its stamps, and a
+  zero stamp no longer reads as a missing header.
 - **Changed:** rlm v0.3.67. The scheduler now routes an event chain
   through a service call (rlm K51), so a chain that crosses one is ranked
   as a chain rather than its nodes as unchained work. Four fixture plans
