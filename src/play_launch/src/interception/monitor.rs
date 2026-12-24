@@ -480,6 +480,13 @@ impl Monitor {
     /// when `spent` ended it early.
     fn sweep(&mut self, spent: impl Fn() -> bool) -> bool {
         let began = *self.began_ns.get_or_insert_with(monotonic_now_ns);
+        if let Some(re) = self.engine.as_mut() {
+            re.set_sweep(crate::runtime_enforcement::SweepDetection {
+                judged_to_ns: self.progress.judged_to_ns,
+                bound_ns: self.shared.delay_bound.as_nanos() as u64,
+                real_time: self.shared.real_time.load(Ordering::Acquire),
+            });
+        }
         let mut read = 0;
         while let Some(child) = self.consumers.get_mut(self.ring) {
             // Everything published before the sweep began is in the ring by

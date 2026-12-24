@@ -103,6 +103,43 @@ pub struct RuntimeViolation {
     /// otherwise, so every other line is unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub observed_at: Option<&'static str>,
+    /// The most this report can lag what it reports (play_launch #148):
+    /// from the instant up to which the monitor had judged everything
+    /// before the sweep that found it, to `reported_ns`. Absent where no
+    /// monitor sweep judged it (an engine driven directly).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detection_delay_ms: Option<f64>,
+    /// `detection_delay_ms` is within `realtime.monitor_delay_ms` and the
+    /// monitor ran at its planned real-time priority. Per verdict, since a
+    /// run-wide flag would mark every verdict of a run that was late once
+    /// (`run_info.json`'s `detection` block has the run's figures).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detection_bounded: Option<bool>,
+}
+
+/// What the monitor thread tells the engine about the sweep it is in
+/// (play_launch #148).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SweepDetection {
+    /// Everything before this (`CLOCK_MONOTONIC` ns) was judged by an
+    /// earlier sweep; an event or a silence the sweep finds can have waited
+    /// since then.
+    pub judged_to_ns: u64,
+    /// `realtime.monitor_delay_ms`, ns.
+    pub bound_ns: u64,
+    /// The monitor runs at its planned real-time priority.
+    pub real_time: bool,
+}
+
+impl SweepDetection {
+    /// The two fields a violation reported at `reported_ns` carries.
+    pub fn of(&self, reported_ns: u64) -> (f64, bool) {
+        let delay_ns = reported_ns.saturating_sub(self.judged_to_ns);
+        (
+            delay_ns as f64 / 1e6,
+            self.real_time && delay_ns <= self.bound_ns,
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -515,6 +552,9 @@ pub struct RuleEngine {
     /// `publish-age-runtime`: takes waiting for their publish, and each
     /// subscriber's violation cap.
     publish_age: publish_age::PublishAgeBook,
+    /// The monitor sweep in progress (#148); `None` for an engine driven
+    /// directly.
+    detection: Option<SweepDetection>,
     /// `path-latency-runtime`: takes and timer publishes per thread, the
     /// timers of timer paths, and each path's violation cap.
     path_latency: path_latency::PathLatencyBook,
@@ -654,6 +694,7 @@ impl RuleEngine {
             chain_stamps: HashMap::new(),
             outages: HashMap::new(),
             publish_age: publish_age::PublishAgeBook::default(),
+            detection: None,
             path_latency,
             path_latency_caps: HashMap::new(),
             chain_miss: HashMap::new(),
@@ -3517,6 +3558,23 @@ impl RuleEngine {
 
     /// Write a violation without counting it: a summary of findings each
     /// already counted (play_launch #119).
+    /// Write a violation, with its detection delay when a monitor sweep
+    /// judged it (#148).
+    fn report(&mut self, mut v: RuntimeViolation) {
+        if let Some(d) = self.detection {
+            let (delay_ms, bounded) = d.of(v.reported_ns);
+            v.detection_delay_ms = Some(delay_ms);
+            v.detection_bounded = Some(bounded);
+        }
+        self.sink.note(Note::Violation(v));
+    }
+
+    /// The monitor thread's sweep, before it calls [`Self::observe`] and
+    /// [`Self::tick`] (#148).
+    pub fn set_sweep(&mut self, d: SweepDetection) {
+        self.detection = Some(d);
+    }
+
     fn note_violation(
         &mut self,
         rule_id: String,
@@ -3536,8 +3594,10 @@ impl RuleEngine {
             reported_ns: monotonic_now_ns(),
             timestamp_ns: judged_ns,
             observed_at: None,
+            detection_delay_ms: None,
+            detection_bounded: None,
         };
-        self.sink.note(Note::Violation(v));
+        self.report(v);
     }
 
     /// Emit a DDS-event violation. Unlike [`emit`], these are NOT
@@ -3578,8 +3638,10 @@ impl RuleEngine {
             reported_ns: monotonic_now_ns(),
             timestamp_ns,
             observed_at,
+            detection_delay_ms: None,
+            detection_bounded: None,
         };
-        self.sink.note(Note::Violation(v));
+        self.report(v);
     }
 
     // -----------------------------------------------------------------------
@@ -6851,6 +6913,61 @@ mod tests {
         assert!(out.contains("5 more sample(s)"), "{out}");
         assert_eq!(re.violation_count, 15);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// play_launch #148: a violation judged in a monitor sweep carries how
+    /// late its report can be and whether that was within the bound; one
+    /// judged by an engine driven directly carries neither.
+    #[test]
+    fn a_violation_carries_its_own_detection_delay() {
+        use crate::interception::EventKind::{Publish, Take};
+        let stale = |re: &mut RuleEngine, k: u32| {
+            let at = 100 + k as u64 * 10;
+            re.realtime_offset_ns =
+                1_000_000_000 + k as i128 - at as i128 * 1_000_000 + 9 * 1_000_000;
+            re.observe(&ev(Publish, "/t", 1, at, k));
+            re.observe(&ev(Take, "/t", 2, at + 1, k));
+        };
+        let lines = |re: &mut RuleEngine, tmp: &std::path::Path| -> Vec<serde_json::Value> {
+            violations(re, tmp)
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect()
+        };
+        let mut view = sub_view(view::SubTransmission::default(), false);
+        view.sub_publish_age_ms.insert("/s/in".into(), 4.0);
+
+        let (mut re, tmp) = trace_engine(view.clone(), "detect_direct");
+        stale(&mut re, 1);
+        let v = lines(&mut re, &tmp);
+        assert_eq!(v.len(), 1);
+        assert!(v[0].get("detection_delay_ms").is_none(), "{:?}", v[0]);
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let now = monotonic_now_ns();
+        let ms = 1_000_000;
+        for (tag, judged_to, real_time, bounded) in [
+            ("detect_on_time", now, true, true),
+            ("detect_late", now - 500 * ms, true, false),
+            ("detect_ordinary", now, false, false),
+        ] {
+            let (mut re, tmp) = trace_engine(view.clone(), tag);
+            re.set_sweep(SweepDetection {
+                judged_to_ns: judged_to,
+                bound_ns: 50 * ms,
+                real_time,
+            });
+            stale(&mut re, 1);
+            let v = lines(&mut re, &tmp);
+            assert_eq!(v[0]["detection_bounded"], bounded, "{tag}: {:?}", v[0]);
+            let delay = v[0]["detection_delay_ms"].as_f64().unwrap();
+            if judged_to < now {
+                assert!(delay >= 500.0, "{tag}: {delay}");
+            } else {
+                assert!(delay < 50.0, "{tag}: {delay}");
+            }
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
     }
 
     /// Service `/x`: server `/s/srv` with `max_response` 5 ms, client

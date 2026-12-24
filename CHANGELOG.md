@@ -8,6 +8,15 @@ allowance heavily.
 
 ## Unreleased
 
+- **Added:** each line of `runtime_violations.jsonl` says how late its
+  own report can be (#148). `detection_delay_ms` runs from the instant up
+  to which the contract monitor had judged everything before the sweep
+  that found the violation, to when the violation was reported.
+  `detection_bounded` is true when that is within
+  `realtime.monitor_delay_ms` and the monitor ran at its planned real-time
+  priority. A run that was late once no longer leaves its readers to
+  guess which verdicts it affected; the run's figures stay in
+  `run_info.json`.
 - **Fixed:** a take of an intercepted publisher's sample could find no
   publish, and its subscriber's `max_publish_age` read as not judged
   (#173). Each topic's map from stamp to publish time was cleared whole
