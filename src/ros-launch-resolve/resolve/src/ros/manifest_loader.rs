@@ -743,6 +743,11 @@ pub struct ManifestIndex {
     /// v0.3.34, phase 107 C), so the entries nothing used are reported once
     /// every contract is loaded.
     pub realization_matched: BTreeSet<String>,
+    /// Each non-public topic, service and action's bounding scope and
+    /// closure over the merged tree (rlm K55), from
+    /// [`super::visibility::judge`]: what the model's `visibility` and
+    /// `closed` are written from.
+    pub visibility: super::visibility::VisibilityFacts,
 }
 
 /// Walk from `scope_id` up through `parent` links until a file scope
@@ -1188,6 +1193,9 @@ pub fn load_manifests(
 
     // Cross-scope post-merge checks
     run_cross_scope_checks(&mut index);
+    // rlm K55: visibility re-judged on the merged tree, after the derived
+    // wiring, which can put an endpoint outside a closed scope.
+    super::visibility::judge(launch_dump, &mut index);
 
     // A contract that could not be loaded is an ERROR, not a warning: the
     // file is dropped whole, so every contract in it silently stops being

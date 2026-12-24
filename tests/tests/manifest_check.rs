@@ -6483,6 +6483,94 @@ fn a_reaction_chain_of_the_hazards_scope_shadows_an_enclosing_one() {
     assert!(!out.contains("reaction-unreachable"), "{out}");
 }
 
+/// rlm K55 (#190): a topic a closed scope exports is public, so the model
+/// carries no `visibility` for it and the planner outside may read it; a
+/// topic the scope keeps inside is bounded by its launch file and closed,
+/// every endpoint lying inside.
+#[test]
+fn an_exported_topic_is_public_and_a_kept_one_is_closed_in_its_scope() {
+    let (code, out) = check_fixture_out("contract_visibility");
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("export-violated"), "{out}");
+    assert!(!out.contains("export-unused"), "{out}");
+    let Some(model) = resolve_fixture_model("contract_visibility") else {
+        eprintln!("skip: ros-launch-resolve not built");
+        return;
+    };
+    let t = &model.structure.topics;
+    assert_eq!(
+        (&t["/v/objects"].visibility, &t["/v/objects"].closed),
+        (&None, &None)
+    );
+    assert_eq!(
+        t["/v/debug"].visibility.as_deref(),
+        Some("perception.launch.xml")
+    );
+    assert_eq!(
+        t["/v/debug"].closed,
+        Some(ros_launch_manifest_model::Closure::Known(true))
+    );
+}
+
+/// rlm K55 (#190): a closed scope holding a node no contract states cannot
+/// say that its topic's endpoints all lie inside. The closure is unknown,
+/// naming the node, never closed, and `closure-unknown` warns.
+#[test]
+fn a_node_no_contract_states_leaves_closure_unknown() {
+    let (code, out) = check_fixture_out("contract_visibility");
+    assert_eq!(code, 0, "a warning, not an error:\n{out}");
+    let line = out
+        .lines()
+        .find(|l| l.contains("warning[closure-unknown]"))
+        .unwrap_or_else(|| panic!("no closure-unknown:\n{out}"));
+    assert!(line.contains("'/v/grid'"), "{line}");
+    assert!(line.contains("/v/helper"), "{line}");
+    assert!(line.contains("mapping.contract.yaml"), "{line}");
+    let Some(model) = resolve_fixture_model("contract_visibility") else {
+        eprintln!("skip: ros-launch-resolve not built");
+        return;
+    };
+    let grid = &model.structure.topics["/v/grid"];
+    assert_eq!(grid.visibility.as_deref(), Some("mapping.launch.xml"));
+    assert_eq!(
+        grid.closed,
+        Some(ros_launch_manifest_model::Closure::Unknown {
+            unknown_endpoints: vec!["/v/helper".to_string()],
+        })
+    );
+}
+
+/// rlm K55 (#190): a read of a kept topic from another launch file is seen
+/// only on the merged tree (rlm judges each file alone, and perception's
+/// contract by itself is clean). It is `export-violated` (an error, so
+/// `resolve` refuses to emit a model for it).
+#[test]
+fn a_kept_topic_read_from_another_file_is_refused_on_the_merged_tree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = fixtures::repo_root().join("tests/fixtures/contract_visibility/launch");
+    for f in std::fs::read_dir(&src).unwrap() {
+        let f = f.unwrap().path();
+        std::fs::copy(&f, tmp.path().join(f.file_name().unwrap())).unwrap();
+    }
+    std::fs::write(
+        tmp.path().join("bringup.contract.yaml"),
+        "nodes:\n  planner:\n    sub:\n      objects: {}\n      debug: {}\n\
+         topics:\n  /v/objects:\n    type: std_msgs/msg/String\n    sub: [planner/objects]\n  \
+         /v/debug:\n    type: std_msgs/msg/String\n    sub: [planner/debug]\n",
+    )
+    .unwrap();
+    let launch = tmp.path().join("bringup.launch.xml");
+    let (code, out) = check_launch(&launch, &[]);
+    assert_ne!(code, 0, "{out}");
+    let line = out
+        .lines()
+        .find(|l| l.contains("error[export-violated]"))
+        .unwrap_or_else(|| panic!("no export-violated:\n{out}"));
+    assert!(line.contains("'/v/planner/debug'"), "{line}");
+    assert!(line.contains("perception.contract.yaml"), "{line}");
+    assert!(line.contains("exports.out"), "{line}");
+}
+
 /// autoware-contract #47: a chain's route crosses the fewest sampled reads.
 /// Through one read, `s.plan` is 115ms; a detour through a 1 Hz monitor's
 /// read is not the chain (1116ms before). Across a service call, `s.stop` is

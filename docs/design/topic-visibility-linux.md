@@ -1,7 +1,8 @@
 # Topic visibility and locality on Linux
 
-Status: **draft** (2026-11-09). Implements, for the Linux realizer, the
-contract grammar in ros-launch-manifest `docs/design/visibility-and-exports.md`.
+Status: **draft** (2026-11-09); work item 1 **implemented** (2026-12-24,
+#190, against rlm K55). Implements, for the Linux realizer, the contract
+grammar in ros-launch-manifest `docs/design/visibility-and-exports.md`.
 The board realizer's companion is nano-ros RFC-0125.
 
 ## What the contract gives us
@@ -15,6 +16,20 @@ class per topic: `local`, `host`, `bounded(<scope>)` or `open`.
 play_launch is the realizer that knows the `grouping` on Linux: which nodes
 share a process (a component container) and which host each process runs on.
 This document says what play_launch does with each class.
+
+## Scopes on the merged tree (#190)
+
+rlm judges one contract file alone. play_launch's scopes are the launch
+tree's file scopes that have a contract: a root `exports:` closes the launch
+file and every launch scope under it, and a root-level `private` topic is
+bounded by it. `ros::visibility` re-judges `export-violated`,
+`external-not-exported` (across files), `closure-unknown` and
+`export-unused` on that view; inline includes and `visibility-and-exports`
+stay rlm's per-file findings. A name's `visibility` is the innermost scope
+that keeps it (exported on neither side); `closed` is false when a known
+endpoint lies outside, and unknown when the scope holds, or the topic is
+remapped to by, a node no contract fully states (no contract, no endpoint
+stated, or a launch remap to a name its contract never wires).
 
 ## Grouping: containers follow the scopes
 
@@ -98,6 +113,10 @@ into `open` shows up as a diff of this report in review.
 ## Work
 
 1. Read `visibility`/`closed` from the model; call the shared `locality()`.
+   Done (#190): `ros::visibility` fills both fields over the merged tree,
+   re-judges the K55 rules across launch files, and `linux_localities`
+   calls `model::locality` with containers as the grouping and one host as
+   the placement. No consumer reads the classes yet (items 2 to 5).
 2. Container derivation for `compose_internal` scopes.
 3. Boundary config generation (zenohd ACL first, then bridges).
 4. Monitor violation + suggestion reports.

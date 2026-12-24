@@ -36,3 +36,4 @@ pub mod sched_rta;
 pub mod silence_margins;
 pub mod supervision;
 pub mod value_rules;
+pub mod visibility;

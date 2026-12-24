@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<launch>
+  <node pkg="demo_nodes_cpp" exec="talker"   name="mapper"    namespace="/v"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="map_user"  namespace="/v"/>
+  <!-- No contract states this node's endpoints. -->
+  <node pkg="demo_nodes_cpp" exec="listener" name="helper"    namespace="/v"/>
+</launch>

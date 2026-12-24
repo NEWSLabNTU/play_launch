@@ -1,0 +1,17 @@
+# Closed and exporting nothing, but the helper node has no contract: whether
+# /v/grid's endpoints all lie inside cannot be said.
+exports: {}
+
+nodes:
+  mapper:
+    pub:
+      grid: {}
+  map_user:
+    sub:
+      grid: {}
+
+topics:
+  /v/grid:
+    type: std_msgs/msg/String
+    pub: [mapper/grid]
+    sub: [map_user/grid]

@@ -1,0 +1,22 @@
+# Closed: /v/objects is exported for reading; /v/debug is kept inside, read
+# only by the viewer in this launch file.
+exports:
+  out: [/v/objects]
+
+nodes:
+  detector:
+    pub:
+      objects: {}
+      debug: {}
+  viewer:
+    sub:
+      debug: {}
+
+topics:
+  /v/objects:
+    type: std_msgs/msg/String
+    pub: [detector/objects]
+  /v/debug:
+    type: std_msgs/msg/String
+    pub: [detector/debug]
+    sub: [viewer/debug]
