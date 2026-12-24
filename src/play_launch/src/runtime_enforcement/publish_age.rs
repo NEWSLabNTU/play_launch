@@ -18,15 +18,6 @@ use std::collections::{HashMap, VecDeque};
 /// unverified, the same expiry the other stamp matchers use.
 pub const HOLD_NS: u64 = 1_000_000_000;
 
-/// The first this many violations of a subscriber are written one by one;
-/// the rest are counted in the run's total and summarised, as
-/// `outage-runtime` does (play_launch #119), since a stale input violates
-/// on every take.
-pub const WRITTEN_PER_SUBSCRIBER: usize = 10;
-
-/// How often a subscriber's held-back violations are summarised.
-pub const SUMMARY_NS: u64 = 60_000_000_000;
-
 /// One take waiting for its publish to be read.
 #[derive(Debug, Clone)]
 pub struct Held {
@@ -41,39 +32,13 @@ pub struct Held {
     pub take_ns: u64,
 }
 
-/// One subscriber's violations past [`WRITTEN_PER_SUBSCRIBER`].
-#[derive(Debug, Default)]
-pub struct Cap {
-    /// Violations reported.
-    pub reported: usize,
-    /// Violations held back since the last summary.
-    pub held: usize,
-    /// The oldest publish age among those, ms.
-    pub held_worst_ms: f64,
-    /// When the last summary was written.
-    pub last_summary_ns: u64,
-}
-
-impl Cap {
-    /// A violation happened: whether to write it one by one.
-    pub fn report(&mut self, age_ms: f64) -> bool {
-        self.reported += 1;
-        if self.reported <= WRITTEN_PER_SUBSCRIBER {
-            return true;
-        }
-        self.held += 1;
-        self.held_worst_ms = self.held_worst_ms.max(age_ms);
-        false
-    }
-}
-
 /// What the engine keeps for this monitor.
 #[derive(Debug, Default)]
 pub struct PublishAgeBook {
     /// Takes whose publish is not read yet, oldest first.
     pub held: VecDeque<Held>,
     /// Subscriber ref -> its violation cap.
-    pub caps: HashMap<String, Cap>,
+    pub caps: HashMap<String, super::cap::Cap>,
 }
 
 impl PublishAgeBook {
@@ -148,18 +113,6 @@ mod tests {
         assert_eq!(b.expire(HOLD_NS, false).len(), 1);
         assert_eq!(b.expire(HOLD_NS, true).len(), 1);
         assert!(b.held.is_empty());
-    }
-
-    #[test]
-    fn past_the_first_ten_a_violation_is_held_for_the_summary() {
-        let mut c = Cap::default();
-        for _ in 0..WRITTEN_PER_SUBSCRIBER {
-            assert!(c.report(5.0));
-        }
-        assert!(!c.report(9.0));
-        assert!(!c.report(7.0));
-        assert_eq!(c.held, 2);
-        assert_eq!(c.held_worst_ms, 9.0);
     }
 
     #[test]

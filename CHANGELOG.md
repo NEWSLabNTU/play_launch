@@ -16,6 +16,14 @@ allowance heavily.
   verdict (#139); it is the degraded path the contract declares, so it is
   never counted and never fails a strict run. A response taken after the
   timeout is counted. Whether `on_timeout` followed is not judged yet.
+- **Added:** a node path's `max_latency` is judged at run time, job by
+  job (`path-latency-runtime`, #140), from the records `measure` reads. An
+  input-triggered path's job runs from the take of an input to the same
+  thread's publish of an output carrying its stamp; a timer path's job is
+  one callback of a timer that published its output (callback boundaries
+  are recorded for real-time processes and under `--record-events`). A
+  path no job explains is `path-latency-unverified`, logged once, never
+  passed. About 200 ns per job.
 - **Fixed:** Health's `monitor_late` tracks the whole run (#142). It gives
   the longest wait and the share of late sweeps, becomes a warning when 5%
   or more of the sweeps were late, and stays open while that holds. At the

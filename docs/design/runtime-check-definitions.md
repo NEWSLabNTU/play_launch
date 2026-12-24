@@ -37,6 +37,7 @@ and no test notices.
 | `sub.min_rate` | `sub-rate-runtime` | none | `SubMinRate` |
 | `max_rate` | `max-rate-runtime` | none | none |
 | `arrival_curve`, `srv.min_interarrival` | `arrival-curve-runtime` | none | none |
+| node path `max_latency` (one job) | `path-latency-runtime` (input path: take to the same thread's publish of the take's stamp; timer path: one callback, from `JobEnd`) | none | none |
 | event chain `max_latency` | `max-latency-runtime` | `max-latency-runtime` (path), `route-latency-runtime` (route) | none |
 | `max_jitter` | `max-jitter-runtime` | none (`release-jitter-runtime` is a timer's) | none |
 | `miss` (event chain) | `miss-window-runtime`, `miss-consecutive-runtime` | `deadline-miss-runtime` (single misses only) | `Miss` |

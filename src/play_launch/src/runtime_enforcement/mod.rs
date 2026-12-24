@@ -34,10 +34,12 @@ use crate::{
 };
 use sink::{Note, Sink};
 mod call_response;
+mod cap;
 mod creation;
 mod drop;
 mod levels;
 mod outage;
+mod path_latency;
 mod publish_age;
 pub mod sink;
 mod timing;
@@ -513,6 +515,10 @@ pub struct RuleEngine {
     /// `publish-age-runtime`: takes waiting for their publish, and each
     /// subscriber's violation cap.
     publish_age: publish_age::PublishAgeBook,
+    /// `path-latency-runtime`: takes and timer publishes per thread, the
+    /// timers of timer paths, and each path's violation cap.
+    path_latency: path_latency::PathLatencyBook,
+    path_latency_caps: HashMap<usize, cap::Cap>,
     /// Event chain name -> (outputs seen, whether any output carried a
     /// stamp an input publish had). A chain whose output never carries an
     /// input's stamp cannot be judged, which is said once (register K23).
@@ -544,6 +550,7 @@ pub struct RuleEngine {
 
 impl RuleEngine {
     pub fn new(view: Arc<ContractView>, mode: EnforceMode, log_dir: &std::path::Path) -> Self {
+        let path_latency = path_latency::PathLatencyBook::new(&view.path_latency);
         // Precompute topic_hash → FQN map for fast event lookup.
         // Include declared topics, external ones (`external:`) too, so the
         // graph-deviation-runtime check (36.5) doesn't flag externally
@@ -647,6 +654,8 @@ impl RuleEngine {
             chain_stamps: HashMap::new(),
             outages: HashMap::new(),
             publish_age: publish_age::PublishAgeBook::default(),
+            path_latency,
+            path_latency_caps: HashMap::new(),
             chain_miss: HashMap::new(),
             topic_name_chunks: HashMap::new(),
             discovered_names: HashMap::new(),
@@ -821,10 +830,15 @@ impl RuleEngine {
             EventKind::Publish => {
                 self.check_source_latency(event);
                 self.settle_publish_age(event);
+                self.path_latency_publish(event);
             }
             EventKind::Take => {
                 self.check_external_source_latency(event);
                 self.check_publish_age(event);
+                self.path_latency_take(event);
+            }
+            EventKind::JobEnd if event._pad[0] == crate::interception::measure::TIMER_TRIGGER => {
+                self.path_latency_timer_job(event);
             }
             _ => {}
         }
@@ -2217,7 +2231,7 @@ impl RuleEngine {
 
     /// Held takes whose publish was never read are unverified, and each
     /// subscriber's held-back violations are summarised once
-    /// [`publish_age::SUMMARY_NS`] has passed and at the end of the run.
+    /// [`cap::SUMMARY_NS`] has passed and at the end of the run.
     fn tick_publish_age(&mut self, now_ns: u64) {
         for h in self.publish_age.expire(now_ns, self.all_read) {
             self.publish_age_unverified(
@@ -2233,18 +2247,7 @@ impl RuleEngine {
             .publish_age
             .caps
             .iter_mut()
-            .filter(|(_, c)| {
-                c.held > 0
-                    && (all_read
-                        || now_ns.saturating_sub(c.last_summary_ns) >= publish_age::SUMMARY_NS)
-            })
-            .map(|(r, c)| {
-                let out = (r.clone(), c.held, c.held_worst_ms);
-                c.held = 0;
-                c.held_worst_ms = 0.0;
-                c.last_summary_ns = now_ns;
-                out
-            })
+            .filter_map(|(r, c)| c.due(now_ns, all_read).map(|(n, w)| (r.clone(), n, w)))
             .collect();
         for (sub_ref, held, worst) in due {
             let topic = self
@@ -2261,7 +2264,166 @@ impl RuleEngine {
                     "topic '{topic}': subscriber '{sub_ref}' took {held} more sample(s) past its \
                      max_publish_age after the first {} written one by one, the oldest \
                      published {worst:.2} ms after its stamp",
-                    publish_age::WRITTEN_PER_SUBSCRIBER
+                    cap::WRITTEN
+                ),
+                now_ns,
+                None,
+            );
+        }
+    }
+
+    /// `path-latency-runtime` (play_launch #140): a take of a path input
+    /// may start a job of that path ([`path_latency`]).
+    fn path_latency_take(&mut self, event: &InterceptionEvent) {
+        if self.path_latency.is_empty() {
+            return;
+        }
+        let Some(topic) = self
+            .topic_hash_to_fqn
+            .get(&event.topic_hash)
+            .and_then(|f| self.view.topics.get(f))
+        else {
+            return;
+        };
+        let refs = refs_of(
+            &self.handle_owner,
+            &topic.subscribers,
+            event.topic_hash,
+            event.handle,
+        );
+        let stamp = (event.stamp_sec != 0 || event.stamp_nanosec != 0)
+            .then(|| pack_stamp(event.stamp_sec, event.stamp_nanosec));
+        self.path_latency
+            .take(refs.into_iter(), event.tid, stamp, event.monotonic_ns);
+    }
+
+    /// A publish on a path output ends a job of an input path, or is
+    /// remembered for the timer callback it runs in.
+    fn path_latency_publish(&mut self, event: &InterceptionEvent) {
+        if self.path_latency.is_empty() {
+            return;
+        }
+        let view = self.view.clone();
+        let Some(topic) = self
+            .topic_hash_to_fqn
+            .get(&event.topic_hash)
+            .and_then(|f| view.topics.get(f))
+        else {
+            return;
+        };
+        let refs = refs_of(
+            &self.handle_owner,
+            &topic.publishers,
+            event.topic_hash,
+            event.handle,
+        );
+        let stamp = (event.stamp_sec != 0 || event.stamp_nanosec != 0)
+            .then(|| pack_stamp(event.stamp_sec, event.stamp_nanosec));
+        let (jobs, unverified) = self.path_latency.publish(
+            &view.path_latency,
+            refs.into_iter(),
+            event.tid,
+            stamp,
+            event.monotonic_ns,
+        );
+        for (i, why) in unverified {
+            let key = &view.path_latency[i].key;
+            let why = match why {
+                path_latency::Unverified::Unstamped => {
+                    "its outputs carry no header.stamp, so a publish names no take"
+                }
+                path_latency::Unverified::NoTakeCarried => {
+                    "none of its outputs carried a stamp it took on the publishing thread (the \
+                     node restamps, or the work crosses threads)"
+                }
+                path_latency::Unverified::NoTimerCallback => {
+                    "no timer callback of it was seen to publish its outputs: callback \
+                     boundaries are recorded for real-time processes and under \
+                     --record-events"
+                }
+            };
+            let seen_key = ("path-latency-unverified".to_string(), key.clone());
+            if self.seen.insert(seen_key, event.monotonic_ns).is_none() {
+                self.sink.note(Note::Warn(format!(
+                    "[runtime] path '{key}' states `max_latency`, but {why}: its jobs are not \
+                     judged (path-latency-unverified)"
+                )));
+            }
+        }
+        for job in jobs {
+            self.judge_path_job(job, false);
+        }
+    }
+
+    /// A timer callback ended: a job of the timer paths its timer runs.
+    fn path_latency_timer_job(&mut self, event: &InterceptionEvent) {
+        if self.path_latency.is_empty() {
+            return;
+        }
+        // `JobEnd`: the timer id in `handle`, the elapsed time in
+        // `topic_hash` (`interception::jobs`).
+        for job in self.path_latency.timer_job(
+            event.tid,
+            event.handle,
+            event.topic_hash,
+            event.monotonic_ns,
+        ) {
+            self.judge_path_job(job, true);
+        }
+    }
+
+    fn judge_path_job(&mut self, job: path_latency::Job, timer: bool) {
+        let w = &self.view.path_latency[job.path];
+        let response_ms = job.response_ns as f64 / 1e6;
+        if response_ms <= w.max_latency_ms {
+            return;
+        }
+        let (key, bound) = (w.key.clone(), w.max_latency_ms);
+        let write = self
+            .path_latency_caps
+            .entry(job.path)
+            .or_default()
+            .report(response_ms);
+        if !write {
+            self.violation_count += 1;
+            return;
+        }
+        let what = if timer {
+            "a timer callback of it ran"
+        } else {
+            "a job took, from its input's take to its output's publish,"
+        };
+        self.emit_breach_episode(
+            "path-latency-runtime".to_string(),
+            Severity::Error,
+            key.clone(),
+            format!(
+                "path '{key}': {what} {response_ms:.2} ms, past its max_latency of {bound:.2} ms"
+            ),
+            job.end_ns,
+            job.end_ns,
+        );
+    }
+
+    /// Each path's held-back violations, once a minute and at the end.
+    fn tick_path_latency(&mut self, now_ns: u64) {
+        let all_read = self.all_read;
+        let due: Vec<(usize, usize, f64)> = self
+            .path_latency_caps
+            .iter_mut()
+            .filter_map(|(i, c)| c.due(now_ns, all_read).map(|(n, w)| (*i, n, w)))
+            .collect();
+        for (i, held, worst) in due {
+            let w = &self.view.path_latency[i];
+            let (key, bound) = (w.key.clone(), w.max_latency_ms);
+            self.note_violation(
+                "path-latency-runtime".to_string(),
+                Severity::Error,
+                key.clone(),
+                format!(
+                    "path '{key}': {held} more job(s) past its max_latency of {bound:.2} ms \
+                     after the first {} written one by one, the longest {worst:.2} ms",
+                    cap::WRITTEN
                 ),
                 now_ns,
                 None,
@@ -4014,6 +4176,7 @@ impl RuleEngine {
         self.tick_outages(now_ns);
         self.tick_publish_age(now_ns);
         self.tick_calls(now_ns);
+        self.tick_path_latency(now_ns);
         let topics: Vec<u64> = self.state.keys().copied().collect();
         for topic_hash in topics {
             self.check_lossless(topic_hash, now_ns);
@@ -6702,6 +6865,169 @@ mod tests {
         assert_eq!(re.violation_count, 0);
         assert!(!re.strict_violated_handle().load(Ordering::Acquire));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// A node `/n` with path `/n/p` (input `/n/in` on `/i`, output
+    /// `/n/out` on `/o`) and timer path `/n/tick` (output `/n/beat` on
+    /// `/b`), each with `max_latency` 5 ms.
+    fn path_view() -> ContractView {
+        let mut view = ContractView::default();
+        for (t, publishers, subscribers) in [
+            ("/i", vec![], vec!["/n/in".to_string()]),
+            ("/o", vec!["/n/out".to_string()], vec![]),
+            ("/b", vec!["/n/beat".to_string()], vec![]),
+        ] {
+            view.topics.insert(
+                t.into(),
+                view::TopicView {
+                    msg_type: "std_msgs/msg/Header".into(),
+                    publishers,
+                    subscribers,
+                    lossless: false,
+                },
+            );
+        }
+        view.path_latency = vec![
+            view::PathLatencyWatch {
+                key: "/n/p".into(),
+                inputs: vec!["/n/in".into()],
+                outputs: vec!["/n/out".into()],
+                max_latency_ms: 5.0,
+            },
+            view::PathLatencyWatch {
+                key: "/n/tick".into(),
+                inputs: vec![],
+                outputs: vec!["/n/beat".into()],
+                max_latency_ms: 5.0,
+            },
+        ];
+        view
+    }
+
+    /// An event on thread `tid` (`ev` gives every event thread 0).
+    fn tev(
+        kind: crate::interception::EventKind,
+        topic: &str,
+        tid: u32,
+        t_us: u64,
+        stamp: u32,
+    ) -> crate::interception::InterceptionEvent {
+        let mut e = ev(kind, topic, 1, 0, stamp);
+        e.tid = tid;
+        e.monotonic_ns = t_us * 1_000;
+        e
+    }
+
+    /// A timer callback `id` on `tid`, `elapsed_us` long, ending at `end_us`.
+    fn job_end(
+        tid: u32,
+        id: u64,
+        elapsed_us: u64,
+        end_us: u64,
+    ) -> crate::interception::InterceptionEvent {
+        crate::interception::InterceptionEvent {
+            kind: crate::interception::EventKind::JobEnd,
+            _pad: [crate::interception::measure::TIMER_TRIGGER, 0, 0],
+            topic_hash: elapsed_us * 1_000,
+            stamp_sec: 0,
+            stamp_nanosec: 0,
+            handle: id,
+            monotonic_ns: end_us * 1_000,
+            cpu_ns: 0,
+            tid,
+            payload_bytes: 0,
+        }
+    }
+
+    /// play_launch #140: an input path's job runs from the take of an input
+    /// to the publish, on the same thread, of an output carrying its stamp;
+    /// a timer path's job is a callback of a timer that published its
+    /// output; each over `max_latency` is a violation.
+    #[test]
+    fn each_job_of_a_path_is_judged_against_its_max_latency() {
+        use crate::interception::EventKind::{Publish, Take};
+        let (mut re, tmp) = trace_engine(path_view(), "pathlat");
+        // Within: 3 ms from take to publish.
+        re.observe(&tev(Take, "/i", 7, 1_000, 1));
+        re.observe(&tev(Publish, "/o", 7, 4_000, 1));
+        // Past: 8 ms.
+        re.observe(&tev(Take, "/i", 7, 10_000, 2));
+        re.observe(&tev(Publish, "/o", 7, 18_000, 2));
+        // A timer callback that published its output, 9 ms long.
+        re.observe(&tev(Publish, "/b", 9, 25_000, 0));
+        re.observe(&job_end(9, 42, 9_000, 28_000));
+        // A later callback of it that published nothing, 2 ms long.
+        re.observe(&job_end(9, 42, 2_000, 40_000));
+        let out = violations(&mut re, &tmp);
+        assert_eq!(out.matches("path-latency-runtime").count(), 2, "{out}");
+        assert!(
+            out.contains("path '/n/p'") && out.contains("8.00 ms"),
+            "{out}"
+        );
+        assert!(
+            out.contains("path '/n/tick'") && out.contains("9.00 ms"),
+            "{out}"
+        );
+        assert!(!re.seen.keys().any(|(r, _)| r == "path-latency-unverified"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// A path whose outputs no job explains is unverified, never judged
+    /// and never passed: unstamped outputs, a node that restamps, a timer
+    /// whose callbacks are not recorded.
+    #[test]
+    fn a_path_no_job_explains_is_unverified() {
+        use crate::interception::EventKind::{Publish, Take};
+        let (mut re, tmp) = trace_engine(path_view(), "pathlat_unv");
+        re.observe(&tev(Take, "/i", 7, 1_000, 1));
+        re.observe(&tev(Publish, "/o", 7, 90_000, 0));
+        for k in 0..path_latency::UNATTRIBUTED_AFTER {
+            re.observe(&tev(Publish, "/b", 9, 100_000 + k as u64, 0));
+        }
+        assert!(!violations(&mut re, &tmp).contains("path-latency-runtime"));
+        let unverified: Vec<&String> = re
+            .seen
+            .keys()
+            .filter(|(r, _)| r == "path-latency-unverified")
+            .map(|(_, k)| k)
+            .collect();
+        assert_eq!(unverified.len(), 2, "{unverified:?}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// The cost per job, for the issue's "overhead per job is stated": a
+    /// take and a publish through the whole engine. Run with
+    /// `cargo test -p play_launch path_latency_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn path_latency_cost() {
+        use crate::interception::EventKind::{Publish, Take};
+        let n = 200_000u32;
+        let events: Vec<_> = (1..=n)
+            .flat_map(|k| {
+                let t = k as u64 * 100;
+                [tev(Take, "/i", 7, t, k), tev(Publish, "/o", 7, t + 10, k)]
+            })
+            .collect();
+        let run = |view: ContractView| {
+            let (mut re, tmp) = trace_engine(view, "pathlat_cost");
+            let start = std::time::Instant::now();
+            for e in &events {
+                re.observe(e);
+            }
+            let ns = start.elapsed().as_nanos() as f64 / n as f64;
+            let _ = std::fs::remove_dir_all(&tmp);
+            ns
+        };
+        let mut without = path_view();
+        without.path_latency.clear();
+        let base = run(without);
+        let with = run(path_view());
+        println!(
+            "per job (a take and a publish): {with:.0} ns with the monitor, {base:.0} ns without, \
+             {:.0} ns for path-latency-runtime",
+            with - base
+        );
     }
 
     /// An external producer's `source_latency` (issue #36): reported
