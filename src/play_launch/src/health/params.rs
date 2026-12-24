@@ -11,6 +11,9 @@
 //! volatile, and play_launch subscribes after the nodes start, so the
 //! declarations a node makes in its constructor are gone before the match.
 //!
+//! Not in a run with real-time nodes, unless `realtime.check_parameters: on`
+//! ([`Check`], #159).
+//!
 //! - `param_drift`: the node runs a value other than the one launched with —
 //!   changed at runtime, or the override was overridden by the node itself.
 //! - `param_ignored`: the launch sets a parameter the node never declared.
@@ -26,7 +29,7 @@ use std::{
 };
 
 use ros_launch_manifest_model::{NodeInstance, ParamSource, ParamValue as ModelValue};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::{Condition, Link, Severity, Subject};
 use crate::ros::parameter_types::ParamValue as RosValue;
@@ -48,6 +51,53 @@ pub fn probe_delay() -> Duration {
         .ok()
         .and_then(|v| v.parse().ok())
         .map_or(Duration::from_secs(15), Duration::from_secs)
+}
+
+/// `realtime.check_parameters`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Check {
+    /// Unless the plan has real-time nodes.
+    ///
+    /// Leaving out those nodes alone would not spare them: a client made for
+    /// any node is announced to every DDS participant, whose receiving threads
+    /// run at their node's priority. Measured for a node that was not the one
+    /// asked: 0.6 ms of its DDS threads' CPU time under Cyclone DDS, about
+    /// 0.7 ms under Fast DDS (#159).
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+impl Check {
+    pub fn runs(self, real_time_nodes: bool) -> bool {
+        match self {
+            Check::Auto => !real_time_nodes,
+            Check::On => true,
+            Check::Off => false,
+        }
+    }
+
+    /// What Health says when real-time nodes are why nothing is compared.
+    pub fn skipped(self, real_time_nodes: bool) -> Option<Condition> {
+        (self == Check::Auto && real_time_nodes).then(|| Condition {
+            key: "param_unchecked".to_string(),
+            kind: "param_unchecked",
+            severity: Severity::Info,
+            subject: Subject {
+                kind: "run",
+                name: "run".to_string(),
+            },
+            title: "running parameters are not compared with the launch".to_string(),
+            detail: "This run has real-time nodes, and asking any node for its parameters takes \
+                     CPU time from them at their own priority. So a changed or ignored parameter, \
+                     and a mix of sim time and wall time, go unreported. \
+                     `realtime.check_parameters: on` compares them anyway"
+                .to_string(),
+            link: None,
+        })
+    }
 }
 
 /// A launched value, typed the way YAML 1.1 types it.
@@ -575,6 +625,15 @@ pub fn probe_targets<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn real_time_nodes_are_not_disturbed_unless_asked_for() {
+        assert!(Check::Auto.runs(false) && Check::Auto.skipped(false).is_none());
+        assert!(!Check::Auto.runs(true));
+        assert_eq!(Check::Auto.skipped(true).unwrap().kind, "param_unchecked");
+        assert!(Check::On.runs(true) && Check::On.skipped(true).is_none());
+        assert!(!Check::Off.runs(false) && Check::Off.skipped(true).is_none());
+    }
 
     #[test]
     fn a_clock_that_stops_or_goes_back_is_reported() {

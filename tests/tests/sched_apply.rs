@@ -757,6 +757,73 @@ fn a_schedule_changed_during_the_run_is_reported() {
     );
 }
 
+/// Beside a real-time node no node is asked for its parameters, since that
+/// takes CPU time from it (#159), and Health says so; `check_parameters: on`
+/// asks. The talker's launch sets a parameter it never declares.
+#[test]
+fn a_run_with_real_time_nodes_asks_none_for_its_parameters() {
+    let env = fixtures::install_env();
+    let launch = fixtures::test_workspace_path("simple_test").join("launch/pure_nodes.launch.xml");
+    let run = |setting: &str| {
+        let work = tempfile::TempDir::new().unwrap();
+        let write = |name: &str, text: String| {
+            let path = work.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let sched = write(
+            "bringup.system.posix.yaml",
+            "target: posix\npriority_assignment: manual\noverrides:\n  \
+             talker: { sched_class: SCHED_FIFO, priority: 20, core: 0 }\n"
+                .to_string(),
+        );
+        let config = write(
+            "config.yaml",
+            format!("realtime: {{ check_parameters: {setting} }}\n"),
+        );
+        let mut cmd = fixtures::play_launch_cmd(&env);
+        cmd.current_dir(work.path())
+            .env("PLAY_LAUNCH_PARAM_PROBE_DELAY_S", "2")
+            .args(["launch", "--disable-web-ui", "--sched-apply", "warn"])
+            .arg("--sched")
+            .arg(&sched)
+            .arg("--config")
+            .arg(&config)
+            .arg(&launch)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let proc = ManagedProcess::spawn(&mut cmd).expect("spawn play_launch");
+        (work, proc)
+    };
+    let (asked, _on) = run("on");
+    let (spared, _auto) = run("auto");
+    let journal = |work: &tempfile::TempDir| {
+        std::fs::read_to_string(work.path().join("play_log/latest/health.jsonl"))
+            .unwrap_or_default()
+    };
+    // The run that asks shows how long the answer takes on this host.
+    let start = std::time::Instant::now();
+    while !journal(&asked).contains("param_ignored") {
+        assert!(
+            start.elapsed() < Duration::from_secs(25),
+            "the parameters were never compared: {}",
+            journal(&asked)
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(
+        !journal(&asked).contains("param_unchecked"),
+        "{}",
+        journal(&asked)
+    );
+    std::thread::sleep(Duration::from_secs(4));
+    let text = journal(&spared);
+    assert!(
+        text.contains("param_unchecked") && !text.contains("param_ignored"),
+        "{text}"
+    );
+}
+
 /// The hard `RLIMIT_MEMLOCK` in bytes; `u64::MAX` when unlimited.
 fn memlock_hard_limit() -> u64 {
     let mut limit = libc::rlimit {

@@ -1051,6 +1051,19 @@ The Health page reports `rt_memory_not_locked` when a lock was asked for and the
 kernel holds none, and `rt_disk_fault` when a real-time node waited for the disk
 more than a minute after it started.
 
+**Parameters are not compared.** In other runs play_launch asks each node for its
+parameters, 15 s after startup completes and every 10 minutes after that, and
+the Health page reports one that differs from the launch. Asking takes CPU time
+from real-time nodes at their own priority, even when it is another node that is
+asked, so a run with real-time nodes does not do it. The Health page says so
+(`param_unchecked`), and a mix of sim time and wall time then goes unreported
+too. To compare them anyway:
+
+```yaml
+realtime:
+  check_parameters: on   # auto (default) | on | off
+```
+
 ### 2.7 Unplanned threads on the real-time CPUs
 
 A pinned node still shares its CPU with anything else that runs there. A
@@ -1242,11 +1255,11 @@ priority, and no callback budget covers them. To measure it on the target:
    seen, not a proven bound.
 
 Trace the system as it will run. That burst came when play_launch asked the
-nodes for their parameters, which it does 15 s after startup completes and every
-10 minutes after that (#159). With the later checks put off past the end of the
-run (`PLAY_LAUNCH_PARAM_PROBE_PERIOD_S`), the largest was 375 us in 10 ms and
-889 us in 100 ms. A term measured that way holds only for a run started that way,
-and only after its first check.
+nodes for their parameters, which it no longer does beside real-time nodes
+([2.6](#26-the-host-and-locked-memory)). Without it the largest was 375 us in
+10 ms and 889 us in 100 ms. Another program that starts, stops or asks nodes on
+the same DDS domain while the system runs can cause such a burst too, so trace
+with everything that will run beside it.
 
 `middleware_locks` is charged once per job, its `longest` hold, only when
 its `protocol` is `ceiling` or `stack`: those protocols let a job wait for at
