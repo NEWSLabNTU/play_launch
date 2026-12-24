@@ -28,7 +28,12 @@ fn interception_so_path() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-const PUB: &str = r#"import rclpy
+/// Publishes only once the subscriber has matched. The engine reports a
+/// topic's first `lossless-runtime` breach and holds the rest, so a sample
+/// sent before the match, never taken, would hide the late takes this test
+/// reads.
+const PUB: &str = r#"import time
+import rclpy
 from rcl_interfaces.msg import Log
 rclpy.init()
 node = rclpy.create_node("eps_pub")
@@ -37,6 +42,10 @@ def send():
     m = Log()
     m.stamp = node.get_clock().now().to_msg()
     pub.publish(m)
+while pub.get_subscription_count() == 0:
+    time.sleep(0.02)
+# The subscriber's side of the match can follow the publisher's.
+time.sleep(0.5)
 node.create_timer(0.05, send)
 rclpy.spin(node)
 "#;
