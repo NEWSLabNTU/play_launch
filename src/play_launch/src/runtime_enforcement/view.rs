@@ -708,7 +708,13 @@ impl ContractView {
                                 })
                             })
                         }),
-                        clock_offset_ms: None,
+                        clock_offset_ms: props.link.as_deref().and_then(|l| {
+                            index
+                                .measured
+                                .as_ref()
+                                .zip(index.measured_target.as_ref())
+                                .and_then(|(m, t)| m.targets.get(t)?.clock_offset_ms(l))
+                        }),
                     };
                     if t.max_latency_ms.is_some()
                         || t.max_outage_ms.is_some()
@@ -1105,7 +1111,11 @@ impl ContractView {
                     .as_ref()
                     .and_then(|l| m.contracts.links.get(l))
                     .is_none_or(|l| l.synced),
-                clock_offset_ms: None,
+                // ε of the subscriber's link on the model's target (#99).
+                clock_offset_ms: c
+                    .link
+                    .as_ref()
+                    .and_then(|l| m.contracts.links.get(l)?.clock_offset_ms),
             };
             if t.max_latency_ms.is_some()
                 || t.max_outage_ms.is_some()
@@ -1572,6 +1582,7 @@ mod tests {
                     "max_publish_age",
                     ros_launch_manifest_types::duration::Duration::from_millis_f64(30.0),
                 )),
+                link: Some("lan".to_string()),
                 ..Default::default()
             },
         );
@@ -1591,6 +1602,23 @@ mod tests {
             },
         );
         manifest.nodes.insert("filter".to_string(), sub_node);
+        // The link's clocks agree within 2 ms on the resolve target (#99).
+        manifest.links.insert(
+            "lan".to_string(),
+            ros_launch_manifest_types::LinkDecl {
+                max_transport: None,
+                clock: ros_launch_manifest_types::LinkClock::Synced,
+                loss: None,
+            },
+        );
+        index.measured = Some(
+            serde_json::from_value(serde_json::json!({
+                "robot": { "clock_offset": { "lan": { "max": "2ms", "source": "measured",
+                    "n": 86400, "run": "chronyc tracking 24h" } } }
+            }))
+            .unwrap(),
+        );
+        index.measured_target = Some("robot".to_string());
         index.manifests.insert(
             0,
             ros_launch_resolve::ros::manifest_loader::ResolvedManifest {
@@ -1649,6 +1677,15 @@ mod tests {
                 max_latency_ms: Some(5.0),
                 max_outage_ms: Some(50.0),
                 max_publish_age_ms: Some(30.0),
+                link: Some("lan".to_string()),
+                ..Default::default()
+            },
+        );
+        model.contracts.links.insert(
+            "lan".to_string(),
+            ros_launch_manifest_model::LinkContract {
+                synced: true,
+                clock_offset_ms: Some(2.0),
                 ..Default::default()
             },
         );
@@ -1682,6 +1719,10 @@ mod tests {
             vm.sub_transmission.get("/a/filter/points")
         );
         assert!(vm.sub_transmission.contains_key("/a/filter/points"));
+        assert_eq!(
+            vm.sub_transmission["/a/filter/points"].clock_offset_ms,
+            Some(2.0)
+        );
         assert_eq!(vi.sub_publish_age_ms.get("/a/filter/points"), Some(&30.0));
         assert_eq!(vm.sub_publish_age_ms.get("/a/filter/points"), Some(&30.0));
         assert_eq!(vi.path_latency, vm.path_latency);

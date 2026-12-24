@@ -8,6 +8,20 @@ allowance heavily.
 
 ## Unreleased
 
+- **Changed:** rlm v0.3.67. The scheduler now routes an event chain
+  through a service call (rlm K51), so a chain that crosses one is ranked
+  as a chain rather than its nodes as unchained work. Four fixture plans
+  move: `contract_chain_sampled_route` (`s.stop`), `contract_fault_latch`
+  and `contract_fault_service` (`safety.stop`), and
+  `contract_takeover_chain_budget` (`sys.estop`, `sys.estop_tight`).
+- **Fixed:** a link's clock offset bound reaches a real run (#99). rlm
+  v0.3.66 made clock agreement a bound (`measured.<target>.clock_offset.<link>`
+  in the platform file, ε), and the run-time engine already reads it: a
+  take is on time within `max_latency − ε`, late past `max_latency + ε` and
+  undecided between, which leaves a `lossless` bound unverified rather
+  than broken. But the model carried no ε, so a run read every link as
+  before. `launch`, `resolve` and `up` now carry the resolve target's ε on
+  the model's link (rlm `LinkContract::clock_offset_ms`).
 - **Added:** each line of `runtime_violations.jsonl` says how late its
   own report can be (#148). `detection_delay_ms` runs from the instant up
   to which the contract monitor had judged everything before the sweep
