@@ -1789,7 +1789,8 @@ rclpy.spin(node)
         eprintln!(
             "SKIP: real_time_composables_run_their_most_urgent_callback_first: rclcpp's own \
              executor took {longest} ms, within the ranked {bound} ms: no collision in this \
-             run, so the comparison is inconclusive"
+             run, so the comparison is inconclusive (ranked {ranked_ms:.2} ms)",
+            ranked_ms = ranked.2.1
         );
         return;
     }
