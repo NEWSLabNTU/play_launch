@@ -1458,9 +1458,13 @@ mod tests {
             let fixture = rel.components().next().unwrap().as_os_str().to_owned();
             let copy = tmp.path().join(&fixture);
             let mut changed = false;
-            if !copy.exists() {
-                copy_tree(&fixtures.join(&fixture), &copy);
+            // A fresh copy per launch: a fixture with several launch files
+            // (an included child is a launch of its own) would otherwise
+            // meet the copy the previous launch already stripped.
+            if copy.exists() {
+                std::fs::remove_dir_all(&copy).unwrap();
             }
+            copy_tree(&fixtures.join(&fixture), &copy);
             let mut stack = vec![copy.clone()];
             while let Some(dir) = stack.pop() {
                 for e in std::fs::read_dir(&dir).unwrap().flatten() {

@@ -769,10 +769,13 @@ impl ContractView {
                 .reaction
                 .as_ref()
                 .and_then(|r| {
-                    index
-                        .scope_paths
-                        .iter()
-                        .find(|p| p.scope_id == h.scope_id && &p.path_name == r)
+                    // K48: the hazard's scope, then the enclosing ones.
+                    ros_launch_resolve::ros::manifest_loader::reaction_chain(
+                        index,
+                        &index.scope_paths,
+                        h.scope_id,
+                        r,
+                    )
                 })
                 .map(|p| p.output_topics.clone())
                 .unwrap_or_default();

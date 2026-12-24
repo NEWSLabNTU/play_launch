@@ -1,0 +1,54 @@
+# The hazard stays where its integrity is owned; its reaction chain is the
+# root's `safety.stop` (K48).
+use:
+  iso26262: "^1"
+
+hazards:
+  drive_blind:
+    integrity: ASIL_D
+    description: vehicle continues with no obstacle data
+    monitors: [/safety/scan]
+    on: omission
+    ftti: 500ms
+    reaction: safety.stop
+
+nodes:
+  lidar_driver:
+    pub:
+      scan: {}
+    paths:
+      sample:
+        trigger: { timer: { rate: 50Hz } }
+        output: [scan]
+        max_latency: 2ms
+
+  obstacle_detector:
+    sub:
+      scan:
+        min_rate: 50Hz
+        qos: { liveliness: manual_by_topic, lease_duration: 100ms }
+        fault_reaction:
+          on: [omission]
+          reaction: declare_lost
+          within: 10ms
+    pub:
+      obstacles: {}
+    paths:
+      detect:
+        trigger: { input: [scan] }
+        output: [obstacles]
+        max_latency: 12ms
+      declare_lost:
+        trigger: { input: [scan] }
+        output: [obstacles]
+        max_latency: 2ms
+
+topics:
+  /safety/scan:
+    type: std_msgs/msg/String
+    pub: [lidar_driver/scan]
+    sub: [obstacle_detector/scan]
+  /safety/obstacles:
+    type: std_msgs/msg/String
+    pub: [obstacle_detector/obstacles]
+    external: sub

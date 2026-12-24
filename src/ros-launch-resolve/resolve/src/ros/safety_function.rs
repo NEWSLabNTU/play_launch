@@ -192,10 +192,13 @@ fn reaction_outputs(
         }
         None => chains.push(entry.to_string()),
     }
-    index
-        .scope_paths
+    // K48: each chain is found nearest first, the hazard's scope then the
+    // enclosing ones.
+    chains
         .iter()
-        .filter(|p| p.scope_id == h.scope_id && chains.contains(&p.path_name))
+        .filter_map(|c| {
+            super::manifest_loader::reaction_chain(index, &index.scope_paths, h.scope_id, c)
+        })
         .flat_map(|p| p.output_topics.clone())
         .collect()
 }

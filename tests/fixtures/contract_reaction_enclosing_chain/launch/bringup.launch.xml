@@ -1,0 +1,6 @@
+<?xml version="1.0"?>
+<!-- rlm K48 (autoware-contract #144): a hazard's reaction names a chain of an enclosing scope. -->
+<launch>
+  <node pkg="demo_nodes_cpp" exec="listener" name="brake_controller" namespace="/safety"/>
+  <include file="$(dirname)/system.launch.xml"/>
+</launch>
