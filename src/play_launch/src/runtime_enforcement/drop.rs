@@ -116,6 +116,26 @@ pub struct LateBound {
     pub offset_ns: u64,
 }
 
+impl LateBound {
+    /// Whether a take `latency_ns` after its publish is on time (rlm
+    /// `conformance::on_time`, #108): on time within `max_latency - ε`, late
+    /// past `max_latency + ε`, `None` (undecided) between. Across a link whose
+    /// clocks are neither synchronised nor bounded by an ε, every take is on
+    /// time.
+    pub fn on_time(&self, latency_ns: u64) -> Option<bool> {
+        if !self.timed {
+            return Some(true);
+        }
+        if latency_ns <= self.max_latency_ns.saturating_sub(self.offset_ns) {
+            Some(true)
+        } else if latency_ns > self.max_latency_ns.saturating_add(self.offset_ns) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+}
+
 /// Per-topic state of a `lossless` topic.
 #[derive(Debug, Default)]
 pub struct LossMonitor {
