@@ -676,4 +676,36 @@ mod tests {
         assert_eq!(b.state[1].jobs, 0);
         assert_eq!(b.unverified(&paths), [(1, Unverified::AmbiguousTimer)]);
     }
+
+    /// The jobs held for an output to settle are only those of its first
+    /// [`SETTLE_NS`]: once it has settled each later tick is judged as it
+    /// ends and nothing stays held, so a long run does not grow the book
+    /// (#201). A 1 kHz timer over 60 s holds at most its first 10 s of ticks,
+    /// releases them at the first tick past the settle time, and holds
+    /// nothing after that.
+    #[test]
+    fn held_jobs_are_only_an_outputs_first_settle_window_and_are_released() {
+        let ms = 1_000_000;
+        let paths = [watch("/n/fast", &[], &["/n/out"])];
+        let mut b = PathLatencyBook::new(&paths);
+        let (tick, ticks) = (ms, 60_000u64);
+        let settle_ticks = SETTLE_NS / tick;
+        let mut judged = 0usize;
+        let mut most_held = 0usize;
+        for k in 0..ticks {
+            let start = k * tick;
+            b.publish(&paths, refs("/n/out").iter(), 7, None, start + tick / 4);
+            judged += b.timer_job(7, 1, tick / 2, start + tick / 2).len();
+            most_held = most_held.max(b.held.len());
+            if k > settle_ticks {
+                assert!(b.held.is_empty(), "tick {k}: {} held", b.held.len());
+            }
+        }
+        assert!(
+            most_held as u64 <= settle_ticks + 1,
+            "held {most_held}, more than the first {settle_ticks} ticks"
+        );
+        assert_eq!(judged as u64, ticks, "every tick judged once it settled");
+        assert!(b.flush().is_empty());
+    }
 }
