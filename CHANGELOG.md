@@ -8,6 +8,7 @@ allowance heavily.
 
 ## Unreleased
 
+- **Changed:** rlm v0.3.67.
 - **Fixed:** a link's clock offset bound reaches a real run (#99). rlm
   v0.3.66 made clock agreement a bound (`measured.<target>.clock_offset.<link>`
   in the platform file, ε), and the run-time engine already reads it: a
