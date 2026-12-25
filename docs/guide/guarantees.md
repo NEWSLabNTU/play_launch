@@ -200,10 +200,11 @@ Service max_response, with timeout and retry.
 
 max_outage along a chain.
 
-- **Checked before it runs: partly.** Outages are checked per link, and a chain whose outages cannot be shown is reported; the chain rule is a necessary condition only.
+- **Checked before it runs: partly.** Outages are checked per link, and a chain whose outages cannot be shown is reported; the chain rule is a necessary condition only. A sufficient bound needs the hops' `outages: { max, in }` to compose, since hops can take turns being silent; that composition is ros-contract #36, and play_launch adds nothing static until it lands.
   Evidence: `outage-tightness` (check), `outages-unproven` (check).
-- **Monitored while it runs: partly.** Judged per subscription, one hop at a time, not along a chain.
-  Evidence: `outage-runtime` (monitor), `outages-runtime` (monitor).
+  Open: [#269](https://github.com/nano-ros-project/play_launch/issues/269).
+- **Monitored while it runs: partly.** Each subscription is judged on its own takes (`outage-runtime`, `outages-runtime`). Along a chain, with interception on, an end subscription that takes no sample carrying a stamp its input published after the last such sample, for longer than its `max_outage`, is `chain-outage-runtime`, so a republished stale input is an outage. It is judged from the first such take on; a chain whose outputs carry no input stamp is `chain-outage-unverified`.
+  Evidence: `outage-runtime` (monitor), `outages-runtime` (monitor), `chain-outage-runtime` (monitor), `an_end_taking_only_stale_data_is_a_chain_outage` (test).
 
 ### P5b
 
@@ -229,7 +230,6 @@ depends_on is well-founded and respected.
 
 - **Checked before it runs: partly.** Cycles and unknown targets are refused on the merged tree, so a target or a cycle in another contract counts. A node that subscribes the topic and not the one it depends on is `depends-on-unread`. That the application puts the stream back together is not checked.
   Evidence: `depends-on-cycle` (check), `depends-on-unknown` (check), `depends-on-unread` (check), `depends_on_is_judged_on_the_merged_tree` (test), `depends_on_cycles_and_unread_dependencies_are_judged_across_contracts` (test).
-  Open: [#259](https://github.com/nano-ros-project/play_launch/issues/259).
 - **Enforced while it runs: not yet.** play_launch delivers what the middleware takes; holding back a sample that cannot be used yet is the node's.
 - **Monitored while it runs: partly.** With interception on, a subscriber that takes a sample before its node took any of the topic it depends on, once a sample of that topic was published after the node's own subscription to it was created and the discovery allowance passed, is `depends-on-runtime`; before that, or with the node unknown, `depends-on-unverified`. Which sample of the other topic each one needs is not in any event, so only the first is judged.
   Evidence: `depends-on-runtime` (monitor), `a_dependent_sample_taken_before_any_of_its_topic_is_reported` (test).

@@ -36,6 +36,7 @@ use sink::{Note, Sink};
 mod call_response;
 mod call_timeout;
 mod cap;
+mod chain_outage;
 mod creation;
 mod depends_on;
 mod drop;
@@ -490,6 +491,8 @@ pub struct RuleEngine {
     /// (topic hash, subscription handle) whose takes interception cannot
     /// all see: an intra-process publisher of its topic is in its process.
     /// No subscriber rule judges it (#95).
+    /// An event chain's outage at its end, on fresh data (#269).
+    chain_outage: chain_outage::Book,
     /// `depends_on` (rlm v0.3.48, #259): who took what, what was sent.
     depends: depends_on::Watch,
     blind_subs: HashSet<(u64, u64)>,
@@ -711,6 +714,7 @@ impl RuleEngine {
             handle_owner: HashMap::new(),
             intra_process: HashMap::new(),
             blind_subs: HashSet::new(),
+            chain_outage: chain_outage::Book::default(),
             depends: depends_on::Watch::default(),
             creations,
             service_hash_to_fqn,
@@ -979,6 +983,7 @@ impl RuleEngine {
         ) {
             return;
         }
+        self.note_chain_end_take(event);
         self.check_depends_on(event);
         let mut transport_found: Vec<((u64, u64), transport::Timed, u64)> = Vec::new();
         let entry = self.state.entry(event.topic_hash).or_default();
@@ -3385,6 +3390,110 @@ impl RuleEngine {
         }
     }
 
+    /// A stamped take of an event chain's output by a subscriber that states
+    /// a `max_outage`: an end the chain's outage is judged at (#269).
+    fn note_chain_end_take(&mut self, event: &InterceptionEvent) {
+        if !matches!(event.kind, EventKind::Take)
+            || (event.stamp_sec == 0 && event.stamp_nanosec == 0)
+            || self.blind_subs.contains(&(event.topic_hash, event.handle))
+        {
+            return;
+        }
+        let Some(fqn) = self.topic_hash_to_fqn.get(&event.topic_hash) else {
+            return;
+        };
+        let Some(topic) = self.view.topics.get(fqn) else {
+            return;
+        };
+        let bound = refs_of(
+            &self.handle_owner,
+            &topic.subscribers,
+            event.topic_hash,
+            event.handle,
+        )
+        .iter()
+        .filter_map(|r| self.view.sub_transmission.get(*r)?.max_outage_ms)
+        .reduce(f64::min);
+        let Some(bound_ms) = bound else {
+            return;
+        };
+        let stamp = pack_stamp(event.stamp_sec, event.stamp_nanosec);
+        for sp in &self.view.scope_paths {
+            if sp.is_loop() || !sp.output_topics.iter().any(|t| t == fqn) {
+                continue;
+            }
+            self.chain_outage.take(
+                &sp.name,
+                event.handle,
+                (bound_ms * 1e6) as u64,
+                stamp,
+                event.monotonic_ns,
+            );
+        }
+    }
+
+    /// `chain-outage-runtime` (#269): an end that took no fresh data, a
+    /// stamp its chain's input published after the last fresh one, for
+    /// longer than its `max_outage`. `chain-outage-unverified` where the
+    /// chain's outputs carry no input's stamp.
+    fn tick_chain_outage(&mut self, now_ns: u64) {
+        let inputs: HashMap<String, Vec<u64>> = self
+            .view
+            .scope_paths
+            .iter()
+            .map(|sp| {
+                (
+                    sp.name.clone(),
+                    sp.input_topics
+                        .iter()
+                        .map(|t| fnv1a(t.as_bytes()))
+                        .collect(),
+                )
+            })
+            .collect();
+        let state = &self.state;
+        self.chain_outage.resolve(now_ns, |chain, stamp| {
+            inputs
+                .get(chain)?
+                .iter()
+                .filter_map(|h| state.get(h)?.last_pub_for_stamp.get(&stamp).copied())
+                .min()
+        });
+        for b in self.chain_outage.judge(now_ns) {
+            self.emit_breach_episode(
+                "chain-outage-runtime".to_string(),
+                Severity::Error,
+                b.chain.clone(),
+                format!(
+                    "event chain '{}': an end subscription took no sample carrying a new input \
+                     stamp for longer than its max_outage ({:.2} ms) since {:.3} s: its takes, if \
+                     any, carried data the input had already sent",
+                    b.chain,
+                    b.bound_ns as f64 / 1e6,
+                    b.since_ns as f64 / 1e9
+                ),
+                now_ns,
+                b.since_ns.saturating_add(b.bound_ns),
+            );
+        }
+        for chain in self.chain_outage.unverified(STAMP_EVIDENCE_OUTPUTS) {
+            if self
+                .seen
+                .insert(
+                    ("chain-outage-unverified".to_string(), chain.clone()),
+                    now_ns,
+                )
+                .is_none()
+            {
+                self.sink.note(Note::Warn(format!(
+                    "[runtime] event chain '{chain}': {STAMP_EVIDENCE_OUTPUTS} takes at its end \
+                     carried no stamp its input published, so its outage on fresh data is \
+                     unverified at run time (chain-outage-unverified)"
+                )));
+            }
+        }
+    }
+
     /// A stamped publish on `topic_hash`: an input of every event chain with
     /// a `max_latency` that names it, due an output by `t + max_latency`.
     fn note_chain_input(&mut self, topic_hash: u64, stamp: u64, t: u64) {
@@ -5021,6 +5130,7 @@ impl RuleEngine {
         self.tick_sub_rate_gaps(now_ns);
         self.tick_chain_misses(now_ns);
         self.tick_chain_deadlines(now_ns);
+        self.tick_chain_outage(now_ns);
         // A subscriber that stopped taking still owes the settle and its
         // outage: without a take nothing else would call them.
         self.tick_outages(now_ns);
@@ -7667,6 +7777,68 @@ mod tests {
             re.seen
                 .contains_key(&("depends-on-unverified".to_string(), "/delta".to_string()))
         );
+    }
+
+    /// `chain-outage-runtime` (#269): the end keeps taking a stamp the
+    /// input sent long ago (a republished cache) while the input sends new
+    /// ones: an outage of fresh data, though the end takes on time. Taking
+    /// each new stamp is clean.
+    #[test]
+    fn an_end_taking_only_stale_data_is_a_chain_outage() {
+        use crate::interception::EventKind::{EndpointOwner, Publish, SubscriptionInit, Take};
+        let view = || {
+            let mut view = ContractView::default();
+            for (t, p, s) in [
+                ("/in", "/src/out", "/mid/in"),
+                ("/out", "/mid/out", "/end/in"),
+            ] {
+                view.topics.insert(
+                    t.into(),
+                    view::TopicView {
+                        msg_type: "std_msgs/msg/Header".into(),
+                        publishers: vec![p.into()],
+                        subscribers: vec![s.into()],
+                        lossless: false,
+                    },
+                );
+            }
+            view.sub_transmission.insert(
+                "/end/in".into(),
+                view::SubTransmission {
+                    max_outage_ms: Some(50.0),
+                    ..Default::default()
+                },
+            );
+            view.scope_paths.push(view::ScopePathView {
+                name: "c".into(),
+                input_topics: vec!["/in".into()],
+                output_topics: vec!["/out".into()],
+                max_latency_ms: None,
+                max_jitter_ms: None,
+                miss: None,
+                earliest: false,
+            });
+            view
+        };
+        let run = |tag: &str, fresh: bool| {
+            let (mut re, tmp) = trace_engine(view(), tag);
+            re.observe(&ev(EndpointOwner, "/end", 9, 0, 0));
+            re.observe(&ev(SubscriptionInit, "/out", 9, 0, 0));
+            for k in 1..=8u32 {
+                let at = k as u64 * 10;
+                re.observe(&ev(Publish, "/in", 1, at, k));
+                // The end takes the newest stamp, or keeps stamp 1.
+                re.observe(&ev(Take, "/out", 9, at + 2, if fresh { k } else { 1 }));
+                re.tick((at + 3) * 1_000_000);
+            }
+            let out = violations(&mut re, &tmp);
+            let _ = std::fs::remove_dir_all(&tmp);
+            out
+        };
+        let stale = run("chain_outage_stale", false);
+        assert!(stale.contains("chain-outage-runtime"), "{stale}");
+        let fresh = run("chain_outage_fresh", true);
+        assert!(!fresh.contains("chain-outage"), "{fresh}");
     }
 
     /// `source-latency-runtime` (rlm v0.3.55): a publish's age from its
