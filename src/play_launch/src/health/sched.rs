@@ -226,8 +226,9 @@ pub fn partition_condition(why: String) -> Condition {
 }
 
 /// Real-time CPUs doing work the plan does not have: one issue per process and
-/// CPU, one per CPU for such work the watch could not name, and one per CPU
-/// whose planned threads were kept off it.
+/// CPU, one per CPU for such work the watch could not name, one per CPU
+/// whose planned threads were kept off it, and one when a granted watch does
+/// not run.
 pub fn cpu_conditions(findings: &[CpuFinding]) -> Vec<Condition> {
     findings
         .iter()
@@ -269,6 +270,17 @@ pub fn cpu_conditions(findings: &[CpuFinding]) -> Vec<Condition> {
                          unplanned_real_time_unnamed_ms in rt_cpus.json",
                         share * 100.0,
                         longest.as_micros()
+                    ),
+                ),
+                CpuFinding::NotWatched { why } => (
+                    "rt_cpus_not_watched".to_string(),
+                    "rt_cpus_not_watched",
+                    "CPU watch".to_string(),
+                    "the real-time CPUs are not watched for unplanned threads".to_string(),
+                    format!(
+                        "The watch was granted (play_launch setcap --watch-cpus) and does not \
+                         run: {why}. No rt_foreign_thread or rt_displaced issue can be raised \
+                         in this run, so their absence says nothing"
                     ),
                 ),
                 CpuFinding::Displaced { cpu, times, total } => (
@@ -355,4 +367,29 @@ pub fn conditions(findings: &[Finding]) -> Vec<Condition> {
         });
     }
     out
+}
+
+#[cfg(test)]
+mod cpu_watch_tests {
+    use super::*;
+
+    /// #229: a granted watch that does not run is a warning on the Health
+    /// page, so a run that is not watched never reads as one that found
+    /// nothing.
+    #[test]
+    fn a_granted_watch_that_does_not_run_is_an_issue() {
+        let c = cpu_conditions(&[CpuFinding::NotWatched {
+            why: "the kernel refused the program".into(),
+        }]);
+        assert_eq!(c.len(), 1);
+        assert_eq!(
+            (c[0].kind, c[0].key.as_str(), c[0].severity),
+            (
+                "rt_cpus_not_watched",
+                "rt_cpus_not_watched",
+                Severity::Warning
+            )
+        );
+        assert!(c[0].detail.contains("the kernel refused the program"));
+    }
 }

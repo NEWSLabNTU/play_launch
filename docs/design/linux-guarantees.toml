@@ -578,10 +578,11 @@ evidence = [
 ]
 [property.monitor]
 status = "partial"
-note = "Real-time threads the plan does not have, and planned ones the kernel kept off their CPU, are counted at every context switch and reported by name. A thread the watch has no room to name (64 per CPU, a place given back once its process joins the plan or its thread has not run for 10 s) is reported by CPU, without a name, at the same limits. It needs `play_launch setcap --watch-cpus`, a kernel with BTF, and a CPU list for every real-time node. Interrupts are not counted."
+note = "Real-time threads the plan does not have, and planned ones the kernel kept off their CPU, are counted at every context switch and reported by name. A thread the watch has no room to name (64 per CPU, 16 of them tried per thread, a place given back once its process joins the plan or its thread has not run for 10 s) is reported by CPU, without a name, at the same limits. A granted watch the kernel refuses is reported as such, never as a run that found nothing. It needs `play_launch setcap --watch-cpus`, a kernel with BTF, and a CPU list for every real-time node. Interrupts are not counted."
 evidence = [
   { kind = "health", ref = "rt_foreign_thread" },
   { kind = "health", ref = "rt_foreign_unnamed" },
+  { kind = "health", ref = "rt_cpus_not_watched" },
   { kind = "health", ref = "rt_displaced" },
   { kind = "health", ref = "rt_partition_lost" },
   { kind = "test", ref = "an_unplanned_real_time_thread_on_a_planned_cpu_is_reported" },

@@ -34,6 +34,13 @@ struct task_struct {
 /* Below this a priority is real-time or deadline (MAX_RT_PRIO). */
 #define FIRST_ORDINARY_PRIO 100
 #define SLOTS 64
+/* How many slots a thread may try, from the one its id hashes to. The scan is
+ * unrolled (see slot_of), so this sets the program's size: 16 keeps it near a
+ * thousand instructions, a quarter of the 4096 a loader the kernel does not
+ * count as bpf_capable may load. A slot given back (stale or planned) is
+ * reused within the window, so a full table of ended threads still names a
+ * new one. */
+#define PROBES 16
 /* A slot whose thread has not run for this long can be given to another:
  * the thread has most likely ended. play_launch reads every 5 s and keeps
  * what a slot counted, so two readings pass before it is reused. */
@@ -103,24 +110,37 @@ static __attribute__((always_inline)) int is_planned(u32 tgid)
  * that can be given back: its process has entered the plan (its time there
  * is judged no longer) or its thread has not run for STALE_NS. Slots are
  * never emptied, only reused, so no free slot comes before a thread's own
- * in the order they are tried, and the search ends at the first free one. */
+ * in the order they are tried, and nothing after the first free one counts.
+ *
+ * The scan tries PROBES slots with a constant bound and no early exit, so
+ * clang unrolls it and the program has no back-edge: Linux 5.15 refused the
+ * loop it replaced ("back-edge from insn 38 to 39", play_launch #229), and
+ * bpf_loop needs 5.17. `just check` refuses a loop in the object
+ * (scripts/bpf_cfg_acyclic.py). Once the thread's own slot or a free one is
+ * found, the rest of the scan only compares and skips; is_planned is asked
+ * only before that. */
 static __attribute__((always_inline)) struct slot *slot_of(struct cpu *c, u64 now)
 {
-	struct slot *reuse = 0;
+	struct slot *own = 0, *empty = 0, *reuse = 0;
 	u32 i;
 
-	for (i = 0; i < SLOTS; i++) {
+#pragma unroll
+	for (i = 0; i < PROBES; i++) {
 		struct slot *s = &c->slots[(c->tid + i) & (SLOTS - 1)];
 
+		if (own || empty)
+			continue;
 		if (s->tid == c->tid && s->tgid == c->tgid)
-			return s;
-		if (!s->tid)
-			break;
-		if (!reuse && (now - s->last > STALE_NS || is_planned(s->tgid)))
+			own = s;
+		else if (!s->tid)
+			empty = s;
+		else if (!reuse && (now - s->last > STALE_NS || is_planned(s->tgid)))
 			reuse = s;
 	}
-	if (!reuse && i < SLOTS)
-		reuse = &c->slots[(c->tid + i) & (SLOTS - 1)];
+	if (own)
+		return own;
+	if (!reuse)
+		reuse = empty;
 	if (reuse) {
 		reuse->runs = 0;
 		reuse->ns = 0;

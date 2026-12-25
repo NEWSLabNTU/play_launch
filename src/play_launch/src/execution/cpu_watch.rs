@@ -71,6 +71,11 @@ pub enum Finding {
         share: f64,
         longest: Duration,
     },
+    /// The watch was asked for (the helper holds its capabilities) and does
+    /// not run: the kernel refused the program, or the helper stopped. A run
+    /// that is not watched is never reported as one that found nothing
+    /// (play_launch #229).
+    NotWatched { why: String },
     /// A planned real-time thread was ready and did not get the CPU, though
     /// nothing more urgent ran.
     Displaced {
@@ -158,10 +163,33 @@ pub fn find_helper() -> Option<PathBuf> {
     .find(|p| p.exists())
 }
 
-/// Watch `cpus` until play_launch ends. `Err` says why nothing is watched.
-pub async fn start(cpus: &BTreeSet<u32>, log_dir: PathBuf) -> Result<(), String> {
-    let path = find_helper().ok_or_else(|| format!("{HELPER} was not found"))?;
-    let mut helper = Helper::start(&path, cpus).await?;
+/// Why nothing is watched, and whether it was asked for: the helper holds
+/// its capabilities (`play_launch setcap --watch-cpus`), so `auto` meant to
+/// watch. One not found, or without them, is the ordinary unwatched state.
+pub struct NotStarted {
+    pub why: String,
+    pub asked: bool,
+}
+
+/// Watch `cpus` until play_launch ends. `Err` says why nothing is watched;
+/// when it was asked for, the Health page says so too ([`Finding::NotWatched`]).
+pub async fn start(cpus: &BTreeSet<u32>, log_dir: PathBuf) -> Result<(), NotStarted> {
+    let Some(path) = find_helper() else {
+        return Err(NotStarted {
+            why: format!("{HELPER} was not found"),
+            asked: false,
+        });
+    };
+    let mut helper = match Helper::start(&path, cpus).await {
+        Ok(h) => h,
+        Err(why) => {
+            let asked = has_capabilities(&path);
+            if asked {
+                *FINDINGS.lock().unwrap() = vec![Finding::NotWatched { why: why.clone() }];
+            }
+            return Err(NotStarted { why, asked });
+        }
+    };
     tokio::spawn(async move {
         let mut judge = Judge::default();
         let mut tick = tokio::time::interval(AUDIT_PERIOD);
@@ -176,14 +204,14 @@ pub async fn start(cpus: &BTreeSet<u32>, log_dir: PathBuf) -> Result<(), String>
             let usage = match helper.ask(&read).await {
                 Ok(Reply::Usage(usage)) => usage,
                 other => {
-                    warn!(
-                        "The real-time CPUs are no longer watched for unplanned threads: {}",
-                        match other {
-                            Err(e) => e,
-                            Ok(r) => format!("unexpected answer {r:?}"),
-                        }
-                    );
-                    FINDINGS.lock().unwrap().clear();
+                    let why = match other {
+                        Err(e) => e,
+                        Ok(r) => format!("unexpected answer {r:?}"),
+                    };
+                    warn!("The real-time CPUs are no longer watched for unplanned threads: {why}");
+                    *FINDINGS.lock().unwrap() = vec![Finding::NotWatched {
+                        why: format!("the watch stopped: {why}"),
+                    }];
                     return;
                 }
             };
@@ -198,6 +226,17 @@ pub async fn start(cpus: &BTreeSet<u32>, log_dir: PathBuf) -> Result<(), String>
         }
     });
     Ok(())
+}
+
+/// Whether the helper's file holds the capabilities it needs, as `getcap`
+/// reads them.
+fn has_capabilities(path: &Path) -> bool {
+    crate::commands::cap_status::getcap_command()
+        .arg(path)
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .is_some_and(|c| CAPS.split(',').all(|cap| c.contains(cap)))
 }
 
 /// The thread's name, read without privilege. `None` once it is gone.
@@ -423,6 +462,7 @@ impl Judge {
         let taken = |f: &Finding| match f {
             Finding::Foreign { longest, .. } | Finding::Unnamed { longest, .. } => *longest,
             Finding::Displaced { total, .. } => *total,
+            Finding::NotWatched { .. } => Duration::MAX,
         };
         out.sort_by_key(|f| std::cmp::Reverse(taken(f)));
         out

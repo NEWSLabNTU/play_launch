@@ -368,6 +368,20 @@ build-bpf-helper:
         || install -D "$dir/release/play_launch_bpf_helper" "$dest/play_launch_bpf_helper"
     echo "Built: install/play_launch/lib/play_launch/play_launch_bpf_helper"
 
+# The CPU watch's BPF program has no loop in its control flow. A kernel that
+# does not count the loader as bpf_capable (5.15 on the Orin's Ubuntu, #229)
+# refuses any back-edge before it reads a single instruction, so the program
+# must be loop-free whatever the newest kernel accepts. Compiled with the
+# flags build.rs uses.
+check-bpf-loops:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p tmp
+    obj=tmp/watch.bpf.check.o
+    clang -O2 -g -target bpf -mcpu=v3 -Wall -Werror \
+        -c src/play_launch_bpf_helper/src/watch.bpf.c -o "$obj"
+    python3 scripts/bpf_cfg_acyclic.py "$obj" tp_btf/sched_switch
+
 # The helper that keeps other programs off the real-time CPUs. No ROS needed.
 build-partition-helper:
     #!/usr/bin/env bash
@@ -1474,6 +1488,9 @@ check:
 
     step "play_launch_bpf_helper (clippy + rustfmt + tests)" \
         bash -c 'cd src/play_launch_bpf_helper && cargo +nightly fmt --check && cargo clippy --all-targets -- -D warnings && cargo test -q'
+
+    step "play_launch_bpf_helper program has no loop (Linux 5.15 refuses one, #229)" \
+        just check-bpf-loops
 
     step "play_launch_partition_helper (clippy + rustfmt + tests)" \
         bash -c 'cd src/play_launch_partition_helper && cargo +nightly fmt --check && cargo clippy --all-targets -- -D warnings && cargo test -q'
