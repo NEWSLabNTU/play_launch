@@ -135,10 +135,10 @@ Priority bands: no server below its client, transport and application.
 
 - **Checked before it runs: partly.** Each derived priority is kept inside the platform file's real-time band. The middleware's threads take their node's priority; `check --explain` says so and names their CPU time as assumed. A message's wait for its receiving thread is inside the callback's response time (compared with a simulator), and a reserved node's has no bound. A real-time client that waits for a server that is less urgent, not real-time or in no contract is named, where the contract states the call. A client no contract names is not found.
   Evidence: `band_violations` (code), `server-below-client` (check), `a_real_time_client_of_a_less_urgent_server_is_named_before_a_run` (test), `the_wait_of_a_receiving_thread_is_inside_the_bound` (test).
-  Open: [#263](https://github.com/nano-ros-project/play_launch/issues/263), [#265](https://github.com/nano-ros-project/play_launch/issues/265).
+  Open: [#263](https://github.com/nano-ros-project/play_launch/issues/263).
 - **Monitored while it runs: partly.** Every thread of a planned process, the middleware's included, is compared with the plan each 5 s. The issue names a middleware thread that left it and says which nodes it can now delay; `threads.json` records them all. A middleware thread is known by its name, so one without a known name is reported as any other thread. How much CPU time these threads take, and a call to a less urgent server, are not watched.
   Evidence: `a_middleware_thread_out_of_the_plan_is_named_and_explained` (test), `sched_changed` (Health page).
-  Open: [#263](https://github.com/nano-ros-project/play_launch/issues/263), [#265](https://github.com/nano-ros-project/play_launch/issues/265).
+  Open: [#263](https://github.com/nano-ros-project/play_launch/issues/263).
 
 ### P3
 

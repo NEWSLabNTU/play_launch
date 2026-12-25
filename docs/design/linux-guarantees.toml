@@ -163,7 +163,7 @@ evidence = [
   { kind = "test", ref = "a_real_time_client_of_a_less_urgent_server_is_named_before_a_run" },
   { kind = "test", ref = "the_wait_of_a_receiving_thread_is_inside_the_bound" },
 ]
-issues = [263, 265]
+issues = [263]
 [property.runtime]
 status = "planned"
 [property.monitor]
@@ -173,7 +173,7 @@ evidence = [
   { kind = "test", ref = "a_middleware_thread_out_of_the_plan_is_named_and_explained" },
   { kind = "health", ref = "sched_changed" },
 ]
-issues = [263, 265]
+issues = [263]
 
 [[property]]
 id = "P3"
