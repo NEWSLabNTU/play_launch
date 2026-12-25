@@ -73,7 +73,8 @@ pub fn handle_measure(args: &MeasureArgs) -> eyre::Result<()> {
     let ages = render_ages(&run, &model, &events_path);
     print!("{}", under_measured(&ages, "ages", &mut opened));
     // play_launch #185: how late an input that arrives once per cycle of a
-    // source timer was taken. ros-contract has no key for it yet: comments.
+    // source timer was taken. A comment, never a key: it is the source
+    // timer's `jitter` plus the route's response spread, both keys already.
     print!("{}", render_arrivals(&run, &model));
 
     let specs = path_specs(&model);
@@ -651,8 +652,11 @@ fn cycle_period_ns(model: &SystemModel, topic: &str) -> Option<f64> {
 /// The arrival jitter of each input-triggered path's one input, where that
 /// input arrives once per cycle of a source timer ([`cycle_period_ns`],
 /// [`measure::arrival_jitter`]): on the source timer's grid, how late each
-/// take came, raw. Printed as comments, since ros-contract has no
-/// `measured:` key for it yet.
+/// take came, raw. Printed as comments and never as a key: it is the source
+/// timer's take jitter plus the upstream route's response spread, which
+/// `measured.timers` and `measured.paths` already state, and a third
+/// spelling of their sum could disagree with them (ros-contract's ruling on
+/// #185). It falsifies them: a lateness above their sum means one is wrong.
 fn render_arrivals(recorded: &Run, model: &SystemModel) -> String {
     use crate::interception::measure::{ArrivalUnmeasured, Dir};
     use ros_launch_manifest_sched::EffectiveTrigger;
@@ -710,8 +714,9 @@ fn render_arrivals(recorded: &Run, model: &SystemModel) -> String {
     format!(
         "\n# arrivals: each input-triggered path whose one input arrives once per cycle of a \
          source timer, and\n# how late it took that input after the tick's nominal instant, \
-         raw, the way a timer path's\n# `jitter` is measured. ros-contract has no `measured:` \
-         key for it yet, so these are not keys.\n{}",
+         raw, the way a timer path's\n# `jitter` is measured. Not a key: it is the source timer's \
+         `jitter` plus the route's\n# response spread (`measured.paths`, max less min per hop), \
+         and a lateness above that sum\n# means one of them is wrong.\n{}",
         rows.concat()
     )
 }
@@ -1340,7 +1345,7 @@ mod tests {
             out.contains("#   /r/use: /b taken up to 12.00ms late on a 100.00ms grid"),
             "{out}"
         );
-        assert!(!out.contains("\nmeasured:"), "no key yet: {out}");
+        assert!(!out.contains("\nmeasured:"), "never a key: {out}");
 
         m.structure
             .topics

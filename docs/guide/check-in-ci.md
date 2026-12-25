@@ -533,8 +533,11 @@ the topic has one publishing path, and that path is a timer's or is released
 by one input that arrives once per cycle in turn, back to a timer. The comment
 `arrivals:` gives how late each take came after its tick's nominal instant on
 that timer's grid, raw. An input taken twice in one cycle is reported as not
-arriving once per cycle. The contract format has no `measured:` key for this
-yet, so it is a comment, not an entry.
+arriving once per cycle. It is a comment and never an entry: the lateness is
+the source timer's `jitter` plus the upstream route's response spread (each
+hop's `measured.paths` maximum less its minimum), which the platform file
+already states. A lateness above that sum means one of those numbers is
+wrong.
 
 A run that did not record J (made with an older version, or with events
 switched on after it started) gets no `jitter` entry: its publish gap is only a
