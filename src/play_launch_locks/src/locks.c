@@ -102,6 +102,8 @@ static _Atomic(cond_clock_fn) r_clockwait;
 #define COND_VERSION "GLIBC_2.3.2"
 #elif defined(__aarch64__)
 #define COND_VERSION "GLIBC_2.17"
+#else
+#error "locks.c: no condition-wait symbol version for this architecture"
 #endif
 
 #define REAL_COND(var, name)                                                     \

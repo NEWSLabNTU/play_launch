@@ -541,7 +541,9 @@ fn traffic_settled(snap: &Value) -> Result<(), String> {
 }
 
 /// A Chrome to run the page in, or `None` (the render check is skipped,
-/// with a SKIP line).
+/// with a SKIP line). A name on `PATH` is not enough: Ubuntu's
+/// `chromium-browser` is a stub that asks for the snap and exits, so the
+/// candidate must answer `--version` as Chrome or Chromium (#223).
 fn chrome() -> Option<String> {
     if let Ok(c) = std::env::var("CHROME") {
         return Some(c);
@@ -553,14 +555,39 @@ fn chrome() -> Option<String> {
         "chromium-browser",
     ]
     .into_iter()
-    .find(|c| {
-        Command::new("which")
-            .arg(c)
-            .stdout(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    })
+    .find(|c| runs_as_chrome(c))
     .map(String::from)
+}
+
+fn runs_as_chrome(name: &str) -> bool {
+    let Ok(mut child) = Command::new(name)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let mut out = String::new();
+                if let Some(mut o) = child.stdout.take() {
+                    use std::io::Read;
+                    let _ = o.read_to_string(&mut out);
+                }
+                return status.success() && out.contains("Chrom");
+            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
 }
 
 #[test]
@@ -610,7 +637,10 @@ fn the_graph_carries_traffic_and_the_page_draws_it() {
 
     // The page.
     let Some(chrome) = chrome() else {
-        eprintln!("SKIP: graph_endpoints: no Chrome to render the graph page (set CHROME)");
+        eprintln!(
+            "SKIP: graph_endpoints: no Chrome or Chromium that runs, to render the graph page \
+             (set CHROME)"
+        );
         return;
     };
     let page = render(&chrome, base, "");
