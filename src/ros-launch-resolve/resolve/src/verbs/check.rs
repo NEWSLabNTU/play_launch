@@ -451,6 +451,15 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
             }
         }
         index.merge_diagnostics.extend(responses.diagnostics());
+        if matches!(derived.target.as_str(), "posix" | "native") {
+            index
+                .merge_diagnostics
+                .extend(crate::ros::shm_inversion::check(
+                    &crate::ros::sched_derive::pre_sched_model(&dump, Some(&index)),
+                    &derived.plan,
+                    inputs.process_per_composable,
+                ));
+        }
         index
             .merge_diagnostics
             .extend(crate::ros::host_cores::check(&derived, &host));

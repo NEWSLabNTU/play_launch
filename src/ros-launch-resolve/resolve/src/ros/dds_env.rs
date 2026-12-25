@@ -50,7 +50,7 @@ pub struct DdsEnvSplit {
 
 /// What a variable means when unset, so `ROS_DOMAIN_ID=0` set on a node is
 /// no split from an environment that leaves it unset.
-fn default_of(var: &str) -> Option<&'static str> {
+pub(super) fn default_of(var: &str) -> Option<&'static str> {
     match var {
         "ROS_DOMAIN_ID" => Some("0"),
         "ROS_LOCALHOST_ONLY" => Some("0"),

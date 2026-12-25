@@ -2048,3 +2048,87 @@ fn longest_answer_ms(events: &str) -> (usize, f64) {
     }
     (count, longest)
 }
+
+/// #245: real-time nodes of different priorities on one CPU can wait for each
+/// other in Fast DDS's shared memory. `check` and `launch` say so before the
+/// run, and neither does where that transport is off or is not used.
+#[test]
+fn nodes_that_can_invert_over_shared_memory_are_named_before_a_run() {
+    let env = fixtures::install_env();
+    let work = tempfile::TempDir::new().unwrap();
+    let launch = work.path().join("pair.launch.xml");
+    std::fs::write(
+        &launch,
+        "<launch><node pkg=\"demo_nodes_cpp\" exec=\"talker\" name=\"talker\"/>\
+         <node pkg=\"demo_nodes_cpp\" exec=\"listener\" name=\"listener\"/></launch>",
+    )
+    .unwrap();
+    let sched = work.path().join("pair.system.posix.yaml");
+    std::fs::write(
+        &sched,
+        "target: posix\npriority_assignment: manual\noverrides:\n  \
+         talker: { sched_class: SCHED_FIFO, priority: 20, core: 0 }\n  \
+         listener: { sched_class: SCHED_FIFO, priority: 21, core: 0 }\n",
+    )
+    .unwrap();
+    let command = |verb: &str, vars: &[(&str, &str)]| {
+        let mut cmd = fixtures::play_launch_cmd(&env);
+        cmd.current_dir(work.path())
+            .env("RMW_IMPLEMENTATION", "rmw_fastrtps_cpp")
+            .env_remove("FASTDDS_BUILTIN_TRANSPORTS")
+            .envs(vars.iter().copied())
+            .arg(verb)
+            .arg("--sched")
+            .arg(&sched)
+            .arg(&launch);
+        cmd
+    };
+    let rule = "shm-priority-inversion";
+    let checked = |vars: &[(&str, &str)]| {
+        let out = command("check", vars).output().expect("run check");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{text}");
+        text
+    };
+    let text = checked(&[]);
+    let line = text.lines().find(|l| l.contains(rule)).expect(&text);
+    assert!(
+        line.contains("/listener (21), /talker (20)") && line.contains("CPU 0"),
+        "{line}"
+    );
+    // rcl exits as it is loaded when the middleware is not installed, so not
+    // even `check` starts. The resolver's unit tests cover that case anywhere.
+    let cyclone = "rmw_cyclonedds_cpp";
+    let installed = std::process::Command::new("ros2")
+        .envs(&env)
+        .args(["pkg", "prefix", cyclone])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    let mut without = vec![("FASTDDS_BUILTIN_TRANSPORTS", "UDPv4")];
+    if installed {
+        without.push(("RMW_IMPLEMENTATION", cyclone));
+    } else {
+        eprintln!("SKIP: {cyclone} is not installed");
+    }
+    for off in without {
+        let text = checked(&[off]);
+        assert!(!text.contains(rule), "{off:?}: {text}");
+    }
+
+    let log = work.path().join("play_log/latest/play_launch.log");
+    let mut cmd = command("launch", &[]);
+    cmd.args(["--disable-all", "--sched-apply", "warn"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let _proc = ManagedProcess::spawn(&mut cmd).expect("spawn play_launch");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !std::fs::read_to_string(&log)
+        .is_ok_and(|t| t.contains(rule) && t.contains("/listener (21), /talker (20)"))
+    {
+        assert!(std::time::Instant::now() < deadline, "launch did not warn");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}

@@ -35,6 +35,7 @@ pub mod sched_derive;
 pub mod sched_loader;
 pub mod sched_rta;
 pub mod sched_search;
+pub mod shm_inversion;
 pub mod silence_margins;
 pub mod supervision;
 pub mod value_rules;

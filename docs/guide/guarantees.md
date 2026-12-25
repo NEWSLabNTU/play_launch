@@ -30,7 +30,7 @@ These are shared with nano-ros, whose own status on a microcontroller can differ
 | [P1a](#p1a) | An executor level as limited-preemptive fixed-priority scheduling on the supply the higher levels leave | not yet | partly | partly | not yet |
 | [P1b](#p1b) | Schedulability across mode changes, the transient included | not yet | not yet | not yet | not yet |
 | [P1c](#p1c) | Weakly-hard deadline misses: at most m in any K | not yet | not yet | not yet | partly |
-| [P2](#p2) | Bounded blocking under each lock protocol, RMW locks included | partly | not yet | not yet | partly |
+| [P2](#p2) | Bounded blocking under each lock protocol, RMW locks included | partly | partly | not yet | partly |
 | [P2a](#p2a) | Deadlock freedom | not yet | partly | not yet | not yet |
 | [P2b](#p2b) | Priority bands: no server below its client, transport and application | not yet | partly | not yet | not yet |
 | [P3](#p3) | Resource sufficiency: pools, tables and queues never overflow | not yet | partly | not yet | partly |
@@ -116,8 +116,9 @@ Bounded blocking under each lock protocol, RMW locks included.
 
 - **Proved: partly.** Proved for the ceiling protocol (immediate priority ceiling, SRP) on one core: with each taker's longest section stated and no section nested, a job is blocked at most once, by one section of a less urgent job on a lock whose ceiling is its level or more urgent, and the response check's bound covers it. Assumed: a holder runs at the ceiling and changes the level it holds only while it runs. Also proved for priority inheritance, without nesting: at most one job per less urgent task blocks, each for its cost if its task blocks by its threshold or else one section, and the blocking covers the sum over tasks; the tighter per-lock sum is not proved. Assumed there: a holder's level rises only while it holds a lock and does not run, and a lock is let go only while its holder runs. A run in which a callback waits for another's section meets these premises (`Check.LockExample`), so they are not vacuous. Nested sections are not proved; the check refuses them.
   Evidence: `RlmProofs.Rta.Busy.one_early_behind` (theorem), `RlmProofs.Rta.Busy.early_behind_count` (theorem), `RlmProofs.Check.answer_sound` (theorem), `RlmProofs.Check.LockExample.runs` (theorem), `RlmProofs.Rta.Busy.one_early_of_task` (theorem), `RlmProofs.Rta.Busy.early_behind_share` (theorem).
-- **Checked before it runs: not yet.**
-  Open: [#35](https://github.com/nano-ros-project/play_launch/issues/35).
+- **Checked before it runs: partly.** One case only: `check` and `launch` warn when fixed-priority nodes of different priorities are confined to one CPU and may use Fast DDS's shared-memory transport, whose mutexes are shared between processes without priority inheritance, so a more urgent receiver can wait for a less urgent sender. Not judged: nodes that share several CPUs, a best-effort sender to a real-time receiver, what a Fast DDS profile file sets, and any other lock.
+  Evidence: `shm-priority-inversion` (check), `nodes_that_can_invert_over_shared_memory_are_named_before_a_run` (test).
+  Open: [#35](https://github.com/nano-ros-project/play_launch/issues/35), [#245](https://github.com/nano-ros-project/play_launch/issues/245).
 - **Monitored while it runs: partly.** That a real-time callback waited, and for how long, is reported with interception on; not what it waited for, and there is no bound to judge it by. Not for a multi-threaded executor.
   Evidence: `rt_callback_blocked` (Health page), `a_real_time_callback_that_blocks_or_overruns_is_reported` (test).
 
