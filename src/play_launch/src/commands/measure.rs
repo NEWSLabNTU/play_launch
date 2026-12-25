@@ -72,6 +72,9 @@ pub fn handle_measure(args: &MeasureArgs) -> eyre::Result<()> {
     // the platform file's `measured.ages`.
     let ages = render_ages(&run, &model, &events_path);
     print!("{}", under_measured(&ages, "ages", &mut opened));
+    // play_launch #185: how late an input that arrives once per cycle of a
+    // source timer was taken. ros-contract has no key for it yet: comments.
+    print!("{}", render_arrivals(&run, &model));
 
     let specs = path_specs(&model);
     if specs.is_empty()
@@ -602,6 +605,113 @@ fn render_timers(recorded: &Run, model: &SystemModel, events_path: &Path) -> Str
          publishes, less the period) also holds the spread of the\n# callback's work, which a \
          min_rate bound takes from `paths:`, so merge both under the platform\n# file's \
          `measured:`.\nmeasured:\n  timers:\n{}",
+        rows.concat()
+    )
+}
+
+/// The period of the source timer an endpoint's topic arrives once per
+/// cycle of, ns (play_launch #185): the topic has one publishing path, and
+/// that path is a timer's, or is released by exactly one input whose topic
+/// arrives once per cycle in turn. `None` where any step has several
+/// publishers or inputs, or no timer is reached.
+fn cycle_period_ns(model: &SystemModel, topic: &str) -> Option<f64> {
+    use ros_launch_manifest_sched::EffectiveTrigger;
+    let topic_of = |ep: &str| {
+        model
+            .structure
+            .topics
+            .iter()
+            .find(|(_, w)| w.publishers.iter().chain(&w.subscribers).any(|e| e == ep))
+            .map(|(t, _)| t.as_str())
+    };
+    let mut topic = topic;
+    // A walk of more steps than there are paths has gone round a loop.
+    for _ in 0..=model.contracts.node_paths.len() {
+        let wiring = model.structure.topics.get(topic)?;
+        let mut publishing = model
+            .contracts
+            .node_paths
+            .values()
+            .filter(|p| p.output.iter().any(|ep| wiring.publishers.contains(ep)));
+        let path = publishing.next()?;
+        if publishing.next().is_some() {
+            return None;
+        }
+        match &path.trigger {
+            Some(EffectiveTrigger::Timer { rate_hz }) if *rate_hz > 0.0 => {
+                return Some(1e9 / rate_hz);
+            }
+            Some(EffectiveTrigger::Input(eps)) if eps.len() == 1 => topic = topic_of(&eps[0])?,
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// The arrival jitter of each input-triggered path's one input, where that
+/// input arrives once per cycle of a source timer ([`cycle_period_ns`],
+/// [`measure::arrival_jitter`]): on the source timer's grid, how late each
+/// take came, raw. Printed as comments, since ros-contract has no
+/// `measured:` key for it yet.
+fn render_arrivals(recorded: &Run, model: &SystemModel) -> String {
+    use crate::interception::measure::{ArrivalUnmeasured, Dir};
+    use ros_launch_manifest_sched::EffectiveTrigger;
+    let mut rows: Vec<String> = Vec::new();
+    for spec in path_specs(model) {
+        let Some(path) = model.contracts.node_paths.get(&spec.key) else {
+            continue;
+        };
+        let (Some(EffectiveTrigger::Input(eps)), [topic]) = (&path.trigger, &spec.inputs[..])
+        else {
+            continue;
+        };
+        if eps.len() != 1 {
+            continue;
+        }
+        let Some(period_ns) = cycle_period_ns(model, topic) else {
+            continue;
+        };
+        let takes: Vec<u64> = recorded
+            .events
+            .iter()
+            .filter(|e| {
+                e.d == Dir::Take
+                    && e.n == spec.node
+                    && recorded.topics.get(&e.h).is_some_and(|t| t == topic)
+            })
+            .map(|e| e.t)
+            .collect();
+        let period_ms = period_ns / 1e6;
+        rows.push(match measure::arrival_jitter(&takes, period_ns) {
+            Ok(j) => format!(
+                "#   {}: {topic} taken up to {:.2}ms late on a {period_ms:.2}ms grid, \
+                 p99 {:.2}ms, n={}; the latest {:.1}s after the first\n",
+                spec.key,
+                f64::from(j.max_us) / 1e3,
+                f64::from(j.p99_us) / 1e3,
+                j.n,
+                j.at_s
+            ),
+            Err(ArrivalUnmeasured::TooFewTakes) => format!(
+                "#   {}: {topic} taken {} time(s), too few to measure\n",
+                spec.key,
+                takes.len()
+            ),
+            Err(ArrivalUnmeasured::SeveralPerCycle) => format!(
+                "#   {}: {topic} was taken more than once in a {period_ms:.2}ms cycle, so it \
+                 does not arrive once per cycle\n",
+                spec.key
+            ),
+        });
+    }
+    if rows.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n# arrivals: each input-triggered path whose one input arrives once per cycle of a \
+         source timer, and\n# how late it took that input after the tick's nominal instant, \
+         raw, the way a timer path's\n# `jitter` is measured. ros-contract has no `measured:` \
+         key for it yet, so these are not keys.\n{}",
         rows.concat()
     )
 }
@@ -1171,6 +1281,79 @@ mod tests {
         }
         let path = Path::new("play_log/r/interception/events.jsonl");
         render_timers(&measure::parse_run(&events), &m, path)
+    }
+
+    /// play_launch #185: a 10 Hz timer at `/p` publishes `/a`, which `/q`'s
+    /// path takes and republishes on `/b` for `/r`'s path. Both inputs
+    /// arrive once per 100 ms cycle; `/r` took one sample 12 ms late. A
+    /// second publisher on `/b` makes `/b` no longer once per cycle.
+    #[test]
+    fn an_input_arriving_once_per_cycle_reports_its_arrival_jitter() {
+        use ros_launch_manifest_model::{PathContract, TopicWiring};
+        use ros_launch_manifest_sched::EffectiveTrigger;
+        let mut m = SystemModel::default();
+        for (t, p, s) in [("/a", "/p/out", "/q/in"), ("/b", "/q/out", "/r/in")] {
+            m.structure.topics.insert(
+                t.into(),
+                TopicWiring {
+                    msg_type: "std_msgs/msg/Header".into(),
+                    publishers: vec![p.into()],
+                    subscribers: vec![s.into()],
+                    ..Default::default()
+                },
+            );
+        }
+        let path = |trigger, output: &str| PathContract {
+            trigger: Some(trigger),
+            output: vec![output.into()],
+            ..Default::default()
+        };
+        m.contracts.node_paths.insert(
+            "/p/tick".into(),
+            path(EffectiveTrigger::Timer { rate_hz: 10.0 }, "/p/out"),
+        );
+        for (key, input, out) in [("/q/relay", "/q/in", "/q/out"), ("/r/use", "/r/in", "/r/x")] {
+            let mut p = path(EffectiveTrigger::Input(vec![input.into()]), out);
+            p.input = vec![input.into()];
+            m.contracts.node_paths.insert(key.into(), p);
+        }
+        let mut events = String::from(
+            "{\"r\":\"t\",\"h\":1,\"n\":\"/a\"}\n{\"r\":\"t\",\"h\":2,\"n\":\"/b\"}\n",
+        );
+        let take = |n: &str, h: u32, ms: u64| {
+            format!(
+                "{{\"r\":\"e\",\"n\":\"{n}\",\"d\":\"take\",\"h\":{h},\"s\":0,\"ns\":0,\"t\":{},\"c\":0,\"tid\":1}}\n",
+                ms * 1_000_000
+            )
+        };
+        for k in 0..4u64 {
+            events.push_str(&take("/q", 1, 100 * k + 3));
+            let late = if k == 2 { 12 } else { 0 };
+            events.push_str(&take("/r", 2, 100 * k + 5 + late));
+        }
+        let out = render_arrivals(&measure::parse_run(&events), &m);
+        assert!(
+            out.contains("#   /q/relay: /a taken up to 0.00ms late on a 100.00ms grid"),
+            "{out}"
+        );
+        assert!(
+            out.contains("#   /r/use: /b taken up to 12.00ms late on a 100.00ms grid"),
+            "{out}"
+        );
+        assert!(!out.contains("\nmeasured:"), "no key yet: {out}");
+
+        m.structure
+            .topics
+            .get_mut("/b")
+            .unwrap()
+            .publishers
+            .push("/z/out".into());
+        m.contracts.node_paths.insert(
+            "/z/tick".into(),
+            path(EffectiveTrigger::Timer { rate_hz: 10.0 }, "/z/out"),
+        );
+        let out = render_arrivals(&measure::parse_run(&events), &m);
+        assert!(!out.contains("/r/use"), "{out}");
     }
 
     /// A 10 Hz timer whose publishes are 100, 104 and 98 ms apart: the late one
