@@ -6,6 +6,7 @@ import { diagnostics, currentView } from '../store.js';
 import { usePoll, pageVisible } from '../hooks.js';
 import { clickable } from '../a11y.js';
 import { orderDiagnostics, LEVEL_FILTER_OPTIONS } from './diagnostics-model.js';
+import { nextSnapshot } from '../patch.js';
 
 const LEVEL_FILTER_LABEL = {
     ALL: 'All levels', STALE: 'Stale and worse', WARNING: 'Warning and worse', ERROR: 'Errors only',
@@ -140,20 +141,39 @@ export function DiagnosticsView() {
     useEffect(() => {
         if (view !== 'diagnostics' || !visible) return;
 
-        const es = new EventSource('/api/diagnostics/stream');
-
-        es.onmessage = (e) => {
-            if (e.data === 'keep-alive') return;
-            try {
-                const payload = JSON.parse(e.data);
-                diagnostics.value = payload.diagnostics || [];
-            } catch (err) {
-                console.error('Error parsing diagnostics event:', err);
-            }
+        // The whole table on connect, then `patch` events with what changed
+        // (#272); `current` is the table the patches apply to. A patch that
+        // does not apply reopens the stream for a full table, so the page
+        // never stays stale in silence.
+        let current = null;
+        let es = null;
+        const open = () => {
+            es = new EventSource('/api/diagnostics/stream');
+            es.onmessage = (e) => {
+                if (e.data === 'keep-alive') return;
+                try {
+                    current = JSON.parse(e.data);
+                    diagnostics.value = current.diagnostics || [];
+                } catch (err) {
+                    console.error('Error parsing diagnostics event:', err);
+                }
+            };
+            es.addEventListener('patch', (e) => {
+                const next = nextSnapshot(current, e.data);
+                if (next === null) {
+                    console.warn('[diagnostics] a patch did not apply; reopening for the full table');
+                    current = null;
+                    es.close();
+                    open();
+                    return;
+                }
+                current = next;
+                diagnostics.value = current.diagnostics || [];
+            });
+            // EventSource reconnects on its own; log once rather than per retry.
+            es.onerror = () => console.debug('[diagnostics] stream interrupted, reconnecting');
         };
-
-        // EventSource reconnects on its own; log once rather than per retry.
-        es.onerror = () => console.debug('[diagnostics] stream interrupted, reconnecting');
+        open();
 
         return () => es.close();
     }, [view, visible]);
