@@ -1404,13 +1404,21 @@ impl<'a> Builder<'a> {
             };
             // Only the node's first thread is reserved. The thread that
             // receives its messages has a fixed priority, below every
-            // reservation, so its wait is in no reservation's response (#263).
-            if let Some(By::Topic(e)) = callbacks.first().map(|c| &c.by) {
-                missing.push(format!(
-                    "how long the middleware's receiving thread of {node} waits for the \
-                     reservations above it before it hands over {e}"
-                ));
-            }
+            // reservation, so a message waits there first (#263).
+            let release_delay = match callbacks.first().map(|c| &c.by) {
+                Some(By::Topic(e)) => match self.hand_over(node) {
+                    Ok(wait) => wait.saturating_add(late),
+                    Err(why) => {
+                        missing.extend(why.into_iter().map(|w| {
+                            format!(
+                                "{w} (for the receiving thread of {node}, which hands over {e})"
+                            )
+                        }));
+                        late
+                    }
+                },
+                _ => late,
+            };
             let (runtime, deadline, period) = r.unwrap_or((0, 0, 0));
             if r.is_none() {
                 missing.push(format!("the runtime and period of {node}'s reservation"));
@@ -1427,7 +1435,7 @@ impl<'a> Builder<'a> {
                     )),
                 },
                 arrival,
-                release_delay: late,
+                release_delay,
             });
             of.push((names, missing));
         }
@@ -1484,6 +1492,75 @@ impl<'a> Builder<'a> {
             }
         }
         out
+    }
+
+    /// The longest from a message's arrival until the middleware's thread has
+    /// handed it to reserved `node`, or what is missing for that.
+    fn hand_over(&self, node: &str) -> Result<Ns, Vec<String>> {
+        let Fact::Known((cpus, _)) = self.host.reservation_cpus() else {
+            // Named with the partition's verdict.
+            return Err(vec![]);
+        };
+        let level = |p: &Placed| p.task.priority.level().unwrap_or(0);
+        let priority = self.placed.get(node).map_or(0, level);
+        let mut missing = Vec::new();
+        if priority < 1 {
+            missing.push(format!(
+                "a real-time priority for {node}'s other threads: they stay ordinary"
+            ));
+        }
+        // What is not reserved and as urgent runs in the partition as well.
+        missing.extend(
+            self.placed
+                .iter()
+                .filter(|(_, p)| !p.reserved && level(p) >= priority)
+                .map(|(other, _)| {
+                    format!(
+                        "how much CPU time {other} takes: it has a fixed priority at or above \
+                         {node}'s other threads"
+                    )
+                }),
+        );
+        let mut above = self.reservation_loads();
+        above.extend(self.monitor(&[None]));
+        let (interrupts, middleware) = (self.host.interrupt_loads(), [self.host.middleware_load()]);
+        // Before 6.12 the kernel can stop fixed-priority threads that used
+        // their share of a period, the reservations' time counted in.
+        if let Some((runtime, period)) = self.host.throttle() {
+            let most = |l: &Load, times: Ns| match &l.work {
+                Fact::Known((cost, a)) => a
+                    .eta(period)
+                    .and_then(|n| n.checked_mul(*cost)?.checked_mul(times)),
+                Fact::Missing(_) => Some(0),
+            };
+            let work = above
+                .iter()
+                .map(|l| most(l, 1))
+                .chain(middleware.iter().map(|l| most(l, Ns::from(cpus))))
+                .try_fold(0, |sum: Ns, w| sum.checked_add(w?));
+            if work.is_none_or(|w| w >= runtime) {
+                missing.push(
+                    "room below the kernel's limit on real-time work (sched_rt_runtime_us): the \
+                     reservations and the middleware can reach it, and it stops the receiving \
+                     threads"
+                        .into(),
+                );
+            }
+        }
+        match cluster::hand_over(
+            cpus,
+            &interrupts,
+            &middleware,
+            &above,
+            self.latency().unwrap_or(0),
+        ) {
+            Ok(wait) if missing.is_empty() => Ok(wait),
+            Ok(_) => Err(missing),
+            Err(why) => {
+                missing.extend(why);
+                Err(missing)
+            }
+        }
     }
 
     /// play_launch's monitor thread, where the nodes leave it no CPU.
@@ -2920,9 +2997,9 @@ overrides:
     /// densities are 2/5 + 8/12 + 3/15 = 1.27: on one CPU no bound, on two
     /// (below 2 - 0.67) each path ends within its reservation's deadline,
     /// which is its declared max_latency. A subscription's stream must be
-    /// stated, since a reservation is analysed for what it is told. For a
-    /// message that is no bound yet: the thread that receives it is not
-    /// reserved, and waits below every reservation (#263).
+    /// stated, since a reservation is analysed for what it is told. A message
+    /// waits below every reservation first, for the thread that receives it
+    /// is not reserved (#263).
     #[test]
     fn reserved_nodes_end_by_their_deadline_when_the_partition_serves_them() {
         const RESERVED: &str = "target: posix
@@ -2950,19 +3027,40 @@ overrides:
             let host: Vec<&str> = host.iter().map(String::as_str).collect();
             run(LAUNCH, contract, RESERVED, &host, false)
         };
+        let with = |release: &str, preempt: bool, quiet: String, contract: &str| {
+            let partition =
+                format!("{quiet}  reservation_partition: {{ cpus: 2, source: test }}\n");
+            let host = [hosts::model(release, preempt, -1), partition];
+            let host: Vec<&str> = host.iter().map(String::as_str).collect();
+            run(LAUNCH, contract, RESERVED, &host, false)
+        };
         let r = on(&stated, 2);
         assert_eq!(ms(&r, "/lidar"), Some(5.0));
-        for (node, known) in [("/detect", 12_000_000), ("/brake", 15_000_000)] {
-            let p = r.paths.iter().find(|p| p.node == node).unwrap();
-            let Outcome::Unbounded { missing, known: k } = &p.outcome else {
-                panic!("{p:?}");
-            };
-            assert_eq!(*k, Some(known), "{node}");
-            assert!(
-                missing.len() == 1 && missing[0].contains("receiving thread"),
-                "{missing:?}"
-            );
-        }
+        // A message waits 16.75 ms at most: every reservation twice, 26 ms,
+        // and the monitor three times, 7.5 ms, on two CPUs.
+        assert_eq!(ms(&r, "/detect"), Some(16.75 + 12.0));
+        assert_eq!(ms(&r, "/brake"), Some(16.75 + 15.0));
+        // What the receiving threads take is part of the wait: 0.1 ms three times
+        // in 17.35 ms, on each of the two CPUs.
+        let r = with(
+            "6.8.0-rt",
+            true,
+            QUIET.replace(
+                "middleware_threads: { cost: 0us",
+                "middleware_threads: { cost: 100us",
+            ),
+            &stated,
+        );
+        assert_eq!(ms(&r, "/brake"), Some(17.35 + 15.0));
+        let threads = "  middleware_threads: { cost: 0us, period: 10ms, source: test }\n";
+        assert!(QUIET.contains(threads));
+        let r = with("6.8.0-rt", true, QUIET.replace(threads, ""), &stated);
+        let m = missing(&r, "/brake");
+        assert!(
+            m.iter()
+                .any(|m| m.contains("CPU time of the middleware's own threads")),
+            "{m:?}"
+        );
         assert!(r.premises.iter().any(|p| p.contains("earliest deadline")));
         assert!(
             r.render()
@@ -2978,20 +3076,13 @@ overrides:
             missing(&r, "/detect")
         );
         // #314: what the test does not count, or was not told, is named.
-        let with = |release: &str, preempt: bool, quiet: String| {
-            let partition =
-                format!("{quiet}  reservation_partition: {{ cpus: 2, source: test }}\n");
-            let host = [hosts::model(release, preempt, -1), partition];
-            let host: Vec<&str> = host.iter().map(String::as_str).collect();
-            run(LAUNCH, CONTRACT, RESERVED, &host, false)
-        };
         let line = "  interrupts: { cost: 0us, period: 10ms, source: test }\n";
         let busy = "  interrupts: { cost: 9ms, period: 10ms, source: test }\n";
         let locks = "middleware_locks: { longest: 0us, source: test, protocol: ceiling }";
         assert!(QUIET.contains(&format!("  {locks}\n")));
         let light = "  interrupts: { cost: 20us, period: 10ms, source: test }\n";
         assert!(QUIET.contains(line));
-        let r = with("6.8.0-rt", true, QUIET.replace(line, light));
+        let r = with("6.8.0-rt", true, QUIET.replace(line, light), CONTRACT);
         assert_eq!(ms(&r, "/lidar"), Some(5.0));
         // #263: a wake-up up to 34 us late, and a budget up to 34 us late
         // for a run released less than a period after the one before.
@@ -3001,6 +3092,7 @@ overrides:
             "6.8.0-rt",
             true,
             QUIET.replace(wake, &wake.replace("0us", "34us")),
+            CONTRACT,
         );
         assert_eq!(ms(&r, "/lidar"), Some(5.068));
         // Stated in the platform file, the plan leaves room for both, and
@@ -3054,7 +3146,7 @@ overrides:
                 "how long the middleware holds a lock",
             ),
         ] {
-            let r = with(release, preempt, quiet);
+            let r = with(release, preempt, quiet, CONTRACT);
             assert_eq!(ms(&r, "/lidar"), None, "{what}");
             let m = missing(&r, "/lidar");
             assert!(m.iter().any(|m| m.contains(what)), "{what}: {m:?}");

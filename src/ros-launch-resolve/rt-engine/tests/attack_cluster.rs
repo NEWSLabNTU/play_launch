@@ -5,7 +5,7 @@
 
 use ros_launch_rt_engine::{
     Arrival, Fact, Load, Ns, Outcome,
-    cluster::{Reservation, Task, global_edf, global_fp},
+    cluster::{Reservation, Task, global_edf, global_fp, hand_over},
     simulate::Random,
 };
 use std::collections::VecDeque;
@@ -170,12 +170,15 @@ struct Partition {
     set: Vec<Reservation>,
     interrupts: Load,
     late: Ns,
+    /// What the middleware's thread spends on a message of each reservation
+    /// that one releases, and that thread's priority.
+    receive: Vec<Option<(Ns, u64)>>,
 }
 
 fn random_partition(r: &mut Random) -> Partition {
     let cpus = 1 + r.below(3) as u32;
     let late = if r.below(2) == 0 { 0 } else { r.below(4) };
-    let set = (0..1 + r.below(5))
+    let set: Vec<Reservation> = (0..1 + r.below(5))
         .map(|i| {
             let period = 20 + r.below(60);
             let deadline = if r.below(2) == 0 {
@@ -225,10 +228,96 @@ fn random_partition(r: &mut Random) -> Partition {
     };
     Partition {
         cpus,
+        receive: vec![None; set.len()],
         set,
         interrupts,
         late,
     }
+}
+
+/// A partition where messages release some of the reservations.
+fn with_messages(r: &mut Random) -> Partition {
+    let mut p = random_partition(r);
+    for (s, receive) in p.set.iter_mut().zip(&mut p.receive) {
+        s.release_delay = p.late;
+        // Small enough that a hand-over below them ends.
+        s.runtime = s.runtime.div_ceil(2);
+        s.cost = Fact::Known(s.runtime);
+        if r.below(3) > 0 {
+            *receive = Some((1 + r.below(4), r.below(3)));
+        }
+    }
+    p
+}
+
+/// `p` with each message's hand-over as its reservation's release delay, as
+/// the analysis bounds it, or `None` where it does not. Messages that wait
+/// are served closer together than they come, by up to that same wait, so
+/// both are found together.
+fn handed_over(p: &Partition) -> Option<Partition> {
+    let reservations: Vec<Load> = p
+        .set
+        .iter()
+        .map(|s| Load {
+            name: s.name.clone(),
+            above: None,
+            work: Fact::Known((
+                s.runtime,
+                Arrival {
+                    period: s.period,
+                    jitter: s.period - s.runtime + p.late,
+                },
+            )),
+            also: vec![],
+        })
+        .collect();
+    let mut wait = 0;
+    loop {
+        let middleware: Vec<Load> = p
+            .set
+            .iter()
+            .zip(&p.receive)
+            .filter_map(|(s, receive)| {
+                let Fact::Known(a) = s.arrival else {
+                    unreachable!()
+                };
+                Some(Load {
+                    name: s.name.clone(),
+                    above: None,
+                    work: Fact::Known((
+                        (*receive)?.0,
+                        Arrival {
+                            jitter: a.jitter + wait,
+                            ..a
+                        },
+                    )),
+                    also: vec![],
+                })
+            })
+            .collect();
+        let next = hand_over(
+            p.cpus,
+            std::slice::from_ref(&p.interrupts),
+            &middleware,
+            &reservations,
+            p.late,
+        )
+        .ok()?;
+        if next == wait {
+            break;
+        }
+        if next > 1_000 {
+            return None;
+        }
+        wait = next;
+    }
+    let mut out = p.clone();
+    for (s, receive) in out.set.iter_mut().zip(&p.receive) {
+        if receive.is_some() {
+            s.release_delay += wait;
+        }
+    }
+    Some(out)
 }
 
 /// When things of this arrival come, from `start` on. `dense`: the first as
@@ -311,6 +400,18 @@ fn simulate_reservations(p: &Partition, dense: bool, length: Ns, r: &mut Random)
                 .collect()
         })
         .collect();
+    // (start, handling left) of each message on its way through the
+    // middleware's thread. Its run is released when that has ended.
+    let mut messages: Vec<VecDeque<(Ns, Ns)>> = vec![VecDeque::new(); set.len()];
+    for ((runs, messages), receive) in runs.iter_mut().zip(&mut messages).zip(&p.receive) {
+        if let Some((cost, _)) = receive {
+            for run in runs {
+                let delay = if dense { p.late } else { r.below(p.late + 1) };
+                messages.push_back((run.0 + delay, *cost));
+                run.1 = Ns::MAX;
+            }
+        }
+    }
     let mut kernel = vec![Kernel::default(); set.len()];
     let mut todo: Vec<Ns> = vec![0; set.len()];
     // Of each CPU: interrupt time left, and which run it holds.
@@ -405,6 +506,27 @@ fn simulate_reservations(p: &Partition, dense: bool, length: Ns, r: &mut Random)
                 holds[free] = Some(i);
             }
         }
+        // The receiving threads take what the reservations leave, an
+        // interrupted CPU first.
+        let mut receiving: Vec<usize> = (0..set.len())
+            .filter(|&i| messages[i].front().is_some_and(|&(at, _)| at <= now))
+            .collect();
+        receiving.sort_by_key(|&i| std::cmp::Reverse(p.receive[i].map(|(_, rank)| rank)));
+        let mut free: Vec<usize> = (0..cpus).filter(|&c| holds[c].is_none()).collect();
+        free.sort_by_key(|&c| std::cmp::Reverse(busy[c]));
+        for (i, c) in receiving.into_iter().zip(free) {
+            if busy[c] > 0 {
+                continue;
+            }
+            let message = messages[i].front_mut().unwrap();
+            message.1 -= 1;
+            if message.1 == 0 {
+                messages[i].pop_front();
+                let delay = if dense { p.late } else { r.below(p.late + 1) };
+                let run = runs[i].iter_mut().find(|run| run.1 == Ns::MAX).unwrap();
+                run.1 = now + 1 + delay;
+            }
+        }
         for c in 0..cpus {
             if busy[c] > 0 {
                 busy[c] -= 1;
@@ -439,13 +561,16 @@ fn simulate_reservations(p: &Partition, dense: bool, length: Ns, r: &mut Random)
 /// analysis is told of the partition.
 fn attack_reservations(
     seeds: std::ops::Range<u64>,
-    told: impl Fn(&Partition) -> Partition,
+    random: impl Fn(&mut Random) -> Partition,
+    told: impl Fn(&Partition) -> Option<Partition>,
 ) -> ([usize; 4], Ns, usize) {
     let (mut checked, mut over, mut near) = ([0; 4], 0, 0);
     for seed in seeds {
         let mut r = Random::new(seed);
-        let p = random_partition(&mut r);
-        let t = told(&p);
+        let p = random(&mut r);
+        let Some(t) = told(&p) else {
+            continue;
+        };
         let verdicts = global_edf(t.cpus, &t.set, &[t.interrupts], t.late);
         if !matches!(verdicts[0].outcome, Outcome::Bounded(_)) {
             continue;
@@ -469,7 +594,8 @@ fn attack_reservations(
 /// come early, late and closer together than the period (#263).
 #[test]
 fn no_simulated_reservation_ends_after_its_bound() {
-    let (checked, over, near) = attack_reservations(1..8_000, Partition::clone);
+    let (checked, over, near) =
+        attack_reservations(1..8_000, random_partition, |p| Some(p.clone()));
     assert_eq!(over, 0, "a response exceeded its bound by {over}");
     assert!(
         checked[1..].iter().all(|&n| n > 300),
@@ -511,10 +637,63 @@ fn the_attack_on_reservations_notices_every_term_left_out() {
     for (what, f) in weaken {
         // Some take many systems to show: stop at the first that does.
         let noticed = (0..8_000).step_by(500).any(|from| {
-            let (_, over, _) = attack_reservations(from + 1..from + 501, |p| {
+            let (_, over, _) = attack_reservations(from + 1..from + 501, random_partition, |p| {
                 let mut p = p.clone();
                 f(&mut p);
-                p
+                Some(p)
+            });
+            over > 0
+        });
+        assert!(noticed, "leaving out {what} went unnoticed");
+    }
+}
+
+/// #263: messages release some of the reservations, through a middleware
+/// thread below all of them.
+#[test]
+fn no_message_for_a_reservation_ends_after_its_bound() {
+    let (checked, over, _) = attack_reservations(1..8_000, with_messages, handed_over);
+    assert_eq!(over, 0, "a response exceeded its bound by {over}");
+    assert!(
+        checked[1..].iter().all(|&n| n > 300),
+        "bounds checked on 1, 2 and 3 CPUs: {:?}",
+        &checked[1..]
+    );
+}
+
+/// The receiving thread's wait, or a part of it, left out must be noticed.
+#[test]
+fn the_attack_on_messages_notices_every_part_of_the_wait_left_out() {
+    type Weaken = fn(&mut Partition);
+    let weaken: [(&str, Weaken); 3] = [
+        ("the whole wait", |_| {}),
+        ("the reservations above it", |p| {
+            // As if they took nothing: only their own analysis keeps them.
+            for s in &mut p.set {
+                s.runtime = 1;
+                s.cost = Fact::Known(1);
+            }
+        }),
+        ("the handling of the messages", |p| {
+            for m in p.receive.iter_mut().flatten() {
+                m.0 = 0;
+            }
+        }),
+    ];
+    for (n, (what, f)) in weaken.into_iter().enumerate() {
+        let noticed = (0..8_000).step_by(500).any(|from| {
+            let (_, over, _) = attack_reservations(from + 1..from + 501, with_messages, |p| {
+                if n == 0 {
+                    return Some(p.clone());
+                }
+                let mut less = p.clone();
+                f(&mut less);
+                let waits = handed_over(&less)?;
+                let mut out = p.clone();
+                for (s, w) in out.set.iter_mut().zip(waits.set) {
+                    s.release_delay = w.release_delay;
+                }
+                Some(out)
             });
             over > 0
         });

@@ -1654,10 +1654,19 @@ one more reservation on each CPU, and the test does not count it yet. Nor is the
 where `middleware_locks` is above 0, has no bounding `protocol` or is not stated: the test
 counts no wait for a lock (#320). (Until 2026-12-26
 the interrupts were left out, so a bound could come out too low, #314.) A node with several callbacks under
-one reservation has no bound, since their runs share its runtime. A callback
-that a message releases has none either: the thread that receives the message is not
-reserved, and nothing bounds yet how long it waits below the reservations (#263). Each
+one reservation has no bound, since their runs share its runtime. Each
 reservation delays the fixed-priority threads by its runtime in every period.
+
+Only a node's first thread is reserved. The thread that receives its messages has a fixed
+priority, below every reservation, so a message waits there first, and that wait is a
+release delay in the sum above. It is the longest time in which the interrupts, the
+middleware's threads and, on all CPUs at once, the reservations and play_launch's monitor
+can keep that thread from handing the message over. It can be longer than the deadline
+itself: in a partition of two CPUs with three nodes of 2, 8 and 3 ms every 20 ms, a message
+can wait 16.75 ms. A node that must react to a message quickly is better off with
+`SCHED_FIFO`. The wait has no bound where a node with a fixed priority at or above the
+receiving thread's is in the plan, or where the work can reach the kernel's limit on
+real-time work (`sched_rt_runtime_us`).
 
 **A callback that waits for a service has no bound.** Where a contract says `call:
 blocking` on a client, its node, the nodes its messages release and the less urgent
