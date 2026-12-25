@@ -970,6 +970,18 @@ pub(crate) async fn play(
     for split in crate::health::discovery::dds_env_splits(&system_model) {
         warn!("dds-env-split: {}", split.message());
     }
+    // play_launch #245: the same rule as `check`, on the plan applied here.
+    for message in model_plan.iter().flat_map(|plan| {
+        plan.shared_memory_inversions(
+            &system_model,
+            container_mode == crate::cli::options::ContainerMode::Isolated,
+        )
+    }) {
+        warn!(
+            "{}: {message}",
+            ros_launch_resolve::ros::shm_inversion::RULE
+        );
+    }
     let mut pure_node_contexts = prepare_node_contexts_from_model(
         &system_model,
         &node_log_dir,

@@ -114,8 +114,13 @@ note = "Judged on event chains, not on a path's jobs, and only where the output 
 [[property]]
 id = "P2"
 [property.static]
-status = "planned"
-issues = [35]
+status = "partial"
+note = "One case only: `check` and `launch` warn when fixed-priority nodes of different priorities are confined to one CPU and may use Fast DDS's shared-memory transport, whose mutexes are shared between processes without priority inheritance, so a more urgent receiver can wait for a less urgent sender. Not judged: nodes that share several CPUs, a best-effort sender to a real-time receiver, what a Fast DDS profile file sets, and any other lock."
+evidence = [
+  { kind = "rule", ref = "shm-priority-inversion" },
+  { kind = "test", ref = "nodes_that_can_invert_over_shared_memory_are_named_before_a_run" },
+]
+issues = [35, 245]
 [property.runtime]
 status = "planned"
 [property.monitor]

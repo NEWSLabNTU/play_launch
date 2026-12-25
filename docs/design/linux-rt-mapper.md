@@ -136,6 +136,12 @@ since each gets one priority and one CPU.
    with the most work goes to the CPU with the most room. A CPU with its SMT
    sibling online, or of another core type than the one the costs were measured
    on, is used last and reported.
+   **Units of different priorities that may exchange messages over Fast DDS's shared
+   memory are never put on one CPU** (#245, S4): the more urgent one would wait for the
+   less urgent. They get a CPU each, or the plan is refused with that reason, unless
+   `FASTDDS_BUILTIN_TRANSPORTS` or the middleware rules shared memory out
+   (`ros/shm_inversion.rs`, the rule `check` warns by). An override that puts them
+   together stays, with the warning.
 3. **Order and analyse.** Analyse the starting order. **If every limit is met, it is
    the plan.** A system that works today keeps its order.
 4. **Repair.** Otherwise, for each CPU that fails, fill the priorities from the

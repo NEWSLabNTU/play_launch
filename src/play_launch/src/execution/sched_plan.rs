@@ -274,6 +274,34 @@ impl SchedPlan {
             .map(|(fqn, t)| (fqn.as_str(), t))
     }
 
+    /// Fixed-priority nodes of different priorities on one CPU over Fast DDS's
+    /// shared memory (`shm-priority-inversion`, #245), against the
+    /// environment every node inherits.
+    pub fn shared_memory_inversions(
+        &self,
+        model: &ros_launch_manifest_model::SystemModel,
+        process_per_composable: bool,
+    ) -> Vec<String> {
+        use ros_launch_resolve::ros::shm_inversion::{Inversion, Placed, find};
+        let placed = self
+            .real_time_nodes()
+            .filter(|(_, t)| t.reservation.is_none())
+            .filter_map(|(node, t)| match t.cpus.as_ref()?.cpus() {
+                [cpu] => Some(Placed {
+                    node,
+                    cpu: *cpu,
+                    priority: t.priority.into(),
+                }),
+                _ => None,
+            });
+        find(model, placed, process_per_composable, |k| {
+            std::env::var(k).ok()
+        })
+        .iter()
+        .map(Inversion::message)
+        .collect()
+    }
+
     /// The CPUs the real-time nodes are confined to; `None` when one is not.
     pub fn real_time_cpus(&self) -> Option<BTreeSet<u32>> {
         let mut out = BTreeSet::new();
