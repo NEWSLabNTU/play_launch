@@ -552,6 +552,8 @@ play_log/<timestamp>/
 │                                   #   config), then play_launch=debug regardless of RUST_LOG
 ├── run_info.json                   # version, argv, cwd, pid, config path — what produced the bundle
 ├── host_model.json                 # the host as real-time work sees it, when the plan has any
+├── threads.json                    # every thread of every planned process: name, kind,
+│                                   #   policy, priority, CPUs, as the kernel has them
 ├── health.jsonl                    # every Health issue opened, escalated, closed, open at the end
 ├── premises.json                   # the response-time proof's run-time premises, with the
 │                                   #   window they held over (realization map 5.3)

@@ -32,7 +32,7 @@ These are shared with nano-ros, whose own status on a microcontroller can differ
 | [P1c](#p1c) | Weakly-hard deadline misses: at most m in any K | not yet | not yet | not yet | partly |
 | [P2](#p2) | Bounded blocking under each lock protocol, RMW locks included | partly | partly | not yet | partly |
 | [P2a](#p2a) | Deadlock freedom | not yet | partly | not yet | not yet |
-| [P2b](#p2b) | Priority bands: no server below its client, transport and application | not yet | partly | not yet | not yet |
+| [P2b](#p2b) | Priority bands: no server below its client, transport and application | not yet | partly | not yet | partly |
 | [P3](#p3) | Resource sufficiency: pools, tables and queues never overflow | not yet | partly | not yet | partly |
 | [P4a](#p4a) | Hop latency within max_latency | not yet | partly | not yet | partly |
 | [P4b](#p4b) | Event-chain latency, latest and earliest route | partly | partly | not yet | partly |
@@ -136,6 +136,9 @@ Priority bands: no server below its client, transport and application.
 
 - **Checked before it runs: partly.** Each derived priority is kept inside the platform file's real-time band. The middleware's threads take their node's priority; `check --explain` says so and names their CPU time as assumed. A message's wait for its receiving thread is inside the callback's response time (compared with a simulator), and a reserved node's has no bound. A server below its client is not checked.
   Evidence: `band_violations` (code), `the_wait_of_a_receiving_thread_is_inside_the_bound` (test).
+  Open: [#263](https://github.com/nano-ros-project/play_launch/issues/263), [#265](https://github.com/nano-ros-project/play_launch/issues/265).
+- **Monitored while it runs: partly.** Every thread of a planned process, the middleware's included, is compared with the plan each 5 s. The issue names a middleware thread that left it and says which nodes it can now delay; `threads.json` records them all. A middleware thread is known by its name, so one without a known name is reported as any other thread. How much CPU time these threads take, and a call to a less urgent server, are not watched.
+  Evidence: `a_middleware_thread_out_of_the_plan_is_named_and_explained` (test), `sched_changed` (Health page).
   Open: [#263](https://github.com/nano-ros-project/play_launch/issues/263), [#265](https://github.com/nano-ros-project/play_launch/issues/265).
 
 ### P3

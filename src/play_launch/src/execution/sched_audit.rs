@@ -9,10 +9,10 @@
 //! another program that changed it, a CPU set the kernel narrowed (a cpuset, an
 //! offline CPU), and a thread that did not inherit its creator's policy.
 
-use super::{host_model::Weakness, memory_lock};
+use super::{host_model::Weakness, memory_lock, thread_record::Process};
 use crate::{
     health::premises::HostReads,
-    sched::{AppliedTask, Deviation, deviations, proc_start_time},
+    sched::{AppliedTask, CpuSet, Deviation, Shift, deviations, proc_start_time, urgency},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -178,6 +178,9 @@ pub struct Finding {
     /// False when the plan was never in effect: the apply failed.
     pub was_held: bool,
     pub deviations: Vec<Deviation>,
+    /// The other real-time members that a raised thread now runs before or
+    /// beside, though the plan puts it below them on a CPU they share.
+    pub overtakes: Vec<String>,
 }
 
 static AUDIT: Mutex<Audit> = Mutex::new(Audit {
@@ -220,6 +223,17 @@ pub fn sweep() -> Vec<Finding> {
     AUDIT.lock().unwrap().sweep()
 }
 
+/// The threads of every process entered so far that still runs, by member.
+pub fn threads() -> BTreeMap<String, Process> {
+    let audit = AUDIT.lock().unwrap();
+    audit
+        .planned
+        .iter()
+        .filter(|(pid, p)| proc_start_time(**pid) == Some(p.start_time))
+        .filter_map(|(&pid, p)| Some((p.member.clone(), Process::read(pid, &p.task)?)))
+        .collect()
+}
+
 /// Look at the memory of every real-time process entered so far.
 pub fn sweep_memory() -> Vec<MemoryFinding> {
     let mut audit = AUDIT.lock().unwrap();
@@ -249,13 +263,35 @@ impl Audit {
         self.planned
             .retain(|&pid, p| proc_start_time(pid) == Some(p.start_time));
         let mut found = Vec::new();
+        let others: Vec<(String, i32, Option<CpuSet>)> = self
+            .planned
+            .values()
+            .filter(|p| p.task.policy.is_real_time())
+            .map(|p| {
+                let level = urgency(p.task.policy, p.task.priority);
+                (p.member.clone(), level, p.task.cpus.clone())
+            })
+            .collect();
         for (&pid, p) in &mut self.planned {
             let deviations = deviations(pid, &p.task);
             if deviations.is_empty() {
                 p.held = true;
                 continue;
             }
+            let overtaken = |level: i32| {
+                deviations.iter().any(|d| {
+                    matches!(d.shift, Some(Shift::Raised { from, to }) if (from + 1..=to).contains(&level))
+                })
+            };
+            let overtakes = others
+                .iter()
+                .filter(|(member, level, cpus)| {
+                    *member != p.member && overtaken(*level) && share_a_cpu(cpus, &p.task.cpus)
+                })
+                .map(|(member, ..)| member.clone())
+                .collect();
             found.push(Finding {
+                overtakes,
                 member: p.member.clone(),
                 pid,
                 task_name: p.task.task_name.clone(),
@@ -264,6 +300,14 @@ impl Audit {
             });
         }
         found
+    }
+}
+
+/// Whether two tasks may meet on a CPU; one without a set runs on any.
+fn share_a_cpu(a: &Option<CpuSet>, b: &Option<CpuSet>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.iter().any(|c| b.iter().any(|d| c == d)),
+        _ => true,
     }
 }
 
@@ -308,7 +352,7 @@ mod tests {
     }
     use crate::{
         health::sched::conditions,
-        sched::{CpuSet, SchedPolicy, apply_task},
+        sched::{SchedPolicy, apply_task},
     };
 
     fn task(policy: SchedPolicy, nice: i32, cpus: Option<CpuSet>) -> AppliedTask {

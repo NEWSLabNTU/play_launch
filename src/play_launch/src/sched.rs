@@ -458,6 +458,90 @@ pub struct Deviation {
     pub comm: String,
     pub held: String,
     pub planned: String,
+    /// How the held urgency compares with the planned one; `None` where only
+    /// something else differs, such as the CPUs.
+    pub shift: Option<Shift>,
+}
+
+/// Where a thread's urgency went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shift {
+    /// From one level up to another ([`urgency`]).
+    Raised { from: i32, to: i32 },
+    /// Down, but still real-time.
+    Lowered,
+    /// Planned real-time and ordinary now.
+    Ordinary,
+}
+
+impl Shift {
+    fn between(planned: i32, held: i32) -> Option<Self> {
+        match held.cmp(&planned) {
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(Shift::Raised {
+                from: planned,
+                to: held,
+            }),
+            std::cmp::Ordering::Less if held == 0 => Some(Shift::Ordinary),
+            std::cmp::Ordering::Less => Some(Shift::Lowered),
+        }
+    }
+}
+
+/// One order over the policies: 0 for ordinary ones, a fixed priority as it
+/// is, and a reservation above them all.
+pub fn urgency(policy: SchedPolicy, priority: i32) -> i32 {
+    match policy {
+        SchedPolicy::Deadline => 100,
+        SchedPolicy::Fifo | SchedPolicy::Rr => priority,
+        _ => 0,
+    }
+}
+
+/// How a thread is scheduled: what the kernel holds, or what is planned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ThreadState {
+    pub policy: String,
+    /// 1 to 99 under `SCHED_FIFO` and `SCHED_RR`, else 0.
+    pub priority: u32,
+    pub nice: i32,
+    /// Absent when the plan names none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpus: Option<Vec<u32>>,
+}
+
+impl ThreadState {
+    pub fn planned(task: &AppliedTask) -> Self {
+        let fixed = matches!(task.policy, SchedPolicy::Fifo | SchedPolicy::Rr);
+        ThreadState {
+            policy: task.policy.name().to_string(),
+            priority: if fixed { task.priority as u32 } else { 0 },
+            nice: if fixed { 0 } else { task.nice },
+            cpus: task.cpus.as_ref().map(|c| c.iter().collect()),
+        }
+    }
+}
+
+/// What the kernel holds for a thread; `None` when it has ended. Needs no
+/// privilege.
+pub fn thread_state(tid: u32) -> Option<ThreadState> {
+    let attr = read_attr(tid).ok()?;
+    Some(ThreadState {
+        policy: SchedPolicy::from_libc(attr.sched_policy).map_or_else(
+            || format!("policy {}", attr.sched_policy),
+            |p| p.name().to_string(),
+        ),
+        priority: attr.sched_priority,
+        nice: attr.sched_nice,
+        cpus: Some(read_affinity(tid).ok()?.iter().collect()),
+    })
+}
+
+/// A thread's name, empty when unreadable.
+pub fn thread_name(pid: u32, tid: u32) -> String {
+    std::fs::read_to_string(format!("/proc/{pid}/task/{tid}/comm"))
+        .map(|c| c.trim_end().to_string())
+        .unwrap_or_default()
 }
 
 impl std::fmt::Display for Deviation {
@@ -519,8 +603,21 @@ pub fn deviations(pid: u32, task: &AppliedTask) -> Vec<Deviation> {
 /// [`deviations`] for one thread of `pid`.
 pub fn thread_deviations(pid: u32, tid: u32, task: &AppliedTask) -> Vec<Deviation> {
     let mut out = Vec::new();
+    let attr = read_attr(tid);
+    // A reserved node's other threads have a fixed priority.
+    let policy = match task.policy {
+        SchedPolicy::Deadline if tid != pid => SchedPolicy::Fifo,
+        p => p,
+    };
+    let mut shift = attr.as_ref().ok().and_then(|a| {
+        let held = SchedPolicy::from_libc(a.sched_policy)?;
+        Shift::between(
+            urgency(policy, task.priority),
+            urgency(held, a.sched_priority as i32),
+        )
+    });
     let checks = [
-        read_attr(tid).map(|a| attr_deviation(&a, task, tid == pid)),
+        attr.map(|a| attr_deviation(&a, task, tid == pid)),
         read_affinity(tid).map(|c| affinity_deviation(&c, task)),
     ];
     for check in checks {
@@ -536,11 +633,11 @@ pub fn thread_deviations(pid: u32, tid: u32, task: &AppliedTask) -> Vec<Deviatio
         };
         out.push(Deviation {
             tid,
-            comm: std::fs::read_to_string(format!("/proc/{pid}/task/{tid}/comm"))
-                .map(|c| c.trim_end().to_string())
-                .unwrap_or_default(),
+            comm: thread_name(pid, tid),
             held,
             planned,
+            // The first difference is the policy's where there is one.
+            shift: shift.take(),
         });
     }
     out

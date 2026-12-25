@@ -1738,9 +1738,21 @@ a launch runs it compares every planned process again each 5 s, and the Health
 page reports `sched_changed` (a node had its schedule and lost it) or
 `sched_not_applied` (it never had it).
 
-`nice`, a `cpus` list of two or more and `uclamp_*` in a platform file's
-`overrides:` are **not applied** today: `check` and `launch` warn, and
-`--sched-apply strict` refuses. A single CPU, as `core: 2` or `cpus: [2]`, is.
+That covers the middleware's own threads (DDS receiving, events). They take their
+node's priority and CPUs. When one leaves the plan, the issue names it and says what
+follows: a raised one interrupts its node's callbacks and can delay the nodes it now
+runs above, and a lowered one makes the node's messages wait for less urgent work.
+
+`play_log/<run>/threads.json` lists every thread of every planned process: name,
+policy, priority, nice value and CPUs as the kernel has them, beside what is planned.
+It is rewritten when a check finds a change, and a process that ended stays as it was
+last seen. `kind` is `main`, `middleware` or `unknown`. It comes from the thread's name,
+so it is a hint: Fast DDS 2.14 and Cyclone DDS name their threads, and another
+middleware or version may not.
+
+`nice`, a `cpus` list and `uclamp_*` in a platform file's `overrides:` are applied to
+every thread as well. `uclamp_min` does nothing on a real-time policy, and `check`
+says so.
 
 Manual, for a live system:
 

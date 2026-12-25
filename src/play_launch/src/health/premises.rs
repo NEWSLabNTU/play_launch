@@ -370,6 +370,7 @@ mod tests {
             task_name: "lidar".into(),
             was_held: true,
             deviations: vec![],
+            overtakes: vec![],
         };
         let p = judge(&[lost], 1, None, &[], None);
         assert_eq!(status(&p, "priorities"), Status::Failed);

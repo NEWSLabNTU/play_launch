@@ -164,7 +164,13 @@ issues = [263, 265]
 [property.runtime]
 status = "planned"
 [property.monitor]
-status = "planned"
+status = "partial"
+note = "Every thread of a planned process, the middleware's included, is compared with the plan each 5 s. The issue names a middleware thread that left it and says which nodes it can now delay; `threads.json` records them all. A middleware thread is known by its name, so one without a known name is reported as any other thread. How much CPU time these threads take, and a call to a less urgent server, are not watched."
+evidence = [
+  { kind = "test", ref = "a_middleware_thread_out_of_the_plan_is_named_and_explained" },
+  { kind = "health", ref = "sched_changed" },
+]
+issues = [263, 265]
 
 [[property]]
 id = "P3"
