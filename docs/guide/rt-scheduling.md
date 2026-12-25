@@ -1125,10 +1125,9 @@ has a CPU list. The Health page then reports:
 - `rt_foreign_thread`: a real-time process the plan does not have ran on such a
   CPU, for 100 us at a stretch or for 1% of 5 seconds;
 - `rt_foreign_unnamed`: the same, by real-time threads the watch had no room
-  to name. It keeps 64 per CPU, of which a thread may take one of 16 from
-  where its id falls, and gives a place back once its process joins the plan
-  or its thread has not run for 10 s, so this is rare; it can also be a node
-  that ran before its schedule was set;
+  to name. It keeps 64 per CPU and gives a place back once its process joins
+  the plan or its thread has not run for 10 s, so this is rare; it can also be
+  a node that ran before its schedule was set;
 - `rt_cpus_not_watched`: the watch was granted (`--watch-cpus`) but does not
   run, because the kernel refused the program or the helper stopped. No other
   issue in this list can be raised then, so their absence says nothing;

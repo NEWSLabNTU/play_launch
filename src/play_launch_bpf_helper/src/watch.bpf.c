@@ -34,13 +34,12 @@ struct task_struct {
 /* Below this a priority is real-time or deadline (MAX_RT_PRIO). */
 #define FIRST_ORDINARY_PRIO 100
 #define SLOTS 64
-/* How many slots a thread may try, from the one its id hashes to. The scan is
- * unrolled (see slot_of), so this sets the program's size: 16 keeps it near a
- * thousand instructions, a quarter of the 4096 a loader the kernel does not
- * count as bpf_capable may load. A slot given back (stale or planned) is
- * reused within the window, so a full table of ended threads still names a
- * new one. */
-#define PROBES 16
+/* How many slots a thread tries, from the one its id hashes to: all of them,
+ * as before #229. The scan is unrolled (see slot_of), so this sets the
+ * program's size: 64 gives 2931 instructions with clang 14 -O2 -mcpu=v3,
+ * under the 4096 a loader the kernel does not count as bpf_capable may load,
+ * and loaded on 5.15 aarch64. */
+#define PROBES SLOTS
 /* A slot whose thread has not run for this long can be given to another:
  * the thread has most likely ended. play_launch reads every 5 s and keeps
  * what a slot counted, so two readings pass before it is reused. */
@@ -117,36 +116,44 @@ static __attribute__((always_inline)) int is_planned(u32 tgid)
  * loop it replaced ("back-edge from insn 38 to 39", play_launch #229), and
  * bpf_loop needs 5.17. `just check` refuses a loop in the object
  * (scripts/bpf_cfg_acyclic.py). Once the thread's own slot or a free one is
- * found, the rest of the scan only compares and skips; is_planned is asked
- * only before that. */
+ * found, the rest of the scan only tests a flag and skips; is_planned is
+ * asked only before that. The flags are indexes, not pointers: with two
+ * pointer flags clang ORed them, and 5.15 refused that ("R4 bitwise operator
+ * |= on pointer prohibited"). */
 static __attribute__((always_inline)) struct slot *slot_of(struct cpu *c, u64 now)
 {
-	struct slot *own = 0, *empty = 0, *reuse = 0;
-	u32 i;
+	u32 i, at = SLOTS, reuse = SLOTS, found = 0;
+	struct slot *s;
 
 #pragma unroll
 	for (i = 0; i < PROBES; i++) {
-		struct slot *s = &c->slots[(c->tid + i) & (SLOTS - 1)];
+		u32 k = (c->tid + i) & (SLOTS - 1);
 
-		if (own || empty)
+		if (found)
 			continue;
-		if (s->tid == c->tid && s->tgid == c->tgid)
-			own = s;
-		else if (!s->tid)
-			empty = s;
-		else if (!reuse && (now - s->last > STALE_NS || is_planned(s->tgid)))
-			reuse = s;
+		s = &c->slots[k];
+		if (s->tid == c->tid && s->tgid == c->tgid) {
+			found = 1;
+			at = k;
+		} else if (!s->tid) {
+			found = 2;
+			at = k;
+		} else if (reuse == SLOTS &&
+			   (now - s->last > STALE_NS || is_planned(s->tgid))) {
+			reuse = k;
+		}
 	}
-	if (own)
-		return own;
-	if (!reuse)
-		reuse = empty;
-	if (reuse) {
-		reuse->runs = 0;
-		reuse->ns = 0;
-		reuse->max_ns = 0;
-	}
-	return reuse;
+	if (found == 1)
+		return &c->slots[at & (SLOTS - 1)];
+	if (reuse == SLOTS)
+		reuse = at;
+	if (reuse >= SLOTS)
+		return 0;
+	s = &c->slots[reuse & (SLOTS - 1)];
+	s->runs = 0;
+	s->ns = 0;
+	s->max_ns = 0;
+	return s;
 }
 
 static __attribute__((always_inline)) void add_run(struct cpu *c, u64 ns, u64 now)
