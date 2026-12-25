@@ -631,26 +631,37 @@ pub async fn stream_entities(
     };
     let mut rx = rx.clone();
     let all = q.all();
+    // #272: the snapshot on connect, then only what changed (`delta`). The
+    // rows go out in `id` order, so an index names the same endpoint from
+    // one event to the next; the page sorts and groups them itself, and the
+    // snapshot's own order (busiest first) moved every second.
     let stream = async_stream::stream! {
+        let mut last: Option<serde_json::Value> = None;
         loop {
-            let json = {
+            let next = {
                 let _cost = crate::util::self_cost::section(crate::util::self_cost::Subsystem::Web);
                 let snap = rx.borrow_and_update().clone();
-                let body = if all {
-                    serde_json::to_string(&*snap)
+                let value = if all {
+                    serde_json::to_value(&*snap)
                 } else {
-                    serde_json::to_string(&snap.trimmed(super::handlers::ENTITIES_TOP_ROWS))
+                    serde_json::to_value(snap.trimmed(super::handlers::ENTITIES_TOP_ROWS))
                 };
-                match body {
-                    Ok(json) => json,
-                    Err(e) => {
-                        error!("Failed to serialize EntitySnapshot: {}", e);
-                        String::new()
+                value.and_then(|mut v| {
+                    if let Some(rows) = v.get_mut("rows").and_then(|r| r.as_array_mut()) {
+                        rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
                     }
-                }
+                    super::delta::next(&mut last, v)
+                })
             };
-            if !json.is_empty() {
-                yield Ok::<_, Infallible>(Event::default().data(json));
+            match next {
+                Ok(Some(super::delta::Next::Full(json))) => {
+                    yield Ok::<_, Infallible>(Event::default().data(json));
+                }
+                Ok(Some(super::delta::Next::Patch(json))) => {
+                    yield Ok::<_, Infallible>(Event::default().event("patch").data(json));
+                }
+                Ok(None) => {}
+                Err(e) => error!("Failed to serialize EntitySnapshot: {}", e),
             }
             if rx.changed().await.is_err() {
                 break;
