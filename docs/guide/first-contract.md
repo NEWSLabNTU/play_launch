@@ -163,7 +163,7 @@ requirements, and the tool has something to say at each step:
 
 A contract that types a timer's rate, a lease or a rate shared by four nodes
 has two copies of a number the launch tree already holds, and nothing notices
-when they drift. Since rlm v0.2.4 (play_launch phase 94) a contract reads
+when they drift. Since ros-contract v0.2.4 (play_launch phase 94) a contract reads
 such a number instead of restating it:
 
 ```yaml

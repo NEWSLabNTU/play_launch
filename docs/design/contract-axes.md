@@ -109,7 +109,7 @@ nodes that most need one.
 ### 1.2 Cost is refused when a node has several paths
 
 ```rust
-// ros_launch_manifest_derive::DeriveFacts::exec_ms_for (rlm v0.1.37)
+// ros_launch_manifest_derive::DeriveFacts::exec_ms_for (ros-contract v0.1.37)
 if let Some(ms) = self.path_exec_ms.get(&format!("{node_fqn}/{path_name}")) {
     return Some(*ms);
 }
@@ -119,7 +119,7 @@ if node_path_count != 1 {
 self.node_exec_ms.get(node_fqn).copied().or_else(...)
 ```
 
-Since phase 78 the rule lives in rlm's `derive` crate, the one derivation both
+Since phase 78 the rule lives in ros-contract's `derive` crate, the one derivation both
 consumers call; play_launch fills `node_exec_ms` from the platform file's
 `budget_us`. The comment there is correct about why: *"A per-NODE fact is
 attributed only when the node has exactly one path: where it has several the

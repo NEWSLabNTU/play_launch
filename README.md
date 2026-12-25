@@ -123,12 +123,12 @@ either way, since the model is the only thing `up` spawns from.
 play_launch check my_pkg bringup.launch.xml               # 0 clean, 1 errors, 3 a contract refused
 play_launch check bringup.launch.xml --expect degradation-level-time   # a negative test
 play_launch check bringup.launch.xml --explain --width 100         # the fault-reaction table, wrapped
-play_launch --version   # play_launch 0.13.0 (v0.13.0-9-gabc1234, rlm v0.1.47)
+play_launch --version   # play_launch 0.13.0 (v0.13.0-9-gabc1234, ros-contract v0.1.47)
 ```
 
 Exit status 3 means a contract file did not parse (`error[manifest-parse]`),
 so it was not checked at all; the refusal names the checker's version and the
-grammar (rlm tag) it reads. Through a pipe the output is ASCII without colour
+grammar (ros-contract tag) it reads. Through a pipe the output is ASCII without colour
 (`NO_COLOR` is honoured on a terminal too). Exit codes, `--expect`, the JSON
 report and the `--explain` table: [Checking contracts in CI](docs/guide/check-in-ci.md).
 

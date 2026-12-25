@@ -200,5 +200,5 @@ is a `final-element-silent` error at run time.
   Simplex as a pattern.
 - `docs/guide/runtime-enforcement.md` — every runtime rule.
 - `docs/roadmap/phase-101-fault-tolerance.md` — how this was built.
-- rlm `docs/design/fault-tolerance.md` — the design: the case studies it
+- ros-contract `docs/design/fault-tolerance.md` — the design: the case studies it
   came from, and the models considered and not adopted.

@@ -29,7 +29,7 @@ digraph; anything else (including no extension) writes pretty-printed JSON.
 ## JSON schema (`version: 3`)
 
 Version 3 (phase 98 follow-up, 2026-11-06) writes the standard names
-(phase 98, rlm `docs/design/standard-names.md`); the shape is otherwise
+(phase 98, ros-contract `docs/design/standard-names.md`); the shape is otherwise
 version 2's:
 
 | version 2 | version 3 |
@@ -85,7 +85,7 @@ when `true`: the publisher promises no rate).
 
 `SubEdgeOut`: `topic`, `node`, `endpoint`, `causal` (bool, `!state`),
 `state` (bool, the endpoint's `state: true`), `required` (bool, orthogonal
-to `causal`/`state`), `min_rate_hz`, `max_latency_ms`, `max_outage_ms` (rlm
+to `causal`/`state`), `min_rate_hz`, `max_latency_ms`, `max_outage_ms` (ros-contract
 v0.3.48, `max_age_ms` before), `max_transport_ms`
 (all optional; the transport is the subscriber's own, else its topic's),
 `on_violation` (optional, v2: `{reaction, on: [fault classes]}`, the edge

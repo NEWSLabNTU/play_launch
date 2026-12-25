@@ -1139,7 +1139,7 @@ fn call_spellings(
                         Severity::Error,
                         format!(
                             "{}: client '{node}.cli.{ep}': `{key}: {{ reaction: {name} }}` \
-                             names a mode, refused since rlm v0.3.27 (renamed in v0.3.19): a \
+                             names a mode, refused since ros-contract v0.3.27 (renamed in v0.3.19): a \
                              call falls to a mode with `enters: {name}`, and `reaction:` names \
                              an event chain. Fix: rename the key to `enters`; {MIGRATE_HINT}",
                             site(index, scope_id, &at),
@@ -1184,7 +1184,7 @@ fn g4_spellings(index: &ManifestIndex, diags: &mut Vec<Diagnostic>) {
                 "reaction-names-mode",
                 Severity::Error,
                 format!(
-                    "{where_}: hazard '{}': `reaction: {r}` names a mode, the spelling rlm \
+                    "{where_}: hazard '{}': `reaction: {r}` names a mode, the spelling ros-contract \
                      v0.3.15 removed (deprecated since v0.1.59). A hazard names the mode it \
                      takes away with `leaves: {r}`; `reaction:` names an event chain. Fix: \
                      rename the key to `leaves`; {MIGRATE_HINT}",

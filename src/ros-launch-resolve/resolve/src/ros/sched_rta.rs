@@ -47,7 +47,7 @@ use std::{
 const MS: f64 = 1e6;
 
 /// What "proved" rests on beyond the plan, at the end of the table.
-const PROVED_NOTE: &str = "  Proved: the row names rlm's theorem answer_sound, and the plan \
+const PROVED_NOTE: &str = "  Proved: the row names ros-contract's theorem answer_sound, and the plan \
     meets its premises. The premises of a run (no callback suspends or yields partway through, \
     priorities as planned, no throttling engaged) are checked while it runs (Health). That the \
     stated costs include the executor's own work is not checked.\n";
@@ -58,7 +58,7 @@ const PROVED_NOTE: &str = "  Proved: the row names rlm's theorem answer_sound, a
 /// was measured in; nothing checks a budget written by hand.
 const GIVEN: &str = "given that the stated costs include the executor's work between callbacks";
 
-/// Where `check` finds rlm's Lean checker, `rta-check`, or why it did not.
+/// Where `check` finds ros-contract's Lean checker, `rta-check`, or why it did not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Checker {
     Found(PathBuf),
@@ -71,7 +71,7 @@ fn in_proofs(dir: &Path) -> PathBuf {
     dir.join(".lake/build/bin/rta-check")
 }
 
-/// rlm's checker: `explicit` (`--lean`: the `proofs/` directory or the
+/// ros-contract's checker: `explicit` (`--lean`: the `proofs/` directory or the
 /// executable) when given, which must exist; else `$RTA_CHECK`, `$RLM_PROOFS`,
 /// or the `proofs/` of the ros-contract checkout this checker was built from.
 pub fn find_checker(explicit: Option<&Path>) -> eyre::Result<Checker> {
@@ -83,7 +83,7 @@ pub fn find_checker(explicit: Option<&Path>) -> eyre::Result<Checker> {
         };
         if !exe.is_file() {
             eyre::bail!(
-                "--lean {}: no rta-check executable at {} (run `lake build rta-check` in rlm's \
+                "--lean {}: no rta-check executable at {} (run `lake build rta-check` in ros-contract's \
                  proofs/ directory)",
                 p.display(),
                 exe.display()
@@ -115,7 +115,7 @@ fn find_checker_in(
         }
     }
     Checker::Absent(
-        "no rta-check executable was found: pass --lean <rlm's proofs/ directory>, after \
+        "no rta-check executable was found: pass --lean <ros-contract's proofs/ directory>, after \
          `lake build rta-check` there"
             .into(),
     )
@@ -161,7 +161,7 @@ const MONITOR: (Ns, Ns) = (2_500_000, 10_000_000);
 /// configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
-    /// The configuration's row names a theorem, rlm's `answer_sound`, and the
+    /// The configuration's row names a theorem, ros-contract's `answer_sound`, and the
     /// plan meets every premise it can show. Proved once Lean accepts the
     /// certificate and the run keeps the premises the plan cannot show: no
     /// callback suspends, priorities as planned, no throttling engaged.
@@ -179,7 +179,7 @@ impl Kind {
             // Never the bare word: until Lean accepts the certificate
             // (`PathResponse::describe`) it is not yet a proof.
             Kind::Proved { row } => format!(
-                "not yet proved ({row}): proved, {GIVEN}, once rlm's Lean checker accepts its \
+                "not yet proved ({row}): proved, {GIVEN}, once ros-contract's Lean checker accepts its \
                  certificate and the run keeps the premises"
             ),
             Kind::Bounded { row, why } => format!("bounded, not proved ({row}): {why}"),
@@ -207,7 +207,7 @@ pub struct PathResponse {
     pub kind: Kind,
     /// The engine's callbacks that make the path.
     pub callbacks: Vec<String>,
-    /// rlm's Lean checker accepted every claim of this path's certificate.
+    /// ros-contract's Lean checker accepted every claim of this path's certificate.
     pub lean: bool,
     /// The one thing between a bounded path and a proof is a callback on its
     /// CPU that a message releases (#234).
@@ -233,12 +233,12 @@ impl PathResponse {
     pub fn describe(&self) -> String {
         match &self.kind {
             Kind::Proved { row } if self.lean => format!(
-                "proved ({row}), {GIVEN}: rlm's Lean checker accepted its certificate; the run \
+                "proved ({row}), {GIVEN}: ros-contract's Lean checker accepted its certificate; the run \
                  must keep the premises"
             ),
             k => match self.message {
                 Some(Message::Claimed) if self.lean => format!(
-                    "{}. rlm's Lean checker accepted the arithmetic",
+                    "{}. ros-contract's Lean checker accepted the arithmetic",
                     k.describe()
                 ),
                 Some(Message::Unstated) => format!(
@@ -293,7 +293,7 @@ pub struct Responses {
     pub cases: Vec<(Case, Vec<String>)>,
     /// What [`Self::check_with_lean`] found, for the closing note.
     pub lean: Option<String>,
-    /// Claims rlm's checker did not accept, and checker failures: errors.
+    /// Claims ros-contract's checker did not accept, and checker failures: errors.
     pub lean_rejected: Vec<(String, String)>,
     /// What real-time work leaves of each CPU for best-effort work (P13).
     pub shares: Vec<CpuShare>,
@@ -631,7 +631,7 @@ impl<'a> Builder<'a> {
                     )),
                 })
         });
-        // rlm's theorem takes the releases of every task on the CPU as given,
+        // ros-contract's theorem takes the releases of every task on the CPU as given,
         // so one such callback keeps the less and the more urgent ones there
         // from being proved.
         let by_message = message.map(|name| {
@@ -725,7 +725,7 @@ impl<'a> Builder<'a> {
             .and_then(|p| p.cluster.clone())
     }
 
-    /// Threads free on several CPUs, by global fixed priority (#98, rlm's
+    /// Threads free on several CPUs, by global fixed priority (#98, ros-contract's
     /// timing note section 11.2): each cluster of threads that share one set
     /// of CPUs, with nothing pinned to a CPU of it and no other set
     /// overlapping it, through `cluster::global_fp`. Anything else, and any
@@ -1549,7 +1549,7 @@ impl<'a> Builder<'a> {
                     }
                 }
             }
-            // The bounded verdicts as a case rlm's Lean checker reads: the
+            // The bounded verdicts as a case ros-contract's Lean checker reads: the
             // premises are the run's to keep, so stated false here.
             let producer = Producer {
                 name: "play_launch check".into(),
@@ -2120,7 +2120,7 @@ impl Responses {
     /// What the plan does not keep. A warning and never an error: a response
     /// time is an upper bound, so one past its limit shows that the limit is
     /// not proved, not that it will be missed.
-    /// The certificates as JSON Lines, rlm's `rta-check` format.
+    /// The certificates as JSON Lines, ros-contract's `rta-check` format.
     pub fn certificates(&self) -> String {
         self.cases
             .iter()
@@ -2128,7 +2128,7 @@ impl Responses {
             .collect()
     }
 
-    /// Have rlm's Lean checker judge the certificate of every proved bound:
+    /// Have ros-contract's Lean checker judge the certificate of every proved bound:
     /// a path is accepted only when every claim of its callbacks is answered
     /// `bounded`. A claim it does not accept makes the path bounded, not
     /// proved, and is an error; with no checker, the closing note says the
@@ -2156,7 +2156,7 @@ impl Responses {
             Err(e) => {
                 self.lean_rejected
                     .push(("rta-check".into(), format!("{}: {e}", exe.display())));
-                self.lower_proved("rlm's Lean checker could not be run");
+                self.lower_proved("ros-contract's Lean checker could not be run");
                 return;
             }
         };
@@ -2200,7 +2200,7 @@ impl Responses {
             self.lean_rejected.push((
                 format!("nodes.{}.paths.{}", p.node, p.path),
                 format!(
-                    "{}/{}: rlm's Lean checker did not accept its certificate ({})",
+                    "{}/{}: ros-contract's Lean checker did not accept its certificate ({})",
                     p.node,
                     p.path,
                     refused.join(", ")
@@ -2208,11 +2208,11 @@ impl Responses {
             ));
             p.kind = Kind::Bounded {
                 row,
-                why: "rlm's Lean checker did not accept its certificate".into(),
+                why: "ros-contract's Lean checker did not accept its certificate".into(),
             };
         }
         let mut note = format!(
-            "Lean: rlm's checker ({}) accepted {} of {} claims of the proved bounds",
+            "Lean: ros-contract's checker ({}) accepted {} of {} claims of the proved bounds",
             exe.display(),
             accepted[0],
             claimed[0]
@@ -3296,7 +3296,7 @@ overrides:
         exe
     }
 
-    /// rlm's real checker, from `$RTA_CHECK` or `$RLM_PROOFS` (as `just
+    /// ros-contract's real checker, from `$RTA_CHECK` or `$RLM_PROOFS` (as `just
     /// test-lean-rta` finds it); `None` says why the test skips.
     fn real_checker(test: &str) -> Option<PathBuf> {
         match find_checker_in(
@@ -3372,7 +3372,7 @@ overrides:
         );
     }
 
-    /// rlm's Lean checker accepts the plan's own certificate.
+    /// ros-contract's Lean checker accepts the plan's own certificate.
     #[test]
     fn the_lean_checker_accepts_a_proved_plan() {
         let Some(exe) = real_checker("the_lean_checker_accepts_a_proved_plan") else {
@@ -3497,7 +3497,7 @@ topics:
         assert!(r.paths.iter().all(|p| !p.lean));
     }
 
-    /// A certificate claiming less than the busy period is refused by rlm's
+    /// A certificate claiming less than the busy period is refused by ros-contract's
     /// Lean checker, and named.
     #[test]
     fn the_lean_checker_refuses_a_tampered_certificate() {

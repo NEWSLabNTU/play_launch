@@ -3039,7 +3039,7 @@ fn removed_spellings_are_refused_and_migrate_to_the_current_twin() {
     );
     assert!(
         half.contains(
-            "hazard 'hpc_loss': `reaction: engaged` names a mode, the spelling rlm \
+            "hazard 'hpc_loss': `reaction: engaged` names a mode, the spelling ros-contract \
              v0.3.15 removed"
         ),
         "{half}"
@@ -3143,7 +3143,7 @@ fn s3_old_spellings_are_refused_and_migrate() {
     assert!(
         out.contains("error[reaction-names-mode]")
             && out.contains(
-                "`on_timeout: { reaction: emergency_stop }` names a mode, refused since rlm v0.3.27"
+                "`on_timeout: { reaction: emergency_stop }` names a mode, refused since ros-contract v0.3.27"
             ),
         "{out}"
     );

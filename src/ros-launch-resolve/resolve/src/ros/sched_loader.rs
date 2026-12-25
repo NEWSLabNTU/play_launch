@@ -1864,7 +1864,7 @@ fn describe_map_warning(w: &MapWarning) -> String {
                 "scheduling: {} share RT priority {priority} and run first-come under \
                  SCHED_FIFO: a job runs until it finishes or blocks, then the next of them \
                  that is ready. The response-time bound covers this, provided no job \
-                 suspends or calls sched_yield partway through (rlm proofs/docs/premises.md).",
+                 suspends or calls sched_yield partway through (ros-contract proofs/docs/premises.md).",
                 nodes.join(", ")
             )
         }

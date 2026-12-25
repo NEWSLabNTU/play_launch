@@ -139,7 +139,7 @@ The parser includes an optional IR layer (`--features ir` on the parser crate) t
 
 ### Scheduling Spec
 
-- **Scheduling spec** (the `ros-launch-manifest` repo's `sched/` crate, a git dependency — see Repository Layout): portable scheduling schema shared with nano-ros. **Phase 41 v2 model (current default)**: a `<stem>.system.<target>.yaml` platform file names a `SchedMapper` (`rate_monotonic`, `deadline_monotonic`, or `manual`) that **derives** per-node priorities from launch+contract facts (rates/deadlines/`criticality`); `resources` supplies platform facts (e.g. `rt_priority_band`), `overrides` pins specific nodes (always beats derived). Platform files ship through the same provider-sidecar + user-overlay **channels** as contracts (Phase 40): `--sched <path>` explicit > overlay (`--contracts`/`$PLAY_LAUNCH_CONTRACTS`/XDG/`/etc`) > provider sidecar next to the launch file — auto-applied at `launch`/`run`/`up` when `--sched` is absent. `play_launch check --sched --explain` prints the merged plan with per-node provenance (override/derived/default); `play_launch contract eject <pkg> <file>` copies the resolved provider contract+platform file into the overlay tree for editing, and `play_launch contract capture <run-dir> --model <m.yaml>` writes a first contract's STRUCTURE from a recorded run for a system that has none (issue #0044) — both print or copy, neither invents a requirement (both verbs also exist on the developer-only `ros-launch-resolve` binary — same `ros_launch_resolve::verbs::*` implementation, two thin CLI wrappers). **The legacy `system.toml` scheduling schema is gone** (phase 41.6, rlm v0.3.0): a `.toml` platform file is refused naming the v2 form, and `mapper: manual` derives nothing, so a v2 file's `overrides:` are the whole schedule (nano-ros's own `system.toml` is a different format; its `[tasks.*]` (spelled `[tiers.*]` before rlm v0.3.10, refused since v0.3.11 naming the new key; `migrate` rewrites it) reach rlm through `--system` as `sched::TaskDef`); `--sched-apply off|warn|strict` unchanged (Phase 38: the apply sweep covers every TID, delegated to the CAP_SYS_NICE `play_launch_rt_helper` so `play_launch` itself stays unprivileged). User guide: `docs/guide/rt-scheduling.md`; schema: the manifest repo's `docs/scheduling.md`; design of record: `docs/superpowers/specs/2026-07-16-rt-config-v2-design.md`.
+- **Scheduling spec** (the `ros-launch-manifest` repo's `sched/` crate, a git dependency — see Repository Layout): portable scheduling schema shared with nano-ros. **Phase 41 v2 model (current default)**: a `<stem>.system.<target>.yaml` platform file names a `SchedMapper` (`rate_monotonic`, `deadline_monotonic`, or `manual`) that **derives** per-node priorities from launch+contract facts (rates/deadlines/`criticality`); `resources` supplies platform facts (e.g. `rt_priority_band`), `overrides` pins specific nodes (always beats derived). Platform files ship through the same provider-sidecar + user-overlay **channels** as contracts (Phase 40): `--sched <path>` explicit > overlay (`--contracts`/`$PLAY_LAUNCH_CONTRACTS`/XDG/`/etc`) > provider sidecar next to the launch file — auto-applied at `launch`/`run`/`up` when `--sched` is absent. `play_launch check --sched --explain` prints the merged plan with per-node provenance (override/derived/default); `play_launch contract eject <pkg> <file>` copies the resolved provider contract+platform file into the overlay tree for editing, and `play_launch contract capture <run-dir> --model <m.yaml>` writes a first contract's STRUCTURE from a recorded run for a system that has none (issue #0044) — both print or copy, neither invents a requirement (both verbs also exist on the developer-only `ros-launch-resolve` binary — same `ros_launch_resolve::verbs::*` implementation, two thin CLI wrappers). **The legacy `system.toml` scheduling schema is gone** (phase 41.6, ros-contract v0.3.0): a `.toml` platform file is refused naming the v2 form, and `mapper: manual` derives nothing, so a v2 file's `overrides:` are the whole schedule (nano-ros's own `system.toml` is a different format; its `[tasks.*]` (spelled `[tiers.*]` before ros-contract v0.3.10, refused since v0.3.11 naming the new key; `migrate` rewrites it) reach ros-contract through `--system` as `sched::TaskDef`); `--sched-apply off|warn|strict` unchanged (Phase 38: the apply sweep covers every TID, delegated to the CAP_SYS_NICE `play_launch_rt_helper` so `play_launch` itself stays unprivileged). User guide: `docs/guide/rt-scheduling.md`; schema: the manifest repo's `docs/scheduling.md`; design of record: `docs/superpowers/specs/2026-07-16-rt-config-v2-design.md`.
 - **Phase 60 — the full Linux policy surface.** The apply layer is
   `sched_setattr(2)`, not `sched_setscheduler(2)`: the latter cannot express
   `SCHED_DEADLINE`, uclamp, or any `sched_flags` value. `libc` has neither the
@@ -500,7 +500,7 @@ from the handle skipped the E2E hooks in every Python node); and a configured
 section with an unreadable table or no library refuses the launch, since a
 receiver that expects frames would otherwise see silence. Fault injection
 (`PLAY_LAUNCH_E2E_FAULT`) exists only in a `--features fault-injection` build.
-Since rlm v0.3.63 a contract states the same thing (`topics.<t>.e2e:
+Since ros-contract v0.3.63 a contract states the same thing (`topics.<t>.e2e:
 { data_id }`, the carrier in the platform file's `realization.topics`):
 `e2e::with_model` merges the model's protected topics into the section's
 table (or builds one with no section), writes it to the run's
@@ -569,7 +569,7 @@ play_log/<timestamp>/
 │   ├── chains.json                 # carried edges (a node re-sent a stamp it took),
 │   │                               #   sampled edges, chains, data age per topic
 │   │                               #   (phase 88), loop latency per topic on a
-│   │                               #   feedback loop (`loops`, rlm v0.3.52)
+│   │                               #   feedback loop (`loops`, ros-contract v0.3.52)
 │   ├── monitor.json                # how long an event waited to be judged (W4)
 │   ├── callbacks.json              # each real-time callback: runs, CPU time, blocking
 │   ├── locks.json                  # how long the middleware held each lock, per real-time
@@ -820,7 +820,7 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
 ## Key Recent Changes
 
 - **2026-12-23**: **How often an endpoint is created, judged at run time**
-  (rlm register K36, #66). A contract's `count` (absent: 1) and `created`
+  (ros-contract register K36, #66). A contract's `count` (absent: 1) and `created`
   (`init`, the default: exactly `count` by the node's first spin;
   `deferred`: at most `count` in all) are counted from the interceptor's
   publisher and subscription inits, keyed by the creating node
@@ -865,17 +865,17 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   under `tmp/` shares colcon's target directory and gives meaningless
   results (the first run did).
 
-- **2026-12-22**: **rlm v0.3.65: a reaction no fault starts, and the
-  earliest route's two short bounds** (rlm #71, #79, K46; issue 0140).
+- **2026-12-22**: **ros-contract v0.3.65: a reaction no fault starts, and the
+  earliest route's two short bounds** (ros-contract #71, #79, K46; issue 0140).
   `reaction-unreachable` refuses a reaction path released by the input it
   reacts to when only the node's clock notices that input's silence
   (`mechanism: application`, `on:` omission or loss), and a timer path that
   does not read a `sampled: true` input; `manifest_loader::reaction_facts`
-  computes rlm's `ReactionFacts` after the platform file is folded in, and
+  computes ros-contract's `ReactionFacts` after the platform file is folded in, and
   `unreachable_why` names which reason applies. The reaction walk drops such
   a path where the fault is on its input, and charges a timer path named as
   the reaction its tick past the guard too. Both route searches
-  (`critical_path_with`, `loop_route`) go through `longest_or_first`, rlm
+  (`critical_path_with`, `loop_route`) go through `longest_or_first`, ros-contract
   derive's rule: a vertex has a FIRST and a LAST instant, a read through a
   cache (or a hop no declared path accounts for) counts from the writer's
   LAST, and an input published inside the scope is charged its link
@@ -999,15 +999,15 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
 
 - **2026-12-21**: **A guarantees ledger for Linux**
   (`docs/design/linux-guarantees.toml`, page `docs/guide/guarantees.md`).
-  rlm's `docs/design/guarantees.toml` is the shared ledger, and one cell of
+  ros-contract's `docs/design/guarantees.toml` is the shared ledger, and one cell of
   it speaks for nano-ros and play_launch together. Ours gives the Linux
-  verdict for each of rlm's properties, under rlm's ids, plus host
-  properties rlm has no row for (`H2` CPU partition, `H4` memory limits,
-  `H5` crash containment; the other four became rlm's P19-P22 in v0.3.64). `scripts/linux_guarantees.py` reads both, at the PINNED tag,
+  verdict for each of ros-contract's properties, under ros-contract's ids, plus host
+  properties ros-contract has no row for (`H2` CPU partition, `H4` memory limits,
+  `H5` crash containment; the other four became ros-contract's P19-P22 in v0.3.64). `scripts/linux_guarantees.py` reads both, at the PINNED tag,
   and generates the page; `just check-guarantees` (in `just check`) gates
   it, `just gen-guarantees` rewrites it. Three things a later change must
-  keep: titles, `lean` cells and evidence rlm already cites are merged from
-  rlm, never copied here; a cell that contradicts an rlm `done` needs
+  keep: titles, `lean` cells and evidence ros-contract already cites are merged from
+  ros-contract, never copied here; a cell that contradicts an ros-contract `done` needs
   `disputes_rlm` (none today); and `issues` lists
   open GitHub issues (read with `gh`), so closing one fails the check until
   the cell is read again. A change that closes or opens a gap (a new monitor, a rule, an
@@ -1028,14 +1028,14 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   `graph_endpoints.rs` checks node -> topic -> Back -> Back -> Forward and
   a collapse undone by Back.
 
-- **2026-12-19**: **The run-time monitors of rlm v0.3.55** (registers K38,
+- **2026-12-19**: **The run-time monitors of ros-contract v0.3.55** (registers K38,
   K39; issues #0125, #0131). `outages-runtime`: `OutageMonitor` counts
   outage episodes (`check_episode`): one starts where a gap between
   on-time takes passes the topic's nominal gap
   (`consequence::outage_nominal_gap_ms` over the producing timers of the
   whole tree, `view::model_timer_producers`), once per gap, and more than
   `max` in a half-open window of `in` is a violation; `outages-unverified`
-  (log only) without a jitter or `max_latency`. rlm's `k39-*` traces run
+  (log only) without a jitter or `max_latency`. ros-contract's `k39-*` traces run
   in `rlm_trace_conformance`. `source-latency-runtime` times a publish at
   an origin against its stamp on the wall clock (the engine's
   `realtime_offset_ns`); no stamp, or one more than an hour off
@@ -1044,7 +1044,7 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   publisher is expected, whether or not `max_outage` is stated; and an
   external topic's `source_latency` is not monitored (#0131 open).
 
-- **2026-12-19**: **Earliest routes** (rlm v0.3.54, autoware-contract #119).
+- **2026-12-19**: **Earliest routes** (ros-contract v0.3.54, autoware-contract #119).
   An event chain's `route: earliest` judges its bounds on the route that
   delivers first. `manifest_graph::critical_path`, `critical_path_with` and
   `loop_route` take a `ChainRoute`: `replaces` picks the later arrival on
@@ -1054,7 +1054,7 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   `check_scope_path_critical_path` reads `PathDecl::chain_route()` and
   emits `chain-latest-route` (info) with the latest route beside an
   earliest verdict; `path-exclusion` walks the selected route;
-  `model_builder` lowers `route` so rlm's `resolve_chains` ranks the
+  `model_builder` lowers `route` so ros-contract's `resolve_chains` ranks the
   same route; `ScopePathView::earliest` makes `check_max_latency` judge
   only the first output per input stamp (`chain_first_out`, the last
   `EARLIEST_STAMPS_KEPT` = 256 stamps). Without the key every verdict is
@@ -1066,10 +1066,10 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   planner route is reported as info.
 
 - **2026-12-19**: **Deployment link bounds, lazy lets, deviations under a
-  dropped item** (rlm v0.3.53). `links.<l>.max_transport` reads the launch
-  tree like any duration (rlm `LinkDecl::max_transport` is now
+  dropped item** (ros-contract v0.3.53). `links.<l>.max_transport` reads the launch
+  tree like any duration (ros-contract `LinkDecl::max_transport` is now
   `Option<Bound>`; `model_builder::link_contract` charges 0 for an
-  unresolved one, which the value rules already report). rlm's
+  unresolved one, which the value rules already report). ros-contract's
   `filter_manifest` records what each `if:`/`unless:` drops in
   `Manifest::undeclared` (event chains and node paths included);
   `contract_values::parse_scope_instance` reports
@@ -1117,7 +1117,7 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   and node-card counts have `node --test` unit tests in `tests/web/`, run
   by `just check-web-ui`.
 
-- **2026-12-19**: **Feedback loops** (rlm v0.3.52, rlm
+- **2026-12-19**: **Feedback loops** (ros-contract v0.3.52, ros-contract
   `docs/design/feedback-loops.md`, reviewed by nros 142 as RFC-0155's
   owner). An event chain whose one input topic is its one output is a
   feedback loop; `max_latency` bounds the time from a publication of the
@@ -1126,7 +1126,7 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   overwrite). Static: `manifest_graph::loop_route` splits the paths that
   publish the topic into a start (the stimulus, charged 0) and an end, so
   the route runs once around with sampled reads as hops (fewest kept), the
-  same rule as rlm derive's `loop_path`;
+  same rule as ros-contract derive's `loop_path`;
   `a_feedback_loop_takes_the_same_route_in_both_derivations` pins the
   parity on `contract_feedback_loop` (152 ms). A loop of triggering hops
   alone is an algebraic loop: `causal-dag` names it, the loop chain is
@@ -1146,33 +1146,33 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   at a cache the timer reads (`index_with_two_independent_chains`).
 
 - **2026-12-18**: **A path names the sampled inputs it reads, and a
-  chain's stimulus costs the scheduler nothing** (rlm v0.3.50; design
+  chain's stimulus costs the scheduler nothing** (ros-contract v0.3.50; design
   issue 65 and ros-launch-manifest#18, decided with nano-ros RFC-0155 D15;
   autoware-contract #31, #120). `paths.<p>.reads: [<sub>]` lands a sampled
-  input on the paths that read it (rlm `paths_reading`; else the node's
+  input on the paths that read it (ros-contract `paths_reading`; else the node's
   timer paths, as before), in `critical_path`'s sources and sampled edges
   and in the reaction walk (`reading_paths`). The read waits for the
-  reader's next release, `GlobalDataflowGraph::read_wait_ms` over rlm's
+  reader's next release, `GlobalDataflowGraph::read_wait_ms` over ros-contract's
   `consequence::read_wait_ms`: a timer's period plus jitter (its vertex
   cost, as before), or an input-triggered reader's trigger gap, charged on
   the edge (`waits`) or at the route's start (`ScopeSubgraph::start_wait`)
   and counted in the sampling cost; unknown is `read-wait-unknown` (info),
   never zero. The graph carries `topic_rate_hz` (derived, else written)
   for it. A source that arrives at no cost now joins the route (`>=`), so
-  a chain's route names its stimulus, as rlm's `derive` does. The model
-  carries `PathContract::reads`. The scheduler side: rlm marks the stimulus
+  a chain's route names its stimulus, as ros-contract's `derive` does. The model
+  carries `PathContract::reads`. The scheduler side: ros-contract marks the stimulus
   `ElementRole::Stimulus`, which `chain_feasibility` skips, so
   `sched:chain-infeasible` and "feasible ON INCOMPLETE EVIDENCE" no longer
   count it, and the ranking is unchanged. Fixture `contract_chain_reads`.
   A sampled subscription that also triggers a path (an rclcpp callback
-  that stores the message; rlm's `sampled-triggering`, a warning) is two
+  that stores the message; ros-contract's `sampled-triggering`, a warning) is two
   facts: the triggered path runs once per message and counts as any
   triggered path does (rate derivation, ranking), and the paths that read
   the cache take the data on, so the reaction walk follows both
   (`from_topic_walk`; fixture `contract_reaction_store`). On the nominal
-  route too (rlm v0.3.51, RFC-0155 D3 as amended): `build_path_graph_with`
+  route too (ros-contract v0.3.51, RFC-0155 D3 as amended): `build_path_graph_with`
   makes a sampled edge's triggered consumers ordinary triggering hops in
-  every search and adds the reads only in the sampled one, the same as rlm
+  every search and adds the reads only in the sampled one, the same as ros-contract
   derive's `build_path_graph`; `a_storing_path_takes_the_same_route_in_both_derivations`
   pins the parity on `contract_chain_store_route`. So `sampled: true` on a
   subscription that also triggers a path does not break a route's loop
@@ -1187,7 +1187,7 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   it. It used to be charged `period + exec`, so the LiDAR `scan_to_cloud`
   chains read 100 ms of sampling and were reported structurally
   infeasible. A clock after the stimulus (a timer reading the data as
-  `sampled: true`) is still charged. The scheduler side followed in rlm
+  `sampled: true`) is still charged. The scheduler side followed in ros-contract
   v0.3.50 (entry above). The route still names the stimulus first,
   charged 0. Fixture `contract_chain_stimulus`.
 
@@ -1195,7 +1195,7 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   (nano-ros #7043). After the passes, each migrated contract is parsed
   (`parse_manifest_str`); one that still does not parse is `error:
   <file>:<line>: <error>` and exit 2, with or without `--write`. The exit
-  code is not taken from rlm's `Migration::skipped`, which also carries
+  code is not taken from ros-contract's `Migration::skipped`, which also carries
   "rewritten, check this" notes; those stay warnings, now with a line
   where the key is found (`skip_line`, `manifest_loader::contract_line`).
 
@@ -1221,7 +1221,7 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   its own safe state's route** (autoware-contract #78, #32).
   `walk_reaction_at` enumerated every simple route to keep the longest, so
   a ladder of K diamonds cost 2^K and the Autoware planning_simulator
-  check went past 40 minutes; with rlm v0.3.49 (7384b7c, rate derivation,
+  check went past 40 minutes; with ros-contract v0.3.49 (7384b7c, rate derivation,
   same shape) it is 9 s. Each `(node, path, sampled, commanded)` state is
   walked once per walk (`Lap::paths`, `topics`, `services`), cycles are
   cut where first met, and the old 16-hop cap is gone. Two route rules:
@@ -1232,16 +1232,16 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   Autoware's `mrm_supervision_lost` went from a 3039 ms route through
   planning to handler -> emergency stop operator -> gate (180 ms).
   Fixture `contract_level_route`; `the_reaction_walk_is_linear_in_the_graph`
-  (a timed source, so it covers rlm v0.3.49's rate derivation too).
+  (a timed source, so it covers ros-contract v0.3.49's rate derivation too).
 
-- **2026-12-17**: **Transmission quality stated in time** (rlm v0.3.48,
+- **2026-12-17**: **Transmission quality stated in time** (ros-contract v0.3.48,
   nano-ros #6880, register K35). A subscriber's `max_age` is gone: it
   split into `max_latency` (one hop, publish to take; a later take counts
   as lost) and `max_outage` (the longest time with no on-time take), and a
   topic's and an event chain's `drop` are gone for `max_outage`,
   `availability: { min, over }` and `topics.<t>.lossless`. Static: the
   merged-graph `drop-tightness` is `outage-tightness`
-  (`check_scope_path_outage_tightness`, rlm's `judge_outage_hop` with the
+  (`check_scope_path_outage_tightness`, ros-contract's `judge_outage_hop` with the
   route latency charged from the hop's take to the end's); the FDTI's
   omission and loss read `max_outage` (only where the node evaluates it,
   `diagnostics` or `application`) and late reads `max_latency`;
@@ -1265,11 +1265,11 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   conformance traces drive `RuleEngine::set_expected`.
 
 - **2026-12-10**: **Contract semantics: the first register fixes, and
-  facts per target** (rlm v0.3.37; design rlm
+  facts per target** (ros-contract v0.3.37; design ros-contract
   `docs/design/contract-semantics.md`, register K1, K2, K4, K9, K10, K11,
-  K12). One computation of each consequence lives in rlm
+  K12). One computation of each consequence lives in ros-contract
   (`types::consequence`): the topic-rate derivation the resolver used to
-  carry (`derive_topic_rates` now implements rlm's `RateGraph` over the
+  carry (`derive_topic_rates` now implements ros-contract's `RateGraph` over the
   merged index) and the sampling cost. The merged graph's
   `sync-feasibility` is the authoritative copy (the per-manifest one is
   dropped like `dangling-entity`) and reads derived rates, a written rate
@@ -1292,50 +1292,50 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   lines, not violations, so `--enforce-rules strict` does not fail on an
   unverifiable bound; and a subscription is charged for loss only from its
   first take, since before that it may not have been matched.
-  Also (rlm v0.3.38): `rate-hierarchy`, per scope and merged, reads a
+  Also (ros-contract v0.3.38): `rate-hierarchy`, per scope and merged, reads a
   written topic rate only where the graph derives none, since a publisher's
   `min_rate` below the rate its own timer produces is a loose bound, not an
   error; a derived rate is judged by `min-rate-mismatch` and
   `derived-rate-hierarchy` (the merged rule now runs after the derivation).
-  `drop-tightness` calls rlm's one clause set (`judge_drop_route`, with the
+  `drop-tightness` calls ros-contract's one clause set (`judge_drop_route`, with the
   union-bound sum). Register K13's monitors: `max-jitter-runtime`,
   `arrival-curve-runtime` (a token bucket, the most permissive curve among a
   topic's subscribers) and `dwell-runtime` (the ceiling only).
   `measure` also prints `measured.timers` (largest gap minus period), and
-  the resolver's tests run rlm's conformance suite at the pinned tag
+  the resolver's tests run ros-contract's conformance suite at the pinned tag
   (`resolve/tests/rlm_conformance.rs`). `check`'s terminal output re-runs
-  rlm's per-manifest rules only for spans; findings the loader adds (a
+  ros-contract's per-manifest rules only for spans; findings the loader adds (a
   target's link judgement, a realization note) are appended, or they showed
   in `--format json` and the totals but not on the terminal.
-  Also (rlm v0.3.39, lexical D6 and D10): every quantity reads one number
+  Also (ros-contract v0.3.39, lexical D6 and D10): every quantity reads one number
   (the YAML 1.2 float, so `1e3ms`, `.5ms`, `5.ms`), an optional ASCII
   space and a unit from rlx's table; micro is `u` (`µs` is refused naming
   `us`), a duration takes `min`/`h`, and a unit power is digits only. A
   `$(var <name>)` name is stock `launch`'s argument less whitespace, after
   exactly `$(var `, in every position (substitution, QoS, conditions,
   value expressions).
-  Also (rlm v0.3.40, F1a and K13): rlm's conformance suite carries
+  Also (ros-contract v0.3.40, F1a and K13): ros-contract's conformance suite carries
   run-time cases, and `runtime_enforcement::tests::rlm_trace_conformance`
-  feeds each trace to the engine, so a monitor that disagrees with rlm's
+  feeds each trace to the engine, so a monitor that disagrees with ros-contract's
   definition fails here. A subscriber's `min_rate` is judged at the take
-  (`sub-rate-runtime`, `sub-rate-unverified`) with rlm's
+  (`sub-rate-runtime`, `sub-rate-unverified`) with ros-contract's
   `sub_rate_tolerance_ms` (timer jitter plus the link's measured
   transport, `LinkContract::measured_max_ms`), and an event chain's `miss`
   window by `timing::MissMonitor` (`miss-window-runtime`,
   `miss-consecutive-runtime`). Two things a later change must keep: a
   `miss` counts activations only from the chain's first matched output,
   since a chain that does not carry stamps would otherwise miss every
-  time; and the loader's measured-timer fold is rlm's
-  `Measured::fold_timers`, not a copy. rlm's `docs/design/audit.md` filed
+  time; and the loader's measured-timer fold is ros-contract's
+  `Measured::fold_timers`, not a copy. ros-contract's `docs/design/audit.md` filed
   K14 to K33, several of them in this repository (K15, K17, K23, K28 to
   K31).
-  Also (rlm v0.3.41, nano-ros #6232): `migrate` deletes a realization key
+  Also (ros-contract v0.3.41, nano-ros #6232): `migrate` deletes a realization key
   a contract can no longer state (`fault_reaction.mechanism`, a
   supervision's `mechanism`/`early`/`resume`, a miss's `action`) and
-  writes it into each `--platform <file>` (rlm's
+  writes it into each `--platform <file>` (ros-contract's
   `merge_platform_entries`), else prints it; it used to only report
   them, leaving a contract that still did not parse.
-  Also (F6, rlm register K15, K17, K23, K28, K29, K31): the runtime
+  Also (F6, ros-contract register K15, K17, K23, K28, K29, K31): the runtime
   monitors judge each endpoint by its own declaration. A publish or take
   is matched to its declared endpoint through the node that created it
   (`handle_owner`, from `EndpointOwner`), and an undeclared endpoint is
@@ -1349,7 +1349,7 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   endpoint whose owner is unknown falls back to the weakest bound on its
   topic, never another endpoint's tighter one; and `final-element-silent`
   still uses ten median gaps where no `on_silence.after` is stated.
-  Also (rlm v0.3.42, registers K18 to K33): the root `version:` key is
+  Also (ros-contract v0.3.42, registers K18 to K33): the root `version:` key is
   deprecated and stripped from every fixture; a contract's `min_latency`
   and a link's `clock` are deprecated. `measure` writes the platform
   file's `measured.paths` (`max`, `min`) and `measured.ages` (an age timed
@@ -1369,9 +1369,9 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   read nothing, while their unit tests passed on samples in the same wrong
   shape. A reader of that file parses `interception::measure::Record`'s
   shape, and a test sample is checked against a real run's line.
-  Also (rlm v0.3.43, K26 and K16): rlm's 4.3 defines every key the
+  Also (ros-contract v0.3.43, K26 and K16): ros-contract's 4.3 defines every key the
   checker judges. The merged-graph `qos-match` refuses an offered
-  `deadline` longer than the requested one, through rlm's
+  `deadline` longer than the requested one, through ros-contract's
   `qos::period_mismatches` (which also carries the lease check), and
   the merged `rate-hierarchy` judges `max_rate` against the effective
   topic rate (derived, else written; `check_cross_scope_max_rate`), a
@@ -1379,17 +1379,17 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   reads a written rate only where nothing derives one. K16: a
   subscriber's `max_age` is no liveness bound; only a subscriber with a
   `fault_reaction` judges silence.
-  Also (rlm v0.3.45, K34): `fault_reaction.reaction` may be a timer path
+  Also (ros-contract v0.3.45, K34): `fault_reaction.reaction` may be a timer path
   (a watchdog). `reaction-unreachable`, `reaction-within` and the
-  reaction walk's first hop all go through rlm's
+  reaction walk's first hop all go through ros-contract's
   `consequence::reaction_start`/`reaction_hop_ms`: a polled reaction
   costs one period plus jitter on top of `max_latency`, inside `within`.
-  rlm's condition cleanup keeps an `external:` service or action (the
+  ros-contract's condition cleanup keeps an `external:` service or action (the
   #0119 wrapper is gone), and `manifest_graph.rs` takes the route ends
   `derive/src/graph.rs` takes (#0116 in both).
 
 - **2026-12-06**: **The phase 107 old spellings are refused** (phase 107
-  R+1 and R+2 in one release, by decision, as S3's; rlm v0.3.36). Each is
+  R+1 and R+2 in one release, by decision, as S3's; ros-contract v0.3.36). Each is
   a parse error naming its replacement and `play_launch migrate`, so
   `check` exits 3 on one: `acknowledged:`, a subscriber's `state:` and
   `on_violation:`, a top-level `min_interarrival`, a timer's
@@ -1413,12 +1413,12 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   `write_supervised_contract`, which moves `mechanism`/`early`/`resume`
   into the copied platform file, so a refused `early` is reported as a
   platform-file parse failure (exit 1), not a refused contract (exit 3);
-  and `check_spellings` and rlm's spelling helpers stay, idle, for the next
+  and `check_spellings` and ros-contract's spelling helpers stay, idle, for the next
   rename, while `migrate` keeps every phase 107 rewrite for good. The
   2026-12-05 entry below describes release R, when these still read.
 
 - **2026-12-05**: **Phase 107 release R: the standard's words, and
-  realization in the platform file** (rlm v0.3.31-v0.3.35; design
+  realization in the platform file** (ros-contract v0.3.31-v0.3.35; design
   `docs/roadmap/phase-107-contract-layering.md`). New spellings read
   everywhere, old ones with one `deprecated-spelling` warning (now printing
   `DeprecatedSpelling::note` for a key that moves rather than renames):
@@ -1509,7 +1509,7 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   case's `ENV` file.
 
 - **2026-11-17**: **How a launch ends matches `ros2 launch`** (#0084,
-  #0090; rlm `NodeInstance::{sigterm_timeout, sigkill_timeout,
+  #0090; ros-contract `NodeInstance::{sigterm_timeout, sigkill_timeout,
   shutdown_on_exit_codes}`, pyexec C ABI 14, Python dump format 4).
   Shutdown sends the group SIGINT, still staggered and still after leaving
   the ROS graph (2026-10-15), and each actor runs launch's ladder on its own
@@ -1541,7 +1541,7 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   `SubstitutionFailure`. A new mock substitution needs both.
 
 - **2026-11-16**: **The S3 old spellings are refused** (phase 104 S3 R+1
-  and R+2 in one release, by decision; rlm v0.3.27, model schema 6). Each
+  and R+2 in one release, by decision; ros-contract v0.3.27, model schema 6). Each
   is a `removed` field-table row naming its replacement and `migrate`, so
   `check` exits 3 on one; the consumer refuses the one the parser cannot
   see, a mode under a client's `reaction:` (`error[reaction-names-mode]`
@@ -1559,15 +1559,15 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   `deprecated_spellings` stay for the next rename, idle; and `migrate`
   still rewrites every S3 spelling, for good.
 
-- **2026-11-16**: **QoS enum values are checked** (issue #0083, rlm
+- **2026-11-16**: **QoS enum values are checked** (issue #0083, ros-contract
   v0.3.26). `reliability`/`durability`/`history`/`liveliness` take a value
   from the ROS 2 set (`system_default`, `best_available` included) or
   exactly `$(var <arg>)` naming a contract arg, evaluated per scope; the
-  match is rlm's `qos::compatible` in both layers, and an unknown value is
+  match is ros-contract's `qos::compatible` in both layers, and an unknown value is
   never compatible. An args failure is `error[manifest-args]` (counted as a
   refused contract), not a `warn!` that dropped the file.
 - **2026-11-17**: **What a process starts in and under matches `ros2
-  launch`** (#0085, #0087, GitHub #27; rlm v0.3.28 `NodeInstance::{env_unset,
+  launch`** (#0085, #0087, GitHub #27; ros-contract v0.3.28 `NodeInstance::{env_unset,
   launch_prefix, cwd}`, pyexec C ABI 12, Python dump format 3). Two rules a
   later change must keep: **an unset is not a missing key** — the overlay
   records `None`, and the spawn removes `env_unset` from what play_launch
@@ -1583,12 +1583,12 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   The dumper used to leave a launch file's `<set_env>`/`<unset_env>` in
   play_launch's own `os.environ`, reaching every process; it restores it.
 
-- **2026-11-15**: **The S3 relocations** (phase 104, rlm v0.3.24 and
-  v0.3.25; decisions in rlm `docs/design/grammar-revision/README.md`, after
+- **2026-11-15**: **The S3 relocations** (phase 104, ros-contract v0.3.24 and
+  v0.3.25; decisions in ros-contract `docs/design/grammar-revision/README.md`, after
   "S3 decisions"). `policy:` is deprecated for `check --deny <rule>`
   (`verbs/check.rs::deny`, run after `--strict` and before `acknowledged:`,
   so a denied finding cannot be acknowledged); a client names a link
-  (`cli.<e>.link`, resolved into `max_transport` by rlm's `apply_links`, so
+  (`cli.<e>.link`, resolved into `max_transport` by ros-contract's `apply_links`, so
   no reader here changed) and a client's or a service's own `max_transport`
   is deprecated; `integrity_levels:` is deprecated for `use:` of a profile;
   `observes:` is `{ input, reached }` and `early.drop` is `early.decrease`,
@@ -1598,53 +1598,53 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   over `deprecated_spellings`. `migrate` now repeats passes until nothing
   changes. Two things a later change must keep: `vehicle.braking.rlx` is
   not edited for wording, since its hash is what every `rlm.lock` pins; and
-  `docs/extension-reference.md` in rlm is generated from the `.rlx` files.
+  `docs/extension-reference.md` in ros-contract is generated from the `.rlx` files.
 
-- **2026-11-15**: **The S3 renames** (phase 104, rlm v0.3.19 to v0.3.22;
-  decisions in rlm `docs/design/grammar-revision/README.md`, "S3
+- **2026-11-15**: **The S3 renames** (phase 104, ros-contract v0.3.19 to v0.3.22;
+  decisions in ros-contract `docs/design/grammar-revision/README.md`, "S3
   decisions"). One key per meaning: `capabilities:` (was `functions:`), a
   hazard's `leaves:` (was `enters:`, which `supervise.enters` uses for the
   opposite direction; rules `leaves-unknown-mode`, `leaves-not-removed`), a
   client's `enters: <mode>` beside `reaction: <chain>`, `event_chains:`
   (was a manifest level's `paths:`; a node's `paths:` keep the word), and
   rates as values with a unit (`min_rate: 100Hz`, `rate:`, never a bare
-  number). Every old spelling reads for one release: rlm's parser notes
+  number). Every old spelling reads for one release: ros-contract's parser notes
   it in `Manifest::deprecated_spellings` and `value_rules::check_spellings`
   is the one warning loop (plus the consumer-only case, a client's mode
   under `reaction:`); `migrate` rewrites each. Three things a later change
   must keep: diagnostic paths name the CURRENT key (`hazards.<h>.leaves`,
   `event_chains.<c>...`, `...min_rate`) while `site()` finds the line the
-  file wrote, through rlm's `SpanIndex` aliases and `leaves_key`; the model
+  file wrote, through ros-contract's `SpanIndex` aliases and `leaves_key`; the model
   and the Rust field names did not move (`*_rate_hz`, `scope_paths`,
   `HazardDecl::enters`, `Manifest::functions`), so `model_builder` maps the
   new contract keys onto them (`model_field`, a resolved override's
-  `field`); and an override's rate value is carried in Hz by rlm, so
+  `field`); and an override's rate value is carried in Hz by ros-contract, so
   `set_endpoint_field` still reads a number. v0.3.22 moved `supervision:
   { tick, switch }` to the target's platform file: `check`, `resolve` and
   the model path resolve it BEFORE `load_manifests`
   (`sched_loader::platform_supervision` into
   `ContractSources::supervision`), because the overrun rows are built while
   loading; a contract's copy is read only where no platform file states
-  the terms. And a deprecation's schedule counts published releases (rlm
-  `rule_names::PUBLISHED`): add the rlm tag there when a play_launch
+  the terms. And a deprecation's schedule counts published releases (ros-contract
+  `rule_names::PUBLISHED`): add the ros-contract tag there when a play_launch
   release that pins it is published, or the overdue tests drift.
 
 - **2026-11-14**: **`tolerance` removed, an inline subscriber transport
-  deprecated** (phase 104 S1's last two decisions, rlm v0.3.16). A path's
+  deprecated** (phase 104 S1's last two decisions, ros-contract v0.3.16). A path's
   `tolerance` is `sync.max_interval` under another name and is refused;
   `migrate` folds it only into an existing `sync:`, never adding one,
   because `sync:` turns a fan-in's derived rate from the SUM of its inputs
   into their MIN. A subscriber's own `max_transport` was deprecated at
   v0.3.16 and is refused since v0.3.17: links are the one spelling, and `migrate` writes one directly (from a
   topic's value too). A deprecation no field-table row can carry (the
-  `Endpoint` row also serves a client's live `max_transport`) goes in rlm's
+  `Endpoint` row also serves a client's live `max_transport`) goes in ros-contract's
   `field_table::DEPRECATED_USES`, which the overdue test reads.
 
 - **2026-11-13**: **The grammar review's defects, and the removal release**
-  (phases 103 and 104 S1, rlm v0.3.15; design rlm
-  `docs/design/grammar-revision/`). rlm is the runtime-agnostic
+  (phases 103 and 104 S1, ros-contract v0.3.15; design ros-contract
+  `docs/design/grammar-revision/`). ros-contract is the runtime-agnostic
   specification, play_launch the Linux realizer, nano-ros the RTOS one: a
-  meaning is stated once in rlm and both follow. Refused now, each naming
+  meaning is stated once in ros-contract and both follow. Refused now, each naming
   its replacement (`migrate` rewrites them): `external_topics:`, a topic's
   `max_transport`, a path's `input:`, `exit.on`, `links.<l>.monitor`, and a
   mode in a hazard's `reaction:` (`reaction-names-mode`, the consumer's,
@@ -1668,7 +1668,7 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   every finding about a hazard ends `[requirement <id>]`
   (`tag_requirements`, run at the end of `load_manifests` and again in
   `check` after the findings it adds; idempotent). `mobile.protective_stop`
-  is an rlm reference extension (not bundled; fixtures ship a copy).
+  is an ros-contract reference extension (not bundled; fixtures ship a copy).
   Guides: `docs/guide/safety-function.md` (with Simplex as a pattern) and
   `docs/guide/fault-tolerance.md`. The evaluation is
   `docs/reports/safety-model/` (`generate.py` writes `results.md`). It
@@ -1676,13 +1676,13 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   startup complete, before any first publish was known, so `check
   --against` could never credit a restart from a real run (now rewritten
   while its rows change); a contract topic declared with only a type was
-  dropped by rlm's conditional cleanup and, once kept, not wired from the
-  remaps (fixed in rlm v0.3.14, which play_launch pins, and in
+  dropped by ros-contract's conditional cleanup and, once kept, not wired from the
+  remaps (fixed in ros-contract v0.3.14, which play_launch pins, and in
   `derive_topics_from_remaps`); and `reaction-unguarded` called a
   mode a reaction. Two things a later change must keep: the sentence
   leaves out levels the fault removes and overrun rows; and a predicate
   value in upper snake case is a constant name even when quoted (a known
-  gap, rlm).
+  gap, ros-contract).
 
 - **2026-11-09**: **The safety model at run time** (phase 102 M2,
   `runtime_enforcement/levels.rs`). The observer reads `FieldValue`
@@ -1702,7 +1702,7 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   the field index; and a level is entered in `recheck_modes`, which must
   run on a value change as well as a silence change.
 
-- **2026-11-08**: **The safety model's static checks** (phase 102 M1, rlm
+- **2026-11-08**: **The safety model's static checks** (phase 102 M1, ros-contract
   v0.3.13). Keys: `modes.<m>.commands`, `hazards.<h>.requirement`,
   `functions.<f>.m`, `independence:`, `topics.<t>.external: { side,
   on_silence }`, and `on:` gains `repetition`/`resequencing`/`insertion`.
@@ -1738,11 +1738,11 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   needed.
 
 - **2026-11-05**: **N6 at R+1, model schema 4, S1-S5 ids retired** (phase
-  98, rlm v0.3.9). A hazard's `guards:`, a subscriber's `ingress:`, a
+  98, ros-contract v0.3.9). A hazard's `guards:`, a subscriber's `ingress:`, a
   publisher's `on_demand:` and `trigger: spontaneous` are refused (exit 3)
   naming the new spelling and `migrate`; a platform file's `mapper:` is
   refused naming `priority_assignment:`; the M3 ids in `acknowledged:` are
-  `error[ack-renamed]`. rlm's `rule_names` carries a `Stage` per rename:
+  `error[ack-renamed]`. ros-contract's `rule_names` carries a `Stage` per rename:
   `acknowledge.rs` names the new spelling through `noticed`/`noticed_path`,
   which skip a `Retired` rename, so an S1-S5 old id is now plain
   `ack-stale`. The model is schema 4 (`monitors`/`MonitorContract`,
@@ -1753,15 +1753,15 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   `arrival_curve` since its phase 534 W3 (PR #3115).
 
 - **2026-11-04**: **The phase 98 old spellings are refused, and a gate
-  keeps the old words out** (phase 98 N4/N5, rlm v0.3.6). `severity_levels:`,
+  keeps the old words out** (phase 98 N4/N5, ros-contract v0.3.6). `severity_levels:`,
   a hazard's `severity:`, a mode's `window:` and a profile's
   `severity_scale:` are parse errors naming the new key and `migrate`
   (which still rewrites them); a contract using one exits 3, refused. An
   old rule id or path in `acknowledged:` is `error[ack-renamed]` naming the
-  new one (rlm `rule_names::accepted`, which maps no refused rename), not a
+  new one (ros-contract `rule_names::accepted`, which maps no refused rename), not a
   silent `ack-stale`; that message goes at the next release, per the
   schedule. `just check-terms` (`scripts/check_terms.py`, a `just check`
-  step; rlm has its own copy run by `cargo test`) fails on a retired word
+  step; ros-contract has its own copy run by `cargo test`) fails on a retired word
   in the guides, the README, a Rust string literal (placeholders removed,
   `#[cfg(test)]` skipped), clap help or a web UI literal, after a
   self-test that injects one word per kind. History is not scanned. Its
@@ -1771,20 +1771,20 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   carried edge is a TRIGGERED edge (`kind: "triggered"`, `triggered_hops`,
   `TriggeredEdge`); `chains.json` and `/api/chains/paths` carry
   `version: 2`, and `carried_hops` stays one release.
-  Same day, rlm v0.3.7 (N6 at release R): `monitors` (a hazard's
+  Same day, ros-contract v0.3.7 (N6 at release R): `monitors` (a hazard's
   `guards`), `arrival_curve` (`ingress`), `aperiodic` (`on_demand`,
   `trigger: spontaneous`) and the platform file's `priority_assignment:`
   (`mapper:`). An old spelling reads with one `deprecated-spelling`
-  warning, from rlm's `Manifest::deprecated_spellings` (one loop in
+  warning, from ros-contract's `Manifest::deprecated_spellings` (one loop in
   `value_rules.rs`, not a flag per key) or `PlatformFile::spelled_mapper`
   (a `sched_loader` warning). The MODEL's field names did not move, since
   nano-ros reads them; renaming them is a nano-ros PR and model schema 4.
-  rlm v0.3.8 (M3): rule ids `fault-reaction-time`, `degradation-level-time`
+  ros-contract v0.3.8 (M3): rule ids `fault-reaction-time`, `degradation-level-time`
   and `latency-bound-overflow` (were `...-budget` and `budget-overflow`);
   an old id in `acknowledged:` still matches this release, with a warning.
 
 - **2026-11-03**: **The contract vocabulary takes the standards' words**
-  (phase 98, rlm v0.3.3, design issue 57, rlm
+  (phase 98, ros-contract v0.3.3, design issue 57, ros-contract
   `docs/design/standard-names.md`). `hazards.<h>.severity` is `integrity`
   (an ASIL is an integrity level; ISO 26262's severity is the S0-S3 class
   it comes from), `severity_levels` is `integrity_levels`, a profile's
@@ -1800,13 +1800,13 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   `deprecated-spelling` warning and is then refused naming the new one
   (the schedule is the design doc's section 6; the model rewrite, the
   `removed` rows and `migrate` stay for good); a renamed rule id goes in
-  rlm's `types::rule_names` (`RENAMED_RULES`, and `RENAMED_KEYS` for a
+  ros-contract's `types::rule_names` (`RENAMED_RULES`, and `RENAMED_KEYS` for a
   path through a renamed key), because `acknowledged:` names ids and paths
   and would otherwise turn every acknowledged finding into `ack-stale`; and
   a "floor" that is a rate's or `min_latency`'s keeps its name, only the
   fallback sense became the minimal risk condition. Model schema 3.
 
-- **2026-10-31**: **The nano-ros seams close** (phase 96, rlm v0.3.0).
+- **2026-10-31**: **The nano-ros seams close** (phase 96, ros-contract v0.3.0).
   The legacy `system.toml` scheduling schema and its `.toml` bridge are
   removed (phase 41.6), and with them every `_us`/`_ms` duration alias and
   the bare-number leniency (phase 63 W6): a duration is written with a
@@ -1818,13 +1818,13 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   (`SystemModel::from_yaml_str` rewrites a schema-4 model's
   `execution.tiers` to `execution.tasks` and the legacy `_us` keys before
   the typed read); `manual` is now overrides-only, and an override
-  places a node in a task of its own name; and nano-ros mirrors rlm's task
+  places a node in a task of its own name; and nano-ros mirrors ros-contract's task
   types, so a change to them is a nano-ros change too.
 
 - **2026-10-27**: **A contract reads its numbers from the launch tree**
-  (phase 94, rlm v0.2.4; `ros/contract_values.rs`). `$(param …) <unit>`,
+  (phase 94, ros-contract v0.2.4; `ros/contract_values.rs`). `$(param …) <unit>`,
   `$(var … [@<node>]) <unit>` and `$(let …)` are evaluated per scope
-  instance BEFORE any rule reads the index: rlm's parser keeps each as an
+  instance BEFORE any rule reads the index: ros-contract's parser keeps each as an
   expression and leaves the key absent, and the contract is parsed a second
   time with the numbers in place, so no rule sees an expression. A
   configuration has no single value, so both parsers record a
@@ -1841,7 +1841,7 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   write-only; and `rt_av_demo` had not loaded on `main` since 0.20 made an
   implicit extension an error, which nothing ran to notice.
 
-- **2026-10-26**: **A contract acknowledges a finding** (phase 85 D8, rlm
+- **2026-10-26**: **A contract acknowledges a finding** (phase 85 D8, ros-contract
   v0.2.3, `ros/acknowledge.rs`). A root `acknowledged: [{ rule, at,
   reason }]` moves a matching warning or info out of the diagnostic lists
   into `ManifestIndex::acknowledged` (`ack[<rule>]`, counted apart); an
@@ -1853,7 +1853,7 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   is matched against every contract's entries -- a rule that wants
   per-file matching must emit per scope.
 
-- **2026-10-27**: **Service calls on a reaction route** (phase 95, rlm
+- **2026-10-27**: **Service calls on a reaction route** (phase 95, ros-contract
   v0.2.5/v0.2.6). A client states `timeout`/`on_timeout`/`on_rejected`, a
   server `idempotent`/`stale_after`; the walk records every call on every
   branch that reaches the sink (`ReactionWalk.calls`) and `judge_calls`
@@ -1870,9 +1870,9 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   Fast DDS differs between a request and its response's request id.
 
 - **2026-10-23**: **The vehicle keys are an extension, and derived bounds
-  reach the model** (phase 91 E8-E10, rlm v0.2.0). `entry_speed` and
+  reach the model** (phase 91 E8-E10, ros-contract v0.2.0). `entry_speed` and
   `settle: { decel, jerk }` are keys of `vehicle.braking`, bundled with the
-  checker (rlm `types::extension::BUNDLED`); the braking arithmetic in
+  checker (ros-contract `types::extension::BUNDLED`); the braking arithmetic in
   `value_rules.rs` is gone and `extensions::derived_settle` carries the
   settle rules for any extension. Without `use:` the extension still
   loads implicitly (`implicit_loads`, a plain number read as m/s), and so
@@ -1894,7 +1894,7 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   safe state, which only the floor row records (`settle_at`).
 
 - **2026-10-23**: **Severity profiles, ament packaging and `rlm.lock`**
-  (phase 91 E6/E7, rlm v0.1.71). A contract's `use:` names an rlx
+  (phase 91 E6/E7, ros-contract v0.1.71). A contract's `use:` names an rlx
   extension or a profile (`types::profile`, seven bundled); the scale and
   criticality map a scope's hazards use come from ONE place,
   `extensions::severity_scale` (profile, else `severity_levels:` in
@@ -1909,10 +1909,10 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   must keep: the reference profiles are bundled, so a name a test uses for
   "no such extension" must not be a profile's (`contract_ext_unknown` used
   `iec61511`); and the fixtures exercise only ASIL_B and ASIL_D, so the
-  iso26262 gate's power on the other levels is rlm's unit test.
+  iso26262 gate's power on the other levels is ros-contract's unit test.
 
 - **2026-10-22**: **A worst case is proved, not asserted** (phase 91 E5,
-  rlm v0.1.70). An extension's `worst_case: increasing in x` is what lets
+  ros-contract v0.1.70). An extension's `worst_case: increasing in x` is what lets
   the checker evaluate a derived bound at the contract's declared value and
   call it the worst; `rlx::prove` (Z3, feature `smt`) now proves each claim
   at the contract's point (`ros/extensions.rs::worst_case`): proved is a
@@ -2393,7 +2393,7 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   that had been answering for the resolver.** (#0059) `load_manifests` drops
   every per-manifest `dangling-entity` diagnostic because the cross-scope index
   is authoritative for them — and that index's loop covered `index.topics` and
-  `index.services` and never `index.actions`. rlm's own rule DOES check actions
+  `index.services` and never `index.actions`. ros-contract's own rule DOES check actions
   (an Error, "goals can't be processed"), so for actions alone the suppression
   removed a real check and nothing re-emitted it: a contract whose action
   nobody serves reported `1 clean, 0 with errors`, exit 0. Both halves are
@@ -2689,11 +2689,11 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   max over hazards. `severity_levels:` declares the scale (default ISO
   26262's `[QM, ASIL_A..ASIL_D]`); out-of-scale is `severity-unknown`, not
   the silent `None` the old parser had. The model carries it as
-  `Contracts.node_criticality`, and rlm's `derive` crate reads that before
+  `Contracts.node_criticality`, and ros-contract's `derive` crate reads that before
   any label. Since phase 90 G5 a label on a node a hazard reaches is an
   error, `derivable-criticality` (agrees) / `criticality-mismatch`
   (disagrees), fixed by deleting it; the severity-to-criticality map is
-  rlm's (`types::severity`, `Criticality::from_severity`). A node no hazard
+  ros-contract's (`types::severity`, `Criticality::from_severity`). A node no hazard
   reaches keeps its label — the underivable case, which is why the key stays live as
   `Kind::Consequence` (the pinned list is now two). `rt_av_demo`'s three
   `high` labels all derive from `drive_blind`; schedule byte-identical.
@@ -3141,7 +3141,7 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   and the hole was concrete: a node declaring only
   `srv: { lookup: { max_response: 5ms } }` reported `default (no timing facts)`
   and got `SCHED_OTHER` priority 0. It is a deadline, so it joins the
-  node's deadline fold (since phase 78 in rlm's `derive` crate, which
+  node's deadline fold (since phase 78 in ros-contract's `derive` crate, which
   `sched_derive::mapper_input_via_model` calls over the resolved model). The
   companion `response-blocking` rule is a one-line
   blocking argument, not response-time analysis: callbacks default to one
@@ -3507,7 +3507,7 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   (fork-join needs max-over-branches, feasibility sums); (3) the mapper
   design's fan-in rule ("longest-path-to-sink") has never had an input that
   would distinguish it from declaration order, because `push_segment_node`
-  (since phase 78 in rlm's `derive` crate, the rule the deleted private copy
+  (since phase 78 in ros-contract's `derive` crate, the rule the deleted private copy
   had) merges in declaration order and an authored chain never presents a
   fan-in;
   (4) **`sched_setattr(2)` returns EPERM when a thread's affinity mask does

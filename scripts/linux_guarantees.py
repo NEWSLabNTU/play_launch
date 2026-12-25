@@ -160,13 +160,13 @@ def check(ledger: dict, rlm: dict, files, tests: set[str], issues: set[int] | No
     shared = {p["id"]: p for p in rlm["property"]}
     ids = [p["id"] for p in ledger["property"]]
     errs += [f"{i}: listed twice" for i in sorted({i for i in ids if ids.count(i) > 1})]
-    errs += [f"{i}: in rlm's ledger and not here" for i in shared if i not in ids]
+    errs += [f"{i}: in ros-contract's ledger and not here" for i in shared if i not in ids]
     for prop in ledger["property"]:
         pid = prop["id"]
         if pid in shared:
-            errs += [f"{pid}: `{k}` is rlm's, do not write it here" for k in ("title", "lean") if k in prop]
+            errs += [f"{pid}: `{k}` is ros-contract's, do not write it here" for k in ("title", "lean") if k in prop]
         elif not re.fullmatch(r"H\d+", pid):
-            errs.append(f"{pid}: rlm has no such property, and a host property is H<n>")
+            errs.append(f"{pid}: ros-contract has no such property, and a host property is H<n>")
         else:
             errs += [f"{pid}: `{k}` is missing" for k in ("title", "lean") if k not in prop]
     for prop in merge(ledger, rlm):
@@ -199,13 +199,13 @@ def check(ledger: dict, rlm: dict, files, tests: set[str], issues: set[int] | No
             theirs = shared.get(pid, {}).get(col, {}).get("status")
             disputed = theirs == "done" and status != "done"
             if disputed and "disputes_rlm" not in cell:
-                errs.append(f"{at}: rlm says done and this says {status}; add `disputes_rlm` or fix it")
+                errs.append(f"{at}: ros-contract says done and this says {status}; add `disputes_rlm` or fix it")
             if not disputed and "disputes_rlm" in cell:
-                errs.append(f"{at}: `disputes_rlm`, but rlm no longer says done")
+                errs.append(f"{at}: `disputes_rlm`, but ros-contract no longer says done")
             if theirs in ("planned", "partial") and status == "done":
-                errs.append(f"{at}: done here, only {theirs} in rlm's ledger")
+                errs.append(f"{at}: done here, only {theirs} in ros-contract's ledger")
             if theirs is not None and (theirs == "n/a") != (status == "n/a"):
-                errs.append(f"{at}: {status} here, {theirs} in rlm's ledger")
+                errs.append(f"{at}: {status} here, {theirs} in ros-contract's ledger")
     return errs
 
 
@@ -337,13 +337,13 @@ monitor = { status = "partial", note = "x", evidence = [{ kind = "monitor-key", 
         got = run(led)
         assert any(want in e for e in got), f"self-test: {path}={value!r} gave {got}, wanted {want!r}"
 
-    broken([0, "id"], "P9", "in rlm's ledger and not here")
-    broken([0, "id"], "P9", "rlm has no such property")
-    broken([0, "title"], "mine", "is rlm's")
+    broken([0, "id"], "P9", "in ros-contract's ledger and not here")
+    broken([0, "id"], "P9", "ros-contract has no such property")
+    broken([0, "title"], "mine", "is ros-contract's")
     broken([0, "static", "status"], "planned", "yet it has evidence")
     broken([0, "static"], {"status": "partial", "note": "x"}, "add `disputes_rlm`")
     broken([0, "static", "disputes_rlm"], "x", "no longer says done")
-    broken([0, "runtime", "status"], "done", "only planned in rlm")
+    broken([0, "runtime", "status"], "done", "only planned in ros-contract")
     broken([0, "runtime", "status"], "n/a", "n/a here")
     broken([0, "runtime", "note"], None, "without a note")
     broken([0, "runtime", "evidence"], [], "with no evidence")
@@ -384,11 +384,11 @@ def main() -> int:
         print(f"linux_guarantees: {where} is stale. Regenerate it with `just gen-guarantees` and commit it.")
         return 1
     n = sum(len(r[c].get("evidence", [])) for r in rows for c, _ in COLUMNS)
-    print(f"linux_guarantees: OK, {len(rows)} properties, {n} evidence entries, rlm {pinned_tag()}")
+    print(f"linux_guarantees: OK, {len(rows)} properties, {n} evidence entries, ros-contract {pinned_tag()}")
     for r in rows:
         for col, _ in COLUMNS:
             if why := r[col].get("disputes_rlm"):
-                print(f"  differs from rlm at {r['id']}.{col}: {why}")
+                print(f"  differs from ros-contract at {r['id']}.{col}: {why}")
     return 0
 
 

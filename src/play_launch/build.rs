@@ -141,7 +141,10 @@ fn embed_long_version() {
     if let Some(d) = describe {
         parts.push(d);
     }
-    parts.push(format!("rlm {}", rlm.as_deref().unwrap_or("unknown")));
+    parts.push(format!(
+        "ros-contract {}",
+        rlm.as_deref().unwrap_or("unknown")
+    ));
     println!(
         "cargo:rustc-env=PLAY_LAUNCH_LONG_VERSION={crate_version} ({})",
         parts.join(", ")
