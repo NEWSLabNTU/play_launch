@@ -57,7 +57,7 @@ These are shared with nano-ros, whose own status on a microcontroller can differ
 | [P17](#p17) | Determinism of the analysis | not yet | partly | n/a | n/a |
 | [P18](#p18) | Fact monotonicity: a weaker fact never yields a stronger verdict | not yet | partly | n/a | n/a |
 | [P19](#p19) | Applied scheduling: every thread or task runs with its planned policy, priority and CPU set | n/a | partly | partly | partly |
-| [P20](#p20) | Host premises: the platform meets what the timing results assume (preemption model, real-time throttling, interrupts, CPU frequency, memory residency) | n/a | not yet | partly | partly |
+| [P20](#p20) | Host premises: the platform meets what the timing results assume (preemption model, real-time throttling, interrupts, CPU frequency, memory residency) | n/a | partly | partly | partly |
 | [P21](#p21) | E2E receive: a receiver detects a corrupted, lost, repeated or misrouted message on a protected topic | n/a | partly | not yet | partly |
 | [P22](#p22) | Monitor coverage: a monitor sees every event it judges, or reports that it did not | n/a | n/a | partly | partly |
 
@@ -355,7 +355,8 @@ Applied scheduling: every thread or task runs with its planned policy, priority 
 
 Host premises: the platform meets what the timing results assume (preemption model, real-time throttling, interrupts, CPU frequency, memory residency).
 
-- **Checked before it runs: not yet.** `check --explain` names each assumption and whether anything backs it. The host's facts are not yet compared with the ones the plan was made for; designed in `docs/design/host-model-and-rta.md`.
+- **Checked before it runs: partly.** `check --explain` names each assumption and whether anything backs it. The host terms a bound charges come from the platform file's `measured.posix` as well as `--host`, which wins term by term; a term the two state differently is printed with both values. The host's facts are not yet compared with the premises the plan was made for (`requires.posix`); designed in `docs/design/host-model-and-rta.md`.
+  Evidence: `check_takes_host_terms_from_the_platform_file_and_shows_a_different_one` (test).
   Open: [#35](https://github.com/nano-ros-project/play_launch/issues/35).
 - **Enforced while it runs: partly.** Only memory: real-time nodes are locked in RAM when the locked-memory limit is unlimited, or on request. The kernel, the frequency and the interrupts are left as they are.
   Evidence: `only_real_time_nodes_have_their_memory_locked` (test).

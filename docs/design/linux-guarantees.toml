@@ -500,8 +500,11 @@ evidence = [
 [[property]]
 id = "P20"
 [property.static]
-status = "planned"
-note = "`check --explain` names each assumption and whether anything backs it. The host's facts are not yet compared with the ones the plan was made for; designed in `docs/design/host-model-and-rta.md`."
+status = "partial"
+note = "`check --explain` names each assumption and whether anything backs it. The host terms a bound charges come from the platform file's `measured.posix` as well as `--host`, which wins term by term; a term the two state differently is printed with both values. The host's facts are not yet compared with the premises the plan was made for (`requires.posix`); designed in `docs/design/host-model-and-rta.md`."
+evidence = [
+  { kind = "test", ref = "check_takes_host_terms_from_the_platform_file_and_shows_a_different_one" },
+]
 issues = [35]
 [property.runtime]
 status = "partial"

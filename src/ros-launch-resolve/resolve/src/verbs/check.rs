@@ -387,7 +387,24 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
         let budgets = ros_launch_manifest_sched::parse_platform_file(&resolved.path)
             .map(|f| crate::ros::sched_loader::posix_budgets(&f))
             .unwrap_or_default();
-        let host = crate::ros::host_terms::Host::read(&inputs.host)?;
+        // #235: the platform file's `measured.<target>` states the host
+        // terms for the target the plan is made for; `--host` wins term by
+        // term, and a term both state differently is shown with both values.
+        let platform_host = index
+            .measured
+            .as_ref()
+            .zip(index.measured_target.as_deref())
+            .and_then(|(m, t)| Some((t, m.targets.get(t)?)));
+        let host = crate::ros::host_terms::Host::read_with(&inputs.host, platform_host)?;
+        for d in host.differences() {
+            crate::say_raw!("warning[host-term-differs]: {d}\n");
+        }
+        if inputs.explain {
+            let sources = host.render_sources();
+            if !sources.is_empty() {
+                crate::say_raw!("{sources}");
+            }
+        }
         let mut responses = crate::ros::sched_rta::responses(
             &index,
             &derived,

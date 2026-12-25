@@ -2,10 +2,17 @@
 //! `docs/design/linux-guarantee-chain.md` section 6).
 //!
 //! `check --host <file>` reads it, from `host_model.json` as play_launch writes
-//! it in a run and from a file of measured terms, or both. What neither states
-//! is named as missing; no kernel is assumed.
+//! it in a run and from a file of measured terms, or both. The platform file's
+//! `measured.<target>` (rlm host facts) states the same terms for the target
+//! the plan is made for (#235); a term `--host` states wins, as `--sched` wins
+//! over a discovered platform file, and where the two give different values
+//! both are shown. What none states is named as missing; no kernel is
+//! assumed.
 
-use ros_launch_manifest_types::duration::Duration;
+use ros_launch_manifest_types::{
+    duration::Duration,
+    host_facts::{self as hf, HostTerms, Role},
+};
 use ros_launch_rt_engine::{Arrival, Blocking, Fact, Load, Ns};
 use serde::Deserialize;
 use std::{
@@ -25,6 +32,26 @@ pub const FAIR_SERVER_NAME: &str = "the kernel's server for ordinary work";
 pub struct Host {
     model: Option<Model>,
     terms: Terms,
+    /// Blocking the platform file states that `--host`'s vocabulary has no
+    /// key for: rlm's `kernel_blocking` and `interrupts_off_max`, once per
+    /// job each. (`--host`'s `terms.kernel_blocking` is the old name of the
+    /// release latency, a different quantity.)
+    platform_blocking: Vec<Blocking>,
+    /// The platform file's interrupt rows, each its own sporadic load. A
+    /// `--host` `terms.interrupts` replaces them all.
+    platform_interrupts: Vec<Load>,
+    sources: Sources,
+}
+
+/// Where each stated term was read, and what was not used.
+#[derive(Debug, Clone, Default)]
+struct Sources {
+    /// Term key -> where its value was read.
+    from: BTreeMap<&'static str, String>,
+    /// Terms `--host` and the platform file both state with different values.
+    differs: Vec<String>,
+    /// What the platform file states that this analysis does not charge.
+    unread: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -120,6 +147,11 @@ struct Work {
     period: Option<Duration>,
     windows: Option<Vec<Pair>>,
     source: String,
+    /// A sporadic term's release jitter (from the platform file). Absent:
+    /// the cost can fall at the end of one period and the start of the
+    /// next, so the jitter is the period less the cost.
+    #[serde(skip)]
+    jitter: Option<Duration>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -147,6 +179,24 @@ impl Work {
 impl Host {
     /// Read every file; a later one replaces what an earlier one states.
     pub fn read<P: AsRef<Path>>(files: &[P]) -> eyre::Result<Self> {
+        Self::read_with(files, None)
+    }
+
+    /// Read every `--host` file over the platform file's `measured.<target>`
+    /// terms, `(target, terms)`: a term a file states wins, and one both
+    /// state with different values is recorded with both.
+    pub fn read_with<P: AsRef<Path>>(
+        files: &[P],
+        platform: Option<(&str, &HostTerms)>,
+    ) -> eyre::Result<Self> {
+        let mut out = Self::read_files(files)?;
+        if let Some((target, terms)) = platform {
+            out.fold_platform(target, terms);
+        }
+        Ok(out)
+    }
+
+    fn read_files<P: AsRef<Path>>(files: &[P]) -> eyre::Result<Self> {
         let mut out = Self::default();
         for path in files {
             let path = path.as_ref();
@@ -190,6 +240,20 @@ impl Host {
                         );
                     }
                 }
+                let from = format!("--host {}", path.display());
+                for (key, stated) in [
+                    ("kernel_release_latency", t.kernel_release_latency.is_some()),
+                    ("kernel_release_latency", t.kernel_blocking.is_some()),
+                    ("interrupts", t.interrupts.is_some()),
+                    ("middleware_threads", t.middleware_threads.is_some()),
+                    ("middleware_locks", t.middleware_locks.is_some()),
+                    ("reservation_partition", t.reservation_partition.is_some()),
+                    ("parameter_services", t.parameter_services.is_some()),
+                ] {
+                    if stated {
+                        out.sources.from.insert(key, from.clone());
+                    }
+                }
                 let o = &mut out.terms;
                 o.kernel_blocking = t.kernel_blocking.or(o.kernel_blocking.take());
                 o.kernel_release_latency =
@@ -203,6 +267,255 @@ impl Host {
             }
         }
         Ok(out)
+    }
+
+    /// Take each term the platform file states that no `--host` file does.
+    fn fold_platform(&mut self, target: &str, p: &HostTerms) {
+        let here = |key: &str| format!("measured.{target}.{key}");
+        let src = |key: &str, t: &hf::Term| {
+            let how = match t.source {
+                hf::Source::Measured => "measured",
+                hf::Source::Stated => "stated",
+            };
+            match &t.run {
+                Some(run) => format!("{}, {how}: {run}", here(key)),
+                None => format!("{}, {how}", here(key)),
+            }
+        };
+        let mut theirs = Terms::default();
+        let mut notes = Vec::new();
+        if let Some(t) = &p.kernel_release_latency {
+            match t.bound(Role::Cost) {
+                Some(longest) => {
+                    theirs.kernel_release_latency = Some(Longest {
+                        longest,
+                        source: src("kernel_release_latency", t),
+                    })
+                }
+                None => notes.push(format!(
+                    "{} states no `max`",
+                    here("kernel_release_latency")
+                )),
+            }
+        }
+        if let Some(t) = &p.middleware_locks {
+            match t.bound(Role::Cost) {
+                // rlm states no protocol, so the hold time bounds no wait
+                // until `--host` names one (`lock_blocking`).
+                Some(longest) => {
+                    theirs.middleware_locks = Some(Lock {
+                        longest,
+                        source: src("middleware_locks", t),
+                        protocol: None,
+                    })
+                }
+                None => notes.push(format!("{} states no `max`", here("middleware_locks"))),
+            }
+        }
+        for (key, work, slot) in [
+            (
+                "middleware_threads",
+                &p.middleware_threads,
+                &mut theirs.middleware_threads,
+            ),
+            (
+                "parameter_services",
+                &p.parameter_services,
+                &mut theirs.parameter_services,
+            ),
+        ] {
+            let Some(w) = work else { continue };
+            match platform_work(w, |t| src(key, t)) {
+                Ok(w) => *slot = Some(w),
+                Err(why) => notes.push(format!("{} {why}", here(key))),
+            }
+        }
+        if let Some(part) = &p.reservation_partition {
+            theirs.reservation_partition = Some(Partition {
+                cpus: part.cores,
+                source: here("reservation_partition"),
+            });
+        }
+        let mut interrupts = Vec::new();
+        for row in &p.interrupts {
+            let key = format!("interrupts.{}", row.name);
+            let cost = row.handler.bound(Role::Cost);
+            let gap = row.min_interarrival.bound(Role::Spacing);
+            interrupts.push(Load {
+                name: format!("interrupt {} ({})", row.name, src(&key, &row.handler)),
+                above: None,
+                also: Vec::new(),
+                work: match (cost, gap) {
+                    (Some(c), Some(g)) if g.as_nanos() > 0 => {
+                        let (c, g) = (nanos(&c), nanos(&g));
+                        Fact::Known((
+                            c,
+                            Arrival {
+                                period: g,
+                                jitter: 0,
+                            },
+                        ))
+                    }
+                    _ => Fact::Missing(format!(
+                        "{}: a handler `max` and a positive `min_interarrival` `min`",
+                        here(&key)
+                    )),
+                },
+            });
+        }
+        let mut blocking = Vec::new();
+        for (key, term, what) in [
+            (
+                "kernel_blocking",
+                &p.kernel_blocking,
+                "the kernel blocking a thread once",
+            ),
+            (
+                "interrupts_off_max",
+                &p.interrupts_off_max,
+                "interrupts kept off",
+            ),
+        ] {
+            let Some(t) = term else { continue };
+            blocking.push(Blocking {
+                name: format!("{what} ({})", src(key, t)),
+                longest: match t.bound(Role::Cost) {
+                    Some(d) => Fact::Known(nanos(&d)),
+                    None => Fact::Missing(format!("{}: a `max`", here(key))),
+                },
+            });
+            self.sources.from.insert(key_name(key), here(key));
+        }
+        self.platform_blocking = blocking;
+        if p.overheads.is_some() {
+            notes.push(format!(
+                "{} is not charged by this analysis",
+                here("overheads")
+            ));
+        }
+        if !p.supply.is_empty() {
+            notes.push(format!(
+                "{} is not charged by this analysis",
+                here("supply")
+            ));
+        }
+        self.sources.unread = notes;
+
+        // `--host` wins; a term both state with different values shows both.
+        let mine = std::mem::take(&mut self.terms);
+        let mine_latency = mine
+            .kernel_release_latency
+            .clone()
+            .or(mine.kernel_blocking.clone());
+        let mut fold = |key: &'static str, m: Option<String>, t: Option<String>| match (m, t) {
+            (Some(m), Some(t)) if m != t => {
+                let from = self.sources.from.get(key).cloned().unwrap_or_default();
+                self.sources.differs.push(format!(
+                    "`{key}`: {from} states {m}; {} states {t}. {from} is charged",
+                    here(key)
+                ));
+            }
+            (None, Some(_)) => {
+                self.sources.from.insert(key, here(key));
+            }
+            _ => {}
+        };
+        fold(
+            "kernel_release_latency",
+            mine_latency.as_ref().map(show_longest),
+            theirs.kernel_release_latency.as_ref().map(show_longest),
+        );
+        fold(
+            "middleware_locks",
+            mine.middleware_locks
+                .as_ref()
+                .map(|l| show_longest_of(&l.longest)),
+            theirs
+                .middleware_locks
+                .as_ref()
+                .map(|l| show_longest_of(&l.longest)),
+        );
+        fold(
+            "middleware_threads",
+            mine.middleware_threads.as_ref().map(show_work),
+            theirs.middleware_threads.as_ref().map(show_work),
+        );
+        fold(
+            "parameter_services",
+            mine.parameter_services.as_ref().map(show_work),
+            theirs.parameter_services.as_ref().map(show_work),
+        );
+        fold(
+            "reservation_partition",
+            mine.reservation_partition
+                .as_ref()
+                .map(|p| format!("{} CPUs", p.cpus)),
+            theirs
+                .reservation_partition
+                .as_ref()
+                .map(|p| format!("{} CPUs", p.cpus)),
+        );
+        let platform_interrupts = (!interrupts.is_empty()).then(|| {
+            interrupts
+                .iter()
+                .map(|l| match &l.work {
+                    Fact::Known((c, a)) => format!("{} ns every {} ns", c, a.period),
+                    Fact::Missing(_) => "a row with a missing bound".into(),
+                })
+                .collect::<Vec<_>>()
+                .join(" + ")
+        });
+        fold(
+            "interrupts",
+            mine.interrupts.as_ref().map(show_work),
+            platform_interrupts,
+        );
+        if mine.interrupts.is_none() {
+            self.platform_interrupts = interrupts;
+        }
+        self.terms = Terms {
+            kernel_release_latency: mine.kernel_release_latency.or(
+                if mine.kernel_blocking.is_some() {
+                    None
+                } else {
+                    theirs.kernel_release_latency
+                },
+            ),
+            kernel_blocking: mine.kernel_blocking,
+            interrupts: mine.interrupts,
+            middleware_threads: mine.middleware_threads.or(theirs.middleware_threads),
+            middleware_locks: mine.middleware_locks.or(theirs.middleware_locks),
+            reservation_partition: mine.reservation_partition.or(theirs.reservation_partition),
+            parameter_services: mine.parameter_services.or(theirs.parameter_services),
+        };
+    }
+
+    /// Where each host term was read, terms `--host` and the platform file
+    /// state differently, and what the platform file states that is not
+    /// charged: for `check --explain`. Empty when no term is stated.
+    pub fn render_sources(&self) -> String {
+        let s = &self.sources;
+        if s.from.is_empty() && s.unread.is_empty() {
+            return String::new();
+        }
+        let mut out = String::from("Host terms, where each was read:\n");
+        for (key, from) in &s.from {
+            out.push_str(&format!("  {key:<24} {from}\n"));
+        }
+        for d in &s.differs {
+            out.push_str(&format!("  differs: {d}\n"));
+        }
+        for u in &s.unread {
+            out.push_str(&format!("  not used: {u}\n"));
+        }
+        out
+    }
+
+    /// Terms `--host` and the platform file state with different values, one
+    /// line each. Shown whether or not `--explain` is given, so a stale
+    /// platform file is seen.
+    pub fn differences(&self) -> &[String] {
+        &self.sources.differs
     }
 
     fn value(&self, name: &str) -> Option<&str> {
@@ -288,7 +601,7 @@ impl Host {
             cost,
             Arrival {
                 period,
-                jitter: period.saturating_sub(cost),
+                jitter: t.jitter.as_ref().map_or(period.saturating_sub(cost), nanos),
             },
             t.source.clone(),
         ))
@@ -354,6 +667,7 @@ impl Host {
             });
         }
         out.push(self.lock_blocking());
+        out.extend(self.platform_blocking.iter().cloned());
         out
     }
 
@@ -410,6 +724,12 @@ impl Host {
                  `terms.middleware_threads`",
             ),
         ];
+        // The platform file's interrupt rows, each a load of its own, in
+        // place of the one `--host` term none stated.
+        if !self.platform_interrupts.is_empty() {
+            out.remove(0);
+            out.splice(0..0, self.platform_interrupts.iter().cloned());
+        }
         if self.release().is_some_and(|r| r >= (6, 12)) {
             let (cost, period) = FAIR_SERVER;
             out.push(Load {
@@ -434,6 +754,73 @@ fn nanos(d: &Duration) -> Ns {
     d.as_nanos().max(0) as Ns
 }
 
+/// The key a blocking term is listed under in [`Host::render_sources`].
+fn key_name(key: &str) -> &'static str {
+    match key {
+        "kernel_blocking" => "kernel_blocking",
+        _ => "interrupts_off_max",
+    }
+}
+
+fn show_longest(l: &Longest) -> String {
+    show_longest_of(&l.longest)
+}
+
+fn show_longest_of(d: &Duration) -> String {
+    d.to_string()
+}
+
+fn show_work(w: &Work) -> String {
+    match w.pairs() {
+        Ok(p) => p
+            .iter()
+            .map(|(c, per)| format!("{c} in {per}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        Err(why) => why.into(),
+    }
+}
+
+/// rlm's interfering work as a `--host` term: a rate-limited term is a
+/// `cost` in any `window`; a sporadic one a `cost` every
+/// `min_interarrival` with its stated `jitter`, absent meaning missing.
+fn platform_work(w: &hf::Work, src: impl Fn(&hf::Term) -> String) -> Result<Work, String> {
+    match w {
+        hf::Work::RateLimited { cost, window, .. } => Ok(Work {
+            cost: Some(cost.bound(Role::Cost).ok_or("states no `cost.max`")?),
+            period: Some(
+                window
+                    .bound(Role::Spacing)
+                    .ok_or("states no `window.min`")?,
+            ),
+            windows: None,
+            source: src(cost),
+            jitter: None,
+        }),
+        hf::Work::Sporadic {
+            cost,
+            min_interarrival,
+            jitter,
+            ..
+        } => Ok(Work {
+            cost: Some(cost.bound(Role::Cost).ok_or("states no `cost.max`")?),
+            period: Some(
+                min_interarrival
+                    .bound(Role::Spacing)
+                    .ok_or("states no `min_interarrival.min`")?,
+            ),
+            windows: None,
+            source: src(cost),
+            jitter: Some(
+                jitter
+                    .as_ref()
+                    .and_then(|j| j.bound(Role::Cost))
+                    .ok_or("states no `jitter`, which is missing, not 0")?,
+            ),
+        }),
+    }
+}
+
 fn name(what: &str, term: &Option<Longest>) -> String {
     match term {
         Some(t) => format!("{what} ({})", t.source),
@@ -453,14 +840,20 @@ fn load(what: &str, term: &Option<Work>, missing: &str) -> Load {
     // next. `read` refused a term with no pair.
     let pairs: Vec<(Ns, Arrival)> = term
         .iter()
-        .flat_map(|t| t.pairs().unwrap_or_default())
-        .map(|(c, p)| {
+        .flat_map(|t| {
+            let jitter = t.jitter.as_ref().map(nanos);
+            t.pairs()
+                .unwrap_or_default()
+                .into_iter()
+                .map(move |p| (p, jitter))
+        })
+        .map(|((c, p), jitter)| {
             let (cost, period) = (nanos(&c), nanos(&p));
             (
                 cost,
                 Arrival {
                     period,
-                    jitter: period.saturating_sub(cost),
+                    jitter: jitter.unwrap_or(period.saturating_sub(cost)),
                 },
             )
         })
@@ -614,5 +1007,156 @@ pub(crate) mod tests {
         ] {
             assert!(host(&[bad]).is_err(), "{bad}");
         }
+    }
+
+    /// The platform file's `measured.posix` (#235), parsed as rlm parses it.
+    fn platform(yaml: &str) -> HostTerms {
+        serde_yaml_ng::from_str(yaml).expect("host terms")
+    }
+
+    fn with_platform(files: &[&str], yaml: &str) -> Host {
+        let dir = tempfile::tempdir().unwrap();
+        let paths: Vec<_> = files
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let p = dir.path().join(format!("{i}.yaml"));
+                std::fs::write(&p, t).unwrap();
+                p
+            })
+            .collect();
+        let terms = platform(yaml);
+        Host::read_with(&paths, Some(("posix", &terms))).unwrap()
+    }
+
+    const PLATFORM: &str = "\
+kernel_release_latency: { max: 80us, source: measured, n: 1000, run: timerlat 24h }
+kernel_blocking: { max: 30us, source: stated, run: vendor }
+interrupts:
+  - name: nic
+    handler: { max: 12us, source: measured, n: 100 }
+    min_interarrival: { min: 1ms, source: measured, n: 100 }
+middleware_threads:
+  cost: { max: 2ms, source: measured, n: 10 }
+  window: { min: 100ms, source: measured, n: 10 }
+  above: all
+overheads:
+  context_switch: { included_in: kernel_release_latency, run: in each sample }
+";
+
+    #[test]
+    fn the_platform_files_terms_are_charged_when_no_host_file_states_them() {
+        let h = with_platform(&[&model("6.12.1", true, -1)], PLATFORM);
+        assert_eq!(h.release_latency(), Fact::Known(80_000));
+        let loads = h.loads();
+        let nic = loads
+            .iter()
+            .find(|l| l.name.starts_with("interrupt nic"))
+            .unwrap();
+        assert_eq!(
+            nic.work,
+            Fact::Known((
+                12_000,
+                Arrival {
+                    period: 1_000_000,
+                    jitter: 0
+                }
+            ))
+        );
+        assert!(
+            !loads.iter().any(|l| l.name == "interrupts"),
+            "the rows replace the missing interrupts term"
+        );
+        let threads = loads
+            .iter()
+            .find(|l| l.name.starts_with("the middleware's threads"))
+            .unwrap();
+        assert_eq!(
+            threads.work,
+            Fact::Known((
+                2_000_000,
+                Arrival {
+                    period: 100_000_000,
+                    jitter: 98_000_000
+                }
+            ))
+        );
+        let blocking = h.blocking();
+        assert!(
+            blocking
+                .iter()
+                .any(|b| b.name.contains("measured.posix.kernel_blocking")
+                    && b.longest == Fact::Known(30_000))
+        );
+        let sources = h.render_sources();
+        assert!(
+            sources.contains("measured.posix.kernel_release_latency"),
+            "{sources}"
+        );
+        assert!(
+            sources.contains("not used: measured.posix.overheads"),
+            "{sources}"
+        );
+        assert!(h.differences().is_empty());
+    }
+
+    #[test]
+    fn a_host_file_wins_and_a_different_value_is_shown_with_both() {
+        let terms = "terms:\n  kernel_release_latency: { longest: 120us, source: timerlat }\n";
+        let h = with_platform(&[&model("6.12.1", true, -1), terms], PLATFORM);
+        assert_eq!(
+            h.release_latency(),
+            Fact::Known(120_000),
+            "--host is charged"
+        );
+        let d = h.differences();
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert!(d[0].contains("120us") && d[0].contains("80us"), "{d:?}");
+        assert!(
+            h.render_sources()
+                .contains("kernel_release_latency   --host")
+        );
+        // Negative control: the same value is no difference.
+        let same = "terms:\n  kernel_release_latency: { longest: 80us, source: timerlat }\n";
+        let h = with_platform(&[&model("6.12.1", true, -1), same], PLATFORM);
+        assert!(h.differences().is_empty(), "{:?}", h.differences());
+    }
+
+    #[test]
+    fn a_sporadic_term_without_jitter_is_missing_not_zero() {
+        let h = with_platform(
+            &[&model("6.12.1", true, -1)],
+            "middleware_threads:\n  cost: { max: 2ms, source: measured, n: 1 }\n  \
+             min_interarrival: { min: 10ms, source: measured, n: 1 }\n  above: all\n",
+        );
+        let threads = h
+            .loads()
+            .into_iter()
+            .find(|l| l.name.starts_with("the middleware's threads"))
+            .unwrap();
+        assert!(matches!(threads.work, Fact::Missing(_)));
+        assert!(h.render_sources().contains("missing, not 0"));
+        // With a jitter it is charged as stated.
+        let h = with_platform(
+            &[&model("6.12.1", true, -1)],
+            "middleware_threads:\n  cost: { max: 2ms, source: measured, n: 1 }\n  \
+             min_interarrival: { min: 10ms, source: measured, n: 1 }\n  \
+             jitter: { max: 1ms, source: measured, n: 1 }\n  above: all\n",
+        );
+        let threads = h
+            .loads()
+            .into_iter()
+            .find(|l| l.name.starts_with("the middleware's threads"))
+            .unwrap();
+        assert_eq!(
+            threads.work,
+            Fact::Known((
+                2_000_000,
+                Arrival {
+                    period: 10_000_000,
+                    jitter: 1_000_000
+                }
+            ))
+        );
     }
 }

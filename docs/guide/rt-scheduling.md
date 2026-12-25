@@ -1313,6 +1313,37 @@ terms:
   reservation_partition: { cpus: 2, source: "provision_rt_cpuset.sh" }
 ```
 
+The same terms can live with the plan, in the platform file's
+`measured.posix` section, where `check` reads them without `--host`. The
+spelling there is the one the RTOS side shares: each term says whether it was
+`measured` (with `n` and the `run`) or `stated`, a cost states `max` and a gap
+`min`:
+
+```yaml
+measured:
+  posix:
+    kernel_release_latency: { max: 80us, source: measured, n: 86400000, run: "rtla timerlat 24h" }
+    interrupts:                 # one row per source, each its own load
+      - name: nic
+        handler:          { max: 12us, source: measured, n: 10000, run: osnoise }
+        min_interarrival: { min: 1ms,  source: measured, n: 10000, run: osnoise }
+    middleware_threads:         # sporadic; rlm's rate-limited form is a cost per window
+      cost:             { max: 200us, source: measured, n: 900, run: "trace-cmd 15 min" }
+      min_interarrival: { min: 10ms,  source: measured, n: 900, run: "trace-cmd 15 min" }
+      jitter:           { max: 9800us, source: measured, n: 900, run: "trace-cmd 15 min" }
+      above: all
+```
+
+A term given with `--host` is charged in place of the platform file's, term by
+term, as `--sched` wins over a platform file found beside the launch file. A
+term both state with different values is printed with both values
+(`warning[host-term-differs]`), so a platform file that no longer describes the
+host is seen. `check --explain` lists where each term was read and what the
+platform file states that the analysis does not charge yet (`overheads`,
+`supply`). A sporadic term with no `jitter` is missing, not a jitter of 0.
+`middleware_locks` there carries no protocol, so it bounds no wait until
+`--host` names one.
+
 A `cost` is the most CPU time in any window of `period`, on one CPU.
 `interrupts` and `middleware_threads` may instead list several such pairs
 measured on the same work, `windows: [{ cost, period }, ...]`, with one
