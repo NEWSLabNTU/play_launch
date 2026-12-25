@@ -9,6 +9,7 @@
 
 import { useState, useEffect } from './vendor/hooks.module.js';
 import { signal } from './vendor/signals.module.js';
+import { nextSnapshot } from './patch.js';
 
 /** Whether the page is visible. A hidden tab polls and streams nothing. */
 export const pageVisible = signal(typeof document === 'undefined' || !document.hidden);
@@ -101,7 +102,10 @@ export function useSnapshotStream(url, streamUrl, opts = {}) {
         let es = null;
         let retry = null;
 
+        // The last snapshot taken, which a `patch` event changes (#272).
+        let current = null;
         const accept = (data) => {
+            current = data;
             setState({ data, off: false, offText: null, disconnected: false });
             if (onData) onData(data);
         };
@@ -117,6 +121,24 @@ export function useSnapshotStream(url, streamUrl, opts = {}) {
                     console.error('[stream] bad snapshot from ' + streamUrl + ':', err);
                 }
             };
+            // A stream that sends only what changed (#272): its first event
+            // on every connection is the whole snapshot, so `current` is the
+            // snapshot this connection's patches apply to. A patch that
+            // cannot be applied (none yet, or made against another
+            // snapshot) reopens the stream, whose first event is a full
+            // snapshot again: the page must not stay stale in silence.
+            es.addEventListener('patch', (e) => {
+                const next = nextSnapshot(current, e.data);
+                if (next !== null) {
+                    accept(next);
+                    return;
+                }
+                console.warn('[stream] a patch from ' + streamUrl + ' did not apply; reopening for a full snapshot');
+                current = null;
+                if (es) es.close();
+                es = null;
+                open();
+            });
             es.onerror = () => {
                 setState((s) => ({ ...s, disconnected: true }));
                 // A non-200 answer closes the source for good instead of

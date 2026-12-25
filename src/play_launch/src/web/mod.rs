@@ -21,6 +21,7 @@ use tower_http::cors::{Any, CorsLayer};
 use tracing::{info, warn};
 
 mod broadcaster;
+mod delta;
 mod handlers;
 mod metrics_broadcaster;
 mod origin_guard;

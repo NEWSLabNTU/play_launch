@@ -567,20 +567,31 @@ pub async fn stream_system_metrics(State(state): State<Arc<WebState>>) -> Respon
     Sse::new(stream).into_response()
 }
 
-/// Stream the Health snapshot: one event per update (at most once a second).
+/// Stream the Health snapshot: the whole of it on connect, then a `patch`
+/// event per update with what changed (`delta`, #272).
 pub async fn stream_health(State(state): State<Arc<WebState>>) -> Response {
     let Some(rx) = &state.health else {
         return super::handlers::health_unavailable();
     };
     let mut rx = rx.clone();
+    // #272: the full snapshot on connect, then only what changed
+    // (`delta`): most of a snapshot is the same from one second to the next.
     let stream = async_stream::stream! {
+        let mut last: Option<serde_json::Value> = None;
         loop {
-            let json = {
+            let next = {
                 let _cost = crate::util::self_cost::section(crate::util::self_cost::Subsystem::Web);
-                serde_json::to_string(&*rx.borrow_and_update().clone())
+                let snap = rx.borrow_and_update().clone();
+                serde_json::to_value(&*snap).and_then(|v| super::delta::next(&mut last, v))
             };
-            match json {
-                Ok(json) => yield Ok::<_, Infallible>(Event::default().data(json)),
+            match next {
+                Ok(Some(super::delta::Next::Full(json))) => {
+                    yield Ok::<_, Infallible>(Event::default().data(json));
+                }
+                Ok(Some(super::delta::Next::Patch(json))) => {
+                    yield Ok::<_, Infallible>(Event::default().event("patch").data(json));
+                }
+                Ok(None) => {}
                 Err(e) => error!("Failed to serialize HealthSnapshot: {}", e),
             }
             if rx.changed().await.is_err() {
