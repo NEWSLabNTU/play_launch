@@ -3677,7 +3677,8 @@ fn publish_age_names_an_unset_external_source_latency_configuration() {
 }
 
 /// rlm v0.3.59: an event chain judged at a node-internal mode (`in_mode`,
-/// autoware-contract #122) leaves the other mode's path off its routes; a
+/// autoware-contract #122) leaves the other mode's path off its routes, and
+/// the input only that path took off them too (#162); a
 /// chain may start at a service request (#121); a false endpoint condition
 /// drops the endpoint and its topic (#85); a topic key reads a launch
 /// configuration (#83).
@@ -3692,6 +3693,14 @@ fn chains_are_judged_in_their_modes_and_from_a_request() {
             .map(str::to_string)
     };
     assert_eq!(warn("chain-latency", "s.kin_auto"), None, "{out}");
+    // autoware-contract #162: an input whose every carrier runs in another
+    // mode is no hop, not a route through the node-level vertex.
+    assert_eq!(warn("chain-latency", "s.kin2_auto"), None, "{out}");
+    assert!(
+        warn("chain-unrouted", "s.ext2_auto")
+            .is_some_and(|l| l.contains("no running path takes its input /s/ext2")),
+        "{out}"
+    );
     assert!(
         warn("chain-latency", "s.kin_any").is_some_and(|l| l.contains("992.00ms")),
         "{out}"

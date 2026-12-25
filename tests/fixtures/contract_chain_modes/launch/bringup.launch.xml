@@ -7,6 +7,8 @@
   <arg name="det03" default="false"/>
   <node pkg="demo_nodes_cpp" exec="talker"   name="ctrl"    namespace="/s"/>
   <node pkg="demo_nodes_cpp" exec="listener" name="gate"    namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="talker"   name="op"      namespace="/s"/>
+  <node pkg="demo_nodes_cpp" exec="listener" name="gate2"   namespace="/s"/>
   <node pkg="demo_nodes_cpp" exec="listener" name="api"     namespace="/s"/>
   <node pkg="demo_nodes_cpp" exec="listener" name="agg"     namespace="/s"/>
   <node pkg="demo_nodes_cpp" exec="listener" name="tracker" namespace="/s"/>

@@ -11,6 +11,15 @@
 # aggregator caches it and publishes /s/state on its 10 Hz tick (5 ms):
 # 2 + 100 + 5 = 107 ms, over 50 ms. Before, the chain had no route.
 #
+# `s.kin2_auto` (autoware-contract #162, play_launch #251): gate2 is the same gate, but an
+# operator node inside the launch publishes its external command, and a
+# 10 Hz status timer (100 ms) is its slowest path. In AUTO no running path
+# takes the external command, so its hop carries nothing on and the chain
+# stays at 22 ms. It used to land on gate2's node-level vertex, a route of
+# that vertex alone charged gate2's slowest path: 100 ms. `s.ext2_auto`
+# starts at that external command, so in AUTO it has no route: it is
+# reported unrouted, not passed (play_launch #251).
+#
 # The tracker's `det03` exists only with det03 (false here), and its
 # camera topic is named by the launch configuration `camera`.
 args:
@@ -46,6 +55,39 @@ nodes:
         output: [out]
         max_latency: 2ms
         in_mode: { gate_mode: EXTERNAL }
+  op:
+    pub:
+      ext: {}
+    paths:
+      tick:
+        trigger: { timer: { rate: 10Hz } }
+        output: [ext]
+        max_latency: 1ms
+  gate2:
+    sub:
+      auto_cmd: {}
+      external_cmd: { max_outage: 990ms }
+      kin: { sampled: true }
+    pub:
+      out: {}
+      status: {}
+    paths:
+      fwd_auto:
+        trigger: { input: [auto_cmd] }
+        reads: [kin]
+        output: [out]
+        max_latency: 2ms
+        in_mode: { gate_mode: AUTO }
+      fwd_external:
+        trigger: { input: [external_cmd] }
+        reads: [kin]
+        output: [out]
+        max_latency: 2ms
+        in_mode: { gate_mode: EXTERNAL }
+      status:
+        trigger: { timer: { rate: 10Hz } }
+        output: [status]
+        max_latency: 100ms
   api:
     srv:
       request: {}
@@ -95,6 +137,16 @@ event_chains:
     trigger: { input: [/s/kin] }
     output: [/s/out]
     max_latency: 40ms
+  s.kin2_auto:
+    trigger: { input: [/s/kin] }
+    output: [/s/out2]
+    max_latency: 40ms
+    in_mode: { gate_mode: AUTO }
+  s.ext2_auto:
+    trigger: { input: [/s/ext2] }
+    output: [/s/out2]
+    max_latency: 40ms
+    in_mode: { gate_mode: AUTO }
   s.request:
     trigger: { input: [/s/request] }
     output: [/s/state]
@@ -104,7 +156,7 @@ topics:
   /s/cmd:
     type: std_msgs/msg/String
     pub: [ctrl/cmd]
-    sub: [gate/auto_cmd]
+    sub: [gate/auto_cmd, gate2/auto_cmd]
   /s/external:
     type: std_msgs/msg/String
     external: pub
@@ -113,10 +165,22 @@ topics:
   /s/kin:
     type: std_msgs/msg/String
     external: pub
-    sub: [gate/kin]
+    sub: [gate/kin, gate2/kin]
   /s/out:
     type: std_msgs/msg/String
     pub: [gate/out]
+    external: sub
+  /s/ext2:
+    type: std_msgs/msg/String
+    pub: [op/ext]
+    sub: [gate2/external_cmd]
+  /s/out2:
+    type: std_msgs/msg/String
+    pub: [gate2/out]
+    external: sub
+  /s/status2:
+    type: std_msgs/msg/String
+    pub: [gate2/status]
     external: sub
   /s/diag:
     type: std_msgs/msg/String

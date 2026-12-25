@@ -42,6 +42,12 @@ pub struct GlobalNode {
     /// Declared exclusion between this node's paths (phase 67). `None` means
     /// the conservative default — see [`GlobalNode::exclusion_groups`].
     pub concurrency: Option<ros_launch_manifest_types::ConcurrencyDecl>,
+    /// Subscriptions a declared path triggers or reads, but none that runs
+    /// in the chain's modes does ([`GlobalDataflowGraph::running_in`]). In
+    /// those executions the node drops or only stores such a message, so a
+    /// hop into it carries nothing on: it is no hop, where an input no path
+    /// ever names is still entered at node level.
+    pub idle_inputs: std::collections::BTreeSet<String>,
 }
 
 impl GlobalNode {
@@ -282,9 +288,32 @@ impl GlobalDataflowGraph {
     /// a path that never runs in those executions. A mode the chain does not
     /// fix leaves every path in.
     pub fn running_in(&self, modes: &std::collections::BTreeMap<String, String>) -> Self {
+        use ros_launch_manifest_types::EffectiveTrigger;
         let mut g = self.clone();
         for n in g.nodes.values_mut() {
+            // Triggered by it or stating it in `reads:`. A timer path's
+            // implicit read (no path names the input) is left out: the
+            // timer runs in every mode it ran in before, so it never makes
+            // an input idle, and counting it would hide one that is.
+            let carried = |paths: &BTreeMap<String, PathDecl>, ep: &str| {
+                paths.values().any(|p| {
+                    p.reads.iter().any(|r| r == ep)
+                        || matches!(p.effective_trigger(),
+                            EffectiveTrigger::Input(eps) if eps.iter().any(|e| e == ep))
+                })
+            };
+            let named: Vec<String> = n
+                .subscribers
+                .keys()
+                .filter(|ep| carried(&n.paths, ep))
+                .cloned()
+                .collect();
             n.paths.retain(|_, p| p.runs_in(modes));
+            for ep in named {
+                if !carried(&n.paths, &ep) {
+                    n.idle_inputs.insert(ep);
+                }
+            }
         }
         g
     }
@@ -441,6 +470,7 @@ pub fn build_global_graph(index: &ManifestIndex) -> GlobalDataflowGraph {
                     clients: node_decl.cli.clone(),
                     servers: node_decl.srv.clone(),
                     concurrency: node_decl.concurrency.clone(),
+                    idle_inputs: Default::default(),
                 },
             );
         }
@@ -472,6 +502,7 @@ pub fn build_global_graph(index: &ManifestIndex) -> GlobalDataflowGraph {
                 clients: Default::default(),
                 servers: Default::default(),
                 concurrency: None,
+                idle_inputs: Default::default(),
             });
     }
 
@@ -867,6 +898,15 @@ pub fn subgraph_for_scope_path<'a>(
         }
         for (node, ep, sampled) in graph.topic_sub_endpoints.get(topic).into_iter().flatten() {
             if !in_subtree(node) {
+                continue;
+            }
+            // A subscription no path running in the chain's modes carries
+            // starts nothing in those executions.
+            if graph
+                .nodes
+                .get(node)
+                .is_some_and(|n| n.idle_inputs.contains(ep))
+            {
                 continue;
             }
             let triggered = graph
@@ -1466,7 +1506,9 @@ fn build_path_graph_with(sg: &ScopeSubgraph, sampled: bool) -> PathGraph {
                 .collect()
         } else {
             let c = to_node.paths_consuming(&edge.sub_endpoint);
-            if c.is_empty() {
+            if c.is_empty() && to_node.idle_inputs.contains(&edge.sub_endpoint) {
+                Vec::new()
+            } else if c.is_empty() {
                 vec![None]
             } else {
                 c.into_iter().map(|s| Some(s.to_string())).collect()
@@ -1485,7 +1527,8 @@ fn build_path_graph_with(sg: &ScopeSubgraph, sampled: bool) -> PathGraph {
             let selectors_only =
                 !ros_launch_manifest_types::paths_reading(&to_node.paths, &edge.sub_endpoint)
                     .is_empty();
-            if c.is_empty() && triggered.is_empty() && !selectors_only {
+            let idle = to_node.idle_inputs.contains(&edge.sub_endpoint);
+            if c.is_empty() && triggered.is_empty() && !selectors_only && !idle {
                 vec![None]
             } else {
                 c
@@ -2212,6 +2255,7 @@ mod tests {
             clients: BTreeMap::new(),
             servers: BTreeMap::new(),
             concurrency: None,
+            idle_inputs: Default::default(),
         }
     }
 
@@ -2959,6 +3003,7 @@ mod longest_or_first_tests {
                     clients: BTreeMap::new(),
                     servers: BTreeMap::new(),
                     concurrency: None,
+                    idle_inputs: Default::default(),
                 },
             );
             self
