@@ -3564,6 +3564,75 @@ fn depends_on_is_judged_on_the_merged_tree() {
     }
 }
 
+/// #259: a `depends_on` cycle through two contracts is a cycle, and a node
+/// that subscribes a topic but not the one it depends on is
+/// `depends-on-unread`. Each falsifiable both ways on the merged tree.
+#[test]
+fn depends_on_cycles_and_unread_dependencies_are_judged_across_contracts() {
+    let src = fixtures::repo_root().join("tests/fixtures/contract_outage_tightness/launch");
+    // (root edits, child edits) -> the check's output.
+    let run = |root: &[(&str, &str)], child: &[(&str, &str)]| {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let dir = tmp.path().join("launch");
+        std::fs::create_dir_all(&dir).unwrap();
+        for e in std::fs::read_dir(&src).unwrap() {
+            let e = e.unwrap();
+            std::fs::copy(e.path(), dir.join(e.file_name())).unwrap();
+        }
+        for (file, edits) in [
+            ("bringup.contract.yaml", root),
+            ("perception.contract.yaml", child),
+        ] {
+            let path = dir.join(file);
+            let mut text = std::fs::read_to_string(&path).unwrap();
+            for (from, to) in edits {
+                let edited = text.replacen(from, to, 1);
+                assert_ne!(text, edited, "{file}: `{from}` moved");
+                text = edited;
+            }
+            std::fs::write(&path, text).unwrap();
+        }
+        check_launch(&dir.join("bringup.launch.xml"), &[]).1
+    };
+    let root_dep = (
+        "    sub: [tracker/objects]\n",
+        "    sub: [tracker/objects]\n    depends_on: /sensing/raw\n",
+    );
+    let child_dep = (
+        "    sub: [detector/raw]\n",
+        "    sub: [detector/raw]\n    depends_on: /perception/objects\n",
+    );
+
+    // The cycle runs through both files.
+    let out = run(&[root_dep], &[child_dep]);
+    assert_eq!(out.matches("error[depends-on-cycle]").count(), 2, "{out}");
+    // Negative control: one direction only.
+    let out = run(&[root_dep], &[]);
+    assert!(!out.contains("depends-on-cycle"), "{out}");
+    // ... where the tracker takes objects and not the raw data they need.
+    assert!(
+        out.contains(
+            "warning[depends-on-unread]: node '/perception/tracker' subscribes '/perception/objects'"
+        ),
+        "{out}"
+    );
+    // Negative control: the tracker subscribes the raw data too.
+    let reads_raw = [
+        root_dep,
+        (
+            "      objects:\n        max_outage: 100ms\n",
+            "      objects:\n        max_outage: 100ms\n      raw: {}\n",
+        ),
+        (
+            "  /perception/tracks:\n",
+            "  /sensing/raw:\n    type: std_msgs/msg/String\n    sub: [tracker/raw]\n  /perception/tracks:\n",
+        ),
+    ];
+    let out = run(&reads_raw, &[]);
+    assert!(!out.contains("depends-on-unread"), "{out}");
+    assert!(!out.contains("depends-on-unknown"), "{out}");
+}
+
 /// rlm v0.3.55 (register K38): a subscriber's `max_publish_age` is judged
 /// on the resolved tree. The root's ekf names no source; its topic's
 /// publisher, the relay, is in the child contract, whose driver states
@@ -6980,6 +7049,61 @@ fn check_names_each_host_premise_the_host_does_not_meet() {
     let out = run(None);
     assert!(!out.contains("host-premise-unmet"), "{out}");
     assert!(out.contains("host-premise-unchecked"), "{out}");
+}
+
+/// #235 part 4 (ledger H2 before the run): `check` names a CPU partition
+/// the run would refuse, from the plan and, with `--host`, the host's online
+/// CPUs.
+#[test]
+fn check_names_a_cpu_partition_the_run_could_not_make() {
+    let run = |overrides: &str, online: Option<&str>| {
+        let dir = tempfile::tempdir().unwrap();
+        let src = fixtures::repo_root().join("tests/fixtures/contract_derived_chain/launch");
+        for f in ["bringup.launch.xml", "bringup.contract.yaml"] {
+            std::fs::copy(src.join(f), dir.path().join(f)).unwrap();
+        }
+        let platform = std::fs::read_to_string(src.join("bringup.system.posix.yaml")).unwrap();
+        let platform = platform.replace("  control_node: { priority: 20, core: 0 }", overrides);
+        std::fs::write(dir.path().join("bringup.system.posix.yaml"), platform).unwrap();
+        let mut cmd = play_launch_cmd();
+        cmd.arg("check")
+            .arg(dir.path().join("bringup.launch.xml"))
+            .arg("--explain");
+        if let Some(list) = online {
+            let file = dir.path().join("host_model.json");
+            std::fs::write(
+                &file,
+                format!("{{\"host\":{{\"facts\":{{\"cpus_online\":{{\"value\":\"{list}\"}}}}}}}}"),
+            )
+            .unwrap();
+            cmd.arg("--host").arg(&file);
+        }
+        let out = cmd.output().expect("play_launch check runs");
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+    let placed = "  control_node: { priority: 20, core: 0 }\n  \
+                  filter_component: { cpus: [1] }\n  sensor_node: { cpus: [1] }";
+
+    // The fixture as it is: two real-time nodes with no CPU list.
+    let out = run("  control_node: { priority: 20, core: 0 }", None);
+    assert!(
+        out.contains("info[partition-unplaced]: no CPU partition can be made for this plan: /perception/filter_component, /perception/sensor_node are real-time"),
+        "{out}"
+    );
+
+    // Negative control: every real-time node placed, CPU 2 left over.
+    let out = run(placed, Some("0-2"));
+    assert!(!out.contains("partition-"), "{out}");
+
+    // The same plan on a host with only CPUs 0 and 1 online.
+    let out = run(placed, Some("0-1"));
+    assert!(out.contains("warning[partition-no-room]"), "{out}");
+    let out = run(placed, Some("0"));
+    assert!(out.contains("warning[partition-cpu-offline]"), "{out}");
 }
 
 /// W5 (#0130): `check --explain` prints the response times of the plan's

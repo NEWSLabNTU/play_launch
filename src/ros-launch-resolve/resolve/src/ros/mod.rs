@@ -17,6 +17,7 @@ pub mod extensions;
 pub mod graph_identity;
 pub mod hazard_sentence;
 pub mod host_cores;
+pub mod host_partition;
 pub mod host_premises;
 pub mod host_terms;
 pub(crate) mod independence;
