@@ -197,6 +197,25 @@ takes more than 64 unplanned real-time threads on one CPU within 10 s to get
 there. The cold runs of the real-time threads fell into two groups 7 us apart, with
 and without the program, so they give no figure. These are medians, not a bound.
 
+Measured again 2026-12-25 for #229 (the scan unrolled with index flags, all 64
+places, no loop, so 5.15 loads it), on the Neoverse-N1 at 5.15.0-176-generic,
+not PREEMPT_RT, with `scripts/bpf_switch_cost/`: the helper from before #219
+(the last that loaded on 5.15) and #229's alternated in each of 15 rounds.
+Added per switch, ordinary threads, warm cache, median:
+
+| | before #219 | #229 |
+|---|---|---|
+| CPU watched | 110 ns | 116 ns |
+| another CPU watched | 50 ns | 37 ns |
+
+A switch took 2.0 to 2.15 us with or without a program, and the two builds do
+not differ beyond the spread of the rounds. The host was shared (a load average
+of 40 to 65 on 80 CPUs): the cold runs (about 120 us a switch) and every
+real-time run, the unplanned and the full-table ones included, spread by 2 to
+3 us between rounds, even with no program, so they give no figure here. The
+full-table cost of #229's scan is still to be measured on a quiet PREEMPT_RT
+host, as #217's was.
+
 A trace-based timing model for ROS 2 built this way exists (arXiv
 2311.13333): eBPF probes on ROS 2 functions plus `sched_switch` give each
 callback's execution time. Its result is measured, not a bound.
