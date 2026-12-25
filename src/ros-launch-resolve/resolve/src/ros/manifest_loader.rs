@@ -13385,15 +13385,21 @@ mod chain_route_tests {
                 .unwrap_or_else(|| panic!("no {rule} on {chain}: {:?}", index.merge_diagnostics))
         };
         let kin = msg("chain-latency", "s.kin");
-        assert!(kin.contains(
-            "critical path: /s/gate/fwd (+20.00ms sampling) = 22.00ms (2.00ms event-segment + \
+        assert!(
+            kin.contains(
+                "critical path: /s/gate/fwd (+20.00ms sampling) = 22.00ms (2.00ms event-segment + \
                  20.00ms sampling_cost)"
-        ), "{kin}");
+            ),
+            "{kin}"
+        );
         let cloud = msg("chain-latency", "s.cloud");
-        assert!(cloud.contains(
-            "critical path: /s/planner/plan (+150.00ms sampling) = 160.00ms (10.00ms \
+        assert!(
+            cloud.contains(
+                "critical path: /s/planner/plan (+150.00ms sampling) = 160.00ms (10.00ms \
                  event-segment + 150.00ms sampling_cost)"
-        ), "{cloud}");
+            ),
+            "{cloud}"
+        );
         assert!(msg("read-wait-unknown", "s.blind").contains("/s/planner2/plan"));
         // #0134: the chain's 10ms fits its 100ms only because the unknown wait
         // was read as 0, so it is a warning that says the total is a lower

@@ -537,8 +537,8 @@ topics:
     assert!(
         combined.contains(
             "warning[chain-latency]: event chain 'points_to_cmd' (scope 0) max_latency_ms (5) is \
-             less than critical path: /perception/sensor_node -> /perception/filter_component -> \
-             /control/control_node = 15.00ms"
+             less than critical path: /perception/sensor_node/tick -> \
+             /perception/filter_component/filter -> /control/control_node/control = 15.00ms"
         ),
         "expected chain-latency on the route after the stimulus:\n{combined}"
     );
