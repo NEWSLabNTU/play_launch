@@ -21,6 +21,13 @@ use std::{process::Stdio, time::Duration};
 
 use play_launch_tests::{fixtures, process::ManagedProcess};
 
+/// The first CPU this process may use, for a platform file that pins a node
+/// to one CPU. CPU 0 is in most runs' affinity, but not in one under
+/// `taskset` or a cpuset that leaves it out (#145).
+fn first_cpu() -> usize {
+    fixtures::usable_cpus()[0]
+}
+
 /// Write a `manual` platform file placing every node of the two fixtures
 /// these tests launch (`simple_test`'s talker and listener,
 /// `container_events`' container and its two composables) at SCHED_FIFO 20.
@@ -996,7 +1003,7 @@ fn a_run_with_real_time_nodes_asks_none_for_its_parameters() {
             "bringup.system.posix.yaml",
             "target: posix\npriority_assignment: manual\noverrides:\n  \
              talker: { sched_class: SCHED_FIFO, priority: 20, core: 0 }\n"
-                .to_string(),
+                .replace("core: 0", &format!("core: {}", first_cpu())),
         );
         let config = write(
             "config.yaml",
@@ -1094,7 +1101,8 @@ fn only_real_time_nodes_have_their_memory_locked() {
         std::fs::write(
             &sched,
             "target: posix\npriority_assignment: manual\noverrides:\n  \
-             talker: { sched_class: SCHED_FIFO, priority: 20, core: 0 }\n",
+             talker: { sched_class: SCHED_FIFO, priority: 20, core: 0 }\n"
+                .replace("core: 0", &format!("core: {}", first_cpu())),
         )
         .unwrap();
         let config = work.path().join("config.yaml");
@@ -1479,7 +1487,8 @@ fn a_real_time_callback_that_blocks_or_overruns_is_reported() {
         &sched,
         "target: posix\npriority_assignment: manual\noverrides:\n  \
          bad: { sched_class: SCHED_FIFO, priority: 20, core: 0, budget: 8ms }\n  \
-         good: { sched_class: SCHED_FIFO, priority: 21, core: 0, budget: 8ms }\n",
+         good: { sched_class: SCHED_FIFO, priority: 21, core: 0, budget: 8ms }\n"
+            .replace("core: 0", &format!("core: {}", first_cpu())),
     )
     .unwrap();
     let mut cmd = fixtures::play_launch_cmd(&env);
@@ -1658,7 +1667,8 @@ fn the_middlewares_lock_holds_are_measured_where_asked() {
         &sched,
         "target: posix\npriority_assignment: manual\noverrides:\n  \
          talker: { sched_class: SCHED_FIFO, priority: 20, core: 0 }\n  \
-         listener: { sched_class: SCHED_FIFO, priority: 21, core: 0 }\n",
+         listener: { sched_class: SCHED_FIFO, priority: 21, core: 0 }\n"
+            .replace("core: 0", &format!("core: {}", first_cpu())),
     )
     .unwrap();
     let config = work.path().join("config.yaml");
@@ -2202,7 +2212,8 @@ fn nodes_that_can_invert_over_shared_memory_are_named_before_a_run() {
         &sched,
         "target: posix\npriority_assignment: manual\noverrides:\n  \
          talker: { sched_class: SCHED_FIFO, priority: 20, core: 0 }\n  \
-         listener: { sched_class: SCHED_FIFO, priority: 21, core: 0 }\n",
+         listener: { sched_class: SCHED_FIFO, priority: 21, core: 0 }\n"
+            .replace("core: 0", &format!("core: {}", first_cpu())),
     )
     .unwrap();
     let command = |verb: &str, vars: &[(&str, &str)]| {
@@ -2228,7 +2239,8 @@ fn nodes_that_can_invert_over_shared_memory_are_named_before_a_run() {
     let text = checked(&[]);
     let line = text.lines().find(|l| l.contains(rule)).expect(&text);
     assert!(
-        line.contains("/listener (21), /talker (20)") && line.contains("CPU 0"),
+        line.contains("/listener (21), /talker (20)")
+            && line.contains(&format!("CPU {}", first_cpu())),
         "{line}"
     );
     // rcl exits as it is loaded when the middleware is not installed, so not
@@ -2444,7 +2456,8 @@ fn strict_refuses_priorities_that_shared_memory_inverts() {
         &sched,
         "target: posix\npriority_assignment: manual\noverrides:\n  \
          talker: { sched_class: SCHED_FIFO, priority: 20, core: 0 }\n  \
-         listener: { sched_class: SCHED_FIFO, priority: 21, core: 0 }\n",
+         listener: { sched_class: SCHED_FIFO, priority: 21, core: 0 }\n"
+            .replace("core: 0", &format!("core: {}", first_cpu())),
     )
     .unwrap();
     let model = work.path().join("model.yaml");
