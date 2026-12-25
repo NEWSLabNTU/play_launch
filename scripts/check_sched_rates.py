@@ -54,6 +54,7 @@ SCHED_DIR = Path("src/ros-launch-resolve/resolve/src/ros")
 # and a gate that fails for being out of date gets deleted.
 ALLOWED: dict[str, dict[str, str]] = {
     "sched_rta.rs": {},
+    "sched_search.rs": {},
     "sched_loader.rs": {
         "declared_rate_facts": (
             "issue #0056 -- collects the AUTHORED rates (`topics.<t>.rate_hz` and "

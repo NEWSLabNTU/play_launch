@@ -1,6 +1,7 @@
 # Choosing CPUs and priorities by analysis: the Linux real-time mapper
 
-**Status:** decided, 2026-12-25 (section 8). Nothing here is implemented.
+**Status:** decided, 2026-12-25 (section 8). S1 is implemented
+(`ros/sched_search.rs`); the rest is not.
 **Read at:** play_launch 7ca5524e; ros-contract (rlm) main 1d27bf4, which has the
 proofs of rlm #124 and #129 that v0.3.68 does not.
 **Builds on:** `linux-guarantee-chain.md` (the process), `linux-realization-map.md`
@@ -134,8 +135,10 @@ since each gets one priority and one CPU.
    the plan.** A system that works today keeps its order.
 4. **Repair.** Otherwise, for each CPU that fails, fill the priorities from the
    bottom (Audsley's method): give the lowest free one to a unit that meets its
-   limits with all the others above it. Of several, take the one lowest in the
-   starting order, so rlm's reasons still decide where the numbers do not.
+   limits with all the others above it. Of several, take the one with the most room
+   left, and of equals the lowest in the starting order. (The first version took the
+   lowest in the starting order of all that pass. That leaves the least room, and the
+   host's terms, which the search does not know, come on top.)
    A chain's limit is split into a limit for each hop first, in proportion to
    cost; if the chain still fails, its hops' limits are tightened and the step
    repeats, a fixed number of times.
@@ -161,9 +164,9 @@ and step 5 is what makes the answer right.
   the budgets. It never reads the running host: a plan that changed between two
   launches would make every measurement worthless. Host terms come from the
   platform file's `measured.<target>`, which `check` does not read yet. Today they
-  come from `--host`, which `launch` does not take. So until S6, `check --host` may
-  show what the search would choose, and a plan that is applied is searched without
-  host terms; the report names the files a plan was searched with.
+  come from `--host`, which `launch` does not take. So until S6 the search reads no
+  host terms in either, `check` shows the plan that `launch` applies, and
+  `check --host` judges that plan with them.
 - **One CPU for each unit.** The search never widens a unit's CPU set: the lock
   argument and the one-CPU analysis both rest on it.
 - **A missing fact stays missing.** Without the lock fact nothing is bounded, but the
@@ -172,7 +175,8 @@ and step 5 is what makes the answer right.
   improves; the claim does not. A unit with no `budget` is not moved: it keeps
   its place in the starting order, and the report names it.
 - **An exact tie stays a tie** (rlm design issue 53): two units with equal facts are
-  one level. If that level fails, the report says so. Splitting it by name would let
+  one level. Equal means limit, cost and rate. The rule ties on fewer facts (two 10 Hz
+  timers with different limits), and there the search may separate them. If that level fails, the report says so. Splitting it by name would let
   renaming a node decide who preempts whom.
 - **An override is never changed.** If one makes a limit unreachable, the report
   names it.
@@ -241,7 +245,7 @@ only the building of that is Linux's.
 
 | | Work | Needs |
 |---|---|---|
-| S1 | Fixtures A and B; `sched_rta` callable on a candidate plan; the order search on fixed CPUs (steps 1, 3 to 5) | nothing |
+| S1 (done) | Fixtures A and B; `sched_rta` callable on a candidate plan; the order search on fixed CPUs (steps 1, 3 to 5) | nothing |
 | S2 | The comparison with every order | S1 |
 | S3 | Certificates for ranked callbacks in one thread | nothing |
 | S4 | Which middleware locks cross processes, and which holders sleep | a run on the laptop |

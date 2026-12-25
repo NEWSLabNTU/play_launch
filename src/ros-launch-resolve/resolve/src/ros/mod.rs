@@ -33,6 +33,7 @@ pub(crate) mod safety_function;
 pub mod sched_derive;
 pub mod sched_loader;
 pub mod sched_rta;
+pub mod sched_search;
 pub mod silence_margins;
 pub mod supervision;
 pub mod value_rules;

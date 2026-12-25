@@ -137,7 +137,7 @@ within the platform facts you give it:
 
 ```yaml
 target: posix
-priority_assignment: rate_monotonic     # or: deadline_monotonic, chain_aware, manual
+priority_assignment: rate_monotonic     # or: deadline_monotonic, chain_aware, response_time, manual
 resources:
   rt_priority_band: { min: 10, max: 40 }   # the mapper's working range
   isolated_cpus: [0]
@@ -150,6 +150,7 @@ Built-in mappers:
 | `rate_monotonic` | the node's fastest timer trigger (`trigger: { timer: { rate } }` on one of its paths); a topic's `rate` or a publisher's `min_rate` is a promise the runtime monitors read, never a rate the mapper ranks by (Phase 78) | higher rate → higher priority |
 | `deadline_monotonic` | the node's tightest declared path `max_latency` | tighter deadline → higher priority |
 | `chain_aware` (Phase 44, routes derived since Phase 68) | the routes **derived** for each `event_chains:` entry (§1.7) plus the same rate/deadline facts as a fallback for everything not on a route | route members ranked by criticality + drain-toward-sink; everything else falls back to criticality-bucketed RM/DM |
+| `response_time` | `chain_aware`'s order, each node's `budget` and the limits in the contract | `chain_aware`'s order where the response-time analysis meets every limit with it; otherwise the best order a search finds |
 | `manual` | nothing: every node starts in the default task | `overrides:` alone place nodes (§4) |
 
 `rate_monotonic`/`deadline_monotonic` rank each node from **its own**
@@ -163,6 +164,22 @@ end-to-end budget you state gets `chain-latency` /
 `chain-sampling-feasibility` checking for free. With no `event_chains:`
 declared, `chain_aware` degrades to exactly the criticality-RM/DM fallback
 (§1.7) — it's a safe default even before you've stated a budget.
+
+**`response_time` acts on the analysis** where the others are only judged by it.
+`chain_aware` puts every feasible chain above all other work, so a 100 Hz controller
+beside a slow chain can miss its limit although another order serves both. With
+`response_time`, play_launch analyses `chain_aware`'s order first and keeps it if every
+`max_latency` is met. If not, it searches for an order that meets them, CPU by CPU:
+
+- It moves only nodes with a `budget`, one CPU (`core`) and no priority or policy in
+  `overrides:`. It never changes an override, and never chooses a CPU.
+- Composables that share a container's thread are not moved. The container has one priority.
+- `check` prints each node that moved, from which priority to which, the limits that forced
+  it, and each node it could not move and why. A warning lists the limits still missed when
+  it finds no order. That does not prove that there is none.
+- The search reads no host terms, since `launch` takes none and must choose the same plan as
+  `check`. It leaves each node as much room as it can. `check --explain --host` then says
+  whether the plan holds on that host, and it is not a guarantee until that says so.
 
 All derived mappers spread the ranking linearly across
 `resources.rt_priority_band`; a node with no matching fact (no timer path

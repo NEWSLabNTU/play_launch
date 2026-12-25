@@ -25,6 +25,7 @@ use crate::{
         launch_dump::LaunchDump,
         manifest_loader::{ManifestIndex, contract_stem},
         sched_derive::mapper_input_via_model,
+        sched_search,
     },
 };
 
@@ -37,6 +38,7 @@ const KNOWN_MAPPERS: &[&str] = &[
     "rate_monotonic",
     "deadline_monotonic",
     "chain_aware",
+    sched_search::NAME,
 ];
 
 /// One record in the launch dump that is a schedulable unit (regular node,
@@ -857,7 +859,14 @@ pub fn derive_sched_plan(
     }
 
     let registry = MapperRegistry::with_builtins();
-    let mapper = registry.get(&file.priority_assignment).ok_or_else(|| {
+    // Handled here and not in the registry: a mapper sees no release structure.
+    let searched = file.priority_assignment == sched_search::NAME;
+    let rule = if searched {
+        sched_search::START
+    } else {
+        &file.priority_assignment
+    };
+    let mapper = registry.get(rule).ok_or_else(|| {
         eyre::eyre!(
             "unknown `priority_assignment: {}` in {} (known: {})",
             file.priority_assignment,
@@ -1059,6 +1068,59 @@ pub fn derive_sched_plan(
         }
     }
 
+    let mut notes = Vec::new();
+    let mut moved: BTreeMap<String, sched_search::Moved> = BTreeMap::new();
+    if searched {
+        match (index, &file.resources) {
+            (
+                Some(index),
+                PlatformResources::Posix(ros_launch_manifest_sched::PosixResources {
+                    rt_priority_band: Some(band),
+                    ..
+                }),
+            ) => {
+                let pinned = overridden
+                    .iter()
+                    .filter(|(_, selector)| {
+                        matches!(
+                            file.overrides.get(*selector),
+                            Some(ros_launch_manifest_sched::PlatformOverrideEntry::Posix(p))
+                                if p.priority.is_some() || p.sched_class.is_some()
+                        )
+                    })
+                    .map(|(node, _)| node.clone())
+                    .collect();
+                let found = sched_search::search(
+                    &mut plan,
+                    &sched_search::Facts {
+                        index,
+                        target: &file.target,
+                        budgets: &budgets,
+                        containers: &Containers::of(dump, false),
+                        ranks: &super::callback_ranks::CallbackRanks::of_model(
+                            &super::sched_derive::pre_sched_model(dump, Some(index)),
+                        ),
+                        band: *band,
+                        pinned: &pinned,
+                    },
+                );
+                let (facts, wrong) = found.describe();
+                notes.extend(facts);
+                warnings.extend(wrong);
+                moved = found
+                    .moved
+                    .into_iter()
+                    .map(|m| (m.node.clone(), m))
+                    .collect();
+            }
+            _ => warnings.push(format!(
+                "scheduling: {} has no contract to take limits from: the plan is {}'s",
+                sched_search::NAME,
+                sched_search::START
+            )),
+        }
+    }
+
     // Chain-aware mapper diagnostics (Phase 44.4 §3): `BandTooNarrow` is a
     // real resource-fit problem (the platform's `rt_priority_band` can't
     // hold the ranked classes) — gated by `mode` like `band_violations`
@@ -1069,7 +1131,6 @@ pub fn derive_sched_plan(
     // band-fit violation — its members simply fall through to non-chain
     // ranking, same as the `chain-sampling-feasibility` checker warning at
     // manifest-load time).
-    let mut notes = Vec::new();
     for w in &diagnostics.warnings {
         let msg = describe_map_warning(w);
         match w {
@@ -1179,12 +1240,16 @@ pub fn derive_sched_plan(
         .into_iter()
         .chain(deadline_priority_contradictions(&input, &plan))
     {
-        if should_suppress_contradiction(
-            &c,
-            &chain_member_nodes,
-            &override_pinned_below_chain_rank,
-            &overridden_nodes,
-        ) {
+        // A searched order was chosen on response times, not on these facts.
+        if moved.contains_key(&c.node_a)
+            || moved.contains_key(&c.node_b)
+            || should_suppress_contradiction(
+                &c,
+                &chain_member_nodes,
+                &override_pinned_below_chain_rank,
+                &overridden_nodes,
+            )
+        {
             suppressed_contradictions += 1;
             continue;
         }
@@ -1213,13 +1278,16 @@ pub fn derive_sched_plan(
         task.core = model_placement(task).core;
     }
 
-    let provenance = build_provenance(
-        &plan,
-        &input,
-        &file.priority_assignment,
-        &overridden,
-        &diagnostics.details,
-    );
+    let mut provenance = build_provenance(&plan, &input, rule, &overridden, &diagnostics.details);
+    for (node, m) in moved {
+        provenance.insert(
+            node,
+            Provenance::Derived {
+                mapper: sched_search::NAME.to_string(),
+                fact: format!("moved from {} -> prio {}", m.from, m.to),
+            },
+        );
+    }
 
     Ok(DerivedSchedPlan {
         plan,

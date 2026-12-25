@@ -29,7 +29,7 @@ use super::{
     sched_loader::{Containers, DerivedSchedPlan, budget_for},
 };
 use ros_launch_manifest_check::{Diagnostic, Severity};
-use ros_launch_manifest_sched::{ResolvedTask, posix::PosixAffinity};
+use ros_launch_manifest_sched::{ResolvedTask, ResolvedTaskTable, posix::PosixAffinity};
 use ros_launch_manifest_types::{
     ChainRoute, EffectiveTrigger, bound::spelled, field_table::Context,
 };
@@ -228,6 +228,8 @@ pub struct ChainResponse {
     pub name: String,
     pub max_latency_ms: f64,
     pub route: Vec<String>,
+    /// The paths on the route that are charged: not the stimulus.
+    pub hops: Vec<(String, String)>,
     /// The sum, over the hops that have a response time and the declared
     /// latency of the others.
     pub total_ms: f64,
@@ -302,17 +304,22 @@ struct Placed<'a> {
     reserved: bool,
 }
 
-fn real_time(plan: &DerivedSchedPlan) -> BTreeMap<&str, Placed<'_>> {
+/// The one CPU a task is confined to.
+pub(super) fn cpu_of(task: &ResolvedTask) -> Option<u32> {
+    task.core.or_else(|| match &task.posix.as_ref()?.affinity {
+        PosixAffinity::Cpus { cpus } if cpus.len() == 1 => Some(cpus[0]),
+        _ => None,
+    })
+}
+
+fn real_time(plan: &ResolvedTaskTable) -> BTreeMap<&str, Placed<'_>> {
     let mut out = BTreeMap::new();
-    for task in &plan.plan.tasks {
+    for task in &plan.tasks {
         let class = task.sched_class.as_deref();
         if !matches!(class, Some("SCHED_FIFO" | "SCHED_RR" | "SCHED_DEADLINE")) {
             continue;
         }
-        let cpu = task.core.or_else(|| match &task.posix.as_ref()?.affinity {
-            PosixAffinity::Cpus { cpus } if cpus.len() == 1 => Some(cpus[0]),
-            _ => None,
-        });
+        let cpu = cpu_of(task);
         let cluster = match (cpu, &task.posix.as_ref().map(|p| &p.affinity)) {
             (None, Some(PosixAffinity::Cpus { cpus })) if cpus.len() > 1 => {
                 let mut c = cpus.clone();
@@ -377,7 +384,7 @@ impl<'a> Builder<'a> {
     fn new(
         graph: &'a GlobalDataflowGraph,
         index: &'a ManifestIndex,
-        plan: &'a DerivedSchedPlan,
+        plan: &'a ResolvedTaskTable,
         budgets: &'a BTreeMap<String, u64>,
         host: &'a Host,
         containers: &'a Containers,
@@ -1489,11 +1496,35 @@ pub fn responses(
     containers: &Containers,
     ranks: &CallbackRanks,
 ) -> Responses {
-    if !matches!(plan.target.as_str(), "posix" | "native") || real_time(plan).is_empty() {
+    let graph = build_global_graph(index);
+    responses_of(
+        index,
+        &graph,
+        &plan.plan,
+        &plan.target,
+        budgets,
+        host,
+        containers,
+        ranks,
+    )
+}
+
+/// The same for a plan that is still a candidate (`sched_search`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn responses_of(
+    index: &ManifestIndex,
+    graph: &GlobalDataflowGraph,
+    plan: &ResolvedTaskTable,
+    target: &str,
+    budgets: &BTreeMap<String, u64>,
+    host: &Host,
+    containers: &Containers,
+    ranks: &CallbackRanks,
+) -> Responses {
+    if !matches!(target, "posix" | "native") || real_time(plan).is_empty() {
         return Responses::default();
     }
-    let graph = build_global_graph(index);
-    let builder = Builder::new(&graph, index, plan, budgets, host, containers, ranks);
+    let builder = Builder::new(graph, index, plan, budgets, host, containers, ranks);
     let verdicts = builder.solve();
     let mut out = Responses::default();
     for (&node, callbacks) in &builder.callbacks {
@@ -1587,7 +1618,7 @@ pub fn responses(
         out.premises.insert(CLIENT_RESPONSE_PREMISE.to_string());
         out.premises.insert(CLIENT_BLOCKING_PREMISE.to_string());
     }
-    out.chains = chains(index, &graph, &out.paths);
+    out.chains = chains(index, graph, &out.paths);
     out.cases = builder.cases.take();
     out.parameter_services = host.parameter_services().map(|(_, _, from)| from);
     if builder.placed.values().any(|p| p.cluster.is_some()) {
@@ -1711,6 +1742,12 @@ fn chains(
             scope_id: sp.scope_id,
             name: sp.path_name.clone(),
             max_latency_ms,
+            hops: cp
+                .vertices
+                .iter()
+                .filter(|v| !subgraph.stimulus_paths.contains(*v))
+                .filter_map(|(node, path)| Some((node.clone(), path.clone()?)))
+                .collect(),
             route: cp.nodes,
             total_ms: cp.total_ms,
             missing: missing.into_iter().collect(),
