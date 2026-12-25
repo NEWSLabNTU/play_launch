@@ -1373,7 +1373,10 @@ fn check_depends_on(index: &mut ManifestIndex) {
         }
         // A node that takes this topic and not the one it depends on can
         // never hold that one's latest sample (#259).
-        let node_of = |r: &str| r.rsplit_once('/').map_or(r.to_string(), |(n, _)| n.to_string());
+        let node_of = |r: &str| {
+            r.rsplit_once('/')
+                .map_or(r.to_string(), |(n, _)| n.to_string())
+        };
         let reads_dep: std::collections::BTreeSet<String> = index.topics[dep]
             .subscribers
             .iter()
