@@ -1,0 +1,119 @@
+cyclictest -q -m -p 95 -i 1000 -D 60m under load (stress-ng), one hour each, nouveau and Docker off.
+Boot options: partition runs isolcpus=managed_irq,4-9; isolcpus runs isolcpus=managed_irq,domain,4-9; all irqaffinity=0-3,10-19 rcu_nocbs=4-9.
+
+== p1
+arm partition isolated  nouveau loaded: False
+ok play_launch-1000-0
+partition: root inside allowed: Cpus_allowed_list:	4,6,8 load allowed: Cpus_allowed_list:	0,2,10,12-19
+exits 0 0
+partition at the end: root
+load exit 0
+cpu core samples p99.9 p99.99 p99.9999 max overflow (us)
+0 P 3599998 5 8 17 29 0
+2 P 3600000 6 11 27 30 0
+4 P 3600000 16 20 26 32 0
+6 P 3600000 16 20 25 28 0
+8 P 3600000 18 20 25 34 0
+10 P 3599999 5 6 11 21 0
+12 E 3599996 14 17 30 124 0
+13 E 3599999 13 16 28 40 0
+14 E 3599999 13 15 25 26 0
+15 E 3599996 12 14 26 35 0
+16 E 3599998 11 13 53 72 0
+17 E 3599999 10 13 54 59 0
+18 E 3599999 10 14 51 57 0
+19 E 3599999 10 13 51 55 0
+kernel log lines during the run: 3
+
+== p2
+arm partition isolated  nouveau loaded: False
+ok play_launch-1000-0
+partition: root inside allowed: Cpus_allowed_list:	4,6,8 load allowed: Cpus_allowed_list:	0,2,10,12-19
+exits 0 0
+partition at the end: root
+load exit 0
+cpu core samples p99.9 p99.99 p99.9999 max overflow (us)
+0 P 3599999 8 14 38 73 0
+2 P 3600000 9 16 73 89 0
+4 P 3600000 16 21 26 29 0
+6 P 3600000 16 21 25 26 0
+8 P 3600000 19 21 25 31 0
+10 P 3600000 5 7 12 21 0
+12 E 3600000 13 16 46 68 0
+13 E 3600000 15 18 36 57 0
+14 E 3599998 14 17 55 306 0
+15 E 3600000 14 17 57 60 0
+16 E 3600000 15 18 62 90 0
+17 E 3599999 12 18 33 855 0
+18 E 3600000 14 17 44 85 0
+19 E 3599997 13 17 29 61 0
+kernel log lines during the run: 1
+finished
+
+== i1
+arm isolcpus isolated 4-9 nouveau loaded: False
+partition: - inside allowed: Cpus_allowed_list:	4,6,8 load allowed: Cpus_allowed_list:	0-3,10-19
+exits 0 0
+load exit 0
+cpu core samples p99.9 p99.99 p99.9999 max overflow (us)
+0 P 3600000 5 8 14 21 0
+2 P 3600000 5 8 11 20 0
+4 P 3600000 15 15 22 22 0
+6 P 3600000 14 14 17 23 0
+8 P 3600000 14 14 17 17 0
+10 P 3599996 7 18 62 69 0
+12 E 3600000 14 16 47 56 0
+13 E 3600000 14 17 28 60 0
+14 E 3600000 13 17 62 85 0
+15 E 3600000 14 18 82 859 0
+16 E 3599999 14 17 43 76 0
+17 E 3600000 15 18 89 101 0
+18 E 3600000 14 19 65 869 0
+19 E 3599999 14 17 30 91 0
+kernel log lines during the run: 3
+
+== i2
+arm isolcpus isolated 4-9 nouveau loaded: False
+partition: - inside allowed: Cpus_allowed_list:	4,6,8 load allowed: Cpus_allowed_list:	0-3,10-19
+exits 0 0
+load exit 0
+cpu core samples p99.9 p99.99 p99.9999 max overflow (us)
+0 P 3599993 5 8 21 23 0
+2 P 3599998 5 6 12 24 0
+4 P 3600000 16 21 24 34 0
+6 P 3600000 15 15 21 33 0
+8 P 3600000 15 15 21 31 0
+10 P 3600000 6 8 27 36 0
+12 E 3599997 14 17 27 30 0
+13 E 3600000 12 15 21 28 0
+14 E 3599999 13 16 31 72 0
+15 E 3599999 13 17 26 76 0
+16 E 3599999 12 14 25 36 0
+17 E 3599997 14 17 60 67 0
+18 E 3599999 14 18 61 82 0
+19 E 3599998 13 16 27 64 0
+kernel log lines during the run: 1
+finished
+
+== partition, an earlier hour with nouveau loaded (64 nouveau errors within one second in the kernel log)
+create 4,6,8 -> ok play_launch-1000-0
+add 4074 -> ok 4074
+partition: root inside allowed: Cpus_allowed_list:	4,6,8 load allowed: Cpus_allowed_list:	0,2,10,12-19
+exits 0 0
+partition at the end: root
+load exit 0
+cpu core samples p99.9 p99.99 p99.9999 max overflow (us)
+0 P 3600000 7 11 88 392 0
+2 P 3599998 5 7 20 36 0
+4 P 3600000 16 20 26 29 0
+6 P 3600000 27 30 45 46 0
+8 P 3600000 14 19 33 40 0
+10 P 3599994 5 9 73 346 0
+12 E 3599995 15 18 40 78 0
+13 E 3599994 13 16 86 95 0
+14 E 3599995 12 15 22 27 0
+15 E 3599994 11 14 24 27 0
+16 E 3599993 12 14 26 29 0
+17 E 3599993 15 18 30 38 0
+18 E 3599992 13 17 25 31 0
+19 E 3599993 14 18 83 102 0

@@ -1,0 +1,20 @@
+The chain of rt_av_demo launched again and again with the CPU watch's helper of 96a5cb72.
+(seconds after the launch, unplanned_real_time_unnamed_ms, unplanned_ordinary_ms) at each reading.
+
+No load, 4 launches of 21 s:
+(0.3, 0.0, 0) (5.3, 5.5, 1) (10.3, 5.5, 1) (15.3, 5.5, 1) (20.3, 5.5, 1)
+(0.3, 0.0, 0) (5.3, 10.2, 0) (10.3, 10.2, 1) (15.3, 10.2, 1) (20.3, 10.2, 1)
+(0.3, 0.0, 0) (5.3, 7.8, 1) (10.3, 7.8, 2) (15.3, 7.8, 2) (20.3, 7.8, 2)
+(0.3, 0.0, 0) (5.3, 5.2, 1) (10.3, 5.2, 1) (15.3, 5.2, 1) (20.3, 5.2, 1)
+
+No load, 9 launches of 6.5 s, unnamed ms at 5.3 s: 8.3 7.8 8.0 5.5 5.5 10.1 5.8 5.8 6.0
+
+Under the stress load, 8 launches of 6.5 s, unnamed ms at the second reading, and the order the nodes were scheduled in:
+1894.0  brake lidar detect
+   6.6  lidar detect brake
+  14.8  lidar detect brake
+ 772.7  lidar detect brake
+  13.1  brake detect lidar
+  11.0  lidar detect brake
+  13.2  lidar brake detect
+  13.9  detect brake lidar

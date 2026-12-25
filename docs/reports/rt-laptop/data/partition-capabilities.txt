@@ -1,0 +1,23 @@
+6.8.1-1069-realtime
+part_helper cap_dac_override,cap_sys_admin,cap_sys_nice=p
+
+== top, isolated, CPUs 4,6,8, capabilities: dac+admin
+  another program on CPU 4: ALLOWED
+  partition reads back: isolated invalid (partition config conflicts with housekeeping setup)
+
+== top, root, CPUs 4,6,8, capabilities: dac+admin
+  another program on CPU 4: ALLOWED
+  partition reads back: root invalid (partition config conflicts with housekeeping setup)
+
+== top, isolated, CPUs 16,17, capabilities: dac
+  another program on CPU 16: ALLOWED
+  partition reads back: isolated
+  started: sleep in /play_launch_test, Cpus_allowed_list:	16-17, CapPrm:	0000000000000000
+  SCHED_DEADLINE on all its CPUs: refused (Operation not permitted)
+  SCHED_DEADLINE on CPU 16 only: refused (Operation not permitted)
+  another program on CPU 16: kept off
+
+
+
+programs whose allowed CPUs changed:
+root controllers: cpu memory pids

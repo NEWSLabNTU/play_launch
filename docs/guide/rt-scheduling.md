@@ -1072,7 +1072,7 @@ realtime:
 
 **Delays from the machine's own devices.** Isolating CPUs does not stop all of
 them. Two found on a laptop
-([report](../reports/rt-laptop/README.md)), neither fixed by `isolcpus`:
+([study](../research/linux-rt-study.md#3-what-delays-a-real-time-thread)), neither fixed by `isolcpus`:
 
 - An Intel graphics chip that wakes from power saving held one CPU at a time for
   about 1 ms, every 20 to 39 s. Keep it awake: write `on` to
@@ -1127,7 +1127,7 @@ real-time nodes CPUs that no other program can use. On one laptop, such a
 partition and `isolcpus` showed no difference in the worst case in two runs per
 method: at most 34 us for a `cyclictest` wake-up, and 11.95 ms for the data age
 of a three-node chain
-([report](../reports/rt-laptop/README.md#5-a-cpu-partition-against-isolcpus)).
+([study](../research/linux-rt-study.md#4-keeping-other-programs-off-a-cpu-partition-or-isolcpus)).
 
 ```bash
 play_launch setcap --partition-cpus
