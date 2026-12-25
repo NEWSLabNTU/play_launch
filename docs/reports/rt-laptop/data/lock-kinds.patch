@@ -1,0 +1,232 @@
+--- a/src/play_launch_locks/src/locks.c
++++ b/src/play_launch_locks/src/locks.c
+@@ -29,6 +29,12 @@
+ #include <stdint.h>
+ #include <string.h>
+ #include <time.h>
++#include <errno.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <unistd.h>
++#include <sys/prctl.h>
++#include <sys/resource.h>
+ 
+ #define PL_SLOTS 16384
+ #define PL_CALLERS 4096
+@@ -73,6 +79,9 @@
+     uint16_t site;
+     uint8_t lib;
+     uint8_t kind;
++    const void *caller;
++    uint64_t slept, preempted, waited;
++    uint8_t contended;
+ };
+ static __thread struct held stack[PL_DEPTH] __attribute__((tls_model("initial-exec")));
+ static __thread int depth __attribute__((tls_model("initial-exec")));
+@@ -194,6 +203,76 @@
+     }
+ }
+ 
++
++// ---- local measurement patch (play_launch #124, S4): per call site, kind of lock and phase ----
++#define SITES 4096
++#define PHASES 4
++struct count { _Atomic uint64_t holds, slept, preempted, contended, wall, wall_slept, wait, cpu; char thread[16]; };
++struct site { _Atomic uintptr_t key; uintptr_t addr; int kind; struct count p[PHASES]; };
++static struct site sites[SITES];
++static uint64_t t0, bound[PHASES - 1];
++static __thread uint64_t waited_ns __attribute__((tls_model("initial-exec")));
++static __thread uint8_t was_contended __attribute__((tls_model("initial-exec")));
++// glibc's own bits of __kind: 16 robust, 32 priority inheritance, 64 priority
++// ceiling, 128 shared between processes. A read-write lock: 256, and 128.
++static int kind_of(const void *l, uint8_t kind) {
++    if (kind == KIND_RWLOCK) return 256 | (((const pthread_rwlock_t *)l)->__data.__shared ? 128 : 0);
++    return ((const pthread_mutex_t *)l)->__data.__kind & (16 | 32 | 64 | 128);
++}
++static void note(const struct held *h, uint64_t now, uint64_t wall, uint64_t cpu, uint64_t slept, uint64_t pre) {
++    if (!t0) return;
++    int kind = kind_of(h->lock, h->kind);
++    uintptr_t a = (uintptr_t)h->caller, key = a * 512 + (uintptr_t)kind + 1;
++    size_t i = (a >> 2) % SITES, n = 0;
++    for (; n < 256; n++, i = (i + 1) % SITES) {
++        uintptr_t z = 0;
++        if (atomic_load(&sites[i].key) == key) break;
++        if (atomic_compare_exchange_strong(&sites[i].key, &z, key) || z == key) break;
++    }
++    if (n == 256) return;
++    sites[i].addr = a; sites[i].kind = kind;
++    int ph = 0;
++    while (ph < PHASES - 1 && now - t0 >= bound[ph]) ph++;
++    struct count *p = &sites[i].p[ph];
++    p->holds++;
++    if (slept) p->slept++;
++    if (pre) p->preempted++;
++    if (h->contended) p->contended++;
++    if (wall > p->wall) prctl(PR_GET_NAME, p->thread);
++    fetch_max(&p->wall, wall); fetch_max(&p->cpu, cpu); fetch_max(&p->wait, h->waited);
++    if (slept) fetch_max(&p->wall_slept, wall);
++}
++__attribute__((destructor)) static void dump(void) {
++    const char *dir = getenv("PL_SITES_DIR");
++    if (!dir || !t0) return;
++    char path[512], exe[256] = {0};
++    snprintf(path, sizeof path, "%s/%d.tsv", dir, getpid());
++    FILE *f = fopen(path, "w");
++    if (!f) return;
++    if (readlink("/proc/self/exe", exe, sizeof exe - 1) < 0) exe[0] = 0;
++    fprintf(f, "#%s\n", exe);
++    for (int i = 0; i < SITES; i++) {
++        if (!atomic_load(&sites[i].key)) continue;
++        void *a = (void *)sites[i].addr;
++        Dl_info d = {0};
++        dladdr(a, &d);
++        for (int ph = 0; ph < PHASES; ph++) {
++            struct count *p = &sites[i].p[ph];
++            if (p->holds)
++                fprintf(f, "%d\t%s\t%lx\t%s\t%d\t%lu\t%lu\t%lu\t%lu\t%lu\t%lu\t%lu\t%lu\t%s\n", ph,
++                        d.dli_fname ? d.dli_fname : "?", (unsigned long)((char *)a - (char *)d.dli_fbase),
++                        d.dli_sname ? d.dli_sname : "?", sites[i].kind, p->holds, p->slept, p->preempted,
++                        p->contended, p->wall, p->wall_slept, p->wait, p->cpu, p->thread);
++        }
++    }
++    fclose(f);
++}
++static void switches(uint64_t *slept, uint64_t *preempted) {
++    struct rusage u;
++    getrusage(RUSAGE_THREAD, &u);
++    *slept = (uint64_t)u.ru_nvcsw; *preempted = (uint64_t)u.ru_nivcsw;
++}
++
+ static void taken(const void *lock, const void *caller, uint8_t kind) {
+     int mode = atomic_load_explicit(&on, memory_order_relaxed);
+     if (!mode || inside || depth >= PL_DEPTH) return;
+@@ -202,8 +281,11 @@
+     uint8_t lib = lib_of(caller, &site);
+     if (lib != LIB_OTHER || (mode & 2)) {
+         uint64_t cpu = (mode & 4) ? ns(CLOCK_THREAD_CPUTIME_ID) : 0;
+-        stack[depth++] = (struct held){lock, ns(CLOCK_MONOTONIC), cpu, site, lib, kind};
++        uint64_t s = 0, p = 0;
++        switches(&s, &p);
++        stack[depth++] = (struct held){lock, ns(CLOCK_MONOTONIC), cpu, site, lib, kind, caller, s, p, waited_ns, was_contended};
+     }
++    waited_ns = 0; was_contended = 0;
+     inside = 0;
+ }
+ 
+@@ -219,6 +301,9 @@
+     uint64_t wall = ns(CLOCK_MONOTONIC) - h.wall;
+     int with_cpu = atomic_load_explicit(&on, memory_order_relaxed) & 4;
+     uint64_t cpu = with_cpu ? ns(CLOCK_THREAD_CPUTIME_ID) - h.cpu : 0;
++    uint64_t sl, pr;
++    switches(&sl, &pr);
++    note(&h, h.wall + wall, wall, cpu, sl - h.slept, pr - h.preempted);
+     struct pl_lock_slot *s = slot_of(lock);
+     if (s) {
+         atomic_store_explicit(&s->lib, h.lib, memory_order_relaxed);
+@@ -241,7 +326,17 @@
+ // LD_PRELOAD together), so no other process has these calls interposed.
+ 
+ int pthread_mutex_lock(pthread_mutex_t *m) {
+-    int r = REAL(r_lock, "pthread_mutex_lock")(m);
++    int r;
++    if (atomic_load_explicit(&on, memory_order_relaxed) && !inside) {
++        r = REAL(r_trylock, "pthread_mutex_trylock")(m);
++        if (r == EBUSY) {
++            uint64_t from = ns(CLOCK_MONOTONIC);
++            r = REAL(r_lock, "pthread_mutex_lock")(m);
++            waited_ns = ns(CLOCK_MONOTONIC) - from; was_contended = 1;
++        }
++    } else {
++        r = REAL(r_lock, "pthread_mutex_lock")(m);
++    }
+     if (r == 0) taken(m, __builtin_return_address(0), KIND_MUTEX);
+     return r;
+ }
+@@ -253,13 +348,33 @@
+ }
+ 
+ int pthread_mutex_timedlock(pthread_mutex_t *m, const struct timespec *t) {
+-    int r = REAL(r_timedlock, "pthread_mutex_timedlock")(m, t);
++    int r;
++    if (atomic_load_explicit(&on, memory_order_relaxed) && !inside) {
++        r = REAL(r_trylock, "pthread_mutex_trylock")(m);
++        if (r == EBUSY) {
++            uint64_t from = ns(CLOCK_MONOTONIC);
++            r = REAL(r_timedlock, "pthread_mutex_timedlock")(m, t);
++            waited_ns = ns(CLOCK_MONOTONIC) - from; was_contended = 1;
++        }
++    } else {
++        r = REAL(r_timedlock, "pthread_mutex_timedlock")(m, t);
++    }
+     if (r == 0) taken(m, __builtin_return_address(0), KIND_MUTEX);
+     return r;
+ }
+ 
+ int pthread_mutex_clocklock(pthread_mutex_t *m, clockid_t c, const struct timespec *t) {
+-    int r = REAL(r_clocklock, "pthread_mutex_clocklock")(m, c, t);
++    int r;
++    if (atomic_load_explicit(&on, memory_order_relaxed) && !inside) {
++        r = REAL(r_trylock, "pthread_mutex_trylock")(m);
++        if (r == EBUSY) {
++            uint64_t from = ns(CLOCK_MONOTONIC);
++            r = REAL(r_clocklock, "pthread_mutex_clocklock")(m, c, t);
++            waited_ns = ns(CLOCK_MONOTONIC) - from; was_contended = 1;
++        }
++    } else {
++        r = REAL(r_clocklock, "pthread_mutex_clocklock")(m, c, t);
++    }
+     if (r == 0) taken(m, __builtin_return_address(0), KIND_MUTEX);
+     return r;
+ }
+@@ -270,13 +385,33 @@
+ }
+ 
+ int pthread_rwlock_rdlock(pthread_rwlock_t *l) {
+-    int r = REAL(r_rdlock, "pthread_rwlock_rdlock")(l);
++    int r;
++    if (atomic_load_explicit(&on, memory_order_relaxed) && !inside) {
++        r = REAL(r_tryrdlock, "pthread_rwlock_tryrdlock")(l);
++        if (r == EBUSY) {
++            uint64_t from = ns(CLOCK_MONOTONIC);
++            r = REAL(r_rdlock, "pthread_rwlock_rdlock")(l);
++            waited_ns = ns(CLOCK_MONOTONIC) - from; was_contended = 1;
++        }
++    } else {
++        r = REAL(r_rdlock, "pthread_rwlock_rdlock")(l);
++    }
+     if (r == 0) taken(l, __builtin_return_address(0), KIND_RWLOCK);
+     return r;
+ }
+ 
+ int pthread_rwlock_wrlock(pthread_rwlock_t *l) {
+-    int r = REAL(r_wrlock, "pthread_rwlock_wrlock")(l);
++    int r;
++    if (atomic_load_explicit(&on, memory_order_relaxed) && !inside) {
++        r = REAL(r_trywrlock, "pthread_rwlock_trywrlock")(l);
++        if (r == EBUSY) {
++            uint64_t from = ns(CLOCK_MONOTONIC);
++            r = REAL(r_wrlock, "pthread_rwlock_wrlock")(l);
++            waited_ns = ns(CLOCK_MONOTONIC) - from; was_contended = 1;
++        }
++    } else {
++        r = REAL(r_wrlock, "pthread_rwlock_wrlock")(l);
++    }
+     if (r == 0) taken(l, __builtin_return_address(0), KIND_RWLOCK);
+     return r;
+ }
+@@ -324,7 +459,14 @@
+ 
+ // ---- for the Rust side ----
+ 
+-void pl_locks_enable(int mode) { atomic_store(&on, mode); }
++void pl_locks_enable(int mode) {
++    unsigned a[3] = {20, 80, 105};
++    const char *b = getenv("PL_PHASES");
++    if (b) sscanf(b, "%u,%u,%u", a, a + 1, a + 2);
++    for (int i = 0; i < 3; i++) bound[i] = a[i] * 1000000000ull;
++    t0 = ns(CLOCK_MONOTONIC);
++    atomic_store(&on, mode);
++}
+ 
+ struct pl_lock_row {
+     uint64_t lock;

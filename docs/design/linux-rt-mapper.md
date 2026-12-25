@@ -106,16 +106,21 @@ The argument has four premises, and each can be watched:
 This is option 2 of #124, and it turns "no bound" into premises that can be
 watched. It does not cover:
 
-- a mutex shared **between** processes, which shared-memory transport may use
-  between two nodes of different priority. Not checked; `interception.locks` can
-  tell which locks those are.
-- a holder that sleeps. #124's measurements have a Fast DDS discovery lock whose
-  every 216 us hold spent more than 20 us off the CPU. Whether it slept or was
-  preempted is not known.
+- a mutex shared **between** processes. Fast DDS's shared-memory transport has them,
+  and with nodes of different priority on one CPU a more urgent receiver waited for a
+  less urgent sender about once per message (S4,
+  [study](../research/linux-rt-study.md), section 6). Placing units on one CPU is what
+  brings this out, so the argument needs one more premise: **no lock is shared between
+  processes**. `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` meets it on Fast DDS, and Cyclone DDS
+  met it as it is.
+- a holder that sleeps. In steady state 7 of 30 million holds did, on both DDSes, and no
+  thread of the process was seen to wait for one. So the first premise is nearly kept,
+  not kept: it has to be watched, and a proof on it holds only for runs where it held.
+  While nodes join or leave, holders sleep for up to 338 ms, so nothing is claimed there.
 - a container under `isolated`, whose composables are separate processes: each is
   its own case.
 
-So it is a proposal for rlm (section 6), with a measurement to make first.
+So it is a proposal for rlm (section 6). The measurement it needed is made (S4).
 
 ## 3. The method
 
@@ -262,7 +267,7 @@ only the building of that is Linux's.
 | S1 (done) | Fixtures A and B; `sched_rta` callable on a candidate plan; the order search on fixed CPUs (steps 1, 3 to 5) | nothing |
 | S2 (done) | The comparison with every order | S1 |
 | S3 | Certificates for ranked callbacks in one thread | nothing |
-| S4 | Which middleware locks cross processes, and which holders sleep | a run on the laptop |
+| S4 (done) | Which middleware locks cross processes, and which holders sleep | a run on the laptop |
 | S5 | Placement (steps 2 and 6), `isolated_cpus` read | S1 |
 | S6 | Host terms from the platform file | nothing |
 | S7 | Certificates for locks, tails and message-released callbacks | S4, section 6 |

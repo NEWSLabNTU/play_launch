@@ -238,11 +238,48 @@ The longest holds seen, one full run per DDS, in us
   one fact keeps every ROS chain here at `NOT BOUNDED`.
 - A value from steady state is far too low once a node joins or leaves.
 - A 333 ms hold came in 2 of 5 Fast DDS startups. The holder used under 6 ms of CPU, so
-  it was waiting or preempted. The cause is not known.
+  it was off the CPU. It was asleep, not preempted (2026-12-25, below). What it waited for
+  is not known.
 - A way around part of it: threads of one process, on one CPU and at one priority, do not
   find a process-private mutex held, if no holder sleeps
-  ([mapper design](../design/linux-rt-mapper.md), section 2). Which locks are shared
-  between processes, and which holders sleep, is not measured.
+  ([mapper design](../design/linux-rt-mapper.md), section 2).
+
+**Shared locks, and holders that sleep** (2026-12-25,
+[everything](../reports/rt-laptop/data/lock-kinds.txt),
+[the tool](../reports/rt-laptop/data/lock-kinds.patch)). `rt_av_demo` in steady state for
+45 s, counted in every lock call:
+
+| | Locks | Holds | Asked for while held | Holder slept |
+|---|---|---|---|---|
+| Fast DDS, a CPU per node | private | 3927179 | 0 | 4 |
+| | shared between processes | 51294 | 0 | 0 |
+| Fast DDS, one CPU | private | 3927193 | 0 | 0 |
+| | shared between processes | 51231 | **4530** | **4530** |
+| Fast DDS, one CPU, no shared memory | private | 3478037 | 0 | 2 |
+| Cyclone DDS, a CPU per node | private | 826443 | 0 | 0 |
+| Cyclone DDS, one CPU | private | 755492 | 0 | 0 |
+
+- **Only Fast DDS's shared-memory transport has locks shared between processes.** They are
+  plain: no priority inheritance.
+- **With several nodes on one CPU those locks invert priorities**, about once per message.
+  The sender wakes a more urgent receiver while it holds the port's inner lock. The
+  receiver preempts it, takes the port's outer lock, asks for the inner one, and waits
+  for the less urgent sender. The longest wait was 62 us. **That is not a bound**: a node
+  of a priority between the two would hold the sender off for as long as it runs. The
+  order of the locks is from Fast DDS's source (`RobustInterprocessCondition.hpp`); the
+  counts agree with it, 2265 preempted senders to 2265 waits on each hop.
+- **`FASTDDS_BUILTIN_TRANSPORTS=UDPv4` removes them.** No shared lock was left. What the
+  change costs in latency and CPU was not measured.
+- **Within one process nothing waited** in steady state, on one CPU or on three, as the
+  argument above says. (Not counted: taking a mutex again after a condition wait.)
+- **Holders do sleep, rarely.** In all 11 runs together, 7 of 30 million steady holds of
+  private locks, in the middleware's event threads, up to 191 us. On PREEMPT_RT a wait for
+  a lock inside the kernel counts as sleep, so this may be that. While nodes join or
+  leave it is common: up to 338 ms.
+- The 216 us hold every 3 s (the participant announcement) is not a sleep. With a CPU per
+  node, 1 of 145 such holds slept and none was preempted, though each has some 100 us
+  that the thread's CPU clock does not count. Probably that is interrupt work charged to
+  the kernel; not checked.
 
 ## 7. What play_launch itself cost
 
@@ -370,6 +407,9 @@ Each of these went wrong here once.
   capabilities.
 - **Reproduce the conditions, load included.** The unnamed time of section 7 did not come
   back in 13 launches without load, and came back twice in 8 with it.
+- **A zero may be a blind counter.** Waits for a lock were first counted in
+  `pthread_mutex_lock` alone, and read 0 where there were thousands: Fast DDS takes its
+  shared locks with `pthread_mutex_timedlock`. Test the counter on the call that is used.
 - **Read the premises before the numbers.** A swap, a throttle or a blocked callback
   explains more than a percentile.
 - **Look at the kernel log of the run.** `nouveau` logged 64 errors in one second of one
@@ -385,7 +425,8 @@ Each of these went wrong here once.
 | Single delays of 306 to 869 us on CPUs that are not reserved | one or two in one hour of each method; the kernel log shows nothing. Not on a reserved CPU |
 | A timer interrupt 0.995 ms late | once, on CPU 2, with SMT and turbo on |
 | CPU 6's 428 us of interference in 10 ms | not traced |
-| The 333 ms lock hold at a Fast DDS start | section 6 |
+| What a Fast DDS start waits for in its 333 ms lock hold | it sleeps; section 6 |
+| Shared memory off: what it costs in latency and CPU | section 6 |
 | Brake's longest response in a partition | section 4 |
 | The NVIDIA driver, SMT on, 6.12 or later (fair server), several real-time CPUs at once, reservations inside a partition | not measured |
 | Any other machine | everything in sections 3, 4, 6 and 7 is one laptop |
