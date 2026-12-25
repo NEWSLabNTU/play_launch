@@ -541,9 +541,12 @@ fn traffic_settled(snap: &Value) -> Result<(), String> {
 }
 
 /// A Chrome to run the page in, or `None` (the render check is skipped,
-/// with a SKIP line). A name on `PATH` is not enough: Ubuntu's
-/// `chromium-browser` is a stub that asks for the snap and exits, so the
-/// candidate must answer `--version` as Chrome or Chromium (#223).
+/// with a SKIP line). A name on `PATH` is not enough, and neither is an
+/// answer to `--version`: Ubuntu's `chromium-browser` can be a stub that
+/// asks for the snap, and snap Chromium answers `--version` but its
+/// confinement refuses a profile in a temporary directory, so it never
+/// starts headless (#223). The candidate is started as `graph_render.mjs`
+/// starts it, and must write `DevToolsActivePort`.
 fn chrome() -> Option<String> {
     if let Ok(c) = std::env::var("CHROME") {
         return Some(c);
@@ -555,39 +558,50 @@ fn chrome() -> Option<String> {
         "chromium-browser",
     ]
     .into_iter()
-    .find(|c| runs_as_chrome(c))
+    .find(|c| starts_headless(c))
     .map(String::from)
 }
 
-fn runs_as_chrome(name: &str) -> bool {
+fn starts_headless(name: &str) -> bool {
+    use std::os::unix::process::CommandExt;
+    let Ok(profile) = tempfile::TempDir::new() else {
+        return false;
+    };
     let Ok(mut child) = Command::new(name)
-        .arg("--version")
+        .args([
+            "--headless=new",
+            "--disable-gpu",
+            "--no-sandbox",
+            "--no-first-run",
+            "--remote-debugging-port=0",
+        ])
+        .arg(format!("--user-data-dir={}", profile.path().display()))
+        .arg("about:blank")
+        .env("DBUS_SESSION_BUS_ADDRESS", "disabled:")
+        .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent")
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdout(Stdio::null())
         .stderr(Stdio::null())
+        .process_group(0)
         .spawn()
     else {
         return false;
     };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let mut out = String::new();
-                if let Some(mut o) = child.stdout.take() {
-                    use std::io::Read;
-                    let _ = o.read_to_string(&mut out);
-                }
-                return status.success() && out.contains("Chrom");
-            }
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return false;
-            }
+    let port = profile.path().join("DevToolsActivePort");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let started = loop {
+        if port.exists() {
+            break true;
         }
-    }
+        if Instant::now() > deadline || matches!(child.try_wait(), Ok(Some(_))) {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    // SAFETY: the group is the one this child leads.
+    unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+    let _ = child.wait();
+    started
 }
 
 #[test]
@@ -638,8 +652,8 @@ fn the_graph_carries_traffic_and_the_page_draws_it() {
     // The page.
     let Some(chrome) = chrome() else {
         eprintln!(
-            "SKIP: graph_endpoints: no Chrome or Chromium that runs, to render the graph page \
-             (set CHROME)"
+            "SKIP: graph_endpoints: no Chrome or Chromium that starts headless, to render the \
+             graph page (set CHROME)"
         );
         return;
     };
