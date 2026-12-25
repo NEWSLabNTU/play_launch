@@ -1,7 +1,7 @@
 # Choosing CPUs and priorities by analysis: the Linux real-time mapper
 
-**Status:** decided, 2026-12-25 (section 8). S1 is implemented
-(`ros/sched_search.rs`); the rest is not.
+**Status:** decided, 2026-12-25 (section 8). S1 and S2 are
+implemented (`ros/sched_search.rs`); the rest is not.
 **Read at:** play_launch 7ca5524e; ros-contract (rlm) main 1d27bf4, which has the
 proofs of rlm #124 and #129 that v0.3.68 does not.
 **Builds on:** `linux-guarantee-chain.md` (the process), `linux-realization-map.md`
@@ -143,6 +143,9 @@ since each gets one priority and one CPU.
    cost; if the chain still fails, its hops' limits are tightened and the step
    repeats, a fixed number of times.
 5. **Judge the whole.** Analyse the complete plan again. Only this counts.
+   If a limit is still missed, then for each failing CPU: with six units or fewer, try
+   every order and take the one with the most room; with more, move one unit at a time to
+   where it helps most, for as long as it helps.
 6. **Move.** If a CPU still fails, move its least constrained unit to another CPU
    and repeat, a fixed number of times.
 
@@ -157,9 +160,8 @@ and step 5 is what makes the answer right.
 
 ### Rules
 
-- **"No order was found" is not "no order exists".** The report says which was
-  tried. For up to 7 units on a CPU every order can be tried, and only then may it
-  say none exists for that placement.
+- **"No order was found" is not "no order exists".** `check` says that none exists only
+  where every order was tried and only one CPU has more than one unit.
 - **Same inputs, same plan.** The search reads the contract, the platform file and
   the budgets. It never reads the running host: a plan that changed between two
   launches would make every measurement worthless. Host terms come from the
@@ -217,10 +219,22 @@ only the building of that is Linux's.
 
 1. **Systems A and B** become fixtures. Both must be scheduled. Each must fail with
    the rule that fails today, or the test shows nothing.
-2. **Against every order.** On generated systems of up to 6 units, compare with the
-   exhaustive answer. Two numbers: how often the search finds an order when one
-   exists (reported, not asserted to be all), and how often it accepts a plan the
-   analysis rejects (must be 0).
+2. **Against every order** (S2, done). Generated systems of 3 to 6 nodes on one CPU, with
+   one chain or two and timers beside them. Systems that have an order that meets every
+   limit, and how many of them each way solves:
+
+   | Nodes | Such systems | `chain_aware` | Steps 1 to 5 as first built | With one unit moved at a time | With every order tried |
+   |---|---|---|---|---|---|
+   | 3 | 461 of 800 | 205 | 94% | 460 | 461 |
+   | 4 | 396 of 800 | 162 | 89% | 396 | 396 |
+   | 5 | 172 of 400 | 52 | 83% | 170 | 172 |
+   | 6 | 39 of 120 | 14 | 82% | 39 | 39 |
+
+   The first version's percentages are from a larger run of the same generator. Its misses
+   were systems with a chain: a chain's limit is split into one per hop before the order is
+   chosen, and no split is right for every order. It never called a plan right that the
+   analysis rejects, and never chose one worse than `chain_aware`'s. For more than six
+   nodes nothing says how often the search misses.
 3. **Never worse.** A system whose starting order meets its limits keeps it exactly.
    The existing plan snapshots pin this.
 4. **On the laptop.** Systems A and B as real nodes with known costs, `chain_aware`
@@ -246,7 +260,7 @@ only the building of that is Linux's.
 | | Work | Needs |
 |---|---|---|
 | S1 (done) | Fixtures A and B; `sched_rta` callable on a candidate plan; the order search on fixed CPUs (steps 1, 3 to 5) | nothing |
-| S2 | The comparison with every order | S1 |
+| S2 (done) | The comparison with every order | S1 |
 | S3 | Certificates for ranked callbacks in one thread | nothing |
 | S4 | Which middleware locks cross processes, and which holders sleep | a run on the laptop |
 | S5 | Placement (steps 2 and 6), `isolated_cpus` read | S1 |

@@ -176,7 +176,8 @@ beside a slow chain can miss its limit although another order serves both. With
 - Composables that share a container's thread are not moved. The container has one priority.
 - `check` prints each node that moved, from which priority to which, the limits that forced
   it, and each node it could not move and why. A warning lists the limits still missed when
-  it finds no order. That does not prove that there is none.
+  it finds no order. With six units or fewer on the only shared CPU it has tried every
+  order, and says that there is none; otherwise there may be one that it did not find.
 - The search reads no host terms, since `launch` takes none and must choose the same plan as
   `check`. It leaves each node as much room as it can. `check --explain --host` then says
   whether the plan holds on that host, and it is not a guarantee until that says so.
