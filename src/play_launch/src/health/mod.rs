@@ -1308,6 +1308,10 @@ pub async fn run_health_task(inputs: HealthInputs) {
             if let Some(c) = snap.calls.as_ref() {
                 conditions.extend(calls::call_conditions(c, &model));
             }
+            conditions.extend(discovery::discovery_slow_conditions(
+                &snap.discovery,
+                model.meta.discovery_allowance_ms,
+            ));
         }
         let mut host_read = false;
         if host_job.as_ref().is_some_and(|j| j.is_finished()) {

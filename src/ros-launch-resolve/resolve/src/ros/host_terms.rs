@@ -41,6 +41,9 @@ pub struct Host {
     /// `--host` `terms.interrupts` replaces them all.
     platform_interrupts: Vec<Load>,
     sources: Sources,
+    /// The stated release latency holds although no run has shown the kernel
+    /// to be PREEMPT_RT. Only for comparing plans ([`Host::for_search`]).
+    taken_as_stated: bool,
 }
 
 /// Where each stated term was read, and what was not used.
@@ -527,6 +530,29 @@ impl Host {
         out
     }
 
+    /// Whether any term is stated, by `--host` or by the platform file.
+    pub fn states_terms(&self) -> bool {
+        !self.sources.from.is_empty()
+    }
+
+    /// The terms the platform file states for `target`, without any `--host`,
+    /// to compare plans by. Not for a verdict: nothing here shows that the
+    /// target's kernel is PREEMPT_RT, and the release latency is taken as
+    /// stated all the same, since the plan is made for a target it holds on.
+    pub fn for_search(
+        target: &str,
+        measured: &ros_launch_manifest_types::measured::Measured,
+    ) -> Self {
+        let mut out = Self {
+            taken_as_stated: true,
+            ..Self::default()
+        };
+        if let Some(terms) = measured.targets.get(target) {
+            out.fold_platform(target, terms);
+        }
+        out
+    }
+
     /// Terms `--host` and the platform file state with different values, one
     /// line each. Shown whether or not `--explain` is given, so a stale
     /// platform file is seen.
@@ -681,6 +707,9 @@ impl Host {
     /// so a bound could be too low.
     pub fn release_latency(&self) -> Fact<Ns> {
         match (self.model.is_some(), self.preempt_rt()) {
+            (false, _) if self.taken_as_stated && self.latency_term().is_some() => {
+                longest(self.latency_term(), "")
+            }
             (false, _) => Fact::Missing(
                 "the target host: pass the host_model.json of a run there (`--host`)".into(),
             ),

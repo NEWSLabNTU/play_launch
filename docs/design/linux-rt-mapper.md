@@ -141,7 +141,7 @@ since each gets one priority and one CPU.
    far keeps the most room. (The first design kept the units of a chain together by a
    rule. The analysis already charges a hop to another CPU its jitter, so it decides.)
    A CPU with its SMT sibling online, or of another core type, is not avoided here: the
-   search reads no host. `check --host` reports it.
+   search does not read which cores a host has. `check --host` reports it.
    **Units of different priorities that may exchange messages over Fast DDS's shared
    memory are never put on one CPU** (#245, S4): the more urgent one would wait for the
    less urgent. They get a CPU each. A unit that finds no such CPU gets none, with that
@@ -158,8 +158,8 @@ since each gets one priority and one CPU.
    bottom (Audsley's method): give the lowest free one to a unit that meets its
    limits with all the others above it. Of several, take the one with the most room
    left, and of equals the lowest in the starting order. (The first version took the
-   lowest in the starting order of all that pass. That leaves the least room, and the
-   host's terms, which the search does not know, come on top.)
+   lowest in the starting order of all that pass. That leaves the least room, and a
+   host term that the platform file does not state comes on top.)
    A chain's limit is split into a limit for each hop first, in proportion to
    cost; if the chain still fails, its hops' limits are tightened and the step
    repeats, a fixed number of times.
@@ -187,10 +187,11 @@ and step 5 is what makes the answer right.
 - **Same inputs, same plan.** The search reads the contract, the platform file and
   the budgets. It never reads the running host: a plan that changed between two
   launches would make every measurement worthless. Host terms come from the
-  platform file's `measured.<target>`, which `check` does not read yet. Today they
-  come from `--host`, which `launch` does not take. So until S6 the search reads no
-  host terms in either, `check` shows the plan that `launch` applies, and
-  `check --host` judges that plan with them.
+  platform file's `measured.<target>`, which `check` and `launch` both read. `--host`,
+  which `launch` does not take, judges the plan and never changes it.
+- **The stated release latency is taken as it is.** A verdict charges it only once a
+  run's host model shows a PREEMPT_RT kernel. The search compares plans for the target
+  the file states it for, so it charges it without that, and reports no bound.
 - **One CPU for each unit.** The search never widens a unit's CPU set: the lock
   argument and the one-CPU analysis both rest on it.
 - **A missing fact stays missing.** Without the lock fact nothing is bounded, but the
@@ -296,7 +297,7 @@ only the building of that is Linux's.
 | S3 (done) | Certificates for ranked callbacks in one thread | nothing |
 | S4 (done) | Which middleware locks cross processes, and which holders sleep | a run on the laptop |
 | S5 (done) | Placement (steps 2 and 6), `isolated_cpus` read | S1 |
-| S6 | Host terms from the platform file | nothing |
+| S6 (done) | Host terms from the platform file, in `check` and in the search | nothing |
 | S7 | Certificates for message-released callbacks (done), tails (rlm v0.3.69), a lock whose takers share a level (rlm v0.3.70), and locks with a protocol once a user states one | S4, section 6 |
 | S8 | The laptop comparison | S1 |
 

@@ -282,6 +282,8 @@ a rule with none is comparing the running system against itself.
 | `max-response-unverified` | log only | `nodes.<n>.srv.<e>.max_response` | the server sent a response whose request it was not seen to take, so that response time is not known; once per server, never counted as a violation and never passed |
 | `call-timeout` | observation (warning, not counted) | `nodes.<n>.cli.<e>.timeout` | a client got no response within its `timeout`, so its `on_timeout` follows. The timeout is the degraded path the contract declares and the static walk charges it, so this is written beside the violations but never counted and never fails a strict run. It names the server's `max_response` verdict so far, and how many responses the client took after its timeout (counted, not judged) |
 | `lossless-runtime` | error / warning | `topics.<t>.lossless`, each subscriber's own `max_latency` | error: on a `lossless` topic, a subscriber did not take a sample within its own `max_latency` of the publish (never, or late; late counts as lost). Over a link whose clocks are not synchronised only a sample never taken counts. Each publish is matched to its takes by `header.stamp` and decided at least 1 s after it, since the rings drain in turn; a subscription is charged from its creation plus the discovery allowance. warning: a DDS `MESSAGE_LOST` event |
+| `depends-on-runtime` | warning | `topics.<t>.depends_on` | a subscriber of the topic took a sample before its node had taken any sample of the topic it depends on, though one was published after the node's own subscription to that topic was created and the discovery allowance (`discovery: { allowance }`) passed: it could not use that sample. Once per subscription. Which sample of the other topic a given one needs is the application's, so only "none yet" is judged |
+| `depends-on-unverified` | log only | `topics.<t>.depends_on` | a sample was taken before any sample of the topic it depends on could have reached its node (none published since its subscription to it was created and matched), or by a node interception could not name; once per topic, never counted as a violation |
 | `transport-runtime` | error | `links.<l>.max_transport` (the link `nodes.<n>.sub.<e>.link` names), the target's `measured.<target>.clock_offset.<l>` | a subscription took a message later after its publish than its link's `max_transport`, plus the clock offset ε where the target states one. Each take is matched to its publish by `header.stamp`; a take read before its publish waits for it, at most 1 s. The first take over the bound is the subscriber's violation; at the end of the run a subscriber with more than one, or with takes not judged (dropped while 4096 waited for their publish, or whose publish was never read), is summarised with the counts and the worst |
 | `transport-unverified` | log only | `links.<l>.max_transport` | the link's clocks are not synchronised and the target states no clock offset, so only arrivals can be timed; or the topic's messages carry no `header.stamp`; or a take came within ε of the bound, within or over depending on how the clocks differ. Once per subscription, never counted as a violation and never passed |
 | `arrival-curve-runtime` | error | `sub.<e>.arrival_curve`, `sub.<e>.min_interarrival`, `srv.<e>.min_interarrival` | a subscription took more messages in a window than its arrival curve allows, or two takes closer than its `min_interarrival`; a service server took two requests closer than its `min_interarrival` |
@@ -304,6 +306,27 @@ a rule with none is comparing the running system against itself.
 | `final-element-silent` | error / warning | `modes.<m>.commands`, `topics.<t>.external.on_silence` | error: a commanded topic goes silent (ten median gaps, at least 50 ms) while its level is active, and its consumer states nothing it does on silence. warning: silent past the external consumer's `on_silence.after`, so the consumer is in its own safe state rather than the commanded one |
 | `safe-state-unjudged` | warning | `modes.<m>.commands` | an active level commands a topic no hazard's reaction route reaches, so there is no bound to judge from |
 | `arbiter-bypass` | error | `modes.<m>.commands`, `topics.<t>.pub` | a publisher is created on a commanded topic by a node other than its one declared publisher |
+
+**Is the discovery allowance long enough?** With interception and `stats` on,
+each run writes `interception/discovery.json`, an upper bound per volatile
+subscription on how long it took to match its publisher. It is counted from
+when both ends existed, and it ends at the publish of the first sample the
+subscription took (a volatile sample can only be delivered once matched); without a
+stamp, it ends at the first take less the topic's observed publish period, and with neither it is
+unverified. Humble reports no match event, so this is never the discovery
+time itself, and a publisher that is slow to send makes it loose. A
+`transient_local` subscription is left out, since it receives samples
+published before it matched. Only a lower bound shows the allowance is
+short: a reliable subscription that missed a sample its publisher sent after
+both ends existed, and took a later one, matched after that sample, provided
+its history could hold every sample from the missed one to the taken one
+(`keep_all`, or a `keep_last` depth above their number). Otherwise a
+subscription that first spins late may simply have found it overwritten. The
+Health page reports `discovery_slow` when a lower bound exceeds the platform
+file's `discovery: { allowance }`, and `discovery_unverified` (info) when
+only the upper bound does. `check --against play_log/<run>` reports
+`discovery-allowance-short` and `discovery-allowance-unverified` the same
+way (`discovery-allowance-unstated` when no allowance is stated).
 
 Three things about the table worth knowing before you read output against it.
 

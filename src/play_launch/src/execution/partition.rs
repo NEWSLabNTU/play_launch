@@ -191,16 +191,13 @@ fn cpus_for(plan: &SchedPlan, own_process: &[(&str, &str)]) -> Result<CpuSet, St
     }
 }
 
-/// A node planned both inside and outside `cpus`. Outside the partition it
-/// could not use its CPUs there, and inside it no others.
+/// A node planned both inside and outside `cpus`: the rule `check` judges
+/// before the run (`partition-straddles`), so the two cannot disagree.
 fn straddles<'a>(
     cpus: &BTreeSet<u32>,
-    mut tasks: impl Iterator<Item = (&'a str, &'a CpuSet)>,
+    tasks: impl Iterator<Item = (&'a str, &'a CpuSet)>,
 ) -> Option<(&'a str, &'a CpuSet)> {
-    tasks.find(|(_, theirs)| {
-        let inside = theirs.iter().filter(|c| cpus.contains(c)).count();
-        inside != 0 && inside != theirs.cpus().len()
-    })
+    ros_launch_resolve::ros::host_partition::straddles(cpus, tasks)
 }
 
 /// Make the run's partition. `Ok(None)`: not asked for.

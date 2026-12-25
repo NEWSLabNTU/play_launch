@@ -1277,6 +1277,47 @@ fn test_health_reports_an_error_burst_with_its_signature() {
     assert!(errors[0]["count"].as_u64().unwrap() > 10, "{errors:?}");
 }
 
+/// #264: a run writes `interception/discovery.json`, an upper bound on how
+/// long discovery took per volatile subscription. On the 20 Hz stamped
+/// probe topic each subscriber is bounded by its first sample's publish,
+/// and the bound is a real time (non-negative, under the run).
+#[test]
+fn a_run_records_an_upper_bound_on_discovery_per_subscription() {
+    let config = r#"
+interception:
+  enabled: true
+  stats: true
+"#;
+    let work_dir = run_launch_with_config(
+        "launch/latency_probe.launch.xml",
+        config,
+        Duration::from_secs(6),
+    );
+    let path = work_dir
+        .path()
+        .join("play_log/latest/interception/discovery.json");
+    assert!(
+        wait_for_file(&path, Duration::from_secs(5)),
+        "discovery.json not found at {}",
+        path.display()
+    );
+    let body = std::fs::read_to_string(&path).unwrap();
+    let file: serde_json::Value = serde_json::from_str(&body).expect("invalid JSON");
+    assert_eq!(file["format"], 1, "{body}");
+    let probe: Vec<&serde_json::Value> = file["subscriptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["topic"] == "/latency_probe")
+        .collect();
+    assert!(!probe.is_empty(), "no probe subscription bounded: {body}");
+    for r in probe {
+        assert_eq!(r["how"], "first_sample_publish", "{r}");
+        let ms = r["bound_ms"].as_f64().unwrap();
+        assert!((0.0..60_000.0).contains(&ms), "{r}");
+    }
+}
+
 /// Delivery latency (W5): on one 20 Hz topic, a subscription that sleeps
 /// 150 ms per message takes messages hundreds of milliseconds after their
 /// publish and is reported, on Entities and as a Health issue; one that keeps

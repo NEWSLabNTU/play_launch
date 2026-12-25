@@ -35,7 +35,7 @@
 id = "P1"
 [property.static]
 status = "partial"
-note = "`check --explain` computes each callback's response time on its CPU and compares it with its `max_latency`. It gives no bound unless every fact is stated, and none on a kernel without PREEMPT_RT. The kernel's release latency (`rtla timerlat`) is charged as release jitter on every callback plus each job's own wake-up; until 2026-12-23 it was charged once as blocking, which could give a bound too low (rlm host-facts.md, fix a). A middleware lock's longest hold is charged once per job only under a stated ceiling or stack protocol; under priority inheritance, no protocol, or none stated, the bound is withheld, naming why (fix b; before, it was charged once whatever the lock). How long the middleware holds its locks can be measured on a run (`interception.locks`, `locks.json`, #124): the largest hold seen per lock, evidence for or against a stated `longest`, never a bound. A `SCHED_DEADLINE` node is bounded by its reservation's deadline where its partition passes a density test and its one callback's stream is stated. Nodes free on one set of several CPUs are analysed by global fixed priority (P15). Not analysed: executors with several threads, and callbacks the contract does not state. Each bound names its row of the realization map (docs/design/linux-realization-map.md): proved where the row is rlm's answer_sound (SCHED_FIFO, distinct or tied priorities, one periodic callback per thread or several that play_launch's container runs by rank, on one CPU, no budget or lock the theorem leaves out), once Lean accepts the certificate and a run keeps the premises (`premises.json`, `check --against`). Where a message releases a callback on the CPU, Lean judges the arithmetic of its certificate and nothing there is proved: that a run keeps the message's period and jitter is not; bounded otherwise, naming why. The arithmetic of a bounded row is tested against simulators, against the textbook busy period on every system of a small domain, and for monotonicity there, not proved. Each bounded verdict on that domain is also written as a case in rlm's certificate format (`ros_launch_rt_engine::certificate`), and `just test-lean-rta` has rlm's Lean checker (`lake exe rta-check`, ros-contract proofs) judge every one: 4232 of 4232 claims in 1944 cases bounded, and, as a control, 3000 of them refused one nanosecond lower (the other 1232 bounds are not tight, which is the safe direction). This shows the engine's bounds satisfy answer_sound's inequalities. For a plan, `check` writes each CPU's bounded verdicts as such a case (`--certificates`) and runs rlm's checker on them where one is found (`--lean`, else the pinned rlm checkout's): a proved bound reads as accepted only for claims it answers `bounded`; a claim it does not accept is an error (`response-certificate-rejected`) and the bound is lowered to bounded; with no checker, `check` says the plan was not checked and reports no bound as accepted. The checker is in rlm from v0.3.66, so until that bump its tests skip visibly (`just test-lean-rta`). A host term (`interrupts`, `middleware_threads`) may state several windows measured on the same work (#161); each window of the analysis is charged the least of them, each being a bound alone. A certificate states the one window that gives the same bounds; a CPU whose bounds take different windows is bounded, not proved. With `priority_assignment: response_time` the plan is chosen by this analysis (#46): `chain_aware`'s order where it meets every limit on the known facts, else the best order a search finds, with a warning naming the limits still missed. It also gives each real-time node without a CPU one of `isolated_cpus`, and never puts two that may share Fast DDS's memory on one. The search reads no host terms; this analysis judges what it finds."
+note = "`check --explain` computes each callback's response time on its CPU and compares it with its `max_latency`. It gives no bound unless every fact is stated, and none on a kernel without PREEMPT_RT. The kernel's release latency (`rtla timerlat`) is charged as release jitter on every callback plus each job's own wake-up; until 2026-12-23 it was charged once as blocking, which could give a bound too low (rlm host-facts.md, fix a). A middleware lock's longest hold is charged once per job only under a stated ceiling or stack protocol; under priority inheritance, no protocol, or none stated, the bound is withheld, naming why (fix b; before, it was charged once whatever the lock). How long the middleware holds its locks can be measured on a run (`interception.locks`, `locks.json`, #124): the largest hold seen per lock, evidence for or against a stated `longest`, never a bound. A `SCHED_DEADLINE` node is bounded by its reservation's deadline where its partition passes a density test and its one callback's stream is stated. Nodes free on one set of several CPUs are analysed by global fixed priority (P15). Not analysed: executors with several threads, and callbacks the contract does not state. Each bound names its row of the realization map (docs/design/linux-realization-map.md): proved where the row is rlm's answer_sound (SCHED_FIFO, distinct or tied priorities, one periodic callback per thread or several that play_launch's container runs by rank, on one CPU, no budget or lock the theorem leaves out), once Lean accepts the certificate and a run keeps the premises (`premises.json`, `check --against`). Where a message releases a callback on the CPU, Lean judges the arithmetic of its certificate and nothing there is proved: that a run keeps the message's period and jitter is not; bounded otherwise, naming why. The arithmetic of a bounded row is tested against simulators, against the textbook busy period on every system of a small domain, and for monotonicity there, not proved. Each bounded verdict on that domain is also written as a case in rlm's certificate format (`ros_launch_rt_engine::certificate`), and `just test-lean-rta` has rlm's Lean checker (`lake exe rta-check`, ros-contract proofs) judge every one: 4232 of 4232 claims in 1944 cases bounded, and, as a control, 3000 of them refused one nanosecond lower (the other 1232 bounds are not tight, which is the safe direction). This shows the engine's bounds satisfy answer_sound's inequalities. For a plan, `check` writes each CPU's bounded verdicts as such a case (`--certificates`) and runs rlm's checker on them where one is found (`--lean`, else the pinned rlm checkout's): a proved bound reads as accepted only for claims it answers `bounded`; a claim it does not accept is an error (`response-certificate-rejected`) and the bound is lowered to bounded; with no checker, `check` says the plan was not checked and reports no bound as accepted. The checker is in rlm from v0.3.66, so until that bump its tests skip visibly (`just test-lean-rta`). A host term (`interrupts`, `middleware_threads`) may state several windows measured on the same work (#161); each window of the analysis is charged the least of them, each being a bound alone. A certificate states the one window that gives the same bounds; a CPU whose bounds take different windows is bounded, not proved. With `priority_assignment: response_time` the plan is chosen by this analysis (#46): `chain_aware`'s order where it meets every limit on the known facts, else the best order a search finds, with a warning naming the limits still missed. It also gives each real-time node without a CPU one of `isolated_cpus`, and never puts two that may share Fast DDS's memory on one. The search counts the host terms of the platform file's `measured.<target>`; this analysis judges what it finds."
 evidence = [
   { kind = "rule", ref = "response-time" },
   { kind = "test", ref = "it_schedules_what_each_rule_breaks" },
@@ -43,6 +43,7 @@ evidence = [
   { kind = "test", ref = "claims_beside_messages_are_kept_exactly_where_the_lean_checker_accepts_them" },
   { kind = "test", ref = "the_lean_checker_judges_a_cpu_with_messages" },
   { kind = "test", ref = "against_every_placement" },
+  { kind = "test", ref = "a_host_term_of_the_platform_file_changes_the_order" },
   { kind = "test", ref = "nodes_that_share_memory_never_share_a_cpu" },
   { kind = "test", ref = "no_simulated_response_exceeds_its_bound" },
   { kind = "test", ref = "each_bound_says_whether_it_is_proved_and_by_which_row" },
@@ -288,11 +289,22 @@ issues = [33]
 id = "P5d"
 [property.static]
 status = "partial"
-note = "Cycles and unknown targets are refused. That a run respects the order is not checked."
+note = "Cycles and unknown targets are refused on the merged tree, so a target or a cycle in another contract counts. A node that subscribes the topic and not the one it depends on is `depends-on-unread`. That the application puts the stream back together is not checked."
+evidence = [
+  { kind = "rule", ref = "depends-on-unread" },
+  { kind = "test", ref = "depends_on_is_judged_on_the_merged_tree" },
+  { kind = "test", ref = "depends_on_cycles_and_unread_dependencies_are_judged_across_contracts" },
+]
 [property.runtime]
 status = "planned"
+note = "play_launch delivers what the middleware takes; holding back a sample that cannot be used yet is the node's."
 [property.monitor]
-status = "planned"
+status = "partial"
+note = "With interception on, a subscriber that takes a sample before its node took any of the topic it depends on, once a sample of that topic was published after the node's own subscription to it was created and the discovery allowance passed, is `depends-on-runtime`; before that, or with the node unknown, `depends-on-unverified`. Which sample of the other topic each one needs is not in any event, so only the first is judged."
+evidence = [
+  { kind = "monitor-key", ref = "depends-on-runtime" },
+  { kind = "test", ref = "a_dependent_sample_taken_before_any_of_its_topic_is_reported" },
+]
 
 [[property]]
 id = "P6"
@@ -395,16 +407,26 @@ status = "n/a"
 [[property]]
 id = "P12"
 [property.static]
-status = "planned"
-note = "The platform file's discovery allowance is taken as stated."
+status = "partial"
+note = "`check --against <run>` judges the platform file's discovery allowance against the run: short (`discovery-allowance-short`) only where a lower bound shows a later match, a sample sent after both ends existed that a reliable subscription missed before one it took, its history deep enough that the sample was not overwritten; an upper bound past the allowance alone is `discovery-allowance-unverified`, since a publisher slow to send gives the same bound; with none stated, `discovery-allowance-unstated`. The measured fact is not yet written into `measured.discovery`, which ros-contract v0.3.70 adds."
+evidence = [
+  { kind = "rule", ref = "discovery-allowance-short" },
+  { kind = "test", ref = "only_a_lower_bound_shows_an_allowance_is_short" },
+]
+issues = [264]
 [property.runtime]
 status = "planned"
 [property.monitor]
 status = "partial"
-note = "A first sample that never arrives counts as an outage from the subscription's creation, widened by the stated discovery allowance. A member not ready after 60 s is reported; there is no contract bound on startup."
+note = "A first sample that never arrives counts as an outage from the subscription's creation, widened by the stated discovery allowance. Each volatile subscription's discovery is bounded from above, from when both ends existed (the first sample's publisher's init): by its first sample's publish, else its first take less the observed publish period, else unverified (Humble's rcl reports no match); a slow publisher makes the upper bound loose. A reliable subscription that missed a publish of that publisher before one it took, while its history could hold every publish from that one through the taken one (keep_all, or a keep_last depth above their number), is bounded from below too. Only a lower bound past the allowance is `discovery_slow`; an upper bound past it is `discovery_unverified` (info). Both are written to `interception/discovery.json`. A transient_local subscription is not bounded. A member not ready after 60 s is reported; there is no contract bound on startup."
 evidence = [
   { kind = "monitor-key", ref = "outage-runtime" },
+  { kind = "health", ref = "discovery_slow" },
   { kind = "health", ref = "never_ready" },
+  { kind = "test", ref = "a_missed_publish_before_a_taken_one_is_a_lower_bound" },
+  { kind = "test", ref = "a_publisher_slow_to_send_is_no_evidence_of_slow_discovery" },
+  { kind = "test", ref = "a_publish_its_history_could_not_hold_is_no_lower_bound" },
+  { kind = "test", ref = "a_run_records_an_upper_bound_on_discovery_per_subscription" },
 ]
 
 [[property]]
@@ -605,7 +627,15 @@ title = "No other work runs on the CPUs the real-time nodes use"
 [property.lean]
 status = "n/a"
 [property.static]
-status = "planned"
+status = "partial"
+note = "`check` names a CPU partition the run would refuse: real-time nodes with no CPU list (`partition-unplaced`), a node planned on real-time CPUs and others (`partition-straddles`, the run's own rule), and, with `--host`, real-time CPUs not online or covering every online CPU. Whether the helper has its capability, `isolcpus`, `cgroups.limits` and a container are read only at launch, and a partition is not required: a plan without one is not refused."
+evidence = [
+  { kind = "rule", ref = "partition-unplaced" },
+  { kind = "rule", ref = "partition-straddles" },
+  { kind = "rule", ref = "partition-cpu-offline" },
+  { kind = "rule", ref = "partition-no-room" },
+  { kind = "test", ref = "check_names_a_cpu_partition_the_run_could_not_make" },
+]
 [property.runtime]
 status = "partial"
 note = "The kernel keeps other programs off the real-time CPUs when `play_launch setcap --partition-cpus` was run and the machine was not booted with `isolcpus`: play_launch then makes a CPU partition for the run. Without it, pinning a node to a CPU does not keep other processes off. The kernel's own threads and interrupts stay possible."
