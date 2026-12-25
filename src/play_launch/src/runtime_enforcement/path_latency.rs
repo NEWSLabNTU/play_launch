@@ -454,6 +454,7 @@ mod tests {
             inputs: inputs.iter().map(|s| s.to_string()).collect(),
             outputs: outputs.iter().map(|s| s.to_string()).collect(),
             max_latency_ms: 5.0,
+            miss: None,
         }
     }
 

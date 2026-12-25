@@ -114,7 +114,12 @@ issues = [31]
 status = "planned"
 [property.monitor]
 status = "partial"
-note = "Judged on event chains, not on a path's jobs, and only where the output carries the input's stamp. Counting starts at the chain's first matched output."
+note = "Judged on event chains where the output carries the input's stamp (counting from the chain's first matched output), and on a node path's jobs as `path-latency-runtime` identifies them (`path-miss-window-runtime`, `path-miss-consecutive-runtime`). With `miss` stated, a late job is a counted miss, not a violation. On a path, an activation that published none of its outputs is not seen, so the window is a lower bound on misses (`path-miss-partial`)."
+evidence = [
+  { kind = "monitor-key", ref = "path-miss-window-runtime" },
+  { kind = "test", ref = "a_stated_miss_judges_a_paths_late_jobs_by_its_window" },
+]
+issues = [278]
 
 [[property]]
 id = "P2"
