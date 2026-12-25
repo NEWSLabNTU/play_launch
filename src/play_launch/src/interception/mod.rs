@@ -593,12 +593,15 @@ impl EventLog {
             EventKind::Publish => measure::Dir::Publish,
             EventKind::Take => measure::Dir::Take,
             // play_launch #105: a timer callback, so `measure` can cost a
-            // timer-triggered path. Only timers: a message callback is
-            // already measured from its take.
-            EventKind::JobEnd if event._pad[0] == measure::TIMER_TRIGGER => {
+            // timer-triggered path; #280: a message's, whose cost does not end
+            // at its publish.
+            EventKind::JobEnd
+                if [measure::TIMER_TRIGGER, measure::MESSAGE_TRIGGER].contains(&event._pad[0]) =>
+            {
                 self.write_record(&measure::Record::Job(measure::JobRecord {
                     n: node.to_string(),
                     id: event.handle,
+                    k: event._pad[0],
                     t: event.monotonic_ns,
                     e: event.topic_hash,
                     c: event.cpu_ns,

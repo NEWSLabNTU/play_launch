@@ -54,8 +54,7 @@ const PROVED_NOTE: &str = "  Proved: the row names rlm's theorem answer_sound, a
 
 /// What every bound assumes and nothing measures yet: an executor, rclcpp's or
 /// play_launch's, works between two callbacks: it rebuilds its wait set, waits
-/// and picks the next. A budget from `measure` holds the first of these for a
-/// timer's path, and none for one that a message triggers.
+/// and picks the next. A budget from `measure` holds only the first of these.
 const GIVEN: &str = "given that the stated costs include the executor's work between callbacks";
 
 /// Where `check` finds rlm's Lean checker, `rta-check`, or why it did not.
@@ -2578,8 +2577,8 @@ impl Responses {
             "  Taken as given: callbacks do not block, a node runs one executor thread and publishes \
              once per run, and it has no callback the contract does not state. The stated costs \
              include the whole callback and the executor's own work until the next one. A budget \
-             from `play_launch measure` does not: for a path that a message triggers it holds the \
-             time from the take to the publish, for a timer's the time up to the next wait. {} \
+             from `play_launch measure` holds the callback up to the executor's next wait, not \
+             the wait's own CPU time and the picking of the next callback. {} \
              `callbacks.json` of a run lists every callback and each one that blocked.\n",
             match &self.parameter_services {
                 Some(from) => format!(

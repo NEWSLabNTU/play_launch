@@ -1,0 +1,30 @@
+What a callback costs after its publish (play_launch #280). 2026-12-25 12:12 UTC, the laptop of
+docs/research/linux-rt-study.md, 6.8.1-1069-realtime, tuned, no isolcpus. Jazzy, Fast DDS.
+examples/rt_av_demo, 40 s: just --set ros_distro jazzy --set duration 40 measure
+(ordinary scheduling, no CPU confinement, rclcpp's own executor, interception on, events recorded).
+"up to the publish" is what measure called the cost before #280.
+
+overrides:
+  /safety/brake_controller:
+    # brake: cost p50 3.03 p99 3.08 max 3.17 ms   n=1980 callbacks
+    #   of which up to the publish: p50 3.00 p99 3.03 max 3.04 ms; the rest is what the callback and
+    #   its executor do after it
+    #   response min 3.01 p50 3.02 p99 3.04 max 3.07 ms (cost + preemption + wakeup)
+    budget: 3174us
+  /safety/lidar_driver:
+    # sample: cost p50 2.03 p99 2.08 max 2.13 ms   n=1990 timer callbacks, 1990 published one of its outputs
+    #   response min 2.00 p50 2.01 p99 2.02 max 3.43 ms (cost + preemption + wakeup)
+    budget: 2129us
+  /safety/obstacle_detector:
+    # declare_lost: cost p50 8.02 p99 8.07 max 8.09 ms   n=1980 callbacks
+    #   of which up to the publish: p50 7.98 p99 8.00 max 8.00 ms; the rest is what the callback and
+    #   its executor do after it
+    #   response min 8.00 p50 8.01 p99 8.02 max 10.36 ms (cost + preemption + wakeup)
+    # detect: cost p50 8.02 p99 8.07 max 8.09 ms   n=1980 callbacks
+    #   of which up to the publish: p50 7.98 p99 8.00 max 8.00 ms; the rest is what the callback and
+    #   its executor do after it
+    #   response min 8.00 p50 8.01 p99 8.02 max 10.36 ms (cost + preemption + wakeup)
+    # budget is the SUM of the per-path maxima: this node has more than one
+    # measurable path and a trace cannot say whether they fire in the same
+    # period. Conservative; split it if you know better.
+    budget: 16179us

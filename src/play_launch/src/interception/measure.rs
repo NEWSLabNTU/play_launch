@@ -10,9 +10,11 @@
 //! W2 adds a second reading, `CLOCK_THREAD_CPUTIME_ID`, and this module turns
 //! the pair into two quantities that must not be confused:
 //!
-//! - **cost** — the thread's CPU time between a path's input take and its
-//!   output publish. This is what `budget_us` takes.
-//! - **response** — wall-clock over the same interval. Carries preemption,
+//! - **cost** — the thread's CPU time over a path's whole callback, up to the
+//!   executor's next wait (#280). This is what `budget_us` takes. In a
+//!   recording without message callbacks it is the time from the path's input
+//!   take to its output publish, which leaves out what comes after.
+//! - **response** — wall-clock from the take to the publish. Carries preemption,
 //!   blocking and DDS wakeup latency. Reported beside cost, never as it; the
 //!   gap between the two *is* the preemption.
 //!
@@ -42,22 +44,37 @@ pub enum Record {
     /// `topic_hash` → topic FQN, as resolved by the name catalog.
     #[serde(rename = "t")]
     TopicName { h: u64, n: String },
-    /// play_launch #105: one timer callback.
+    /// play_launch #105, #280: one callback of a timer or a subscription.
     #[serde(rename = "j")]
     Job(JobRecord),
 }
 
 /// `jobs::Trigger::Timer` in a `JobEnd` event's `_pad[0]`.
 pub const TIMER_TRIGGER: u8 = 2;
+/// `jobs::Trigger::Message`.
+pub const MESSAGE_TRIGGER: u8 = 1;
 
-/// One timer callback, from the interceptor's `JobEnd` (play_launch #105):
-/// from its `rcl_timer_call` to the thread's next callback boundary.
+fn timer_trigger() -> u8 {
+    TIMER_TRIGGER
+}
+
+fn is_timer(k: &u8) -> bool {
+    *k == TIMER_TRIGGER
+}
+
+/// One callback, from the interceptor's `JobEnd` (play_launch #105): from its
+/// `rcl_timer_call` or its take to the thread's next callback boundary, which
+/// for a callback that no other follows at once is the executor's next wait.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobRecord {
     /// Node that owns the ring, as [`RunEvent::n`].
     pub n: String,
-    /// The rcl timer's id: every callback of one timer carries the same.
+    /// The rcl timer's or subscription's id: every callback of one carries the
+    /// same.
     pub id: u64,
+    /// What started it. A recording from before #280 has timers only.
+    #[serde(default = "timer_trigger", skip_serializing_if = "is_timer")]
+    pub k: u8,
     /// `CLOCK_MONOTONIC` nanoseconds at its end.
     pub t: u64,
     /// Elapsed nanoseconds.
@@ -156,8 +173,10 @@ pub struct Dist {
 /// A path that produced usable measurements.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PathStats {
-    /// Number of take→publish pairs measured.
+    /// Number of samples of the cost.
     pub samples: usize,
+    /// Number of samples of the response.
+    pub responses: usize,
     /// Thread CPU time — the quantity `budget_us` wants.
     pub cost: Dist,
     /// Wall-clock from the take (a timer path: the callback's start) to the
@@ -177,6 +196,10 @@ pub struct PathStats {
     /// published one of its outputs: the response's samples. The rest ran
     /// too and are in the cost. `None` for an input path.
     pub timer_published: Option<usize>,
+    /// An input path whose callbacks were recorded (#280): the CPU time from the
+    /// take to the publish alone, which `cost` was before. `None` for a timer
+    /// path, and for an input path whose `cost` is still that.
+    pub until_publish: Option<Dist>,
 }
 
 /// Why a declared path produced no number — each of these is reported rather
@@ -231,6 +254,8 @@ pub struct Run {
     pub topics: HashMap<u64, String>,
     /// play_launch #105: the timer callbacks.
     pub jobs: Vec<JobRecord>,
+    /// #280: the callbacks of subscriptions.
+    pub message_jobs: Vec<JobRecord>,
     /// Lines that failed to parse. A truncated final line is normal — the
     /// file is written streaming and a killed run leaves one — so this is
     /// surfaced as a count, not an error.
@@ -249,7 +274,9 @@ pub fn parse_run(body: &str) -> Run {
             Ok(Record::TopicName { h, n }) => {
                 run.topics.insert(h, n);
             }
-            Ok(Record::Job(j)) => run.jobs.push(j),
+            Ok(Record::Job(j)) if is_timer(&j.k) => run.jobs.push(j),
+            Ok(Record::Job(j)) if j.k == MESSAGE_TRIGGER => run.message_jobs.push(j),
+            Ok(Record::Job(_)) => {}
             Err(_) => run.malformed_lines += 1,
         }
     }
@@ -427,15 +454,63 @@ fn measure_one(run: &Run, spec: &PathSpec, by_name: &HashMap<&str, u64>) -> Outc
     let mut resps: Vec<u64> = pairs.iter().map(|p| p.response_ns).collect();
     costs.sort_unstable();
     resps.sort_unstable();
+    let until_publish = dist(&costs);
+    let mut whole: Vec<u64> = message_callbacks(run, spec, &in_hashes)
+        .into_iter()
+        .filter(|j| j.c <= j.e + CLOCK_SKEW_TOLERANCE_NS)
+        .map(|j| j.c.min(j.e))
+        .collect();
+    whole.sort_unstable();
+    let recorded = !whole.is_empty();
 
     Outcome::Measured(PathStats {
-        samples: pairs.len(),
-        cost: dist(&costs),
+        samples: if recorded { whole.len() } else { pairs.len() },
+        responses: pairs.len(),
+        cost: if recorded {
+            dist(&whole)
+        } else {
+            until_publish.clone()
+        },
         response: dist(&resps),
         cross_thread_rejected: cross_thread,
         impossible_rejected: impossible,
         timer_published: None,
+        until_publish: recorded.then_some(until_publish),
     })
+}
+
+/// The callbacks of the subscriptions that take the path's inputs (#280), each
+/// from its take to the thread's next callback boundary. A subscription is
+/// one of them when a take of an input is inside a callback of it, on the
+/// callback's thread. Every callback of those counts, the ones that published
+/// nothing included, as for a timer.
+fn message_callbacks<'a>(run: &'a Run, spec: &PathSpec, inputs: &[u64]) -> Vec<&'a JobRecord> {
+    let node_matches = run.message_jobs.iter().any(|j| j.n == spec.node);
+    let relevant = |n: &str| !node_matches || n == spec.node;
+    let mut takes: HashMap<u32, Vec<u64>> = HashMap::new();
+    for e in &run.events {
+        if e.d == Dir::Take && e.tid != 0 && relevant(&e.n) && inputs.contains(&e.h) {
+            takes.entry(e.tid).or_default().push(e.t);
+        }
+    }
+    for v in takes.values_mut() {
+        v.sort_unstable();
+    }
+    let jobs: Vec<&JobRecord> = run.message_jobs.iter().filter(|j| relevant(&j.n)).collect();
+    let takes_input = |j: &JobRecord| {
+        takes.get(&j.tid).is_some_and(|ts| {
+            let first = ts.partition_point(|&t| t < j.t.saturating_sub(j.e));
+            ts.get(first).is_some_and(|&t| t <= j.t)
+        })
+    };
+    let subscriptions: std::collections::HashSet<(&str, u64)> = jobs
+        .iter()
+        .filter(|j| takes_input(j))
+        .map(|j| (j.n.as_str(), j.id))
+        .collect();
+    jobs.into_iter()
+        .filter(|j| subscriptions.contains(&(j.n.as_str(), j.id)))
+        .collect()
 }
 
 /// The publishes of a timer path's outputs in one callback, on its thread:
@@ -579,11 +654,13 @@ fn measure_timer(run: &Run, spec: &PathSpec, by_name: &HashMap<&str, u64>) -> Ou
     response.min = earliest;
     Outcome::Measured(PathStats {
         samples: costs.len(),
+        responses: published,
         cost: dist(&costs),
         response,
         cross_thread_rejected: 0,
         impossible_rejected: impossible,
         timer_published: Some(published),
+        until_publish: None,
     })
 }
 
@@ -846,6 +923,7 @@ mod tests {
         topics.insert(1, "/scan".to_string());
         topics.insert(2, "/obstacles".to_string());
         Run {
+            message_jobs: Vec::new(),
             events,
             topics,
             jobs: Vec::new(),
@@ -957,6 +1035,7 @@ mod tests {
 
     fn job(n: &str, id: u64, end: u64, elapsed: u64, cpu: u64, tid: u32) -> JobRecord {
         JobRecord {
+            k: TIMER_TRIGGER,
             n: n.to_string(),
             id,
             t: end,
@@ -1055,6 +1134,7 @@ mod tests {
         let ms = 1_000_000;
         let mut run = run_with(vec![ev("/detector", Dir::Publish, 2, 100, 150 * ms, 0, 7)]);
         let late = |id, start: u64, work: u64, l| JobRecord {
+            k: TIMER_TRIGGER,
             l,
             ..job("/detector", id, start + work, work, 0, 7)
         };
@@ -1200,6 +1280,7 @@ mod tests {
             name: name.into(),
             outcome: Outcome::Measured(PathStats {
                 samples: 1,
+                responses: 1,
                 cost: Dist {
                     min: 0,
                     p50: max,
@@ -1215,6 +1296,7 @@ mod tests {
                 cross_thread_rejected: 0,
                 impossible_rejected: 0,
                 timer_published: None,
+                until_publish: None,
             }),
         };
         let a = mk("a", 3_000_000);
@@ -1241,6 +1323,7 @@ mod tests {
             name: "a".into(),
             outcome: Outcome::Measured(PathStats {
                 samples: 1,
+                responses: 1,
                 cost: Dist {
                     min: 0,
                     p50: 1,
@@ -1256,6 +1339,7 @@ mod tests {
                 cross_thread_rejected: 0,
                 impossible_rejected: 0,
                 timer_published: None,
+                until_publish: None,
             }),
         };
         assert_eq!(node_budget_us(&[&r]), Some(8_001));
@@ -1420,5 +1504,47 @@ mod tests {
         let obs = observe_hazards(&hosted, &[spec]);
         assert_eq!(obs[0].reaction_ms(), Some(900.0));
         assert!(!obs[0].observed_at_take);
+    }
+
+    /// #280: the callback works on after its publish, and the executor after
+    /// the callback. Both are in the callback's record and in the budget. A
+    /// callback of another subscription is not, one that published nothing is,
+    /// and a recording without callbacks still gives the take-to-publish time.
+    #[test]
+    fn a_message_path_costs_its_whole_callback() {
+        let lines = [
+            r#"{"r":"t","h":1,"n":"/in"}"#,
+            r#"{"r":"t","h":2,"n":"/out"}"#,
+            r#"{"r":"e","n":"/n","d":"take","h":1,"s":5,"ns":0,"t":1000100,"c":100,"tid":7}"#,
+            r#"{"r":"e","n":"/n","d":"pub","h":2,"s":5,"ns":0,"t":3000100,"c":2000100,"tid":7}"#,
+        ];
+        let jobs = [
+            // The one above: 2 ms to its publish, 5 ms in all.
+            r#"{"r":"j","n":"/n","id":3,"k":1,"t":6000000,"e":5000000,"c":5000000,"tid":7}"#,
+            // Published nothing.
+            r#"{"r":"j","n":"/n","id":3,"k":1,"t":16000000,"e":9000000,"c":6000000,"tid":7}"#,
+            // Another subscription, and a timer.
+            r#"{"r":"j","n":"/n","id":4,"k":1,"t":26000000,"e":9000000,"c":9000000,"tid":7}"#,
+            r#"{"r":"j","n":"/n","id":5,"t":36000000,"e":9000000,"c":9000000,"tid":7}"#,
+        ];
+        let spec = PathSpec {
+            key: "/n/p".into(),
+            node: "/n".into(),
+            name: "p".into(),
+            inputs: vec!["/in".into()],
+            outputs: vec!["/out".into()],
+        };
+        let stats = |body: String| match &measure(&parse_run(&body), std::slice::from_ref(&spec))[0]
+            .outcome
+        {
+            Outcome::Measured(s) => s.clone(),
+            o => panic!("{o:?}"),
+        };
+        let s = stats([&lines[..], &jobs[..]].concat().join("\n"));
+        assert_eq!((s.cost.max, s.samples, s.responses), (6_000_000, 2, 1));
+        assert_eq!(s.until_publish.unwrap().max, 2_000_000);
+        assert_eq!(s.response.max, 2_000_000);
+        let old = stats(lines.join("\n"));
+        assert_eq!((old.cost.max, old.until_publish), (2_000_000, None));
     }
 }
