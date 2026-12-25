@@ -112,6 +112,18 @@ impl Qos {
         self.reliability == RELIABILITY_RELIABLE
     }
 
+    /// How many samples its history holds before the oldest is
+    /// overwritten: `None` for keep_all (never), `Some(depth)` for
+    /// keep_last, and `Some(0)` when the history is not known (system
+    /// default), so nothing is taken to have fitted.
+    pub(crate) fn history_holds(&self) -> Option<u32> {
+        match self.history {
+            1 => Some(self.depth),
+            2 => None,
+            _ => Some(0),
+        }
+    }
+
     pub(crate) fn from_event(e: &InterceptionEvent) -> Self {
         debug_assert_eq!(e.kind, EventKind::EndpointQos);
         Self {

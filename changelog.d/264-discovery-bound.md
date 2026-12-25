@@ -4,7 +4,9 @@
   on how long it took to match its publisher (to its first sample's publish,
   or its first take less the observed publish period), and, for a reliable
   subscription that missed a sample sent after both ends existed before one
-  it took, a lower bound. Only a lower bound past the platform file's
+  it took, a lower bound (only where its history could hold every sample
+  from that one through the one it took, so a late first spin finding it
+  overwritten does not count). Only a lower bound past the platform file's
   `discovery: { allowance }` is reported as late: `discovery_slow` on the
   Health page and `discovery-allowance-short` from `check --against <run>`.
   An upper bound past it is `discovery_unverified` /

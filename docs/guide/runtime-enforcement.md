@@ -316,7 +316,10 @@ time itself, and a publisher that is slow to send makes it loose. A
 `transient_local` subscription is left out, since it receives samples
 published before it matched. Only a lower bound shows the allowance is
 short: a reliable subscription that missed a sample its publisher sent after
-both ends existed, and took a later one, matched after that sample. The
+both ends existed, and took a later one, matched after that sample, provided
+its history could hold every sample from the missed one to the taken one
+(`keep_all`, or a `keep_last` depth above their number). Otherwise a
+subscription that first spins late may simply have found it overwritten. The
 Health page reports `discovery_slow` when a lower bound exceeds the platform
 file's `discovery: { allowance }`, and `discovery_unverified` (info) when
 only the upper bound does. `check --against play_log/<run>` reports

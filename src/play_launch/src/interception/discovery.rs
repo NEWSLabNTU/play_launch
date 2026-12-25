@@ -21,7 +21,10 @@
 //! never evidence that the allowance is short. That needs a lower bound: a
 //! publish, by the publisher of the first sample taken and after both ends
 //! existed, that a reliable subscription did not take though it took a later
-//! one; the match came after that publish.
+//! one, while its history could hold every publish from that one through the
+//! one it took (keep_all, or a keep_last depth above their number; a history
+//! not known counts as holding none). Then the match came after that publish;
+//! otherwise a late first spin may have found it overwritten.
 
 use super::endpoint_stats::{Direction, Endpoint, EndpointTracker};
 use serde::Serialize;
@@ -135,9 +138,22 @@ pub(crate) fn bounds(
                 && all_matched
                 && s.qos.as_ref().is_some_and(|q| q.reliable())
             {
+                // A keep_last(N) history overwrites the oldest of more than N
+                // samples before a late first spin takes any: that missed
+                // publish says nothing of discovery. It counts only where
+                // the history held every publish from it through the first
+                // sample taken (keep_all, or a depth above their number).
+                let holds = s.qos.as_ref().and_then(|q| q.history_holds());
+                let fitted = |e: &super::endpoint_stats::EarlyPublish| {
+                    holds.is_none_or(|depth| {
+                        let since_then = early.iter().filter(|o| o.ns >= e.ns && o.ns <= p).count();
+                        depth as usize > since_then
+                    })
+                };
                 row.lower_ms = early
                     .iter()
                     .filter(|e| e.publisher == f.publisher && e.ns > since && e.ns < p)
+                    .filter(|e| fitted(e))
                     .map(|e| (e.ns - since) as f64 / MS)
                     .fold(None, |m: Option<f64>, x| Some(m.map_or(x, |m| m.max(x))));
             }
@@ -191,6 +207,12 @@ mod tests {
     use crate::interception::{EventKind, InterceptionEvent};
 
     const TOPIC: u64 = 0x10;
+
+    thread_local! {
+        /// The keep_last depth `tracker_qos` sends (EndpointQos carries it in
+        /// `stamp_sec`).
+        static DEPTH: std::cell::Cell<i32> = const { std::cell::Cell::new(10) };
+    }
     const MS_NS: u64 = 1_000_000;
 
     fn ev(kind: EventKind, handle: u64, t_ms: u64, stamp: u32) -> InterceptionEvent {
@@ -221,6 +243,7 @@ mod tests {
         if let Some(pad) = qos {
             let mut q = ev(EventKind::EndpointQos, 0xB, 100, 0);
             q._pad = pad;
+            q.stamp_sec = DEPTH.with(|d| d.get());
             t.observe(1, "sub", &q);
         }
         t.observe(1, "sub", &ev(EventKind::SubscriptionInit, 0xB, 100, 0));
@@ -290,6 +313,32 @@ mod tests {
                 .all(|c| c.key != "discovery_slow")
         );
         assert_eq!(run([2, 2, 1])[0].lower_ms, None);
+    }
+
+    /// Review on #267: a reliable keep_last(1) subscription that first
+    /// spins after two publishes found the first overwritten, not missed in
+    /// discovery; keep_all, or a depth that held both, is a lower bound; a
+    /// history not known is not.
+    #[test]
+    fn a_publish_its_history_could_not_hold_is_no_lower_bound() {
+        let run = |history: u8, depth: i32| {
+            DEPTH.with(|d| d.set(depth));
+            let mut t = tracker_qos(Some([1, 2, history]));
+            t.observe(0, "pub", &ev(EventKind::Publish, 0xA, 700, 1));
+            t.observe(0, "pub", &ev(EventKind::Publish, 0xA, 800, 2));
+            t.observe(1, "sub", &ev(EventKind::Take, 0xB, 801, 2));
+            DEPTH.with(|d| d.set(10));
+            bounds(&t, &names())[0].lower_ms
+        };
+        assert_eq!(run(1, 1), None, "depth 1: overwritten");
+        assert_eq!(
+            run(1, 2),
+            None,
+            "depth 2: not above the two publishes, as asked"
+        );
+        assert_eq!(run(1, 3), Some(600.0));
+        assert_eq!(run(2, 0), Some(600.0), "keep_all");
+        assert_eq!(run(0, 10), None, "history not known");
     }
 
     #[test]
