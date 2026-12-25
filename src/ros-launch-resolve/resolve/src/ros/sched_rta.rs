@@ -206,6 +206,20 @@ pub struct PathResponse {
     pub callbacks: Vec<String>,
     /// rlm's Lean checker accepted every claim of this path's certificate.
     pub lean: bool,
+    /// The one thing between a bounded path and a proof is a callback on its
+    /// CPU that a message releases (#234).
+    pub message: Option<Message>,
+}
+
+/// What the certificate says of a bound on a CPU where a message releases a
+/// callback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Message {
+    /// It claims the bound, from a period and a jitter for that callback.
+    Claimed,
+    /// It cannot claim it: the analysis counts the message with what sends it,
+    /// which a period and a jitter do not say.
+    Unstated,
 }
 
 impl PathResponse {
@@ -216,7 +230,18 @@ impl PathResponse {
                 "proved ({row}): rlm's Lean checker accepted its certificate; the run must keep \
                  the premises"
             ),
-            k => k.describe(),
+            k => match self.message {
+                Some(Message::Claimed) if self.lean => format!(
+                    "{}. rlm's Lean checker accepted the arithmetic",
+                    k.describe()
+                ),
+                Some(Message::Unstated) => format!(
+                    "{}. The certificate leaves this bound out: it counts the message with \
+                     what sends it",
+                    k.describe()
+                ),
+                _ => k.describe(),
+            },
         }
     }
 }
@@ -376,6 +401,8 @@ struct Builder<'a> {
     /// Each callback's row of the realization map, and why it is not proved
     /// where it is not, as [`Self::solve`] found its CPU.
     rows: std::cell::RefCell<BTreeMap<String, (&'static str, Option<String>)>>,
+    /// Callbacks bounded and not proved for a message alone.
+    messages: std::cell::RefCell<BTreeMap<String, Message>>,
     /// Each CPU's certificate, with the callback each claim's task is.
     cases: std::cell::RefCell<Vec<(Case, Vec<String>)>>,
 }
@@ -431,6 +458,7 @@ impl<'a> Builder<'a> {
             callbacks,
             clustered: Default::default(),
             rows: Default::default(),
+            messages: Default::default(),
             cases: Default::default(),
         }
     }
@@ -452,8 +480,9 @@ impl<'a> Builder<'a> {
     /// Each callback's row on one CPU (realization map, section 4). The
     /// certificate states a CPU whole, so what one thread lacks keeps every
     /// thread there from being proved; `throttled` says the kernel's limit on
-    /// real-time work was found to reach this CPU.
-    fn note_rows(&self, core: &Core, throttled: bool) {
+    /// real-time work was found to reach this CPU, and `message` the callback
+    /// that a message releases and `core` states by a period and a jitter.
+    fn note_rows(&self, core: &Core, throttled: bool, message: Option<&str>) {
         // What the certificate can state (`certificate::case`): callbacks
         // released periodically, of a known cost, one per thread or ordered
         // by rank on a priority of the thread's own.
@@ -483,11 +512,20 @@ impl<'a> Builder<'a> {
                 .find_map(|c| match c.releases.as_slice() {
                     [Release::Every(Fact::Known(_))] if matches!(c.cost, Fact::Known(_)) => None,
                     _ => Some(format!(
-                        "{} is released by a message, and the certificate states periodic \
-                     releases only",
+                        "{} is released by several streams, and the certificate states one \
+                         period and jitter for each callback",
                         c.name
                     )),
                 })
+        });
+        // rlm's theorem takes the releases of every task on the CPU as given,
+        // so one such callback keeps the less and the more urgent ones there
+        // from being proved.
+        let by_message = message.map(|name| {
+            format!(
+                "{name} is released by a message, and no proof shows yet that a run keeps the \
+                 period and jitter this gives it"
+            )
         });
         let server = core.loads.iter().any(|l| l.name == FAIR_SERVER_NAME);
         let lock = core
@@ -542,7 +580,15 @@ impl<'a> Builder<'a> {
                     )),
                 )
             } else {
-                (row, unfit.clone())
+                if unfit.is_none() && by_message.is_some() {
+                    let mut messages = self.messages.borrow_mut();
+                    messages.extend(
+                        t.callbacks
+                            .iter()
+                            .map(|c| (c.name.clone(), Message::Claimed)),
+                    );
+                }
+                (row, unfit.clone().or(by_message.clone()))
             };
             let mut rows = self.rows.borrow_mut();
             for c in &t.callbacks {
@@ -1317,7 +1363,16 @@ impl<'a> Builder<'a> {
             }
         };
         for (c, core) in cores.iter().enumerate() {
-            self.note_rows(core, limited.contains(&c));
+            let stated = found.stated(core);
+            let changed = stated
+                .threads
+                .iter()
+                .zip(&core.threads)
+                .flat_map(|(s, t)| s.callbacks.iter().zip(&t.callbacks))
+                .find(|(s, c)| s.releases != c.releases)
+                .map(|(_, c)| c.name.as_str());
+            self.note_rows(&stated, limited.contains(&c), changed);
+            let core = &stated;
             // A host term of several windows (#161) is charged the least of
             // its pairs. One pair is what the proof's task states, so a core
             // whose verdicts no single pair gives is bounded, not proved.
@@ -1359,22 +1414,39 @@ impl<'a> Builder<'a> {
                 budgeted: false,
                 suspends: false,
             };
-            if let Ok(case) = certificate::case(
+            if let Ok(mut case) = certificate::case(
                 core,
                 &found.verdicts[c],
                 &format!("cpu-{c}"),
                 producer,
                 premises,
-            ) && !case.claims.is_empty()
-            {
+            ) {
                 // `case` lists the callbacks first, in order.
-                let names = core
+                let names: Vec<String> = core
                     .threads
                     .iter()
                     .flat_map(|t| &t.callbacks)
                     .map(|c| c.name.clone())
                     .collect();
-                self.cases.borrow_mut().push((case, names));
+                if changed.is_some() {
+                    let mut messages = self.messages.borrow_mut();
+                    for task in case.drop_unstated() {
+                        if let Some(m) = names.get(task).and_then(|n| messages.get_mut(n)) {
+                            *m = Message::Unstated;
+                        }
+                    }
+                }
+                if !case.claims.is_empty() {
+                    self.cases.borrow_mut().push((case, names));
+                }
+            } else if changed.is_some() {
+                // Several windows of a host term that no one task states.
+                self.messages.borrow_mut().retain(|n, _| {
+                    !core
+                        .threads
+                        .iter()
+                        .any(|t| t.callbacks.iter().any(|c| &c.name == n))
+                });
             }
         }
         let mut out: BTreeMap<String, (Option<u32>, Verdict)> = cpus
@@ -1613,9 +1685,23 @@ pub(super) fn responses_of(
                 .filter(|c| c.paths.contains(path))
                 .map(|c| format!("{node}/{}", c.name))
                 .collect();
+            let of_message = {
+                let messages = builder.messages.borrow();
+                let mine: Option<Vec<Message>> =
+                    names.iter().map(|n| messages.get(n).copied()).collect();
+                mine.filter(|m| !m.is_empty() && matches!(kind, Kind::Bounded { .. }))
+                    .map(|m| {
+                        if m.contains(&Message::Unstated) {
+                            Message::Unstated
+                        } else {
+                            Message::Claimed
+                        }
+                    })
+            };
             out.paths.push(PathResponse {
                 callbacks: names,
                 lean: false,
+                message: of_message,
                 node: node.to_string(),
                 path: path.clone(),
                 cpu: *cpu,
@@ -1863,7 +1949,7 @@ impl Responses {
         if !self
             .paths
             .iter()
-            .any(|p| matches!(p.kind, Kind::Proved { .. }))
+            .any(|p| matches!(p.kind, Kind::Proved { .. }) || p.message == Some(Message::Claimed))
         {
             return;
         }
@@ -1899,17 +1985,20 @@ impl Responses {
                 }
             }
         }
-        let (mut accepted, mut claimed) = (0, 0);
+        // Of proved bounds, and of those with a message on their CPU.
+        let (mut accepted, mut claimed) = ([0, 0], [0, 0]);
         for p in &mut self.paths {
-            let Kind::Proved { row } = p.kind else {
-                continue;
+            let (row, of) = match (&p.kind, p.message) {
+                (Kind::Proved { row }, _) => (*row, 0),
+                (Kind::Bounded { row, .. }, Some(Message::Claimed)) => (*row, 1),
+                _ => continue,
             };
             let answered: Vec<(&String, Option<&String>)> = p
                 .callbacks
                 .iter()
                 .map(|c| (c, by_callback.get(c.as_str())))
                 .collect();
-            claimed += answered.len();
+            claimed[of] += answered.len();
             let refused: Vec<String> = answered
                 .iter()
                 .filter(|(_, a)| a.is_some_and(|a| a != "bounded") || a.is_none())
@@ -1917,7 +2006,7 @@ impl Responses {
                 .collect();
             if refused.is_empty() {
                 p.lean = true;
-                accepted += answered.len();
+                accepted[of] += answered.len();
                 continue;
             }
             self.lean_rejected.push((
@@ -1934,10 +2023,19 @@ impl Responses {
                 why: "rlm's Lean checker did not accept its certificate".into(),
             };
         }
-        self.lean = Some(format!(
-            "Lean: rlm's checker ({}) accepted {accepted} of {claimed} claims of the proved bounds",
-            exe.display()
-        ));
+        let mut note = format!(
+            "Lean: rlm's checker ({}) accepted {} of {} claims of the proved bounds",
+            exe.display(),
+            accepted[0],
+            claimed[0]
+        );
+        if claimed[1] > 0 {
+            note += &format!(
+                ", and the arithmetic of {} of {} claims beside a message",
+                accepted[1], claimed[1]
+            );
+        }
+        self.lean = Some(note);
     }
 
     fn lower_proved(&mut self, why: &str) {
@@ -2896,7 +2994,7 @@ overrides:
         let d = r.diagnostics();
         let e = d
             .iter()
-            .find(|d| d.rule_id == "response-certificate-rejected")
+            .find(|d| d.rule_id == "response-certificate-rejected" && d.message.contains("/lidar"))
             .expect("an error");
         assert_eq!(e.severity, Severity::Error);
         assert!(
@@ -2984,6 +3082,51 @@ topics:
             "lean-ranked-plan: {}",
             r.lean.as_deref().unwrap_or_default()
         );
+    }
+
+    /// #234: detect and brake are released by messages, on lidar's CPU. The
+    /// certificate states all three, Lean judges its arithmetic, and no bound
+    /// there reads as proved, lidar's included: the theorem takes the releases
+    /// of every task as given.
+    #[test]
+    fn the_lean_checker_judges_a_cpu_with_messages() {
+        let mut r = on_quiet(CONTRACT, PLAN);
+        for node in ["/lidar", "/detect", "/brake"] {
+            match kind(&r, node) {
+                Kind::Bounded { row: "R1", why } => {
+                    assert!(why.contains("is released by a message"), "{node}: {why}")
+                }
+                k => panic!("{node}: {k:?}"),
+            }
+        }
+        assert_eq!(r.cases.len(), 1, "{}", r.certificates());
+        assert_eq!(
+            r.cases[0].1.len(),
+            3,
+            "the callbacks; the host's loads follow"
+        );
+        assert!(!r.render().contains("accepted the arithmetic"));
+        let Some(exe) = real_checker("the_lean_checker_judges_a_cpu_with_messages") else {
+            return;
+        };
+        r.check_with_lean(&Checker::Found(exe.clone()));
+        assert!(r.lean_rejected.is_empty(), "{:?}", r.lean_rejected);
+        assert!(r.paths.iter().any(|p| p.lean));
+        for p in &r.paths {
+            assert_eq!(p.lean, p.message == Some(Message::Claimed), "{p:?}");
+            assert!(p.describe().starts_with("bounded, not proved"), "{p:?}");
+        }
+        assert!(r.render().contains("accepted the arithmetic"));
+        eprintln!("lean-plan: {}", r.lean.as_deref().unwrap_or_default());
+
+        // A claim too low is refused here too, and is an error.
+        let mut r = on_quiet(CONTRACT, PLAN);
+        for claim in &mut r.cases[0].0.claims {
+            claim.r = 1;
+        }
+        r.check_with_lean(&Checker::Found(exe));
+        assert!(!r.lean_rejected.is_empty());
+        assert!(r.paths.iter().all(|p| !p.lean));
     }
 
     /// A certificate claiming less than the busy period is refused by rlm's

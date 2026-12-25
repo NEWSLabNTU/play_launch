@@ -683,9 +683,29 @@ pub struct Analysis {
     pub verdicts: Vec<Vec<Verdict>>,
     /// Each core's known work, as [`Analysis::most_work`] counts it.
     work: Vec<(Vec<Pairs>, Ns)>,
+    /// The period and jitter of each callback that one stream releases by a
+    /// message, where nothing about it is missing.
+    messages: HashMap<String, Arrival>,
 }
 
 impl Analysis {
+    /// `core` with each callback that a message releases released by a
+    /// period and a jitter instead, as [`certificate::case`] states it. The
+    /// jitter holds how late what sends the message can end and how long the
+    /// message is on its way. That a run keeps it is not proved. A callback
+    /// released by several streams, or with a fact missing, stays as it is.
+    pub fn stated(&self, core: &Core) -> Core {
+        let mut core = core.clone();
+        for c in core.threads.iter_mut().flat_map(|t| &mut t.callbacks) {
+            if let ([Release::After { .. }], Some(a)) =
+                (c.releases.as_slice(), self.messages.get(&c.name))
+            {
+                c.releases = vec![Release::Every(Fact::Known(*a))];
+            }
+        }
+        core
+    }
+
     /// The most CPU time the known work of `core` takes in any window of this
     /// length; `None` when it is overloaded.
     ///
@@ -838,7 +858,18 @@ pub fn analyse(cores: &[Core]) -> Analysis {
             (loads.chain(callbacks).collect(), known_blocking(core))
         })
         .collect();
-    Analysis { verdicts, work }
+    let messages = outside
+        .iter()
+        .filter_map(|(name, seen)| match seen.arrivals.as_slice() {
+            [Fact::Known(a)] if seen.missing.is_empty() => Some((name.to_string(), *a)),
+            _ => None,
+        })
+        .collect();
+    Analysis {
+        verdicts,
+        work,
+        messages,
+    }
 }
 
 /// Callbacks in all: a fact travels at most this many rounds.

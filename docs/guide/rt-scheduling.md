@@ -1615,7 +1615,13 @@ held a callback for 692 ms.
   reason it is not proved: `SCHED_RR` among equals, real-time throttling that
   can engage, the fair server of 6.12 and later, a reservation, several CPUs,
   a lock charged as blocking, a node with its own `main()` and several
-  callbacks, or a callback released by a message.
+  callbacks, or a callback released by a message. A message keeps every bound on its
+  CPU from being proved, those of timers included: the theorem takes the releases of
+  everything there as given, and no proof shows yet that a run keeps the period and
+  jitter a message gives. The CPU still has a certificate, and where Lean accepts it
+  the line ends `rlm's Lean checker accepted the arithmetic`: the bound follows from
+  that period and jitter. A bound that counts a message together with what sends it is
+  left out of the certificate, and the line says so.
 - `NOT BOUNDED`: a fact is missing, as above.
 
 With `--format json` each kind is an info finding, `response-kind`.
