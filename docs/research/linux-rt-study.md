@@ -216,7 +216,30 @@ ordinary scheduling, the interceptor recording):
 So these nodes' budgets were 0.09 to 0.13 ms too low. These callbacks do nothing after
 their publish; one that does was low by all of that too. The figures hold the publish
 call itself and the interceptor's own work. The wait's CPU time and the picking of the
-next callback are still in no figure.
+next callback are not in them; the next section has those.
+
+### What an executor costs between two callbacks
+
+The CPU time from the start of the executor's wait to the start of the next callback, in
+no budget today (2026-12-25, #280,
+[output](../reports/rt-laptop/data/executor-overhead.txt)). One container at `SCHED_FIFO`
+20 on CPU 4, with nodes that have four timers each and callbacks that only publish; 40 s
+a run:
+
+| Nodes in the container | play_launch's executor: p50, p99, max (us) | rclcpp's: p50, p99, max (us) |
+|---|---|---|
+| 1 | 48, 58, 88 | 51, 57, 67 |
+| 4 | 69, 84, 116 | 71, 89, 112 |
+| 10 | 111, 133, 161 | 122, 142, 182 |
+
+- **It is not small.** Each callback costs that much more than its budget says. In a
+  container of ten nodes whose callbacks take 1 ms, that is about a tenth.
+- **It grows with the container,** by about 7 us for each node, since either executor
+  visits every timer, subscription and service each time.
+- **Choosing by rank costs nothing extra** against rclcpp's executor.
+- In nearly every one of these waits the thread slept first, so the figures hold going to
+  sleep and waking. What it costs when the next callback is already waiting was seen once
+  (81 us, ten nodes). They also hold a part of the interceptor's own work.
 
 ## 6. The middleware
 
@@ -495,7 +518,7 @@ Each of these went wrong here once.
 | `UDPv4` with several receivers of large messages | not measured; section 6 |
 | Whether play_launch's own node takes a real-time node's shared-memory locks | not measured; section 6 |
 | Brake's longest response in a partition | section 4 |
-| The CPU time of an executor's wait and of picking the next callback, for rclcpp's and play_launch's executor | not measured; section 5, #280 |
+| An executor's work between callbacks when the next one is already waiting, with many subscriptions, and without the interceptor | not measured; section 5, #280 |
 | The NVIDIA driver, SMT on, 6.12 or later (fair server), several real-time CPUs at once, reservations inside a partition | not measured |
 | Any other machine | everything in sections 3, 4, 6 and 7 is one laptop |
 

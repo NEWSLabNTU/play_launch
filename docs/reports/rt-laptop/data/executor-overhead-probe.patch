@@ -1,0 +1,78 @@
+diff --git a/src/play_launch_interception/src/jobs.rs b/src/play_launch_interception/src/jobs.rs
+index 6cee1994..437e254e 100644
+--- a/src/play_launch_interception/src/jobs.rs
++++ b/src/play_launch_interception/src/jobs.rs
+@@ -148,6 +148,7 @@ fn before(
+         return call();
+     }
+     let now = Reading::now();
++    probe::start(now.cpu_ns);
+     close(sink, &now);
+     let open = Open {
+         trigger,
+@@ -193,6 +194,50 @@ pub(crate) unsafe fn before_wait(wait_set: *const c_void) {
+     if OPEN.with(|o| o.borrow().is_some()) {
+         close(sink, &Reading::now());
+     }
++    probe::entry(LAST_WAITED.with(|l| l.get().0));
++}
++
++/// Throwaway (#280): CPU time of the wait and of picking.
++pub(crate) mod probe {
++    use super::*;
++    // 1: a callback followed the wait. 0: none did.
++    static ROWS: Mutex<Vec<(u8, u32, u64, u64, u64, i64, usize)>> = Mutex::new(Vec::new());
++    static ONCE: std::sync::Once = std::sync::Once::new();
++    #[derive(Clone, Copy, Default)]
++    struct W { entry: u64, entry_mono: u64, gave: i64, ret: u64, ret_mono: u64, slept: i64, n: usize, open: bool }
++    thread_local! { static LAST: Cell<W> = const { Cell::new(W { entry: 0, entry_mono: 0, gave: 0, ret: 0, ret_mono: 0, slept: 0, n: 0, open: false }) }; }
++    extern "C" fn dump() {
++        let Ok(dir) = std::env::var("PROBE_DIR") else { return };
++        let name = std::fs::read_to_string("/proc/self/cmdline").unwrap_or_default().replace('\0', " ");
++        let mut out = format!("# {name}\n");
++        for r in ROWS.lock().iter() {
++            out += &format!("{} {} {} {} {} {} {}\n", r.0, r.1, r.2, r.3, r.4, r.5, r.6);
++        }
++        let _ = std::fs::write(format!("{dir}/{}.txt", std::process::id()), out);
++    }
++    fn row(kind: u8, w: W, upto: u64) {
++        ROWS.lock().push((kind, tid(), w.ret - w.entry, upto.saturating_sub(w.ret), w.ret_mono - w.entry_mono, w.slept, w.n));
++    }
++    pub(crate) fn entry(n: usize) {
++        if std::env::var_os("PROBE_DIR").is_none() { return }
++        ONCE.call_once(|| { unsafe { libc::atexit(dump) }; });
++        let r = Reading::now();
++        let w = LAST.with(|l| l.get());
++        if w.open { row(0, w, r.cpu_ns) }
++        let r = Reading::now();
++        LAST.with(|l| l.set(W { entry: r.cpu_ns, entry_mono: r.mono_ns, gave: r.gave_up, n, ..Default::default() }));
++    }
++    pub(crate) fn returned() {
++        let mut w = LAST.with(|l| l.get());
++        if w.entry == 0 { return }
++        let r = Reading::now();
++        w.ret = r.cpu_ns; w.ret_mono = r.mono_ns; w.slept = r.gave_up - w.gave; w.open = true;
++        LAST.with(|l| l.set(w));
++    }
++    pub(crate) fn start(cpu: u64) {
++        let mut w = LAST.with(|l| l.get());
++        if w.open { row(1, w, cpu); w.open = false; LAST.with(|l| l.set(w)); }
++    }
+ }
+ 
+ /// Adds the handles `wait_set` holds to [`WAITED`], unless this thread's
+diff --git a/src/play_launch_interception/src/lib.rs b/src/play_launch_interception/src/lib.rs
+index 7ce29606..0e3cc1ec 100644
+--- a/src/play_launch_interception/src/lib.rs
++++ b/src/play_launch_interception/src/lib.rs
+@@ -2128,7 +2128,9 @@ pub unsafe extern "C" fn rcl_wait(wait_set: *mut c_void, timeout: i64) -> rcl_re
+     unsafe { jobs::before_wait(wait_set) };
+     // SAFETY: rcl_wait's own wait set.
+     unsafe { spin::before_wait(wait_set) };
+-    unsafe { original(wait_set, timeout) }
++    let ret = unsafe { original(wait_set, timeout) };
++    jobs::probe::returned();
++    ret
+ }
+ 
+ /// How long ago the tick `rcl_timer_call` is about to serve was due, on the
