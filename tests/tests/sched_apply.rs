@@ -2217,3 +2217,69 @@ fn strict_refuses_a_plan_that_cannot_keep_shared_memory_apart() {
     let (ok, text) = run("[0, 1]", "DEFAULT");
     assert!(ok && text.contains("placed on CPU 1"), "{text}");
 }
+
+/// #245: strict means the plan or no start. A model resolved where shared
+/// memory was off is refused by `up` where it is on, and `launch` refuses
+/// nodes that `overrides:` put on one CPU, both before anything starts.
+#[test]
+fn strict_refuses_priorities_that_shared_memory_inverts() {
+    let env = fixtures::install_env();
+    let work = tempfile::TempDir::new().unwrap();
+    let launch = work.path().join("pair.launch.xml");
+    std::fs::write(
+        &launch,
+        "<launch><node pkg=\"demo_nodes_cpp\" exec=\"talker\" name=\"talker\"/>\
+         <node pkg=\"demo_nodes_cpp\" exec=\"listener\" name=\"listener\"/></launch>",
+    )
+    .unwrap();
+    let sched = work.path().join("pair.system.posix.yaml");
+    std::fs::write(
+        &sched,
+        "target: posix\npriority_assignment: manual\noverrides:\n  \
+         talker: { sched_class: SCHED_FIFO, priority: 20, core: 0 }\n  \
+         listener: { sched_class: SCHED_FIFO, priority: 21, core: 0 }\n",
+    )
+    .unwrap();
+    let model = work.path().join("model.yaml");
+    let run = |transports: &str, args: &[&std::ffi::OsStr]| {
+        let out = fixtures::play_launch_cmd(&env)
+            .current_dir(work.path())
+            .env("RMW_IMPLEMENTATION", "rmw_fastrtps_cpp")
+            .env("FASTDDS_BUILTIN_TRANSPORTS", transports)
+            .args(args)
+            .output()
+            .expect("run play_launch");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success(), text)
+    };
+    let sched_args = ["--sched".as_ref(), sched.as_os_str()];
+    let resolve = ["resolve".as_ref(), launch.as_os_str(), "-o".as_ref()];
+    let resolve = [&resolve[..], &[model.as_os_str()], &sched_args[..]].concat();
+    let (ok, text) = run("UDPv4", &resolve);
+    assert!(ok, "{text}");
+    let strict = [
+        "--disable-all".as_ref(),
+        "--sched-apply".as_ref(),
+        "strict".as_ref(),
+    ];
+    let up = [&["up".as_ref(), model.as_os_str()], &strict[..]].concat();
+    let started = [
+        &["launch".as_ref(), launch.as_os_str()],
+        &sched_args[..],
+        &strict[..],
+    ]
+    .concat();
+    for args in [up, started] {
+        let (ok, text) = run("DEFAULT", &args);
+        assert!(!ok, "{args:?} started: {text}");
+        assert!(
+            text.contains("strict: shm-priority-inversion") && text.contains("/listener (21)"),
+            "{args:?}: {text}"
+        );
+        assert!(
+            !text.contains("Publishing"),
+            "{args:?} started a node: {text}"
+        );
+    }
+}

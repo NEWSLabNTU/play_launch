@@ -281,8 +281,8 @@ impl SchedPlan {
         &self,
         model: &ros_launch_manifest_model::SystemModel,
         process_per_composable: bool,
-    ) -> Vec<String> {
-        use ros_launch_resolve::ros::shm_inversion::{Inversion, Placed, find};
+    ) -> Vec<ros_launch_resolve::ros::shm_inversion::Inversion> {
+        use ros_launch_resolve::ros::shm_inversion::{Placed, find};
         let placed = self.real_time_nodes().map(|(node, t)| {
             let reserved = t.reservation.is_some();
             Placed {
@@ -297,9 +297,6 @@ impl SchedPlan {
         find(model, placed, process_per_composable, |k| {
             std::env::var(k).ok()
         })
-        .iter()
-        .map(Inversion::message)
-        .collect()
     }
 
     /// The CPUs the real-time nodes are confined to; `None` when one is not.

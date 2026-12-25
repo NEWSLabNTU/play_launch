@@ -1469,6 +1469,11 @@ the nodes:
   receiver waits for the less urgent sender about once per message, and any node
   with a priority between the two makes that wait longer.
 
+Under `--sched-apply strict`, `launch` and `up` refuse to start in the second case,
+since the priorities would not hold, also where `overrides:` put the nodes on one CPU.
+The first case is always a warning. `up` judges a saved model in the environment it
+runs in: a model resolved with `UDPv4` can be refused where shared memory is on.
+
 Two ways out of both:
 
 - `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` in the environment of **all** the nodes, so
