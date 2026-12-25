@@ -1,6 +1,6 @@
 # Choosing CPUs and priorities by analysis: the Linux real-time mapper
 
-**Status:** proposed, 2026-12-25. Nothing here is implemented.
+**Status:** decided, 2026-12-25 (section 8). Nothing here is implemented.
 **Read at:** play_launch 7ca5524e; ros-contract (rlm) main 1d27bf4, which has the
 proofs of rlm #124 and #129 that v0.3.68 does not.
 **Builds on:** `linux-guarantee-chain.md` (the process), `linux-realization-map.md`
@@ -93,7 +93,16 @@ it runs again before its equals. So no thread of the process ever finds the mute
 held, **if no holder gives up the CPU while it holds it**. In rlm's model this is
 the `hold` rule: a started job runs to completion against its own level.
 
-This is option 2 of #124, and it turns "no bound" into one premise that can be
+The argument has four premises, and each can be watched:
+
+| Premise | Why | Kept or watched by |
+|---|---|---|
+| No holder gives up the CPU | above | `interception.locks` (wall time against CPU time); `callbacks.json` for callbacks |
+| The unit is on **one CPU** | on two CPUs, two threads of one priority run at once, and one can find the mutex held | step 2 of section 3 places every unit so; the affinity is read back. A unit whose override names several CPUs keeps the lock fact missing |
+| **Every thread** of the process has the unit's priority | a thread below it can be preempted by its own process while it holds the mutex | the sweep. A thread started by one already swept inherits policy, priority and CPU. The gap is a thread started by one not swept yet: the sweep repeats until it finds nothing new, and `sched_changed` reports a later difference within 5 s. So the premise starts once the sweep has settled, and what runs before that has no bound |
+| **`RankedExecutor` does not yield inside a callback** | a `sched_yield` sends the holder behind its equals | by its code: `let_equals_run` has one call, before `rcl_wait` and between callbacks, so a middleware call has returned by then. A test should pin it |
+
+This is option 2 of #124, and it turns "no bound" into premises that can be
 watched. It does not cover:
 
 - a mutex shared **between** processes, which shared-memory transport may use
@@ -116,7 +125,7 @@ since each gets one priority and one CPU.
 
 1. **Rank.** `chain_aware_rank` from rlm, unchanged: the starting order.
 2. **Place.** CPUs come from `resources.isolated_cpus`. An override's `core` is
-   fixed. Units of one chain stay together where they fit, since a hop on the same
+   fixed, and a unit is always given exactly one CPU. Units of one chain stay together where they fit, since a hop on the same
    CPU adds no jitter that the analysis has to carry across. Otherwise the unit
    with the most work goes to the CPU with the most room. A CPU with its SMT
    sibling online, or of another core type than the one the costs were measured
@@ -151,8 +160,12 @@ and step 5 is what makes the answer right.
 - **Same inputs, same plan.** The search reads the contract, the platform file and
   the budgets. It never reads the running host: a plan that changed between two
   launches would make every measurement worthless. Host terms come from the
-  platform file's `measured.<target>`, which `check` does not read yet (it takes
-  `--host`).
+  platform file's `measured.<target>`, which `check` does not read yet. Today they
+  come from `--host`, which `launch` does not take. So until S6, `check --host` may
+  show what the search would choose, and a plan that is applied is searched without
+  host terms; the report names the files a plan was searched with.
+- **One CPU for each unit.** The search never widens a unit's CPU set: the lock
+  argument and the one-CPU analysis both rest on it.
 - **A missing fact stays missing.** Without the lock fact nothing is bounded, but the
   known facts still give a window, which the engine carries beside the verdict. The
   search compares those windows, and every verdict stays NOT BOUNDED. The plan
@@ -182,11 +195,16 @@ failure, the largest shares of the bound that breaks it, which is what to change
 | Building the CPU's task set from a plan | `ros/sched_rta.rs` | exists; it must be callable on a candidate plan |
 | Certificates | `rt-engine/src/certificate.rs` | grows to formats 3 and 4 |
 
-It is named by the platform file, `priority_assignment: response_time`. rlm looks
-the name up in a registry that a consumer can extend, so this needs no new grammar.
-But a `SchedMapper` sees only `MapperInput`, which has no host terms and no
-release structure, so the search is a step after the registry's mapper and not
-one more entry in it. How `response_time` is recognised is question 2.
+It is named by the platform file, `priority_assignment: response_time`, which
+play_launch handles before it looks a name up in rlm's registry. A `SchedMapper`
+sees only `MapperInput`, which has no host terms and no release structure, so the
+search is a step after `chain_aware` and not one more entry in the registry. It
+needs no new grammar.
+
+**nano-ros must refuse the name, and say which name it refused**, as play_launch
+refuses any name its registry does not hold. It must not fall back to another rule
+in silence. It cannot meet the name today: it reads no v2 platform file, and a
+platform file is for one `target:`. The rule is for when it does.
 
 nano-ros can use the same search later: it is written over the engine's `Core`, and
 only the building of that is Linux's.
@@ -235,13 +253,14 @@ only the building of that is Linux's.
 S1 and S8 answer the main question early: does a searched order beat the rules on a
 real machine?
 
-## 8. Questions to decide
+## 8. Decisions
 
-1. **Default.** Proposed: a new name, opt in, and `chain_aware` unchanged. It could
-   become the default after S8.
-2. **Name and grammar.** `priority_assignment: response_time`, handled by play_launch
-   before the registry lookup, or a separate key such as `repair: on` beside any
-   rule. The second says what happens (a rule, then a repair), but it is new
-   grammar, so it needs rlm.
-3. **Scope of #46.** This would replace W3's `deadline_decomposition` mapper, whose
-   split survives as part of step 4, and W5's synthesis spike, which S2 answers.
+Taken in the review of 2026-12-25 (PR #230):
+
+1. **Opt in.** `chain_aware` stays the recommended rule until S8 shows on real nodes
+   that the searched order wins.
+2. **`priority_assignment: response_time`**, handled before the registry lookup, as
+   section 4 says.
+3. **It replaces #46's W3 and W5.** Of W3's `deadline_decomposition` mapper, the split
+   of a chain's limit survives as part of step 4; S2 answers W5's synthesis spike.
+   The pull request that implements S1 updates #46's list.
