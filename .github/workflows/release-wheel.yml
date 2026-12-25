@@ -72,7 +72,9 @@ jobs:
           # past, so a tag made at publish time failed whenever anything
           # landed on main during the two-hour build; a release on a tag
           # that exists is not refused (measured 2026-12-20). A run that
-          # does not publish deletes the tag again (nightly-cleanup).
+          # does not publish keeps the tag, so a rerun of its failed jobs
+          # can still publish (nightly-cleanup); the 14-day pruning deletes
+          # it otherwise.
           if [ "$SKIP" = false ]; then
             gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" \
               -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" --jq .ref
@@ -435,8 +437,8 @@ jobs:
             gh release delete "$tag" --yes --cleanup-tag
           fi
         done
-        # A tag a failed run left behind with no release (nightly-cleanup
-        # is best effort).
+        # A tag a failed run left behind with no release (kept for a rerun
+        # of its failed jobs, see nightly-cleanup).
         gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/nightly-" --jq '.[].ref' \
           | sed 's|^refs/tags/||' | while read -r tag; do
           if [ "${tag#nightly-}" \< "$cutoff" ] && ! gh release view "$tag" >/dev/null 2>&1; then
@@ -445,30 +447,27 @@ jobs:
           fi
         done
 
-  # A nightly that did not publish takes its tag back, so no tag names a
-  # nightly that does not exist. Kept when the release exists: a failure
-  # after it (the pruning) leaves a nightly worth keeping.
+  # A nightly that did not publish KEEPS its tag, so "Re-run failed jobs"
+  # can still publish it: a rerun reuses plan's outputs and does not run
+  # plan again, and the tag cannot be made again later, since the workflow
+  # token is refused a tag on a commit main has moved past (see plan).
+  # Deleting the tag here made every rerun fail at `--verify-tag` (run
+  # 51677471149, attempt 2). An orphaned tag is deleted by the 14-day
+  # pruning in publish-nightly. This job only says how to recover.
   nightly-cleanup:
     needs: [plan, publish-nightly]
     if: >-
       always() && needs.plan.outputs.nightly == 'true' &&
       needs.plan.outputs.skip != 'true' && needs.publish-nightly.result != 'success'
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
     steps:
-    - name: Delete the tag of a nightly that was not published
+    - name: Say how to recover a nightly that was not published
       env:
-        GH_TOKEN: ${{ github.token }}
-        GH_REPO: ${{ github.repository }}
         TAG: ${{ needs.plan.outputs.tag }}
       run: |
-        if gh release view "$TAG" >/dev/null 2>&1; then
-          echo "$TAG has a release; kept"
-        else
-          gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" && echo "deleted $TAG" \
-            || echo "::warning::could not delete tag $TAG; the 14-day pruning will"
-        fi
+        msg="Nightly $TAG was not published. Its tag is kept. To publish it, use \"Re-run failed jobs\" on this run; to build from main's tip instead, start a new run with workflow_dispatch nightly=true. An unpublished tag is deleted after 14 days."
+        echo "::warning::$msg"
+        echo "$msg" >> "$GITHUB_STEP_SUMMARY"
 
   # PyPI gets the front end only, after its archives are on GitHub.
   publish-pypi:
