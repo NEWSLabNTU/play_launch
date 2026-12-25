@@ -1778,6 +1778,7 @@ dependencies = [
  "dashmap 6.1.0",
  "diagnostic_msgs",
  "eyre",
+ "flate2",
  "futures",
  "glob",
  "humantime-serde",

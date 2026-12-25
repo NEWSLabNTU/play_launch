@@ -27,6 +27,7 @@ mod metrics_broadcaster;
 mod origin_guard;
 pub mod selection;
 mod sse;
+mod sse_gzip;
 pub mod web_types;
 
 pub use broadcaster::StateEventBroadcaster;
@@ -379,6 +380,9 @@ pub fn create_router(
         .layer(axum::middleware::from_fn(move |req, next| {
             origin_guard::guard(policy.clone(), req, next)
         }))
+        // The SSE streams, which `CompressionLayer` leaves alone, gzipped
+        // with a flush after every event (#272).
+        .layer(axum::middleware::from_fn(sse_gzip::gzip_sse))
         .layer(tower_http::compression::CompressionLayer::new().gzip(true))
         .with_state(state)
 }
