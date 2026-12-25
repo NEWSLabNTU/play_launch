@@ -40,6 +40,7 @@ evidence = [
   { kind = "rule", ref = "response-time" },
   { kind = "test", ref = "it_schedules_what_each_rule_breaks" },
   { kind = "test", ref = "against_every_order" },
+  { kind = "test", ref = "a_fork_counts_the_branch_with_the_longest_response" },
   { kind = "test", ref = "claims_beside_messages_are_kept_exactly_where_the_lean_checker_accepts_them" },
   { kind = "test", ref = "the_lean_checker_judges_a_cpu_with_messages" },
   { kind = "test", ref = "against_every_placement" },

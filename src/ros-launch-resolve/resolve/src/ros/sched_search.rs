@@ -1185,17 +1185,35 @@ topics:
 
     /// `n` nodes on one CPU: one chain or two, of a timer and what its
     /// messages release, and timers beside them.
-    fn system(seed: u64, n: usize) -> System {
-        system_on(seed, n, 1.0)
+    /// `cpus` times the load of one CPU.
+    pub(crate) fn system_on(seed: u64, n: usize, cpus: f64) -> System {
+        shaped(seed, n, cpus, false)
     }
 
-    /// The same with `cpus` times the load.
-    pub(crate) fn system_on(seed: u64, n: usize, cpus: f64) -> System {
+    /// `fork`: the first chain has four nodes or more, and two branches from
+    /// its first node to a join. The join runs for each message, or for each
+    /// pair of them (`sync:`).
+    fn shaped(seed: u64, n: usize, cpus: f64, fork: bool) -> System {
         let mut r = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         for _ in 0..8 {
             r.next(0.0, 1.0);
         }
         let first = 2 + r.next(0.0, (n - 1) as f64) as usize;
+        let (first, join, pairs) = if fork {
+            let first = 4 + r.next(0.0, (n - 3) as f64) as usize;
+            // One node on each branch, or two on the first.
+            let join = 3 + usize::from(first > 4 && r.next(0.0, 1.0) < 0.5);
+            (first, join, r.next(0.0, 1.0) < 0.5)
+        } else {
+            (first, usize::MAX, false)
+        };
+        // Whose messages release node `i` of the first chain.
+        let from = |i: usize| match i {
+            _ if join == usize::MAX || i > join => vec![i - 1],
+            _ if i == join => vec![join - 2, join - 1],
+            _ if i == join - 1 => vec![0],
+            _ => vec![i - 1],
+        };
         let second = if n - first >= 2 && r.next(0.0, 1.0) < 0.5 {
             n - first
         } else {
@@ -1219,21 +1237,41 @@ topics:
             spent += work;
             // A limit from tight to a whole period.
             let limit = (work + (period - work) * r.next(0.05, 1.0)).max(work * 1.05);
-            let input = "    sub: { i: { link: local } }\n";
+            let inputs: Vec<String> = match i {
+                _ if starts => vec![],
+                _ if i < first => from(i).iter().map(|f| format!("i{f}")).collect(),
+                _ => vec![format!("i{}", i - 1)],
+            };
+            let subs: Vec<String> = inputs
+                .iter()
+                .map(|i| format!("{i}: {{ link: local }}"))
+                .collect();
+            let input = format!("    sub: {{ {} }}\n", subs.join(", "));
             let trigger = if starts {
                 format!("{{ timer: {{ rate: {}Hz }} }}", 1000.0 / period)
             } else {
-                "{ input: [i] }".into()
+                format!("{{ input: [{}] }}", inputs.join(", "))
+            };
+            let trigger = if i == join && pairs {
+                format!("{trigger}, sync: {{ policy: exact, max_interval: 200ms }}")
+            } else {
+                trigger
             };
             nodes += &format!(
                 "  /n{i}:\n{}    pub: {{ o: {{}} }}\n    paths: {{ p: {{ trigger: {trigger}, \
                  output: [o], max_latency: {limit:.3}ms }} }}\n",
-                if starts { "" } else { input }
+                if starts { "" } else { &input }
             );
             let chain = i < first || second > 0;
             let last = i + 1 == first || i + 1 == n;
-            let sub = if chain && !last {
-                format!(", sub: [/n{}/i]", i + 1)
+            let sub = if i < first && !last {
+                let to: Vec<String> = (i + 1..first)
+                    .filter(|&t| from(t).contains(&i))
+                    .map(|t| format!("/n{t}/i{i}"))
+                    .collect();
+                format!(", sub: [{}]", to.join(", "))
+            } else if chain && !last {
+                format!(", sub: [/n{}/i{i}]", i + 1)
             } else {
                 String::new()
             };
@@ -1269,16 +1307,18 @@ topics:
         found: usize,
         /// By the search without its step that tries every order.
         alone: usize,
+        /// Systems that the search without that step does not find.
+        needed: Vec<u64>,
         missed: Vec<u64>,
     }
 
     /// Against every order: a plan the search calls right is right, and it
     /// never misses more than `chain_aware`. How often it finds an order
     /// where one exists is counted, not promised.
-    fn compare(n: usize, seeds: std::ops::Range<u64>) -> Tally {
+    fn compare(n: usize, seeds: std::ops::Range<u64>, fork: bool) -> Tally {
         let mut out = Tally::default();
         for seed in seeds {
-            let s = system(seed, n);
+            let s = shaped(seed, n, 1.0, fork);
             let l = load(&s.launch, &s.contract);
             let graph = build_global_graph(&l.index);
             let platform = |rule: &str| {
@@ -1331,6 +1371,9 @@ topics:
             out.possible += usize::from(possible);
             out.rule += usize::from(by_rule.is_empty());
             out.found += usize::from(after.is_empty());
+            if possible && !without.after.is_empty() {
+                out.needed.push(seed);
+            }
             if possible && !after.is_empty() {
                 out.missed.push(seed);
             }
@@ -1340,10 +1383,70 @@ topics:
 
     #[test]
     fn against_every_order() {
-        let t = compare(4, 0..30);
+        let t = compare(4, 0..30, false);
         println!("{t:?}");
         assert!(t.found > t.rule, "no system tested the search");
         assert_eq!(t.found, t.possible, "every order of four is tried");
+        // #46: and where a chain forks and joins, although a chain's limit is
+        // shared out along its slowest branch alone.
+        let t = compare(4, 0..60, true);
+        println!("{t:?}");
+        assert!(t.found > t.rule, "no forked system tested the search");
+        assert_eq!((t.found, t.alone), (t.possible, t.possible));
+    }
+
+    /// #46: a fork counts its slowest branch and never their sum, and slowest
+    /// is by response time: /quick states the shorter limit and runs last.
+    #[test]
+    fn a_fork_counts_the_branch_with_the_longest_response() {
+        let node = |name: &str, sub: &str, trigger: &str, limit: u32| {
+            format!(
+                "  /{name}: {{ {sub}pub: {{ o: {{}} }}, paths: {{ p: {{ trigger: {trigger}, \
+                 output: [o], max_latency: {limit}ms }} }} }}\n"
+            )
+        };
+        let one = "sub: { i: { link: l } }, ";
+        let two = "sub: { a: { link: l }, b: { link: l } }, ";
+        let pair = "{ input: [a, b] }, sync: { policy: exact, max_interval: 90ms }";
+        let topic = |name: &str, subs: &str| {
+            format!("  /{name}/o: {{ type: std_msgs/msg/Header, pub: [/{name}/o]{subs} }}\n")
+        };
+        let nodes = ["src", "slow", "quick", "join"];
+        let launch: String = nodes
+            .iter()
+            .map(|n| format!("<node pkg=\"p\" exec=\"{n}\" name=\"{n}\"/>"))
+            .collect();
+        let chain = |limit: f64| {
+            let contract = String::from("nodes:\n")
+                + &node("src", "", "{ timer: { rate: 10Hz } }", 90)
+                + &node("slow", one, "{ input: [i] }", 30)
+                + &node("quick", one, "{ input: [i] }", 25)
+                + &node("join", two, pair, 60)
+                + "links: { l: { max_transport: 100us } }\nevent_chains:\n"
+                + &format!(
+                    "  c: {{ trigger: {{ input: [/src/o] }}, output: [/join/o], \
+                     max_latency: {limit}ms }}\ntopics:\n"
+                )
+                + &topic("src", ", sub: [/slow/i, /quick/i]")
+                + &topic("slow", ", sub: [/join/a]")
+                + &topic("quick", ", sub: [/join/b]")
+                + &topic("join", "");
+            let l = load(&format!("<launch>{launch}</launch>"), &contract);
+            let (plan, budgets) = l.plan(
+                "target: posix\npriority_assignment: manual\noverrides:\n  \
+                 src: { sched_class: SCHED_FIFO, priority: 38, core: 4, budget: 1ms }\n  \
+                 slow: { sched_class: SCHED_FIFO, priority: 39, core: 4, budget: 10ms }\n  \
+                 quick: { sched_class: SCHED_FIFO, priority: 37, core: 4, budget: 8ms }\n  \
+                 join: { sched_class: SCHED_FIFO, priority: 40, core: 4, budget: 2ms }\n",
+            );
+            l.missed(&build_global_graph(&l.index), &plan.plan, &budgets)
+        };
+        // /quick 23 ms and /join 4 ms, and two links. Through /slow it is 18.2
+        // ms, and the sum of both branches is past 41.
+        let late = chain(27.0);
+        assert_eq!(late.len(), 1, "{late:?}");
+        assert!((late[0].window_ms.unwrap() - 27.2).abs() < 1e-6, "{late:?}");
+        assert_eq!(chain(27.3), []);
     }
 
     /// The figures in docs/design/linux-rt-mapper.md: `cargo test --release
@@ -1354,12 +1457,20 @@ topics:
         // In parts, so that the machine's CPUs share the work.
         const PARTS: u64 = 4;
         std::thread::scope(|s| {
-            for (n, systems) in [(3, 800), (4, 800), (5, 400), (6, 80)] {
+            for (n, systems, fork) in [
+                (3, 800, false),
+                (4, 800, false),
+                (5, 400, false),
+                (6, 80, false),
+                (4, 800, true),
+                (5, 400, true),
+                (6, 80, true),
+            ] {
                 s.spawn(move || {
                     let part = systems / PARTS;
                     let parts: Vec<Tally> = std::thread::scope(|s| {
                         (0..PARTS)
-                            .map(|k| s.spawn(move || compare(n, k * part..(k + 1) * part)))
+                            .map(|k| s.spawn(move || compare(n, k * part..(k + 1) * part, fork)))
                             .collect::<Vec<_>>()
                             .into_iter()
                             .map(|h| h.join().unwrap())
@@ -1367,13 +1478,15 @@ topics:
                     });
                     let sum = |f: fn(&Tally) -> usize| parts.iter().map(f).sum::<usize>();
                     println!(
-                        "{n} nodes: {} systems, an order exists for {}; {START} {}, the search \
-                         {}, without trying every order {}",
+                        "{n} nodes{}: {} systems, an order exists for {}; {START} {}, the search \
+                         {}, without trying every order {} (not {:?})",
+                        if fork { ", forked" } else { "" },
                         sum(|t| t.systems),
                         sum(|t| t.possible),
                         sum(|t| t.rule),
                         sum(|t| t.found),
                         sum(|t| t.alone),
+                        parts.iter().flat_map(|t| &t.needed).collect::<Vec<_>>(),
                     );
                 });
             }

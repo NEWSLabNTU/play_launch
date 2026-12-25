@@ -258,6 +258,21 @@ only the building of that is Linux's.
    chosen, and no split is right for every order. It never called a plan right that the
    analysis rejects, and never chose one worse than `chain_aware`'s. For more than six
    nodes nothing says how often the search misses.
+
+   **With a fork and a join** (#46). The same generator, with two branches between a
+   chain's first node and a join that runs for each message or for each pair (`sync:`):
+
+   | Nodes | Such systems | `chain_aware` | The search, one unit moved at a time |
+   |---|---|---|---|
+   | 4 | 177 of 800 | 18 | 177 |
+   | 5 | 64 of 400 | 10 | 64 |
+   | 6 | 13 of 80 | 3 | 13 |
+
+   A fork needs no term of its own. The total counts the branch with the longest response
+   times, never the sum, and that decides whether a plan is right. A chain's limit is
+   shared out along that one branch only, and in these systems the search lost nothing by
+   it. `chain_aware` ranks only the branch with the longest stated limits as part of the
+   chain, which is why it does so much worse here than on a straight chain.
    **Against every placement too** (S5, done): the same generator with 1.8 times the
    load on two CPUs, against every placement with every order.
 

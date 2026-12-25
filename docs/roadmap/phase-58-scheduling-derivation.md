@@ -617,6 +617,9 @@ not merely a nicer isolation story.
 
 ## Open questions
 
+Questions 1 and 2 are issue #291 since 2026-12-25. Question 3 needs no answer: a fork is
+judged on the graph (`docs/design/linux-rt-mapper.md`, section 5).
+
 1. Per-node or per-path cost? `overrides` is keyed per node, and the apply
    layer is per-node too (one thread group, one reservation). But chain
    feasibility wants per path — `ChainElement::Boundary.exec_ms` is per
