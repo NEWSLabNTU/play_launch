@@ -2251,27 +2251,36 @@ fn detector_interval_ms(
     topic_qos: Option<&ros_launch_manifest_types::QosDecl>,
     kind: ros_launch_manifest_types::FaultKind,
 ) -> Option<f64> {
-    use ros_launch_manifest_types::{FaultKind as F, QosDecl};
+    use ros_launch_manifest_types::{
+        FaultKind as F, QosDecl,
+        consequence::{Detectors, detection_ms},
+    };
     let qos = QosDecl::effective(topic_qos, props.qos.as_ref());
     let ms = |d: Option<ros_launch_manifest_types::duration::Duration>| {
         d.map(|d| d.as_millis_f64()).filter(|v| *v > 0.0)
     };
-    let min = |a: Option<f64>, b: Option<f64>| match (a, b) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-    };
     match kind {
-        F::Omission => {
-            let outage = if max_outage_evaluated(props) {
-                ms(props.max_outage.duration())
-            } else {
-                None
-            };
-            min(min(ms(qos.lease_duration), ms(qos.deadline)), outage)
-        }
-        F::Late => min(ms(qos.deadline), ms(props.max_latency.duration())),
-        F::Loss if max_outage_evaluated(props) => ms(props.max_outage.duration()),
-        F::Loss => None,
+        // ros-contract v0.3.69's one table (`consequence::detection_ms`), so
+        // this FDTI and the reaction hop's wait (`reaction_facts`) read the
+        // same detectors. One difference is kept: `max_outage` counts for
+        // `loss` only where the node evaluates it, as for `omission`, since
+        // under `qos` nothing in the node notices that no on-time sample
+        // came; ros-contract counts it under every mechanism.
+        F::Omission | F::Late | F::Loss => detection_ms(
+            kind,
+            &Detectors {
+                deadline_ms: ms(qos.deadline),
+                lease_ms: ms(qos.lease_duration),
+                max_outage_ms: ms(props.max_outage.duration())
+                    .filter(|_| kind != F::Loss || max_outage_evaluated(props)),
+                max_latency_ms: ms(props.max_latency.duration()),
+                mechanism: props
+                    .on_violation
+                    .as_ref()
+                    .map(|v| v.mechanism)
+                    .unwrap_or_default(),
+            },
+        ),
         // A supervision's verdict (phase 93), never a subscriber's class:
         // the parser refuses it in an `on:` list.
         F::Reported | F::Overrun => None,
