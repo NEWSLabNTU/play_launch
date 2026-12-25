@@ -289,17 +289,21 @@ The longest holds seen, one full run per DDS, in us
 | Contract monitor | grew from 2% to about 45% of a core in 20 minutes at constant traffic; 1 or 2 late checks, up to 85 ms | fixed (#201, #203): 0.4% throughout, 3.6 s of CPU in 20 minutes against 335 to 374 s, longest wait 14 ms ([output](../reports/rt-laptop/data/partition-nodes-later-builds.txt)) |
 | CPU watch's table of threads | could fill at startup, and an unplanned thread was then not reported | fixed (#217, #219) |
 
-**The CPU watch, per context switch** on this kernel, median of 15 alternating rounds
-([output](../reports/rt-laptop/data/cpu-watch-switch-cost.txt)); a switch takes about
+**The CPU watch, per context switch** on this kernel, as it is since #229 (`756c403a`),
+median of 15 alternating rounds
+([output](../reports/rt-laptop/data/cpu-watch-switch-cost-229.txt)); a switch takes about
 2 us without it:
 
 | | Ordinary threads | Unplanned real-time threads |
 |---|---|---|
-| CPU watched | 41 ns | 55 ns |
-| CPU watched, table full (the worst case) | - | 316 ns |
-| another CPU watched | 18 ns | 19 ns |
+| CPU watched | 48 ns | 64 ns |
+| CPU watched, table full (the worst case) | - | 372 ns |
+| another CPU watched | 22 ns | 20 ns |
 
-With a cold cache, ordinary threads: 162 ns and 116 ns.
+With a cold cache, ordinary threads: 161 ns and 94 ns. The build before it (#219,
+[output](../reports/rt-laptop/data/cpu-watch-switch-cost.txt)) cost the same except with a
+full table, 316 ns: #229 unrolled the search so that Linux 5.15 loads it. A build older
+than both was in both runs and read within 9 ns warm, so the two can be compared.
 
 On another host the same change cost more (Threadripper 7960X, 6.8, not real-time, warm
 cache, [source](../design/linux-guarantee-chain.md)): 77 ns for ordinary threads and
