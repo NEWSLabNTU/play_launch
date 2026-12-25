@@ -626,6 +626,10 @@ Composable nodes don't have separate directories — metadata in parent containe
 - A new required job goes under `gate`'s `needs`, never into the ruleset, and
   `ci.yml` takes no path filters: a required check that never runs blocks
   every PR.
+- **Changelog entries are fragments.** A PR does not edit `CHANGELOG.md`;
+  it adds `changelog.d/<issue-or-pr>-<slug>.md` holding its entry as it
+  will read. `just changelog` folds them in at a release, and `just check`
+  fails a branch that writes `## Unreleased` directly (`changelog.d/README.md`).
 
 ### Building & Testing
 - **ALWAYS** use `just build` (never `colcon build` directly)
@@ -3792,8 +3796,11 @@ nightly `publish-nightly` (its own pre-release `nightly-<stamp>`; older
 than 14 days deleted), and `publish-pypi` (trusted publishing, the front
 end only). A nightly's tag is made in `plan`, while its commit is still
 main's tip: the workflow token is refused (403) a tag on a commit main has
-moved past, and `nightly-cleanup` deletes the tag of a nightly that did
-not publish. Nightly: `schedule` 18:00 UTC, or a manual run with `nightly:
+moved past, so a nightly that did not publish KEEPS its tag:
+`nightly-cleanup` only says how to recover ("Re-run failed jobs", which
+reuses `plan`'s tag, or a fresh `workflow_dispatch` with `nightly: true`),
+and the 14-day pruning deletes a tag no release came of. Deleting it made
+every rerun fail at `--verify-tag` (#214). Nightly: `schedule` 18:00 UTC, or a manual run with `nightly:
 true`; `pip install --pre --upgrade play_launch` takes it. A new
 distribution = a row in `build-payload` and `smoke-test`, its name in
 `front-end`'s `--expect`, and its Python in `payload.DISTRO_PYTHON`. Local:
