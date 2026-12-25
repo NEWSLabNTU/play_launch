@@ -114,7 +114,8 @@ pub fn premises(
             "the stated costs include the executor's work between callbacks",
             Backing::Assumed,
             "an executor rebuilds its wait set, waits and picks the next callback after each \
-             one; a budget from `play_launch measure` holds only the first of these"
+             one, longer with more nodes in the container. A budget from `play_launch measure` \
+             holds that for the container it was measured in; nothing checks one written by hand"
                 .into(),
         ),
         p(

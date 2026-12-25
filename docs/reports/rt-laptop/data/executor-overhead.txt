@@ -1,0 +1,31 @@
+What an executor costs between two callbacks (play_launch #280). 2026-12-25 12:19 to 12:23 UTC, the
+laptop of docs/research/linux-rt-study.md, 6.8.1-1069-realtime, tuned, no isolcpus. Jazzy, Fast DDS.
+
+One container, SCHED_FIFO 20 on CPU 4, with n nodes of play_launch_container::RankProbe as "source":
+four timers each (47, 23, 17 and 13 Hz), whose callbacks only publish a small message. 40 s a run, the
+first fifth left out. "auto" is play_launch's ranked executor, "stock" rclcpp's. CPU time in us.
+
+wait+pick: from the entry of rcl_wait to the next rcl_timer_call on that thread. It holds going to
+sleep and waking, and the interceptor's own work after its hook starts (not measured apart).
+whole job: from rcl_timer_call to the next rcl_wait, which is what `play_launch measure` counts: the
+callback, and rebuilding the wait set.
+The probe is executor-overhead-probe.patch, on the interceptor; the runs are executor-overhead.sh.
+
+executor n | callbacks | wait+pick after a busy callback: p50 p99 max (us) | after sleep p50 p99 max | wake without callback: count, p50 max | whole job (callback+rebuild) p50 p99 max
+auto 1 | 3160 | - | 48.3 58.0 87.7 (n=3160) | - | 6.6 19.2 101.8 (n=3155)
+auto 4 | 12562 | - | 69.0 83.5 115.9 (n=12562) | - | 9.7 13.0 151.7 (n=12547)
+auto 10 | 31078 | 81.4 81.4 81.4 (n=1) | 111.4 133.1 161.4 (n=31077) | - | 18.0 22.6 507.2 (n=31042)
+stock 1 | 3153 | - | 50.5 56.8 67.4 (n=3153) | - | 5.6 18.4 87.9 (n=3153)
+stock 4 | 11952 | - | 70.5 88.5 112.0 (n=11952) | - | 9.0 13.9 155.2 (n=12547)
+stock 10 | 28140 | - | 122.0 141.9 182.3 (n=28140) | - | 16.5 21.4 538.9 (n=31046)
+
+The same three containers with play_launch measure after the fix (ranked executor, runs of their own):
+    # urgent: cost p50 0.01 p99 0.02 max 0.04 ms   n=1846 timer callbacks, 1846 published one of its outputs
+    #   plus its executor's work before it: p50 45 p99 55 max 70 us, in container /box as it was (nodes: 1, callbacks seen: 6)
+    budget: 108us
+    # urgent: cost p50 0.01 p99 0.01 max 0.05 ms   n=7328 timer callbacks, 7328 published one of its outputs
+    #   plus its executor's work before it: p50 69 p99 84 max 105 us, in container /box as it was (nodes: 4, callbacks seen: 21)
+    budget: 152us
+    # urgent: cost p50 0.02 p99 0.02 max 0.06 ms   n=18033 timer callbacks, 18033 published one of its outputs
+    #   plus its executor's work before it: p50 118 p99 133 max 153 us, in container /box as it was (nodes: 10, callbacks seen: 51)
+    budget: 208us
