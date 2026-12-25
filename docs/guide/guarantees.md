@@ -297,7 +297,7 @@ Startup and discovery transients.
 
 Liveness: best-effort levels are not starved.
 
-- **Checked before it runs: partly.** With the host's limit on real-time work read (`--host`), `check --explain` takes each CPU's most real-time work in a period from the response-time analysis: with the limit off and no fair server, a CPU it can fill is `best-effort-starved`, and missing costs are `best-effort-share-unbounded`, never 0; with the limit on, a CPU it reaches is `rt-throttle-engages` (P20). A CPU is judged as one, not each best-effort thread on it, and with the limit unread nothing is claimed.
+- **Checked before it runs: partly.** With the host's limit on real-time work read (`--host`), `check --explain` takes each CPU's most real-time work in a period from the response-time analysis: with the limit off and no fair server, a CPU it can fill is `best-effort-starved`, and missing costs are `best-effort-share-unbounded`, never 0; with the limit on, a CPU it reaches is `rt-throttle-engages` (P20). On 6.12 and later the kernel's fair server guarantees best-effort threads a share of each CPU, so `best-effort-starved` is not judged there. A CPU is judged as one, not each best-effort thread on it, and with the limit unread nothing is claimed.
   Evidence: `best-effort-starved` (check), `best-effort-share-unbounded` (check), `rt-throttle-engages` (check), `best_effort_threads_starve_where_real_time_work_fills_a_cpu_with_no_limit` (test).
   Open: [#257](https://github.com/nano-ros-project/play_launch/issues/257).
 - **Enforced while it runs: not yet.** Linux's real-time throttling or fair server protects best-effort work; play_launch reads the throttle at launch and every minute (P20) but requires neither.

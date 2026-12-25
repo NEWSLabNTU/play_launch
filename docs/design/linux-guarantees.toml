@@ -411,7 +411,7 @@ evidence = [
 id = "P13"
 [property.static]
 status = "partial"
-note = "With the host's limit on real-time work read (`--host`), `check --explain` takes each CPU's most real-time work in a period from the response-time analysis: with the limit off and no fair server, a CPU it can fill is `best-effort-starved`, and missing costs are `best-effort-share-unbounded`, never 0; with the limit on, a CPU it reaches is `rt-throttle-engages` (P20). A CPU is judged as one, not each best-effort thread on it, and with the limit unread nothing is claimed."
+note = "With the host's limit on real-time work read (`--host`), `check --explain` takes each CPU's most real-time work in a period from the response-time analysis: with the limit off and no fair server, a CPU it can fill is `best-effort-starved`, and missing costs are `best-effort-share-unbounded`, never 0; with the limit on, a CPU it reaches is `rt-throttle-engages` (P20). On 6.12 and later the kernel's fair server guarantees best-effort threads a share of each CPU, so `best-effort-starved` is not judged there. A CPU is judged as one, not each best-effort thread on it, and with the limit unread nothing is claimed."
 evidence = [
   { kind = "rule", ref = "best-effort-starved" },
   { kind = "rule", ref = "best-effort-share-unbounded" },
