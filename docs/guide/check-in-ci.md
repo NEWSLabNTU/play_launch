@@ -514,26 +514,25 @@ still writes `source: { measured: ... }`, a timer `jitter`, a path's
 migrate` prints the `measured:` entry for each. The root `version:` key is
 read by nothing and deprecated too; `migrate --write` deletes it.
 
-`measure` takes two different figures for a timer path, prints both as
-comments under its row, and writes the larger one as `jitter`:
+For a timer path, `measure` writes `jitter` as the take jitter J: how late a
+callback started after its nominal instant, the largest start minus
+`t_0 + k * period`. The callback's run time is not in it. This is the release
+jitter the contract format defines, the J in a polled input's outage bound,
+period + J, and what a wait for the timer is charged.
 
-- **Publish gap**: the longest gap between two publishes, less the period. It
-  includes how much the callback's own run time varies. The run-time
-  `min_rate` check needs it, because it judges publish gaps.
-- **Take jitter J**: how late a callback started after its nominal instant,
-  the largest start minus `t_0 + k * period`. The callback's run time is not
-  in it. This is the J in a polled input's outage bound, period + J, and the
-  release jitter that a wait for the timer is charged.
+It also prints the **publish gap** as a comment: the longest gap between two
+publishes, less the period. That includes how much the callback's own work
+varies, so it is not the jitter. The run-time `min_rate` check judges publish
+gaps, and adds that variation itself: the largest response of the path minus
+its smallest. Copy `paths:` as well as `timers:` into the platform file, or
+state the path's `max_latency`. With neither, the bound is unverified.
 
-Neither covers the other: work that varies widens the gap and not J, and
-ticks that are all equally late have an even gap and a large J. The contract
-format defines `jitter` as release jitter, which is J. It is the maximum of
-the two until the `min_rate` check adds the path's response spread itself, so
-that the check reports no healthy node and no wait is charged too little. For
-J alone, read the comment. A run that did not record J (made with an older
-version, or with events switched on after it started) gets no `jitter` entry:
-its publish gap is only a comment, because it may be below J. Run it again to
-measure J.
+A run that did not record J (made with an older version, or with events
+switched on after it started) gets no `jitter` entry: its publish gap is only a
+comment, because it may be below J. Run it again to measure J. A `jitter`
+that an earlier version wrote may be the publish gap, which counts the
+callback's work twice in a `min_rate` bound and can hide a late node: measure
+again.
 
 J is read from the timer itself, on the timer's own clock, so under
 `use_sim_time` it is simulated time. The comment also says when the latest
