@@ -113,6 +113,7 @@ mod tests {
                 srv_type: "std_srvs/srv/Trigger".into(),
                 server: vec!["/sys/comfort_op/operate".into()],
                 client: vec!["/sys/handler/operate".into()],
+                ..Default::default()
             },
         );
         if let Some(t) = timeout_ms {

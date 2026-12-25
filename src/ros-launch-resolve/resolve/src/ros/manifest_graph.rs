@@ -263,6 +263,10 @@ pub struct GlobalDataflowGraph {
     /// derived rate, else the written one (`consequence::effective_topic_rate`),
     /// absent where neither is known.
     pub topic_rate_hz: HashMap<String, f64>,
+    /// Topic FQN -> its topic-level `qos:`, which a subscriber's own `qos:`
+    /// overrides field by field (rlm `QosDecl::effective`): a QoS event
+    /// trigger's detection time is the effective deadline or lease (K54).
+    pub topic_qos: HashMap<String, ros_launch_manifest_types::QosDecl>,
     /// Every (service FQN, client `(node, endpoint)`, server `(node,
     /// endpoint)`) pair (rlm K51). Not edges: the route searches lower each
     /// to its path hops through rlm's one definition,
@@ -283,6 +287,41 @@ impl GlobalDataflowGraph {
             n.paths.retain(|_, p| p.runs_in(modes));
         }
         g
+    }
+
+    /// [`Self::paths_reading`] without the paths whose read of `ep` is a
+    /// selector (register K56, `reads: [{ ep, selects }]`): the readers a
+    /// route may pass through, since a selector carries none of its own
+    /// content to the output (rlm derive's `paths_reading_content`).
+    pub fn paths_reading_content(&self, node: &str, ep: &str) -> Vec<String> {
+        self.nodes
+            .get(node)
+            .map(|n| {
+                paths_reading_content(&n.paths, ep)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The effective QoS of `node`'s subscription `ep`: its topic's `qos:`
+    /// under its own (rlm `QosDecl::effective`).
+    pub fn sub_qos(
+        &self,
+        node: &str,
+        ep: &str,
+        own: Option<&ros_launch_manifest_types::QosDecl>,
+    ) -> ros_launch_manifest_types::QosDecl {
+        let topic = self.topic_sub_endpoints.iter().find_map(|(t, subs)| {
+            subs.iter()
+                .any(|(n, e, _)| n == node && e == ep)
+                .then_some(t)
+        });
+        ros_launch_manifest_types::QosDecl::effective(
+            topic.and_then(|t| self.topic_qos.get(t)),
+            own,
+        )
     }
 
     /// The paths of `node` that read its sampled subscription `ep` (rlm
@@ -590,8 +629,23 @@ pub fn build_global_graph(index: &ManifestIndex) -> GlobalDataflowGraph {
             .map(|hz| (fqn.clone(), hz))
         })
         .collect();
+    graph.topic_qos = index
+        .topics
+        .iter()
+        .filter_map(|(fqn, t)| Some((fqn.clone(), t.qos.clone()?)))
+        .collect();
 
     graph
+}
+
+/// rlm's `paths_reading` over `paths`, less the paths whose read of `ep` is
+/// a selector (register K56): a route passes only through a read that
+/// carries content.
+pub fn paths_reading_content<'a>(paths: &'a BTreeMap<String, PathDecl>, ep: &str) -> Vec<&'a str> {
+    ros_launch_manifest_types::paths_reading(paths, ep)
+        .into_iter()
+        .filter(|n| !paths[*n].selects.contains_key(ep))
+        .collect()
 }
 
 /// Split an endpoint FQN like `/ns/node/endpoint` into `(node_fqn, endpoint_name)`.
@@ -826,7 +880,7 @@ pub fn subgraph_for_scope_path<'a>(
             // issue 65: `reads:`, else the node's timer paths), and an
             // input-triggered reader is reached only at its next release.
             let readers = if *sampled {
-                graph.paths_reading(node, ep)
+                graph.paths_reading_content(node, ep)
             } else {
                 Vec::new()
             };
@@ -1381,13 +1435,19 @@ fn build_path_graph_with(sg: &ScopeSubgraph, sampled: bool) -> PathGraph {
             }
         };
         let read: Vec<Option<String>> = if edge.is_state && sampled {
-            let c = ros_launch_manifest_types::paths_reading(&to_node.paths, &edge.sub_endpoint);
+            let c = paths_reading_content(&to_node.paths, &edge.sub_endpoint);
             let c: Vec<Option<String>> = c
                 .into_iter()
                 .filter(|r| !triggered.iter().any(|t| t.as_deref() == Some(r)))
                 .map(|s| Some(s.to_string()))
                 .collect();
-            if c.is_empty() && triggered.is_empty() {
+            // A node whose every reader of the input is a selector (K56)
+            // states that nothing carries it on: no hop, where a node that
+            // states no reader at all is still entered at node level.
+            let selectors_only =
+                !ros_launch_manifest_types::paths_reading(&to_node.paths, &edge.sub_endpoint)
+                    .is_empty();
+            if c.is_empty() && triggered.is_empty() && !selectors_only {
                 vec![None]
             } else {
                 c
@@ -1449,7 +1509,7 @@ fn build_path_graph_with(sg: &ScopeSubgraph, sampled: bool) -> PathGraph {
             &client.paths_producing(cep),
             &client.paths_consuming(cep),
             &server.paths_consuming(sep),
-            &ros_launch_manifest_types::paths_reading(&server.paths, sep),
+            &paths_reading_content(&server.paths, sep),
         );
         for (p, c, latched) in hops.request {
             if latched && !sampled {
@@ -3113,6 +3173,80 @@ mod longest_or_first_tests {
         p.reads = eps.iter().map(|s| s.to_string()).collect();
         p.reads_stated = true;
         p
+    }
+
+    /// derive's `a_selector_read_carries_no_route` (register K56, rlm #130),
+    /// Autoware's MRM shape: the gate's `forward_auto` reads `mrm_state`
+    /// only to choose its stored emergency command, so with `selects` no
+    /// route passes through that read, and the stop goes through the
+    /// operate request, the operator's timer and `forward_emergency`.
+    #[test]
+    fn a_selector_read_carries_no_route() {
+        let g = |selector: bool| {
+            let mut auto = reads(input(&["auto_cmd"], &["control_cmd"], 1.0), &["mrm_state"]);
+            if selector {
+                auto.selects
+                    .insert("mrm_state".into(), vec!["emergency_cmd".into()]);
+            }
+            G::default()
+                .node("/sensor", &[("tick", timer(10.0, &["fault"], 1.0))])
+                .node(
+                    "/handler",
+                    &[("decide", input(&["fault"], &["operate", "mrm_state"], 40.0))],
+                )
+                .node(
+                    "/operator",
+                    &[("on_timer", timer(30.0, &["emergency_cmd"], 5.0))],
+                )
+                .node("/planner", &[("plan", timer(100.0, &["auto_cmd"], 1.0))])
+                .node(
+                    "/gate",
+                    &[
+                        ("forward_auto", auto),
+                        (
+                            "forward_emergency",
+                            input(&["emergency_cmd"], &["control_cmd"], 1.0),
+                        ),
+                    ],
+                )
+                .topic(
+                    "/fault",
+                    &["/sensor/fault"],
+                    &[("/handler/fault", false, 0.0)],
+                )
+                .topic(
+                    "/mrm_state",
+                    &["/handler/mrm_state"],
+                    &[("/gate/mrm_state", true, 0.0)],
+                )
+                .topic(
+                    "/auto",
+                    &["/planner/auto_cmd"],
+                    &[("/gate/auto_cmd", false, 0.0)],
+                )
+                .topic(
+                    "/emergency",
+                    &["/operator/emergency_cmd"],
+                    &[("/gate/emergency_cmd", false, 0.0)],
+                )
+                .topic("/control", &["/gate/control_cmd"], &[])
+                .service("/operate", "/operator/operate", "/handler/operate")
+        };
+        let (_, false_route) = g(false).route("/fault", "/control", ChainRoute::Earliest);
+        assert!(
+            false_route.iter().any(|p| p == "/gate/forward_auto"),
+            "{false_route:?}"
+        );
+        let (_, route) = g(true).route("/fault", "/control", ChainRoute::Earliest);
+        assert_eq!(
+            route,
+            [
+                "/sensor/tick",
+                "/handler/decide",
+                "/operator/on_timer",
+                "/gate/forward_emergency"
+            ]
+        );
     }
 
     /// derive's `an_earliest_route_crosses_a_request_to_its_handler`: a

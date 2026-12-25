@@ -997,6 +997,7 @@ mod tests {
                 msg_type: "std_msgs/msg/Header".into(),
                 publishers: vec!["/p/out".into()],
                 subscribers: vec!["/c/in".into(), "/d/in".into()],
+                ..Default::default()
             },
         );
         for ep in ["/c/in", "/d/in"] {
@@ -1032,6 +1033,7 @@ mod tests {
                 msg_type: "std_msgs/msg/Header".into(),
                 publishers: vec!["/p/out".into()],
                 subscribers: vec!["/far/in".into(), "/board/in".into()],
+                ..Default::default()
             },
         );
         for (ep, link) in [("/far/in", "wire"), ("/board/in", "serial")] {
@@ -1086,6 +1088,7 @@ mod tests {
                 msg_type: "std_msgs/msg/Header".into(),
                 publishers: vec!["/p/out".into()],
                 subscribers: vec![],
+                ..Default::default()
             },
         );
         m.contracts.node_paths.insert(
@@ -1385,6 +1388,7 @@ mod tests {
                 srv_type: "std_srvs/srv/Trigger".into(),
                 server: vec!["/sys/comfort_op/operate".into()],
                 client: vec!["/sys/handler/operate".into()],
+                ..Default::default()
             },
         );
         let client = |node: &str, leg: Option<Dist>| ClientRow {

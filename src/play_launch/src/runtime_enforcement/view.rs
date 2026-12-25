@@ -115,6 +115,12 @@ fn model_timer_producers(m: &model::SystemModel, sub_ref: &str) -> Vec<TimerProd
                 Some(TimerProducer {
                     rate_hz,
                     jitter_ms: p.timer_jitter_ms,
+                    // rlm K53: the publishing path's response spread, from
+                    // its contract latencies (the model carries no measure).
+                    spread_ms: ros_launch_manifest_types::consequence::response_spread_ms(
+                        p.max_latency_ms,
+                        p.min_latency_ms,
+                    ),
                 })
             }
             _ => None,
@@ -147,6 +153,11 @@ fn index_timer_producers(index: &ManifestIndex, sub_ref: &str) -> Vec<TimerProdu
                 Some(TimerProducer {
                     rate_hz: *rate_hz,
                     jitter_ms: p.path.timer_jitter().and_then(|b| b.ms()),
+                    // rlm K53, as `model_timer_producers`.
+                    spread_ms: ros_launch_manifest_types::consequence::response_spread_ms(
+                        p.path.max_latency.ms(),
+                        p.path.min_latency.ms(),
+                    ),
                 })
             }
             _ => None,
@@ -1753,6 +1764,7 @@ mod tests {
                 msg_type: "sensor_msgs/msg/PointCloud2".to_string(),
                 publishers: vec!["/a/sensor/points".to_string()],
                 subscribers: vec!["/a/filter/points".to_string()],
+                ..Default::default()
             },
         );
         model.contracts.topics.insert(
