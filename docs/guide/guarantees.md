@@ -361,8 +361,8 @@ Host premises: the platform meets what the timing results assume (preemption mod
   Open: [#35](https://github.com/nano-ros-project/play_launch/issues/35).
 - **Enforced while it runs: partly.** Only memory: real-time nodes are locked in RAM when the locked-memory limit is unlimited, or on request. The kernel, the frequency and the interrupts are left as they are.
   Evidence: `only_real_time_nodes_have_their_memory_locked` (test).
-- **Monitored while it runs: partly.** The host is read once, at launch, so a later change is missed. Locked memory and page faults that wait for the disk are checked each 5 s on `launch` and `up`; faults in a node's first minute are not counted.
-  Evidence: `rt_host` (Health page), `rt_memory_not_locked` (Health page), `rt_disk_fault` (Health page).
+- **Monitored while it runs: partly.** The host is read at launch and again every minute: a premise weaker than at launch (governor, throttling, interrupts on the real-time CPUs, idle states, swap under unlocked memory, huge pages) is `rt_host_changed` while it lasts, and a throttle that engaged at any read fails the `throttling` premise for the run. Between two reads a change is not seen. Locked memory and page faults that wait for the disk are checked each 5 s on `launch` and `up`; faults in a node's first minute are not counted.
+  Evidence: `rt_host` (Health page), `rt_host_changed` (Health page), `a_host_change_during_the_run_is_reported` (test), `rt_memory_not_locked` (Health page), `rt_disk_fault` (Health page).
 
 ### P21
 

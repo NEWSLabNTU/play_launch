@@ -1447,12 +1447,8 @@ pub(crate) async fn play(
                 );
             }
             sched_audit::set_host_weaknesses(weak);
-            let read = |name: &str| host.facts.get(name).and_then(|f| f.value.clone());
-            sched_audit::set_host_reads(crate::health::premises::HostReads {
-                kernel_release: read("kernel_release"),
-                rt_runtime_us: read("rt_runtime_us").and_then(|v| v.trim().parse().ok()),
-                rt_period_us: read("rt_period_us").and_then(|v| v.trim().parse().ok()),
-            });
+            sched_audit::set_host_reads(crate::health::premises::HostReads::of(&host));
+            sched_audit::set_host_context(plan.real_time_cpus(), lock.is_ok());
             // Under `isolated` a composable is a process its container starts.
             let own_process: Vec<(&str, &str)> = load_node_contexts
                 .iter()

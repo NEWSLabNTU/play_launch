@@ -86,7 +86,8 @@ pub fn probe() -> HostModel {
     m
 }
 
-fn read(root: &Path) -> HostModel {
+/// Read the host rooted at `root` (`/` but in tests).
+pub(crate) fn read(root: &Path) -> HostModel {
     let mut m = HostModel::default();
     let get = |p: &str| std::fs::read_to_string(root.join(p));
     let mut file = |name: &'static str, path: &str| {

@@ -35,6 +35,7 @@ pub mod dds_report;
 pub mod discovery;
 pub mod graph;
 pub mod host;
+pub mod host_watch;
 pub mod logs;
 pub mod params;
 pub mod premises;
@@ -999,7 +1000,12 @@ pub async fn run_health_task(inputs: HealthInputs) {
     let mut discovery_view: Option<discovery::DiscoveryView> = None;
     // Host checks: a read every HOST_PERIOD on a blocking thread.
     let mut host_state = Some(host::HostState::default());
-    let mut host_job: Option<tokio::task::JoinHandle<(host::HostFacts, host::HostState)>> = None;
+    #[allow(clippy::type_complexity)]
+    let mut host_job: Option<
+        tokio::task::JoinHandle<(host::HostFacts, host::HostState, Option<host_watch::Reread>)>,
+    > = None;
+    // The real-time host read again with the other host checks (#235).
+    let mut host_changes: Vec<Condition> = Vec::new();
     let mut host_facts: Option<host::HostFacts> = None;
     // Scheduling against the plan: what the last sweep found.
     let mut sched_conds: Vec<Condition> = Vec::new();
@@ -1281,8 +1287,15 @@ pub async fn run_health_task(inputs: HealthInputs) {
         let mut host_read = false;
         if host_job.as_ref().is_some_and(|j| j.is_finished()) {
             match host_job.take().unwrap().await {
-                Ok((facts, state)) => {
+                Ok((facts, state, reread)) => {
                     host_read = true;
+                    if let (Some(now), Some(context)) = (reread, sched_audit::host_context()) {
+                        host_changes = host_watch::changes(
+                            &sched_audit::host_weaknesses(),
+                            context.reads.as_ref(),
+                            &now,
+                        );
+                    }
                     host_facts = Some(facts);
                     host_state = Some(state);
                 }
@@ -1300,12 +1313,13 @@ pub async fn run_health_task(inputs: HealthInputs) {
         {
             let dir = log_dir.clone();
             host_job = Some(tokio::task::spawn_blocking(move || {
-                (host::read(&dir, &mut state), state)
+                (host::read(&dir, &mut state), state, host_watch::reread())
             }));
         }
         if let Some(h) = host_facts.as_ref() {
             conditions.extend(host::host_conditions(h));
         }
+        conditions.extend(host_changes.iter().cloned());
         conditions.extend(discovery::dds_env_conditions(&dds_env));
         let resources = trends.borrow().clone();
         conditions.extend(resource_conditions(&resources));
