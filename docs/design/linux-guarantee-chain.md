@@ -212,9 +212,30 @@ A switch took 2.0 to 2.15 us with or without a program, and the two builds do
 not differ beyond the spread of the rounds. The host was shared (a load average
 of 40 to 65 on 80 CPUs): the cold runs (about 120 us a switch) and every
 real-time run, the unplanned and the full-table ones included, spread by 2 to
-3 us between rounds, even with no program, so they give no figure here. The
-full-table cost of #229's scan is still to be measured on a quiet PREEMPT_RT
-host, as #217's was.
+3 us between rounds, even with no program, so they give no figure here.
+
+#229's scan on PREEMPT_RT, measured 2026-12-25 on the i9-13900H of the table for
+#217, with the same method and settings (15 alternating rounds,
+[output](../reports/rt-laptop/data/cpu-watch-switch-cost-229.txt)). Added per
+switch, median:
+
+| | ordinary, warm | ordinary, cold | unplanned real-time, warm |
+|---|---|---|---|
+| CPU watched, before #219 | 45 ns | 154 ns | 56 ns |
+| CPU watched, #229 | 48 ns | 161 ns | 64 ns |
+| CPU watched, full table, before #219 | - | - | 68 ns |
+| CPU watched, full table, #229 | - | - | 372 ns |
+| another CPU watched, before #219 | 22 ns | 99 ns | 23 ns |
+| another CPU watched, #229 | 22 ns | 94 ns | 20 ns |
+
+A switch took 2.0 to 2.2 us without a program. The build from before #219 is the
+same binary as in the table for #217 and read within 9 ns of it warm, so the two
+runs can be compared. With a nearly empty table #229 costs what the earlier builds
+do, within the spread of the rounds (at most 17 ns warm). A full table costs 372 ns
+against 316 ns for #217's loop, so unrolling the scan costs about 50 ns more in the
+worst case, still under the 1 us limit. The cold runs of the real-time threads again
+fell into groups 7 us apart, with and without the program, and give no figure.
+These are medians, not a bound.
 
 A trace-based timing model for ROS 2 built this way exists (arXiv
 2311.13333): eBPF probes on ROS 2 functions plus `sched_switch` give each
