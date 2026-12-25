@@ -362,7 +362,7 @@ interception:
 /// play_launch #185: `measure` prints each timer path's take jitter, how late
 /// a callback started after its nominal instant. The fixture's `late` node
 /// serves every tenth tick 30 ms late and works 20 ms in it, so 30 ms is the
-/// truth and 50 ms is the slack of its publish gaps. The key is the larger.
+/// truth and 50 ms is the slack of its publish gaps. The key is the 30 ms.
 #[test]
 fn test_measure_reports_take_jitter_without_the_callbacks_work() {
     const MODEL: &str = r#"
@@ -411,26 +411,21 @@ contracts:
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{out:?}");
 
-    // (the key, publish gap, J), ms.
-    let row = |key: &str| -> (f64, f64, f64) {
+    // (the key, publish gap), ms.
+    let row = |key: &str| -> (f64, f64) {
         let mut lines = stdout
             .lines()
             .skip_while(|l| !l.trim_start().starts_with(&format!("{key}: {{ jitter:")));
         let mut figure = |label: &str| -> f64 {
-            let line = lines.next().unwrap_or_default();
+            let line = lines.find(|l| l.contains(label)).unwrap_or_default();
             line.split(label)
                 .nth(1)
                 .and_then(|rest| rest.split("ms").next()?.trim().parse().ok())
                 .unwrap_or_else(|| panic!("no '{label}' for {key} in '{line}':\n{stdout}"))
         };
-        (
-            figure("jitter:"),
-            figure("publish gap:"),
-            figure("take jitter J:"),
-        )
+        (figure("jitter:"), figure("publish gap:"))
     };
-    let (key, gap, j) = row("/take_late/tick");
-    assert_eq!(key, gap.max(j), "{stdout}");
+    let (j, gap) = row("/take_late/tick");
     assert!((30.0..45.0).contains(&j), "J is 30 ms: {j}\n{stdout}");
     // The gap ends 50 ms late and starts at most at the tick before's own
     // small lateness.
@@ -438,7 +433,7 @@ contracts:
         gap > 45.0,
         "the publish gap holds the work: {gap}\n{stdout}"
     );
-    let (_, _, steady) = row("/take_steady/tick");
+    let (steady, _) = row("/take_steady/tick");
     assert!(steady < 20.0, "nothing was injected: {steady}\n{stdout}");
 }
 
