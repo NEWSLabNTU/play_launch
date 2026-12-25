@@ -1,0 +1,67 @@
+name: Jazzy nightly
+
+# The full integration set on Jazzy (#145), once a night, in the :jazzy
+# builder image. Per pull request, Jazzy runs only ci.yml's `jazzy` job (build,
+# unit tests, the e2e smoke) and `jazzy-check`; this catches what the rest of
+# the integration suites would find there. Not a required check: nothing on a
+# pull request waits for it. A failing test's work directory, with
+# play_launch's output, is kept under tmp/test-failures/ (#310) and uploaded,
+# so a failure that only shows on Jazzy can be read without a Jazzy host.
+
+on:
+  schedule:
+    - cron: '0 19 * * *'  # 03:00 in Taipei, after the nightly release starts
+  workflow_dispatch:
+
+concurrency:
+  group: jazzy-nightly
+  cancel-in-progress: false
+
+jobs:
+  integration:
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/${{ vars.PLAY_LAUNCH_IMAGE_OWNER || 'nano-ros-project' }}/play-launch-builder:jazzy
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
+      CARGO_INCREMENTAL: "0"
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      # Every shard reports, so one failure does not hide another's.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v5
+      with:
+        submodules: recursive
+
+    - name: Build
+      uses: ./.github/actions/workspace
+
+    - name: Test fixtures (a guarded test skips, and passes, without them)
+      run: |
+        source /opt/ros/$ROS_DISTRO/setup.bash
+        source install/setup.bash
+        just build-test-fixtures
+
+    - name: Integration tests, shard ${{ matrix.shard }} of 3
+      run: |
+        source /opt/ros/$ROS_DISTRO/setup.bash
+        source install/setup.bash
+        just test-suites integration count:${{ matrix.shard }}/3
+
+    - name: Keep the failed tests' work directories
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: jazzy-test-failures-${{ matrix.shard }}
+        path: tmp/test-failures/
+        if-no-files-found: ignore
+        retention-days: 14
