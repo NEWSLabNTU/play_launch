@@ -119,7 +119,6 @@ evidence = [
   { kind = "monitor-key", ref = "path-miss-window-runtime" },
   { kind = "test", ref = "a_stated_miss_judges_a_paths_late_jobs_by_its_window" },
 ]
-issues = [278]
 
 [[property]]
 id = "P2"
