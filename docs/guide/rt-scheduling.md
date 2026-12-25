@@ -171,10 +171,19 @@ beside a slow chain can miss its limit although another order serves both. With
 `response_time`, play_launch analyses `chain_aware`'s order first and keeps it if every
 `max_latency` is met. If not, it searches for an order that meets them, CPU by CPU:
 
-- It moves only nodes with a `budget`, one CPU (`core`) and no priority or policy in
-  `overrides:`. It never changes an override, and never chooses a CPU.
+- It chooses a CPU from `resources.isolated_cpus` for each real-time node or container
+  that has none in `overrides:`, always one and never several. Each goes where the
+  analysis leaves the most room, and if a limit is missed it tries moving them. Without
+  `isolated_cpus` it chooses no CPU and says so.
+- It never puts two nodes on one CPU that may exchange messages through Fast DDS's shared
+  memory ([2.10](#210-response-times-before-a-run)). With too few CPUs for that, the rest
+  get none, with a warning; `--sched-apply strict` refuses to start. With
+  `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` or Cyclone DDS there is no such limit. So `check` in
+  the same environment as `launch`, or the two can choose different CPUs.
+- It moves only nodes with a `budget`, one CPU and no priority or policy in `overrides:`
+  to another priority. It never changes an override.
 - Composables that share a container's thread are not moved. The container has one priority.
-- `check` prints each node that moved, from which priority to which, the limits that forced
+- `check` prints each CPU it chose, each node that moved, from which priority to which, the limits that forced
   it, and each node it could not move and why. A warning lists the limits still missed when
   it finds no order. With six units or fewer on the only shared CPU it has tried every
   order, and says that there is none; otherwise there may be one that it did not find.

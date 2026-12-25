@@ -131,6 +131,7 @@ pub async fn export(inputs: ExportInputs) -> Result<ExportReport> {
                 target: &inputs.target,
                 explain: false,
                 process_per_composable: inputs.process_per_composable,
+                sched_apply: crate::config::SchedApplyMode::Warn,
                 accept_errors: &[],
             })?;
             (model, Some(dump))
@@ -809,6 +810,7 @@ async fn verify(
         target: "posix",
         explain: false,
         process_per_composable: false,
+        sched_apply: crate::config::SchedApplyMode::Warn,
         accept_errors: &[],
     })?;
     let mut out = Vec::new();

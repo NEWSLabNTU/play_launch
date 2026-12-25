@@ -11,7 +11,7 @@
 //! known facts give, not a bound. That is why the search leaves the most room
 //! it can: the host's terms come on top.
 //!
-//! Units on one CPU are ordered; no unit changes its CPU. A unit is a thread
+//! Units on one CPU are ordered; `sched_place` gives a unit its CPU. A unit is a thread
 //! with a priority of its own. Units that the rule ties are separate where
 //! their limit, cost or rate differs, and stay at one priority where all are
 //! equal: no name decides who runs first (rlm design issue 53).
@@ -43,6 +43,18 @@ const MOST_PLANS: usize = 2_000;
 /// or seven of which one is fixed.
 const EVERY_ORDER: usize = 720;
 
+/// How long one search may go on.
+#[derive(Clone, Copy)]
+pub(super) struct Effort {
+    pub every_order: usize,
+    pub most_plans: usize,
+}
+
+pub(super) const FULL: Effort = Effort {
+    every_order: EVERY_ORDER,
+    most_plans: MOST_PLANS,
+};
+
 /// What the search reads besides the plan.
 pub struct Facts<'a> {
     pub index: &'a ManifestIndex,
@@ -63,7 +75,7 @@ pub struct Miss {
     /// `None` when the CPU has no time left for it.
     pub window_ms: Option<f64>,
     pub limit_ms: f64,
-    nodes: Vec<String>,
+    pub(super) nodes: Vec<String>,
 }
 
 impl std::fmt::Display for Miss {
@@ -99,6 +111,8 @@ pub struct Found {
     pub shared: usize,
     /// Plans analysed.
     pub tried: usize,
+    /// Some CPUs were chosen too, and not every choice was tried.
+    pub placed: bool,
 }
 
 /// Units of one CPU that share a priority, or one alone.
@@ -109,14 +123,14 @@ struct Level {
     fixed: bool,
 }
 
-type Hop = (String, String);
+pub(super) type Hop = (String, String);
 
-struct Search<'a> {
+pub(super) struct Search<'a> {
     facts: &'a Facts<'a>,
     graph: GlobalDataflowGraph,
     host: Host,
-    tried: usize,
-    every_order: usize,
+    pub(super) tried: usize,
+    effort: Effort,
 }
 
 /// How bad a plan is: limits missed, then how far past them.
@@ -128,7 +142,7 @@ fn score(misses: &[Miss]) -> (usize, f64) {
     (misses.len(), over)
 }
 
-fn better(a: &[Miss], b: &[Miss]) -> bool {
+pub(super) fn better(a: &[Miss], b: &[Miss]) -> bool {
     let ((n, x), (m, y)) = (score(a), score(b));
     n < m || (n == m && x < y - 1e-9)
 }
@@ -141,7 +155,7 @@ fn window(outcome: &Outcome) -> Option<f64> {
     }
 }
 
-fn set_priority(task: &mut ResolvedTask, to: i64) {
+pub(super) fn set_priority(task: &mut ResolvedTask, to: i64) {
     task.priority = to.into();
     if let Some(PosixSched::Fifo { priority } | PosixSched::Rr { priority }) =
         task.posix.as_mut().map(|p| &mut p.sched)
@@ -150,8 +164,18 @@ fn set_priority(task: &mut ResolvedTask, to: i64) {
     }
 }
 
-impl Search<'_> {
-    fn analyse(&mut self, table: &ResolvedTaskTable) -> Responses {
+impl<'a> Search<'a> {
+    pub(super) fn new(facts: &'a Facts<'a>, effort: Effort) -> Self {
+        Search {
+            facts,
+            graph: build_global_graph(facts.index),
+            host: Host::default(),
+            tried: 0,
+            effort,
+        }
+    }
+
+    pub(super) fn analyse(&mut self, table: &ResolvedTaskTable) -> Responses {
         self.tried += 1;
         let f = self.facts;
         sched_rta::responses_of(
@@ -258,7 +282,11 @@ impl Search<'_> {
 
     /// The limit of each path: its own, and its share of each chain's.
     /// `tighter` scales a chain's shares down.
-    fn limits(&self, r: &Responses, tighter: &BTreeMap<String, f64>) -> BTreeMap<Hop, f64> {
+    pub(super) fn limits(
+        &self,
+        r: &Responses,
+        tighter: &BTreeMap<String, f64>,
+    ) -> BTreeMap<Hop, f64> {
         let mut out: BTreeMap<Hop, f64> = BTreeMap::new();
         let mut windows: BTreeMap<Hop, Option<f64>> = BTreeMap::new();
         for p in &r.paths {
@@ -387,7 +415,7 @@ impl Search<'_> {
 
     /// Whether nothing more may be analysed.
     fn spent(&self) -> bool {
-        self.tried >= MOST_PLANS
+        self.tried >= self.effort.most_plans
     }
 
     /// `plan` with one CPU's levels in this order, from the lowest.
@@ -518,7 +546,7 @@ fn key(c: &sched_rta::ChainResponse) -> String {
     format!("{}/{}", c.scope_id, c.name)
 }
 
-fn misses(r: &Responses) -> Vec<Miss> {
+pub(super) fn misses(r: &Responses) -> Vec<Miss> {
     let late = |w: Option<f64>, limit: f64| w.is_none_or(|w| w > limit + 1e-9);
     let paths = r.paths.iter().filter_map(|p| {
         let (w, limit) = (window(&p.outcome), p.max_latency_ms?);
@@ -543,7 +571,7 @@ fn misses(r: &Responses) -> Vec<Miss> {
 }
 
 /// The least share of a limit that is left over.
-fn least_room(r: &Responses) -> f64 {
+pub(super) fn least_room(r: &Responses) -> f64 {
     let left = |w: Option<f64>, limit: f64| w.map_or(f64::NEG_INFINITY, |w| 1.0 - w / limit);
     let paths = r
         .paths
@@ -565,17 +593,15 @@ fn orders(levels: &[Level]) -> usize {
 /// Keep `table`'s order if it meets every limit, else change it to the best
 /// one found.
 pub fn search(table: &mut ResolvedTaskTable, facts: &Facts<'_>) -> Found {
-    search_with(table, facts, EVERY_ORDER)
+    search_with(table, facts, FULL)
 }
 
-fn search_with(table: &mut ResolvedTaskTable, facts: &Facts<'_>, every_order: usize) -> Found {
-    let mut s = Search {
-        facts,
-        graph: build_global_graph(facts.index),
-        host: Host::default(),
-        tried: 0,
-        every_order,
-    };
+pub(super) fn search_with(
+    table: &mut ResolvedTaskTable,
+    facts: &Facts<'_>,
+    effort: Effort,
+) -> Found {
+    let mut s = Search::new(facts, effort);
     let start = table.clone();
     let mut r = s.analyse(&start);
     let levels = s.levels(&start, &s.limits(&r, &BTreeMap::new()));
@@ -600,7 +626,7 @@ fn search_with(table: &mut ResolvedTaskTable, facts: &Facts<'_>, every_order: us
             let n = levels.len();
             if n < 2
                 || levels.iter().all(|l| l.fixed)
-                || s.tried + n * (n + 1) / 2 > MOST_PLANS
+                || s.tried + n * (n + 1) / 2 > effort.most_plans
                 || !levels
                     .iter()
                     .flat_map(|l| &l.tasks)
@@ -649,7 +675,7 @@ fn search_with(table: &mut ResolvedTaskTable, facts: &Facts<'_>, every_order: us
                 break;
             }
             let levels = &levels[cpu];
-            let plan = if orders(levels) <= s.every_order {
+            let plan = if orders(levels) <= effort.every_order {
                 found.every.insert(*cpu);
                 s.every(table, levels)
             } else {
@@ -729,7 +755,10 @@ impl Found {
         let mut warnings = vec![];
         if !self.after.is_empty() {
             // Every order of the one CPU whose order matters.
-            let none = self.shared == 1 && self.every.len() == 1 && self.crowded.is_empty();
+            let none = !self.placed
+                && self.shared == 1
+                && self.every.len() == 1
+                && self.crowded.is_empty();
             let what = if none {
                 format!("no order meets every limit; all were tried{}", self.held())
             } else {
@@ -749,7 +778,7 @@ impl Found {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{
         config::SchedApplyMode,
@@ -834,13 +863,13 @@ topics:
     }
 
     /// A launch, its contract and its platform file, read once.
-    struct Loaded {
-        dir: tempfile::TempDir,
-        dump: LaunchDump,
-        index: ManifestIndex,
+    pub(crate) struct Loaded {
+        pub dir: tempfile::TempDir,
+        pub dump: LaunchDump,
+        pub index: ManifestIndex,
     }
 
-    fn load(launch: &str, contract: &str) -> Loaded {
+    pub(crate) fn load(launch: &str, contract: &str) -> Loaded {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.launch.xml");
         std::fs::write(&path, launch).unwrap();
@@ -870,7 +899,7 @@ topics:
     }
 
     impl Loaded {
-        fn plan(&self, platform: &str) -> (DerivedSchedPlan, BTreeMap<String, u64>) {
+        pub(crate) fn plan(&self, platform: &str) -> (DerivedSchedPlan, BTreeMap<String, u64>) {
             let path = self.dir.path().join("p.yaml");
             std::fs::write(&path, platform).unwrap();
             let file = ros_launch_manifest_sched::parse_platform_file(&path).unwrap();
@@ -880,7 +909,7 @@ topics:
         }
 
         /// The limits a table misses on the known facts.
-        fn missed(
+        pub(crate) fn missed(
             &self,
             graph: &GlobalDataflowGraph,
             table: &ResolvedTaskTable,
@@ -1056,7 +1085,7 @@ topics:
         );
     }
 
-    fn all_orders(n: usize) -> Vec<Vec<usize>> {
+    pub(crate) fn all_orders(n: usize) -> Vec<Vec<usize>> {
         if n == 0 {
             return vec![vec![]];
         }
@@ -1086,15 +1115,20 @@ topics:
         }
     }
 
-    struct System {
-        launch: String,
-        contract: String,
-        nodes: Vec<(String, u64)>,
+    pub(crate) struct System {
+        pub launch: String,
+        pub contract: String,
+        pub nodes: Vec<(String, u64)>,
     }
 
     /// `n` nodes on one CPU: one chain or two, of a timer and what its
     /// messages release, and timers beside them.
     fn system(seed: u64, n: usize) -> System {
+        system_on(seed, n, 1.0)
+    }
+
+    /// The same with `cpus` times the load.
+    pub(crate) fn system_on(seed: u64, n: usize, cpus: f64) -> System {
         let mut r = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         for _ in 0..8 {
             r.next(0.0, 1.0);
@@ -1105,7 +1139,7 @@ topics:
         } else {
             0
         };
-        let load = r.next(0.35, 0.9);
+        let load = cpus * r.next(0.35, 0.9);
         let parts: Vec<f64> = (0..n).map(|_| r.next(0.1, 1.0)).collect();
         let whole: f64 = parts.iter().sum();
         let (mut nodes, mut chains, mut topics) = (String::new(), String::new(), String::new());
@@ -1118,7 +1152,8 @@ topics:
                 period = r.pick(&[10.0, 20.0, 40.0, 50.0, 100.0]);
                 spent = 0.0;
             }
-            let work = (load * part / whole * period).max(0.05);
+            let work = (load * part / whole).min(0.9) * period;
+            let work = work.max(0.05);
             spent += work;
             // A limit from tight to a whole period.
             let limit = (work + (period - work) * r.next(0.05, 1.0)).max(work * 1.05);
@@ -1208,7 +1243,11 @@ topics:
                 band: PriorityBand { min: 10, max: 40 },
                 pinned: &BTreeSet::new(),
             };
-            let without = search_with(&mut alone, &facts, 0);
+            let none = Effort {
+                every_order: 0,
+                ..FULL
+            };
+            let without = search_with(&mut alone, &facts, none);
             out.alone += usize::from(without.after.is_empty());
             let claims = !got.warnings.iter().any(|w| w.contains("Still missed"));
             assert_eq!(claims, after.is_empty(), "system {seed} of {n}");
