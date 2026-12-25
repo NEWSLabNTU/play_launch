@@ -1619,9 +1619,16 @@ deadline across their partition: a node's callback ends within its
 reservation's deadline when the partition's reservations pass a density test
 (their densities, runtime over the shorter of deadline and period, add up to at
 most `m - (m - 1) x` the largest, on `m` CPUs), a run fits the runtime, and
-the callback comes at most once a period. So the analysis needs the partition's
-CPUs (the host model of a run started inside it, or the term above), and a
-subscription's stream as an `arrival_curve`; a node with several callbacks under
+the callback comes at most once a period. Interrupts run above every reservation, so
+the test takes `m x m` times their largest share of one CPU, in windows from the shortest
+deadline on, out of what the partition serves: on one CPU that is their share, on several
+it is a safe charge and a large one (four times the share on two CPUs). So the analysis
+needs the partition's CPUs (the host model of a run started inside it, or the term above),
+`interrupts` and `kernel_release_latency` for them, a PREEMPT_RT kernel, and a
+subscription's stream as an `arrival_curve`; one that is not stated is named, and there is
+no bound. There is none on 6.12 and later either: the kernel's server for ordinary work is
+one more reservation on each CPU, and the test does not count it yet. (Until 2026-12-26
+the interrupts were left out, so a bound could come out too low, #314.) A node with several callbacks under
 one reservation has no bound, since their runs share its runtime. A callback
 that a message releases has none either: the thread that receives the message is not
 reserved, and nothing bounds yet how long it waits below the reservations (#263). Each
