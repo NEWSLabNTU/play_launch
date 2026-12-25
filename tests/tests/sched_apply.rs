@@ -1252,7 +1252,11 @@ fn a_full_thread_table_still_names_a_new_unplanned_thread() {
     )
     .unwrap();
     let config = other.path().join("config.yaml");
-    std::fs::write(&config, "realtime: { watch_cpus: off, partition_cpus: off }\n").unwrap();
+    std::fs::write(
+        &config,
+        "realtime: { watch_cpus: off, partition_cpus: off }\n",
+    )
+    .unwrap();
     let mut cmd = fixtures::play_launch_cmd(&env);
     cmd.current_dir(other.path())
         .args(["launch", "--disable-web-ui", "--sched-apply", "strict"])
