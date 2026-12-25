@@ -425,9 +425,9 @@ pub struct HazardWatch {
     pub sinks: Vec<String>,
     pub ftti_ms: Option<f64>,
     pub settle_ms: Option<f64>,
-    /// The fastest declared detector on a guard's reacting subscribers, in
-    /// ms: the liveliness lease, the QoS deadline (rlm v0.3.69) or
-    /// `max_outage`, whichever is shortest. `None`
+    /// The fastest omission detector on a guard's reacting subscribers, in
+    /// ms (`detector_silence_ms`): the liveliness lease, the QoS deadline or
+    /// an evaluated `max_outage`, whichever is shortest. `None`
     /// means the observer judges silence against the topic's own cadence.
     pub silence_ms: Option<f64>,
     /// A reacting subscriber reports through `/diagnostics`.
@@ -444,19 +444,42 @@ pub struct HazardWatch {
 }
 
 /// How long a reacting subscriber lets its guard stay silent before it
-/// notices, ms: the shortest of its `max_outage`, its effective liveliness
-/// lease and its effective QoS deadline. A deadline bounds the gap between
-/// two samples, so `deadline_missed` fires on silence too (rlm v0.3.69,
-/// the same reading as the static FDTI's `detector_interval_ms`).
+/// notices, ms: ros-contract v0.3.69's omission detection time
+/// (`consequence::detection_ms`), the same table the static FDTI reads. The
+/// shortest of its effective QoS deadline (which bounds the gap between two
+/// samples, so `deadline_missed` fires on silence too), its effective
+/// liveliness lease, and its `max_outage` only under a `diagnostics` or
+/// `application` mechanism: under `qos` nothing in the node evaluates the
+/// outage while no sample arrives, so it detects nothing.
 fn detector_silence_ms(
     max_outage: Option<f64>,
     lease: Option<f64>,
     deadline: Option<f64>,
+    mechanism: ros_launch_manifest_types::DetectMechanism,
 ) -> Option<f64> {
-    [max_outage, lease, deadline]
-        .into_iter()
-        .flatten()
-        .reduce(f64::min)
+    use ros_launch_manifest_types::consequence::{Detectors, detection_ms};
+    let positive = |v: Option<f64>| v.filter(|v| *v > 0.0);
+    detection_ms(
+        ros_launch_manifest_types::FaultKind::Omission,
+        &Detectors {
+            deadline_ms: positive(deadline),
+            lease_ms: positive(lease),
+            max_outage_ms: positive(max_outage),
+            max_latency_ms: None,
+            mechanism,
+        },
+    )
+}
+
+/// The model's spelling of a detection mechanism, as ros-contract's types
+/// name it.
+fn mechanism_of(m: model::DetectMechanism) -> ros_launch_manifest_types::DetectMechanism {
+    use ros_launch_manifest_types::DetectMechanism as T;
+    match m {
+        model::DetectMechanism::Qos => T::Qos,
+        model::DetectMechanism::Diagnostics => T::Diagnostics,
+        model::DetectMechanism::Application => T::Application,
+    }
 }
 
 /// A reacting subscriber on a hazard's guard: when its bound runs out it
@@ -467,8 +490,9 @@ pub struct Detector {
     pub guard: String,
     /// The subscriber, `<node FQN>/<endpoint>`.
     pub subscriber: String,
-    /// Its `max_outage`, effective lease or effective QoS deadline (rlm
-    /// v0.3.69: a deadline detects silence too), whichever is shortest, ms.
+    /// Its omission detection time, ms (`detector_silence_ms`): the shortest
+    /// of its effective QoS deadline, effective lease and, where the node
+    /// evaluates it, `max_outage`.
     pub silence_ms: Option<f64>,
     /// Its `fault_reaction.within`, ms.
     pub within_ms: Option<f64>,
@@ -942,8 +966,12 @@ impl ContractView {
                     );
                     let lease = qos.lease_duration.map(|d| d.as_millis_f64());
                     let deadline = qos.deadline.map(|d| d.as_millis_f64());
-                    let own =
-                        detector_silence_ms(props.and_then(|p| p.max_outage.ms()), lease, deadline);
+                    let own = detector_silence_ms(
+                        props.and_then(|p| p.max_outage.ms()),
+                        lease,
+                        deadline,
+                        ov.mechanism,
+                    );
                     if let Some(a) = own {
                         silence_ms = Some(silence_ms.map_or(a, |s: f64| s.min(a)));
                     }
@@ -1398,6 +1426,7 @@ impl ContractView {
                         c.max_outage_ms,
                         c.qos.as_ref().and_then(|q| q.lease_duration_ms),
                         c.qos.as_ref().and_then(|q| q.deadline_ms),
+                        mechanism_of(ov.mechanism),
                     );
                     if let Some(a) = own {
                         silence_ms = Some(silence_ms.map_or(a, |s: f64| s.min(a)));
@@ -1708,16 +1737,31 @@ mod tests {
 
     #[test]
     fn a_deadline_alone_is_a_silence_detector() {
-        assert_eq!(detector_silence_ms(None, None, Some(30.0)), Some(30.0));
+        use ros_launch_manifest_types::DetectMechanism as M;
+        for m in [M::Qos, M::Diagnostics, M::Application] {
+            assert_eq!(detector_silence_ms(None, None, Some(30.0), m), Some(30.0));
+            assert_eq!(
+                detector_silence_ms(Some(40.0), Some(50.0), Some(30.0), m),
+                Some(30.0)
+            );
+            assert_eq!(detector_silence_ms(None, None, None, m), None);
+        }
+        // `max_outage` is a silence detector only where the node evaluates
+        // it (ros-contract v0.3.69 `detection_ms`); under `qos` the deadline
+        // is the first to notice, and alone the outage notices nothing.
         assert_eq!(
-            detector_silence_ms(Some(40.0), Some(50.0), Some(30.0)),
-            Some(30.0)
-        );
-        assert_eq!(
-            detector_silence_ms(Some(20.0), None, Some(30.0)),
+            detector_silence_ms(Some(20.0), None, Some(30.0), M::Application),
             Some(20.0)
         );
-        assert_eq!(detector_silence_ms(None, None, None), None);
+        assert_eq!(
+            detector_silence_ms(Some(20.0), None, Some(30.0), M::Qos),
+            Some(30.0)
+        );
+        assert_eq!(detector_silence_ms(Some(20.0), None, None, M::Qos), None);
+        assert_eq!(
+            detector_silence_ms(Some(20.0), None, None, M::Diagnostics),
+            Some(20.0)
+        );
     }
 
     #[test]
