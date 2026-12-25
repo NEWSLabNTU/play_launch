@@ -3564,6 +3564,75 @@ fn depends_on_is_judged_on_the_merged_tree() {
     }
 }
 
+/// #259: a `depends_on` cycle through two contracts is a cycle, and a node
+/// that subscribes a topic but not the one it depends on is
+/// `depends-on-unread`. Each falsifiable both ways on the merged tree.
+#[test]
+fn depends_on_cycles_and_unread_dependencies_are_judged_across_contracts() {
+    let src = fixtures::repo_root().join("tests/fixtures/contract_outage_tightness/launch");
+    // (root edits, child edits) -> the check's output.
+    let run = |root: &[(&str, &str)], child: &[(&str, &str)]| {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let dir = tmp.path().join("launch");
+        std::fs::create_dir_all(&dir).unwrap();
+        for e in std::fs::read_dir(&src).unwrap() {
+            let e = e.unwrap();
+            std::fs::copy(e.path(), dir.join(e.file_name())).unwrap();
+        }
+        for (file, edits) in [
+            ("bringup.contract.yaml", root),
+            ("perception.contract.yaml", child),
+        ] {
+            let path = dir.join(file);
+            let mut text = std::fs::read_to_string(&path).unwrap();
+            for (from, to) in edits {
+                let edited = text.replacen(from, to, 1);
+                assert_ne!(text, edited, "{file}: `{from}` moved");
+                text = edited;
+            }
+            std::fs::write(&path, text).unwrap();
+        }
+        check_launch(&dir.join("bringup.launch.xml"), &[]).1
+    };
+    let root_dep = (
+        "    sub: [tracker/objects]\n",
+        "    sub: [tracker/objects]\n    depends_on: /sensing/raw\n",
+    );
+    let child_dep = (
+        "    sub: [detector/raw]\n",
+        "    sub: [detector/raw]\n    depends_on: /perception/objects\n",
+    );
+
+    // The cycle runs through both files.
+    let out = run(&[root_dep], &[child_dep]);
+    assert_eq!(out.matches("error[depends-on-cycle]").count(), 2, "{out}");
+    // Negative control: one direction only.
+    let out = run(&[root_dep], &[]);
+    assert!(!out.contains("depends-on-cycle"), "{out}");
+    // ... where the tracker takes objects and not the raw data they need.
+    assert!(
+        out.contains(
+            "warning[depends-on-unread]: node '/perception/tracker' subscribes '/perception/objects'"
+        ),
+        "{out}"
+    );
+    // Negative control: the tracker subscribes the raw data too.
+    let reads_raw = [
+        root_dep,
+        (
+            "      objects:\n        max_outage: 100ms\n",
+            "      objects:\n        max_outage: 100ms\n      raw: {}\n",
+        ),
+        (
+            "  /perception/tracks:\n",
+            "  /sensing/raw:\n    type: std_msgs/msg/String\n    sub: [tracker/raw]\n  /perception/tracks:\n",
+        ),
+    ];
+    let out = run(&reads_raw, &[]);
+    assert!(!out.contains("depends-on-unread"), "{out}");
+    assert!(!out.contains("depends-on-unknown"), "{out}");
+}
+
 /// rlm v0.3.55 (register K38): a subscriber's `max_publish_age` is judged
 /// on the resolved tree. The root's ekf names no source; its topic's
 /// publisher, the relay, is in the child contract, whose driver states

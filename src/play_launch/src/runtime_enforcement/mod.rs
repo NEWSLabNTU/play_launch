@@ -37,6 +37,7 @@ mod call_response;
 mod call_timeout;
 mod cap;
 mod creation;
+mod depends_on;
 mod drop;
 mod levels;
 mod outage;
@@ -489,6 +490,8 @@ pub struct RuleEngine {
     /// (topic hash, subscription handle) whose takes interception cannot
     /// all see: an intra-process publisher of its topic is in its process.
     /// No subscriber rule judges it (#95).
+    /// `depends_on` (rlm v0.3.48, #259): who took what, what was sent.
+    depends: depends_on::Watch,
     blind_subs: HashSet<(u64, u64)>,
     /// Creation counting (rlm register K36): what each contracted node
     /// declares, how many of each it created, and which nodes have spun.
@@ -706,6 +709,7 @@ impl RuleEngine {
             handle_owner: HashMap::new(),
             intra_process: HashMap::new(),
             blind_subs: HashSet::new(),
+            depends: depends_on::Watch::default(),
             creations,
             service_hash_to_fqn,
             server_owner: HashMap::new(),
@@ -972,6 +976,7 @@ impl RuleEngine {
         ) {
             return;
         }
+        self.check_depends_on(event);
         let mut transport_found: Vec<((u64, u64), transport::Timed, u64)> = Vec::new();
         let entry = self.state.entry(event.topic_hash).or_default();
         match event.kind {
@@ -1608,6 +1613,68 @@ impl RuleEngine {
                  for the timer that produces it, so the gap a publish may leave is unknown: \
                  the bound is unverified at run time (rate-unverified)"
             )));
+        }
+    }
+
+    /// `depends-on-runtime` (rlm v0.3.48, #259): a node took a sample of a
+    /// topic that `depends_on` another while it had taken none of that one,
+    /// though it had been sent. Before it is sent, or with the take's node
+    /// unknown, it is `depends-on-unverified`, a log line.
+    fn check_depends_on(&mut self, event: &InterceptionEvent) {
+        match event.kind {
+            EventKind::Publish => self.depends.publish(event.topic_hash),
+            EventKind::Take if !self.blind_subs.contains(&(event.topic_hash, event.handle)) => {
+                let fqn = self.topic_hash_to_fqn.get(&event.topic_hash).cloned();
+                let needs = fqn
+                    .as_ref()
+                    .and_then(|f| self.view.depends_on.get(f))
+                    .cloned();
+                let node = self
+                    .handle_owner
+                    .get(&(event.topic_hash, event.handle))
+                    .copied();
+                let verdict = self.depends.take(
+                    node,
+                    event.topic_hash,
+                    needs.as_deref().map(|d| fnv1a(d.as_bytes())),
+                );
+                let (Some(fqn), Some(needs)) = (fqn, needs) else {
+                    return;
+                };
+                match verdict {
+                    Some(depends_on::Verdict::Unusable) => self.emit_breach_keyed(
+                        "depends-on-runtime".to_string(),
+                        Severity::Warning,
+                        fqn.clone(),
+                        format!("{fqn}#{:x}", event.handle),
+                        format!(
+                            "topic '{fqn}': a subscriber took a sample before it had taken any \
+                             of '{needs}', which it depends_on and which has been published, so \
+                             it could not use that sample"
+                        ),
+                        event.monotonic_ns,
+                        Some(event.monotonic_ns),
+                    ),
+                    Some(depends_on::Verdict::Unverified)
+                        if self
+                            .seen
+                            .insert(
+                                ("depends-on-unverified".to_string(), fqn.clone()),
+                                event.monotonic_ns,
+                            )
+                            .is_none() =>
+                    {
+                        self.sink.note(Note::Warn(format!(
+                            "[runtime] topic '{fqn}' depends_on '{needs}': a sample was taken \
+                             before any of '{needs}' was published, or by a node interception \
+                             could not name, so whether it was usable is unverified \
+                             (depends-on-unverified)"
+                        )));
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
         }
     }
 
@@ -7403,6 +7470,67 @@ mod tests {
         assert!(!same.contains("outage-runtime"), "{same}");
         let other = run("/d", "ipc_other");
         assert!(other.contains("outage-runtime"), "{other}");
+    }
+
+    /// `depends-on-runtime` (rlm v0.3.48, #259): a node's first delta frame
+    /// before any key frame is unusable once key frames exist; before they
+    /// exist it is `depends-on-unverified`, a log line.
+    #[test]
+    fn a_dependent_sample_taken_before_any_of_its_topic_is_reported() {
+        use crate::interception::EventKind::{EndpointOwner, Publish, SubscriptionInit, Take};
+        let view = || {
+            let mut view = ContractView::default();
+            for t in ["/key", "/delta"] {
+                view.topics.insert(
+                    t.into(),
+                    view::TopicView {
+                        msg_type: "sensor_msgs/msg/CompressedImage".into(),
+                        publishers: vec![format!("/cam{t}")],
+                        subscribers: vec![format!("/viewer{t}")],
+                        lossless: false,
+                    },
+                );
+            }
+            view.depends_on.insert("/delta".into(), "/key".into());
+            view
+        };
+        // The viewer's two subscriptions, handles 1 (key) and 2 (delta).
+        let viewer = |re: &mut RuleEngine| {
+            for (t, h) in [("/key", 1), ("/delta", 2)] {
+                re.observe(&ev(EndpointOwner, "/viewer", h, 0, 0));
+                re.observe(&ev(SubscriptionInit, t, h, 0, 0));
+            }
+        };
+        let run = |tag: &str, steps: &dyn Fn(&mut RuleEngine)| {
+            let (mut re, tmp) = trace_engine(view(), tag);
+            viewer(&mut re);
+            steps(&mut re);
+            let out = violations(&mut re, &tmp);
+            let _ = std::fs::remove_dir_all(&tmp);
+            (out, re)
+        };
+        // A key frame is published, and the viewer takes a delta first.
+        let (out, _) = run("dep_bad", &|re| {
+            re.observe(&ev(Publish, "/key", 10, 5, 0));
+            re.observe(&ev(Take, "/delta", 2, 10, 0));
+        });
+        assert!(out.contains("depends-on-runtime"), "{out}");
+        // Negative control: it takes the key frame first.
+        let (out, _) = run("dep_ok", &|re| {
+            re.observe(&ev(Publish, "/key", 10, 5, 0));
+            re.observe(&ev(Take, "/key", 1, 8, 0));
+            re.observe(&ev(Take, "/delta", 2, 10, 0));
+        });
+        assert!(!out.contains("depends-on"), "{out}");
+        // No key frame sent yet: unverified, never a violation.
+        let (out, re) = run("dep_unverified", &|re| {
+            re.observe(&ev(Take, "/delta", 2, 10, 0));
+        });
+        assert!(!out.contains("depends-on-runtime"), "{out}");
+        assert!(
+            re.seen
+                .contains_key(&("depends-on-unverified".to_string(), "/delta".to_string()))
+        );
     }
 
     /// `source-latency-runtime` (rlm v0.3.55): a publish's age from its
