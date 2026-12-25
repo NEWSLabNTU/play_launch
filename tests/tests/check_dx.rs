@@ -53,7 +53,10 @@ fn version_names_the_commit_and_the_rlm_tag() {
     // build.rs prints as its short hash.
     let pin = rlm.strip_prefix("ros-contract ").unwrap_or("");
     let is_commit = pin.len() == 7 && pin.chars().all(|c| c.is_ascii_hexdigit());
-    assert!(pin.starts_with('v') || is_commit, "no ros-contract pin last: {v}");
+    assert!(
+        pin.starts_with('v') || is_commit,
+        "no ros-contract pin last: {v}"
+    );
     // Built from this checkout: when git can read it here, the describe
     // must be there too. (Without git, build.rs omits it rather than
     // inventing one, and the version is still well-formed.)
