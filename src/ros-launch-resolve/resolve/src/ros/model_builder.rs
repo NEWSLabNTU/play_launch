@@ -603,6 +603,8 @@ fn cli_contract(p: &ros_launch_manifest_types::EndpointProps) -> Option<model::C
                 .as_ref()
                 .and_then(|r| r.backoff)
                 .map(|d| d.as_millis_f64()),
+            // The charged reaction route is filled by #187.
+            route_ms: None,
         }),
         on_rejected: p.on_rejected.clone(),
         max_transport_ms: p.max_transport.ms(),
@@ -2516,6 +2518,7 @@ mod tests {
                 reaction: Some("stop".into()),
                 attempts: Some(3),
                 backoff_ms: Some(5.0),
+                route_ms: None,
             })
         );
         assert_eq!(a.on_rejected.as_deref(), Some("stop"));
