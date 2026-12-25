@@ -291,7 +291,7 @@ status = "planned"
 note = "play_launch observes the reaction; the node carries it out. `--enforce-rules strict` ends the run on a violation, which is a test gate and not a safe state."
 [property.monitor]
 status = "partial"
-note = "Detection, reaction and the safe state are judged against their bounds. A monitored topic with no stated detector is not judged for silence (`detection-unverified`)."
+note = "Detection, reaction and the safe state are judged against their bounds. A monitored topic is judged for silence against its reacting subscribers' fastest stated detector: a liveliness lease, a QoS deadline (rlm v0.3.69) or a `max_outage`. With none it is not judged (`detection-unverified`)."
 evidence = [
   { kind = "monitor-key", ref = "hazard-detected" },
   { kind = "monitor-key", ref = "hazard-reaction" },

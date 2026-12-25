@@ -235,7 +235,7 @@ Safety outside the fault hypothesis: detection plus reaction within the fault-to
 - **Checked before it runs: partly.** Detection, the reaction route and the settling time are summed against the interval. The route's terms are declared bounds, not analysed ones (P1), and the sum assumes the monitors are sound (P9).
   Evidence: `fault-reaction-time` (check), `reaction-within` (check), `hazard-unguarded` (check), `degradation-level-time` (check), `reaction-unreachable` (check).
 - **Enforced while it runs: not yet.** play_launch observes the reaction; the node carries it out. `--enforce-rules strict` ends the run on a violation, which is a test gate and not a safe state.
-- **Monitored while it runs: partly.** Detection, reaction and the safe state are judged against their bounds. A monitored topic with no stated detector is not judged for silence (`detection-unverified`).
+- **Monitored while it runs: partly.** Detection, reaction and the safe state are judged against their bounds. A monitored topic is judged for silence against its reacting subscribers' fastest stated detector: a liveliness lease, a QoS deadline (rlm v0.3.69) or a `max_outage`. With none it is not judged (`detection-unverified`).
   Evidence: `reaction-within-runtime` (monitor), `hazard-detected` (monitor), `hazard-reaction` (monitor), `safe-state-violated` (monitor), `final-element-silent` (monitor), `mode-availability` (monitor).
 
 ### P7
