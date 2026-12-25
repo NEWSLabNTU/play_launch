@@ -253,13 +253,18 @@ evidence = [
 id = "P5a"
 [property.static]
 status = "partial"
-note = "Outages are checked per link, and a chain whose outages cannot be shown is reported; the chain rule is a necessary condition only."
+note = "Outages are checked per link, and a chain whose outages cannot be shown is reported; the chain rule is a necessary condition only. A sufficient bound needs the hops' `outages: { max, in }` to compose, since hops can take turns being silent; that composition is ros-contract #36, and play_launch adds nothing static until it lands."
+issues = [269]
 [property.runtime]
 status = "planned"
 [property.monitor]
 status = "partial"
-note = "Judged per subscription, one hop at a time, not along a chain."
-evidence = [{ kind = "monitor-key", ref = "outages-runtime" }]
+note = "Each subscription is judged on its own takes (`outage-runtime`, `outages-runtime`). Along a chain, with interception on, an end subscription that takes no sample carrying a stamp its input published after the last such sample, for longer than its `max_outage`, is `chain-outage-runtime`, so a republished stale input is an outage. It is judged from the first such take on; a chain whose outputs carry no input stamp is `chain-outage-unverified`."
+evidence = [
+  { kind = "monitor-key", ref = "outages-runtime" },
+  { kind = "monitor-key", ref = "chain-outage-runtime" },
+  { kind = "test", ref = "an_end_taking_only_stale_data_is_a_chain_outage" },
+]
 
 [[property]]
 id = "P5b"

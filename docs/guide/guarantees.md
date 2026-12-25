@@ -199,10 +199,11 @@ Service max_response, with timeout and retry.
 
 max_outage along a chain.
 
-- **Checked before it runs: partly.** Outages are checked per link, and a chain whose outages cannot be shown is reported; the chain rule is a necessary condition only.
+- **Checked before it runs: partly.** Outages are checked per link, and a chain whose outages cannot be shown is reported; the chain rule is a necessary condition only. A sufficient bound needs the hops' `outages: { max, in }` to compose, since hops can take turns being silent; that composition is ros-contract #36, and play_launch adds nothing static until it lands.
   Evidence: `outage-tightness` (check), `outages-unproven` (check).
-- **Monitored while it runs: partly.** Judged per subscription, one hop at a time, not along a chain.
-  Evidence: `outage-runtime` (monitor), `outages-runtime` (monitor).
+  Open: [#269](https://github.com/nano-ros-project/play_launch/issues/269).
+- **Monitored while it runs: partly.** Each subscription is judged on its own takes (`outage-runtime`, `outages-runtime`). Along a chain, with interception on, an end subscription that takes no sample carrying a stamp its input published after the last such sample, for longer than its `max_outage`, is `chain-outage-runtime`, so a republished stale input is an outage. It is judged from the first such take on; a chain whose outputs carry no input stamp is `chain-outage-unverified`.
+  Evidence: `outage-runtime` (monitor), `outages-runtime` (monitor), `chain-outage-runtime` (monitor), `an_end_taking_only_stale_data_is_a_chain_outage` (test).
 
 ### P5b
 
