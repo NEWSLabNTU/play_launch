@@ -18,7 +18,7 @@ use super::{
     sched_loader::budget_for,
     sched_rta::cpu_of,
     sched_search::{
-        Effort, FULL, Facts, Found, Miss, NAME, Search, better, least_room, misses, search_with,
+        Effort, FULL, Facts, Found, Miss, NAME, Search, better, misses, rooms, search_with,
     },
 };
 use ros_launch_manifest_sched::{ResolvedTaskTable, posix::PosixAffinity};
@@ -65,6 +65,12 @@ fn set_cpu(table: &mut ResolvedTaskTable, unit: &Unit, cpu: u32) {
     }
 }
 
+/// Whether `a` leaves more room than `b`, the least first.
+fn more(a: &[f64], b: &[f64]) -> bool {
+    let differ = a.iter().zip(b).find(|(x, y)| (**x - **y).abs() > 1e-9);
+    differ.is_some_and(|(x, y)| x > y)
+}
+
 struct Place<'a> {
     cpus: &'a Cpus<'a>,
     facts: &'a Facts<'a>,
@@ -99,12 +105,15 @@ impl Place<'_> {
         out
     }
 
-    /// Each unit where the plan so far keeps the most room.
+    /// Each unit where the plan so far keeps the most room: the most for the
+    /// limit with the least, then for the next, and so on. By the least alone
+    /// a unit that does not touch it could go anywhere, and went to a full
+    /// CPU beside an empty one.
     fn first(&self, start: &ResolvedTaskTable) -> BTreeMap<usize, u32> {
         let mut s = Search::new(self.facts, FULL);
         let mut at: BTreeMap<usize, u32> = BTreeMap::new();
         for u in 0..self.units.len() {
-            let mut best: Option<(Vec<Miss>, f64, u32)> = None;
+            let mut best: Option<(Vec<Miss>, Vec<f64>, u32)> = None;
             for &cpu in self.cpus.usable {
                 if !self.may_join(u, cpu, &at) {
                     continue;
@@ -122,10 +131,10 @@ impl Place<'_> {
                     !later.contains(&(i - 1))
                 });
                 let r = s.analyse(&table);
-                let (missed, room) = (misses(&r), least_room(&r));
+                let (missed, room) = (misses(&r), rooms(&r));
                 // The first CPU of equals.
                 if best.as_ref().is_none_or(|(m, most, _)| {
-                    better(&missed, m) || (!better(m, &missed) && room > *most + 1e-9)
+                    better(&missed, m) || (!better(m, &missed) && more(&room, most))
                 }) {
                     best = Some((missed, room, cpu));
                 }
@@ -391,6 +400,17 @@ mod tests {
         let graph = build_global_graph(&l.index);
         assert!(l.missed(&graph, &plan.plan, &b).is_empty());
         assert!(plan.notes.iter().any(|n| n.contains("placed on CPU 6")));
+    }
+
+    /// #294: /n0 has the least room wherever the others go, so by the least
+    /// room alone both went beside it or each other, and CPU 8 stayed empty.
+    #[test]
+    fn an_empty_cpu_is_used_before_a_shared_one() {
+        let nodes = [(50.0, 60.0), (20.0, 90.0), (10.0, 90.0)];
+        let l = timers(UDP, &nodes);
+        let (plan, _) = l.plan(&platform("[4, 6, 8]", &budgets(&nodes)));
+        let on: BTreeSet<_> = ["/n0", "/n1", "/n2"].map(|n| cpu(&plan.plan, n)).into();
+        assert_eq!(on.len(), 3, "{on:?}");
     }
 
     #[test]

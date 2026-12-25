@@ -576,6 +576,11 @@ pub(super) fn misses(r: &Responses) -> Vec<Miss> {
 
 /// The least share of a limit that is left over.
 pub(super) fn least_room(r: &Responses) -> f64 {
+    rooms(r).first().copied().unwrap_or(f64::INFINITY)
+}
+
+/// The share of each limit that is left over, the least first.
+pub(super) fn rooms(r: &Responses) -> Vec<f64> {
     let left = |w: Option<f64>, limit: f64| w.map_or(f64::NEG_INFINITY, |w| 1.0 - w / limit);
     let paths = r
         .paths
@@ -585,7 +590,9 @@ pub(super) fn least_room(r: &Responses) -> f64 {
         .chains
         .iter()
         .map(|c| left(Some(c.total_ms), c.max_latency_ms));
-    paths.chain(chains).fold(f64::INFINITY, f64::min)
+    let mut out: Vec<f64> = paths.chain(chains).collect();
+    out.sort_by(f64::total_cmp);
+    out
 }
 
 /// How many orders a CPU has.
