@@ -177,8 +177,8 @@ Data age: publish age plus max_latency plus max_outage.
 
 - **Checked before it runs: yes.** Judged by `play_launch check`, not when a launch starts.
   Evidence: `publish-age-exceeds` (check), `publish-age-unbounded` (check).
-- **Monitored while it runs: partly.** Each span is judged on its own. The publish age at each take (`publish-age-runtime`: the sample's publish minus its stamp, against the subscriber's `max_publish_age`), with no stamp, a stamp that is not wall-clock time, or a publish never observed reported unverified, never passed; `max_outage` (`outage-runtime`), which also counts a take past `max_latency` as not on time. The data age at the take, their sum, is recorded in `interception/chains.json` and not judged.
-  Evidence: `publish-age-runtime` (monitor), `outage-runtime` (monitor), `a_take_is_judged_by_the_publish_age_of_its_sample` (test).
+- **Monitored while it runs: partly.** Each span is judged on its own. At an origin, each publish against its `source_latency` (`source-latency-runtime`). An external producer has no publish to time, so each in-tree take of its topic is judged against `source_latency + max_latency + ε`, ε the target's clock offset bound for the link (`source-latency-external-runtime`), and is unverified without a `max_latency`, a stated ε or a wall-clock stamp. The publish age at each take (`publish-age-runtime`: the sample's publish minus its stamp, against the subscriber's `max_publish_age`), with no stamp, a stamp that is not wall-clock time, or a publish never observed reported unverified, never passed; `max_outage` (`outage-runtime`), which also counts a take past `max_latency` as not on time. The data age at the take, their sum, is recorded in `interception/chains.json` and not judged.
+  Evidence: `source-latency-runtime` (monitor), `source-latency-external-runtime` (monitor), `publish-age-runtime` (monitor), `outage-runtime` (monitor), `an_external_producers_source_latency_is_judged_at_the_take` (test), `a_take_is_judged_by_the_publish_age_of_its_sample` (test).
 
 ### P4d
 
