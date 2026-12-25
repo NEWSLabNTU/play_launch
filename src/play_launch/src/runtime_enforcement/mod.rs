@@ -36,6 +36,7 @@ use sink::{Note, Sink};
 mod call_response;
 mod call_timeout;
 mod cap;
+mod chain_outage;
 mod creation;
 mod depends_on;
 mod drop;
@@ -490,6 +491,8 @@ pub struct RuleEngine {
     /// (topic hash, subscription handle) whose takes interception cannot
     /// all see: an intra-process publisher of its topic is in its process.
     /// No subscriber rule judges it (#95).
+    /// An event chain's outage at its end, on fresh data (#269).
+    chain_outage: chain_outage::Book,
     /// `depends_on` (rlm v0.3.48, #259): who took what, what was sent.
     depends: depends_on::Watch,
     blind_subs: HashSet<(u64, u64)>,
@@ -594,6 +597,8 @@ pub struct RuleEngine {
     /// timers of timer paths, and each path's violation cap.
     path_latency: path_latency::PathLatencyBook,
     path_latency_caps: HashMap<usize, cap::Cap>,
+    /// A path's `miss` window over its jobs (#278).
+    path_miss: HashMap<usize, drop::LossWindow>,
     /// Event chain name -> (outputs seen, whether any output carried a
     /// stamp an input publish had). A chain whose output never carries an
     /// input's stamp cannot be judged, which is said once (register K23).
@@ -709,6 +714,7 @@ impl RuleEngine {
             handle_owner: HashMap::new(),
             intra_process: HashMap::new(),
             blind_subs: HashSet::new(),
+            chain_outage: chain_outage::Book::default(),
             depends: depends_on::Watch::default(),
             creations,
             service_hash_to_fqn,
@@ -742,6 +748,7 @@ impl RuleEngine {
             detection: None,
             path_latency,
             path_latency_caps: HashMap::new(),
+            path_miss: HashMap::new(),
             chain_miss: HashMap::new(),
             topic_name_chunks: HashMap::new(),
             discovered_names: HashMap::new(),
@@ -976,6 +983,7 @@ impl RuleEngine {
         ) {
             return;
         }
+        self.note_chain_end_take(event);
         self.check_depends_on(event);
         let mut transport_found: Vec<((u64, u64), transport::Timed, u64)> = Vec::new();
         let entry = self.state.entry(event.topic_hash).or_default();
@@ -2870,10 +2878,95 @@ impl RuleEngine {
         }
     }
 
+    /// A late job or output under a stated `miss`: counted, not a
+    /// violation; logged once per path or chain at info (#278).
+    fn note_counted_miss(&mut self, rule: &str, key: &str, what: &str) {
+        if self
+            .seen
+            .insert((format!("{rule}-counted"), key.to_string()), 0)
+            .is_none()
+        {
+            self.sink.note(Note::Warn(format!(
+                "[runtime] {what}: counted as a miss, not a violation, since a miss is stated \
+                 ({rule} at info; the miss window decides)"
+            )));
+        }
+    }
+
+    /// A path's miss window counts the jobs play_launch identifies; an
+    /// activation that published none of the path's outputs is not seen,
+    /// so the window is a lower bound on misses (`path-miss-partial`, once
+    /// per path).
+    fn note_partial_activations(&mut self, key: &str) {
+        if self
+            .seen
+            .insert(("path-miss-partial".to_string(), key.to_string()), 0)
+            .is_none()
+        {
+            self.sink.note(Note::Warn(format!(
+                "[runtime] path '{key}': its miss window counts the jobs that published an \
+                 output; an activation that published none is not seen, so misses may be \
+                 undercounted (path-miss-partial)"
+            )));
+        }
+    }
+
     fn judge_path_job(&mut self, job: path_latency::Job, timer: bool) {
         let w = &self.view.path_latency[job.path];
         let response_ms = job.response_ns as f64 / 1e6;
-        if response_ms <= w.max_latency_ms {
+        let late = response_ms > w.max_latency_ms;
+        // With `miss` stated, max_latency is a weakly-hard deadline: a late
+        // job is one counted miss, only the window or the run a violation
+        // (ros-contract 4.3, ruled for #278).
+        if let Some(bound) = w.miss {
+            let key = w.key.clone();
+            let max = w.max_latency_ms;
+            self.note_partial_activations(&key);
+            if late {
+                self.note_counted_miss(
+                    "path-latency-runtime",
+                    &key,
+                    &format!("path '{key}': a job took {response_ms:.2} ms, past its max_latency of {max:.2} ms"),
+                );
+            }
+            let found = self
+                .path_miss
+                .entry(job.path)
+                .or_default()
+                .record(late, &bound);
+            for v in found {
+                let (rule, message) = match v {
+                    drop::DropViolation::Window {
+                        lost,
+                        max: m,
+                        window,
+                    } => (
+                        "path-miss-window-runtime",
+                        format!(
+                            "path '{key}': {lost} of its last {window} jobs missed its max_latency \
+                             ({max:.2} ms), over the declared miss of {m} in {window}"
+                        ),
+                    ),
+                    drop::DropViolation::Consecutive { run, max: m } => (
+                        "path-miss-consecutive-runtime",
+                        format!(
+                            "path '{key}': {run} consecutive jobs missed its max_latency \
+                             ({max:.2} ms), over the declared miss.max_consecutive of {m}"
+                        ),
+                    ),
+                };
+                self.emit_breach(
+                    rule.to_string(),
+                    Severity::Error,
+                    key.clone(),
+                    message,
+                    job.end_ns,
+                    Some(job.end_ns),
+                );
+            }
+            return;
+        }
+        if !late {
             return;
         }
         let (key, bound) = (w.key.clone(), w.max_latency_ms);
@@ -3297,6 +3390,110 @@ impl RuleEngine {
         }
     }
 
+    /// A stamped take of an event chain's output by a subscriber that states
+    /// a `max_outage`: an end the chain's outage is judged at (#269).
+    fn note_chain_end_take(&mut self, event: &InterceptionEvent) {
+        if !matches!(event.kind, EventKind::Take)
+            || (event.stamp_sec == 0 && event.stamp_nanosec == 0)
+            || self.blind_subs.contains(&(event.topic_hash, event.handle))
+        {
+            return;
+        }
+        let Some(fqn) = self.topic_hash_to_fqn.get(&event.topic_hash) else {
+            return;
+        };
+        let Some(topic) = self.view.topics.get(fqn) else {
+            return;
+        };
+        let bound = refs_of(
+            &self.handle_owner,
+            &topic.subscribers,
+            event.topic_hash,
+            event.handle,
+        )
+        .iter()
+        .filter_map(|r| self.view.sub_transmission.get(*r)?.max_outage_ms)
+        .reduce(f64::min);
+        let Some(bound_ms) = bound else {
+            return;
+        };
+        let stamp = pack_stamp(event.stamp_sec, event.stamp_nanosec);
+        for sp in &self.view.scope_paths {
+            if sp.is_loop() || !sp.output_topics.iter().any(|t| t == fqn) {
+                continue;
+            }
+            self.chain_outage.take(
+                &sp.name,
+                event.handle,
+                (bound_ms * 1e6) as u64,
+                stamp,
+                event.monotonic_ns,
+            );
+        }
+    }
+
+    /// `chain-outage-runtime` (#269): an end that took no fresh data, a
+    /// stamp its chain's input published after the last fresh one, for
+    /// longer than its `max_outage`. `chain-outage-unverified` where the
+    /// chain's outputs carry no input's stamp.
+    fn tick_chain_outage(&mut self, now_ns: u64) {
+        let inputs: HashMap<String, Vec<u64>> = self
+            .view
+            .scope_paths
+            .iter()
+            .map(|sp| {
+                (
+                    sp.name.clone(),
+                    sp.input_topics
+                        .iter()
+                        .map(|t| fnv1a(t.as_bytes()))
+                        .collect(),
+                )
+            })
+            .collect();
+        let state = &self.state;
+        self.chain_outage.resolve(now_ns, |chain, stamp| {
+            inputs
+                .get(chain)?
+                .iter()
+                .filter_map(|h| state.get(h)?.last_pub_for_stamp.get(&stamp).copied())
+                .min()
+        });
+        for b in self.chain_outage.judge(now_ns) {
+            self.emit_breach_episode(
+                "chain-outage-runtime".to_string(),
+                Severity::Error,
+                b.chain.clone(),
+                format!(
+                    "event chain '{}': an end subscription took no sample carrying a new input \
+                     stamp for longer than its max_outage ({:.2} ms) since {:.3} s: its takes, if \
+                     any, carried data the input had already sent",
+                    b.chain,
+                    b.bound_ns as f64 / 1e6,
+                    b.since_ns as f64 / 1e9
+                ),
+                now_ns,
+                b.since_ns.saturating_add(b.bound_ns),
+            );
+        }
+        for chain in self.chain_outage.unverified(STAMP_EVIDENCE_OUTPUTS) {
+            if self
+                .seen
+                .insert(
+                    ("chain-outage-unverified".to_string(), chain.clone()),
+                    now_ns,
+                )
+                .is_none()
+            {
+                self.sink.note(Note::Warn(format!(
+                    "[runtime] event chain '{chain}': {STAMP_EVIDENCE_OUTPUTS} takes at its end \
+                     carried no stamp its input published, so its outage on fresh data is \
+                     unverified at run time (chain-outage-unverified)"
+                )));
+            }
+        }
+    }
+
     /// A stamped publish on `topic_hash`: an input of every event chain with
     /// a `max_latency` that names it, due an output by `t + max_latency`.
     fn note_chain_input(&mut self, topic_hash: u64, stamp: u64, t: u64) {
@@ -3344,6 +3541,13 @@ impl RuleEngine {
                 ))
             })
             .collect();
+        let with_miss: HashSet<String> = self
+            .view
+            .scope_paths
+            .iter()
+            .filter(|sp| sp.miss.is_some())
+            .map(|sp| sp.name.clone())
+            .collect();
         for (name, max_ns, output_fqn) in chains {
             let Some(d) = self.chain_deadlines.get_mut(&name) else {
                 continue;
@@ -3365,6 +3569,11 @@ impl RuleEngine {
                     t_in as f64 / 1e9,
                     max_ns as f64 / 1e6
                 );
+                // A miss is stated: counted by the window, not a violation.
+                if with_miss.contains(&name) {
+                    self.note_counted_miss("max-latency-runtime", &name, &message);
+                    continue;
+                }
                 self.emit(
                     "max-latency-runtime".to_string(),
                     Severity::Error,
@@ -3470,6 +3679,12 @@ impl RuleEngine {
                  declared max ({})",
                 sp.name, input_fqn, output_fqn, latency_ms, max
             );
+            // With `miss` stated, a late output is a counted miss, judged by
+            // the window (#278).
+            if sp.miss.is_some() {
+                self.note_counted_miss("max-latency-runtime", &sp.name, &message);
+                return;
+            }
             self.emit(
                 "max-latency-runtime".to_string(),
                 Severity::Error,
@@ -4915,6 +5130,7 @@ impl RuleEngine {
         self.tick_sub_rate_gaps(now_ns);
         self.tick_chain_misses(now_ns);
         self.tick_chain_deadlines(now_ns);
+        self.tick_chain_outage(now_ns);
         // A subscriber that stopped taking still owes the settle and its
         // outage: without a take nothing else would call them.
         self.tick_outages(now_ns);
@@ -7563,6 +7779,68 @@ mod tests {
         );
     }
 
+    /// `chain-outage-runtime` (#269): the end keeps taking a stamp the
+    /// input sent long ago (a republished cache) while the input sends new
+    /// ones: an outage of fresh data, though the end takes on time. Taking
+    /// each new stamp is clean.
+    #[test]
+    fn an_end_taking_only_stale_data_is_a_chain_outage() {
+        use crate::interception::EventKind::{EndpointOwner, Publish, SubscriptionInit, Take};
+        let view = || {
+            let mut view = ContractView::default();
+            for (t, p, s) in [
+                ("/in", "/src/out", "/mid/in"),
+                ("/out", "/mid/out", "/end/in"),
+            ] {
+                view.topics.insert(
+                    t.into(),
+                    view::TopicView {
+                        msg_type: "std_msgs/msg/Header".into(),
+                        publishers: vec![p.into()],
+                        subscribers: vec![s.into()],
+                        lossless: false,
+                    },
+                );
+            }
+            view.sub_transmission.insert(
+                "/end/in".into(),
+                view::SubTransmission {
+                    max_outage_ms: Some(50.0),
+                    ..Default::default()
+                },
+            );
+            view.scope_paths.push(view::ScopePathView {
+                name: "c".into(),
+                input_topics: vec!["/in".into()],
+                output_topics: vec!["/out".into()],
+                max_latency_ms: None,
+                max_jitter_ms: None,
+                miss: None,
+                earliest: false,
+            });
+            view
+        };
+        let run = |tag: &str, fresh: bool| {
+            let (mut re, tmp) = trace_engine(view(), tag);
+            re.observe(&ev(EndpointOwner, "/end", 9, 0, 0));
+            re.observe(&ev(SubscriptionInit, "/out", 9, 0, 0));
+            for k in 1..=8u32 {
+                let at = k as u64 * 10;
+                re.observe(&ev(Publish, "/in", 1, at, k));
+                // The end takes the newest stamp, or keeps stamp 1.
+                re.observe(&ev(Take, "/out", 9, at + 2, if fresh { k } else { 1 }));
+                re.tick((at + 3) * 1_000_000);
+            }
+            let out = violations(&mut re, &tmp);
+            let _ = std::fs::remove_dir_all(&tmp);
+            out
+        };
+        let stale = run("chain_outage_stale", false);
+        assert!(stale.contains("chain-outage-runtime"), "{stale}");
+        let fresh = run("chain_outage_fresh", true);
+        assert!(!fresh.contains("chain-outage"), "{fresh}");
+    }
+
     /// `source-latency-runtime` (rlm v0.3.55): a publish's age from its
     /// stamp, on the wall clock, against the publisher's `source_latency`.
     #[test]
@@ -8037,12 +8315,14 @@ mod tests {
                 inputs: vec!["/n/in".into()],
                 outputs: vec!["/n/out".into()],
                 max_latency_ms: 5.0,
+                miss: None,
             },
             view::PathLatencyWatch {
                 key: "/n/tick".into(),
                 inputs: vec![],
                 outputs: vec!["/n/beat".into()],
                 max_latency_ms: 5.0,
+                miss: None,
             },
         ];
         view
@@ -8165,6 +8445,62 @@ mod tests {
         );
         assert!(!re.seen.keys().any(|(r, _)| r == "path-latency-unverified"));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// #278: with `miss { max: 1, in: 4 }` stated on `/n/p`, a late job is a
+    /// counted miss, not path-latency-runtime; two late jobs in four are
+    /// path-miss-window-runtime; and with `max_consecutive: 1`, two late
+    /// jobs in a row are path-miss-consecutive-runtime. One late job in
+    /// four stays quiet (the negative control).
+    #[test]
+    fn a_stated_miss_judges_a_paths_late_jobs_by_its_window() {
+        use crate::interception::EventKind::{Publish, Take};
+        let run = |bound: drop::DropBound, late: &[bool], tag: &str| {
+            let mut view = path_view();
+            view.path_latency[0].miss = Some(bound);
+            let (mut re, tmp) = trace_engine(view, tag);
+            for (k, l) in late.iter().enumerate() {
+                let t = 10_000 * k as u64 + 1_000;
+                let stamp = k as u32 + 1;
+                re.observe(&tev(Take, "/i", 7, t, stamp));
+                re.observe(&tev(
+                    Publish,
+                    "/o",
+                    7,
+                    t + if *l { 8_000 } else { 3_000 },
+                    stamp,
+                ));
+            }
+            re.finish(100 * 1_000_000);
+            let out = violations(&mut re, &tmp);
+            let partial = re
+                .seen
+                .keys()
+                .any(|(r, c)| r == "path-miss-partial" && c == "/n/p");
+            let _ = std::fs::remove_dir_all(&tmp);
+            (out, partial)
+        };
+        let window = drop::DropBound {
+            window: Some((1, 4)),
+            max_consecutive: None,
+        };
+        let (one, partial) = run(window, &[false, true, false, false], "pathmiss_one");
+        assert!(!one.contains("path-latency-runtime"), "{one}");
+        assert!(!one.contains("path-miss-"), "{one}");
+        assert!(partial, "the window says it is a lower bound");
+        let (two, _) = run(window, &[false, true, false, true], "pathmiss_two");
+        assert_eq!(two.matches("path-miss-window-runtime").count(), 1, "{two}");
+        assert!(!two.contains("path-latency-runtime"), "{two}");
+        let run_bound = drop::DropBound {
+            window: None,
+            max_consecutive: Some(1),
+        };
+        let (row, _) = run(run_bound, &[true, false, true, true], "pathmiss_row");
+        assert_eq!(
+            row.matches("path-miss-consecutive-runtime").count(),
+            1,
+            "{row}"
+        );
     }
 
     /// A path whose outputs no job explains is unverified at the end of the
@@ -9117,10 +9453,15 @@ mod tests {
                     re.tick((latency_ms.len() as u64 + 10) * 100 * 1_000_000);
                     let out = violations(&mut re, &tmp);
                     let _ = std::fs::remove_dir_all(&tmp);
+                    // A late output under a stated miss is a counted miss,
+                    // never a violation of its own (#278): any error
+                    // breaks a `holds` verdict.
                     if out.contains("miss-window-runtime")
                         || out.contains("miss-consecutive-runtime")
                     {
                         Verdict::Violated
+                    } else if out.contains("max-latency-runtime") {
+                        Verdict::Unverified
                     } else {
                         Verdict::Holds
                     }
@@ -9364,8 +9705,14 @@ mod tests {
             out
         };
         for out_first in [false, true] {
+            // A miss is stated, so a late output is judged by the window
+            // (#278), not as max-latency-runtime.
             let late = run(out_first, 30, &format!("ro_late_{out_first}"));
-            assert!(late.contains("max-latency-runtime"), "{out_first}: {late}");
+            assert!(
+                late.contains("miss-consecutive-runtime"),
+                "{out_first}: {late}"
+            );
+            assert!(!late.contains("max-latency-runtime"), "{out_first}: {late}");
             let on_time = run(out_first, 10, &format!("ro_ok_{out_first}"));
             assert!(
                 !on_time.contains("max-latency-runtime"),
