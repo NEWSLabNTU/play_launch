@@ -924,6 +924,8 @@ pub struct HealthInputs {
     /// plan has real-time nodes, which that would disturb.
     pub check_parameters: params::Check,
     pub real_time_nodes: bool,
+    /// `health.known_nodes` (#271).
+    pub known_nodes: Vec<glob::Pattern>,
     pub shutdown: watch::Receiver<bool>,
 }
 
@@ -940,6 +942,7 @@ pub async fn run_health_task(inputs: HealthInputs) {
         accepted_errors,
         check_parameters,
         real_time_nodes,
+        known_nodes,
         mut shutdown,
     } = inputs;
     // What holds for the whole run.
@@ -1138,6 +1141,7 @@ pub async fn run_health_task(inputs: HealthInputs) {
                                 .map(|rx| rx.borrow().nodes.iter().cloned().collect())
                                 .unwrap_or_default(),
                             own_prefix: own_prefix.clone(),
+                            known: known_nodes.clone(),
                         };
                         graph_conds = graph::graph_conditions(&facts, &expected, &ours, &dangling);
                         graph_nodes = Some(facts.nodes.len());

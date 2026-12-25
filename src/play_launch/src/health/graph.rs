@@ -104,6 +104,16 @@ pub struct Ours {
     pub announced: HashSet<String>,
     /// play_launch's own node names start with this (`/play_launch_<pid>`).
     pub own_prefix: String,
+    /// `health.known_nodes`: nodes the user declares this run's though
+    /// nothing else attributes them to it (#271). They excuse `foreign_node`
+    /// only.
+    pub known: Vec<glob::Pattern>,
+}
+
+impl Ours {
+    fn known(&self, fqn: &str) -> bool {
+        self.known.iter().any(|p| p.matches(fqn))
+    }
 }
 
 fn ns_of(fqn: &str) -> &str {
@@ -204,11 +214,18 @@ pub fn graph_conditions(
         }
     }
     let mut unclaimed: HashMap<&str, Vec<&str>> = HashMap::new();
+    // Excused by `health.known_nodes`, per namespace, so a condition that
+    // still fires there says what the declaration hid.
+    let mut declared: HashMap<&str, Vec<&str>> = HashMap::new();
     for name in in_graph.keys() {
         if claimed.contains(name)
             || is_infrastructure(name)
             || (!ours.own_prefix.is_empty() && name.starts_with(ours.own_prefix.as_str()))
         {
+            continue;
+        }
+        if ours.known(name) {
+            declared.entry(ns_of(name)).or_default().push(name);
             continue;
         }
         unclaimed.entry(ns_of(name)).or_default().push(name);
@@ -248,6 +265,17 @@ pub fn graph_conditions(
                 names.len()
             )
         };
+        let detail = match declared.get(ns) {
+            Some(d) if !d.is_empty() => {
+                let mut d = d.clone();
+                d.sort();
+                format!(
+                    "{detail}. Excused here by health.known_nodes: {}",
+                    d.iter().take(10).copied().collect::<Vec<_>>().join(", ")
+                )
+            }
+            _ => detail,
+        };
         out.push(Condition {
             key: format!("foreign_node:{ns}"),
             kind: "foreign_node",
@@ -271,7 +299,9 @@ pub fn graph_conditions(
 
     // A subscription is judged when its node is ours, or may be: an
     // unclaimed node in a namespace where the run has nodes it cannot name.
-    let maybe_ours = |n: &str| claimed.contains(n) || slack.get(ns_of(n)).is_some_and(|&k| k > 0);
+    let maybe_ours = |n: &str| {
+        claimed.contains(n) || ours.known(n) || slack.get(ns_of(n)).is_some_and(|&k| k > 0)
+    };
     out.extend(near_misses(facts, &maybe_ours, previously_dangling));
     out
 }
@@ -498,9 +528,81 @@ mod tests {
         let ours = Ours {
             announced: ["/sensing/seen_by_interception".to_string()].into(),
             own_prefix: "/play_launch_42".to_string(),
+            known: Vec::new(),
         };
         let c = graph_conditions(&g, &[named("a", "/a", Some(100))], &ours, &HashSet::new());
         assert_eq!(kinds(&c, "foreign_node"), ["/stranger"]);
+    }
+
+    fn known(globs: &[&str]) -> Ours {
+        Ours {
+            known: globs
+                .iter()
+                .map(|g| glob::Pattern::new(g).unwrap())
+                .collect(),
+            ..Ours::default()
+        }
+    }
+
+    /// #271: nodes a launched process creates itself (Nav2's costmaps and
+    /// bt_navigator helpers, ros2_control's controllers) are excused by
+    /// `health.known_nodes`; a stranger the globs do not name is still
+    /// foreign, and two nodes under a known name are still a duplicate.
+    #[test]
+    fn known_nodes_excuse_foreign_node_only() {
+        let g = graph(&[
+            "/planning/planner_server",
+            "/planning/global_costmap/global_costmap",
+            "/planning/bt_navigator_navigate_to_pose_rclcpp_node",
+            "/vehicle/controller_manager",
+            "/vehicle/diff_drive_controller",
+            "/vehicle/diff_drive_controller",
+            "/vehicle/stranger",
+            "/elsewhere/talker",
+        ]);
+        let members = [
+            named("p", "/planning/planner_server", Some(100)),
+            named("cm", "/vehicle/controller_manager", Some(100)),
+        ];
+        let ours = known(&[
+            "*/global_costmap/global_costmap",
+            "*/bt_navigator_*_rclcpp_node",
+            "/vehicle/*_controller",
+        ]);
+        let c = graph_conditions(&g, &members, &ours, &HashSet::new());
+        let mut foreign = kinds(&c, "foreign_node");
+        foreign.sort();
+        assert_eq!(foreign, ["/elsewhere/talker", "/vehicle/stranger"]);
+        assert_eq!(
+            kinds(&c, "duplicate_node"),
+            ["/vehicle/diff_drive_controller"]
+        );
+        // The condition that still fires in /vehicle names what was excused
+        // there, so a glob that hides a real stranger can be seen.
+        let vehicle = c
+            .iter()
+            .find(|c| c.kind == "foreign_node" && c.subject.name == "/vehicle/stranger")
+            .unwrap();
+        assert!(
+            vehicle
+                .detail
+                .contains("Excused here by health.known_nodes: /vehicle/diff_drive_controller"),
+            "{}",
+            vehicle.detail
+        );
+        // Without the globs, every one of them is foreign.
+        let c = graph_conditions(&g, &members, &Ours::default(), &HashSet::new());
+        let mut foreign = kinds(&c, "foreign_node");
+        foreign.sort();
+        assert_eq!(
+            foreign,
+            [
+                "/elsewhere/talker",
+                "/planning/bt_navigator_navigate_to_pose_rclcpp_node",
+                "/planning/global_costmap/global_costmap",
+                "/vehicle (2 unaccounted)",
+            ]
+        );
     }
 
     #[test]
