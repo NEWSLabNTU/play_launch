@@ -49,7 +49,14 @@ const MS: f64 = 1e6;
 /// What "proved" rests on beyond the plan, at the end of the table.
 const PROVED_NOTE: &str = "  Proved: the row names rlm's theorem answer_sound, and the plan \
     meets its premises. The premises of a run (no callback suspends or yields partway through, \
-    priorities as planned, no throttling engaged) are checked while it runs (Health).\n";
+    priorities as planned, no throttling engaged) are checked while it runs (Health). That the \
+    stated costs include the executor's own work is not checked.\n";
+
+/// What every bound assumes and nothing measures yet: an executor, rclcpp's or
+/// play_launch's, works between two callbacks: it rebuilds its wait set, waits
+/// and picks the next. A budget from `measure` holds the first of these for a
+/// timer's path, and none for one that a message triggers.
+const GIVEN: &str = "given that the stated costs include the executor's work between callbacks";
 
 /// Where `check` finds rlm's Lean checker, `rta-check`, or why it did not.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,8 +179,8 @@ impl Kind {
             // Never the bare word: until Lean accepts the certificate
             // (`PathResponse::describe`) it is not yet a proof.
             Kind::Proved { row } => format!(
-                "not yet proved ({row}): proved once rlm's Lean checker accepts its certificate \
-                 and the run keeps the premises"
+                "not yet proved ({row}): proved, {GIVEN}, once rlm's Lean checker accepts its \
+                 certificate and the run keeps the premises"
             ),
             Kind::Bounded { row, why } => format!("bounded, not proved ({row}): {why}"),
             Kind::NotBounded => "NOT BOUNDED".into(),
@@ -226,8 +233,8 @@ impl PathResponse {
     pub fn describe(&self) -> String {
         match &self.kind {
             Kind::Proved { row } if self.lean => format!(
-                "proved ({row}): rlm's Lean checker accepted its certificate; the run must keep \
-                 the premises"
+                "proved ({row}), {GIVEN}: rlm's Lean checker accepted its certificate; the run \
+                 must keep the premises"
             ),
             k => match self.message {
                 Some(Message::Claimed) if self.lean => format!(
@@ -2086,8 +2093,8 @@ impl Responses {
                     .collect();
                 if not_held.is_empty() && missing.is_empty() {
                     self.backed_by = Some(format!(
-                        "every premise held on {window}; the proved bounds are backed for that \
-                         run only"
+                        "every premise a run can show held on {window}; the proved bounds are \
+                         backed for that run only"
                     ));
                     None
                 } else {
@@ -2569,7 +2576,10 @@ impl Responses {
         }
         out.push_str(&format!(
             "  Taken as given: callbacks do not block, a node runs one executor thread and publishes \
-             once per run, and it has no callback the contract does not state. {} \
+             once per run, and it has no callback the contract does not state. The stated costs \
+             include the whole callback and the executor's own work until the next one. A budget \
+             from `play_launch measure` does not: for a path that a message triggers it holds the \
+             time from the take to the publish, for a timer's the time up to the next wait. {} \
              `callbacks.json` of a run lists every callback and each one that blocked.\n",
             match &self.parameter_services {
                 Some(from) => format!(
@@ -3539,7 +3549,7 @@ topics:
         }
         let t = r.render();
         assert!(
-            t.contains("not yet proved (R1): proved once rlm's Lean checker accepts"),
+            t.contains("not yet proved (R1): proved, given that the stated costs include"),
             "{t}"
         );
         // Not checked here: nothing reads as accepted.

@@ -111,6 +111,14 @@ pub fn premises(
             ),
         ),
         p(
+            "the stated costs include the executor's work between callbacks",
+            Backing::Assumed,
+            "an executor rebuilds its wait set, waits and picks the next callback after each \
+             one; a budget from `play_launch measure` leaves out all or part of that, and what a \
+             message's callback does after its publish"
+                .into(),
+        ),
+        p(
             "no callback blocks or sleeps, except where the contract says so",
             Backing::Monitored,
             "a thread that gives up the CPU inside a callback is reported when interception is \
@@ -268,8 +276,11 @@ mod tests {
         let isolation = |plan: &DerivedSchedPlan| {
             let budgets = [("/a".to_string(), 5000)].into();
             let p = premises(plan, &budgets, &BTreeSet::new(), &|_| false);
-            assert!(p[1].by.starts_with("1 of 2"), "{}", p[1].by);
-            p[3].backing
+            let find = |claim: &str| p.iter().find(|p| p.claim.contains(claim)).unwrap();
+            let budget = &find("longer than its stated execution time").by;
+            assert!(budget.starts_with("1 of 2"), "{budget}");
+            assert_eq!(find("executor's work").backing, Backing::Assumed);
+            find("nothing unplanned runs above").backing
         };
         let fifo = derived("posix", &[("/a", "SCHED_FIFO"), ("/b", "SCHED_RR")]);
         assert_eq!(isolation(&fifo), Backing::Assumed);
