@@ -966,6 +966,12 @@ pub struct CriticalPath {
     /// that need to know WHICH path was crossed — exclusion blocking, per-path
     /// cost attribution — read this.
     pub vertices: Vec<(String, Option<String>)>,
+    /// The sampling each of `vertices` charged, in ms, same order: its own
+    /// clock boundary (a timer path's period and release jitter) plus a
+    /// sampled read's wait on the hop into it. Sums to `sampling_cost_ms`.
+    /// Display only: [`CriticalPath::route_label`] names it per step, so a
+    /// reported route says where its sampling term was charged (#224).
+    pub vertex_sampling_ms: Vec<f64>,
     /// The part of `total_ms` contributed by clock boundaries on this route —
     /// one period per timer-triggered path crossed.
     ///
@@ -981,6 +987,32 @@ pub struct CriticalPath {
     pub unknown_reads: Vec<String>,
     /// Everything `total_ms` was decided over, the losing branches included.
     pub decided: Decided,
+}
+
+impl CriticalPath {
+    /// The route as the chain diagnostics print it: every `node/path` the
+    /// route traverses, source first, each with the sampling it charged
+    /// (`(+X.XXms sampling)`), joined by ` → `. A vertex no declared path
+    /// accounts for prints as its node alone. Several vertices of one node
+    /// are each named, since each is charged (#224): `nodes` collapses them
+    /// and dropped the steps a reader needs to audit the total.
+    pub fn route_label(&self) -> String {
+        self.vertices
+            .iter()
+            .enumerate()
+            .map(|(i, (node, path))| {
+                let step = match path {
+                    Some(p) => format!("{node}/{p}"),
+                    None => node.clone(),
+                };
+                match self.vertex_sampling_ms.get(i) {
+                    Some(ms) if *ms > 0.0 => format!("{step} (+{ms:.2}ms sampling)"),
+                    _ => step,
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" → ")
+    }
 }
 
 /// What a route's total depends on. A step with an unstated cost is read as
@@ -1283,6 +1315,7 @@ fn longest_or_first(s: &Search) -> Result<CriticalPath, RouteError> {
     // cost of the winning route alone.
     let mut nodes: Vec<String> = Vec::new();
     let mut traversed: Vec<PathVertex> = Vec::new();
+    let mut vertex_sampling_ms: Vec<f64> = Vec::new();
     let mut sampling_cost_ms = 0.0_f64;
     let mut unknown_reads: Vec<String> = Vec::new();
     let mut cur = Some((sink, which));
@@ -1290,23 +1323,26 @@ fn longest_or_first(s: &Search) -> Result<CriticalPath, RouteError> {
         let (name, path_name) = &s.vertices[v];
         traversed.push((name.clone(), path_name.clone()));
         let prev = out[v][w as usize].and_then(|a| a.from);
+        let mut here = 0.0_f64;
         // A sampled read's wait for an input-triggered reader: on the edge
         // that reached it, or, at the route's start, before it.
         match wait_of(prev.map(|(p, _)| p), v) {
-            Some(Some(ms)) => sampling_cost_ms += ms,
+            Some(Some(ms)) => here += ms,
             Some(None) => {
                 unknown_reads.push(format!("{name}/{}", path_name.as_deref().unwrap_or("?")))
             }
             None => {}
         }
         if !s.fixed[v] {
-            sampling_cost_ms +=
+            here +=
                 s.sg.graph
                     .nodes
                     .get(name)
                     .map(|node| node.sampling_cost_ms(path_name.as_deref()))
                     .unwrap_or(0.0);
         }
+        sampling_cost_ms += here;
+        vertex_sampling_ms.push(here);
         if nodes.last() != Some(name) {
             nodes.push(name.clone());
         }
@@ -1314,11 +1350,13 @@ fn longest_or_first(s: &Search) -> Result<CriticalPath, RouteError> {
     }
     nodes.reverse();
     traversed.reverse();
+    vertex_sampling_ms.reverse();
     unknown_reads.reverse();
     Ok(CriticalPath {
         total_ms,
         nodes,
         vertices: traversed,
+        vertex_sampling_ms,
         sampling_cost_ms,
         unknown_reads,
         decided,
@@ -3037,6 +3075,43 @@ mod longest_or_first_tests {
                 .map(|(n, p)| format!("{n}/{}", p.unwrap_or_else(|| "?".into())))
                 .collect();
             (cp.total_ms, paths)
+        }
+    }
+
+    /// play_launch #224: the route a chain diagnostic prints names every
+    /// path the total charges, in order, with the sampling each charged. A
+    /// timer path in the middle (Autoware's emergency-stop operator between
+    /// the MRM handler and the gate) used to be charged its period while the
+    /// printed route named only the end nodes.
+    #[test]
+    fn the_printed_route_names_every_charged_step() {
+        let g = G::default()
+            .node("/src", &[("relay", input(&["x"], &["a"], 1.0))])
+            .node("/mid", &[("on_timer", timer(30.0, &["b"], 5.0))])
+            .node("/sink", &[("fwd", input(&["b"], &["out"], 1.0))])
+            .topic("/x", &[], &[("/src/x", false, 0.0)])
+            .topic("/a", &["/src/a"], &[("/mid/a", true, 0.0)])
+            .topic("/b", &["/mid/b"], &[("/sink/b", false, 0.0)])
+            .topic("/out", &["/sink/out"], &[]);
+        for route in [ChainRoute::Latest, ChainRoute::Earliest] {
+            let sg = subgraph_for_scope_path(
+                &g.0,
+                HashSet::from([0usize]),
+                &["/x".to_string()],
+                &["/out".to_string()],
+            );
+            let cp = critical_path(&sg, route).expect("a route");
+            assert_eq!(
+                cp.route_label(),
+                "/src/relay → /mid/on_timer (+33.33ms sampling) → /sink/fwd",
+                "{route:?}"
+            );
+            // Display only: the per-step sampling is the route's sampling
+            // term, split, and the total is unchanged by naming it.
+            let sum: f64 = cp.vertex_sampling_ms.iter().sum();
+            assert!((sum - cp.sampling_cost_ms).abs() < 1e-9, "{route:?}");
+            assert_eq!(cp.vertex_sampling_ms.len(), cp.vertices.len());
+            assert_eq!(cp.nodes, ["/src", "/mid", "/sink"], "{route:?}");
         }
     }
 

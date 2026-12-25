@@ -6966,7 +6966,7 @@ fn check_scope_path_critical_path(
                     scope_path.path_name,
                     scope_path.scope_id,
                     cp.sampling_cost_ms,
-                    cp.nodes.join(" → "),
+                    cp.route_label(),
                 ),
                 path: format!("event_chains.{}.max_jitter", scope_path.path_name),
                 span: None,
@@ -6999,7 +6999,7 @@ fn check_scope_path_critical_path(
                     scope_path.path_name,
                     scope_path.scope_id,
                     cp.sampling_cost_ms,
-                    cp.nodes.join(" \u{2192} "),
+                    cp.route_label(),
                     if earliest { ", its earliest route" } else { "" },
                 ),
                 path: format!("event_chains.{}", scope_path.path_name),
@@ -7076,7 +7076,7 @@ fn check_scope_path_critical_path(
                     } else {
                         "critical path"
                     },
-                    cp.nodes.join(" → "),
+                    cp.route_label(),
                     cp.total_ms,
                     // Name the sampling term when there is one, the way
                     // `chain-budget` does: it is the part of the total that no
@@ -7126,10 +7126,10 @@ fn check_scope_path_critical_path(
                      delivered, is {} = {:.2}ms{}",
                     scope_path.path_name,
                     scope_path.scope_id,
-                    cp.nodes.join(" → "),
+                    cp.route_label(),
                     cp.total_ms,
                     split(cp.total_ms, cp.sampling_cost_ms),
-                    latest.nodes.join(" → "),
+                    latest.route_label(),
                     latest.total_ms,
                     split(latest.total_ms, latest.sampling_cost_ms),
                 ),
@@ -12856,7 +12856,7 @@ topics:
             .collect();
         assert_eq!(chain.len(), 1, "{chain:?}");
         assert!(
-            chain[0].contains("/controller → /gate = 40.33ms"),
+            chain[0].contains("/controller/control (+33.33ms sampling) → /gate/forward = 40.33ms"),
             "{}",
             chain[0]
         );
@@ -13384,13 +13384,16 @@ mod chain_route_tests {
                 .map(|d| d.message.clone())
                 .unwrap_or_else(|| panic!("no {rule} on {chain}: {:?}", index.merge_diagnostics))
         };
-        assert!(msg("chain-latency", "s.kin").contains(
-            "critical path: /s/gate = 22.00ms (2.00ms event-segment + 20.00ms sampling_cost)"
-        ));
-        assert!(msg("chain-latency", "s.cloud").contains(
-            "critical path: /s/planner = 160.00ms (10.00ms event-segment + 150.00ms \
-                 sampling_cost)"
-        ));
+        let kin = msg("chain-latency", "s.kin");
+        assert!(kin.contains(
+            "critical path: /s/gate/fwd (+20.00ms sampling) = 22.00ms (2.00ms event-segment + \
+                 20.00ms sampling_cost)"
+        ), "{kin}");
+        let cloud = msg("chain-latency", "s.cloud");
+        assert!(cloud.contains(
+            "critical path: /s/planner/plan (+150.00ms sampling) = 160.00ms (10.00ms \
+                 event-segment + 150.00ms sampling_cost)"
+        ), "{cloud}");
         assert!(msg("read-wait-unknown", "s.blind").contains("/s/planner2/plan"));
         // #0134: the chain's 10ms fits its 100ms only because the unknown wait
         // was read as 0, so it is a warning that says the total is a lower
