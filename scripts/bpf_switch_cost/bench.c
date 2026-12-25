@@ -1,6 +1,9 @@
 // Two threads on one CPU wake each other over a pipe; prints ns per switch.
 // Driven by drive.py beside it (docs/design/linux-guarantee-chain.md, section 3).
-// Driven through a command FIFO: "<rounds> <cold 0|1>\n" -> result file line.
+// Driven through a command FIFO: "<rounds> <cold 0|1> <fill>\n" -> result file
+// line. With <fill> above 0, that many threads first run once on the CPU and end,
+// and both timed threads are created after them, so a helper whose thread table
+// they filled has no place for either.
 // argv[1] = work dir (cmd, result files), argv[2] = cpu, argv[3] = "fifo" to
 // wait until the process runs SCHED_FIFO (set from outside) first.
 #define _GNU_SOURCE
@@ -58,6 +61,22 @@ static double run(void) {
   close(p1[0]); close(p1[1]); close(p2[0]); close(p2[1]);
   return ns;
 }
+static void *once(void *arg) { return arg; }
+static void *timed(void *arg) {
+  *(double *)arg = run();
+  return 0;
+}
+static double run_full(int fill) {
+  pthread_t t;
+  double ns;
+  for (int i = 0; i < fill; i++) {
+    if (pthread_create(&t, 0, once, 0)) exit(3);
+    pthread_join(t, 0);
+  }
+  if (pthread_create(&t, 0, timed, &ns)) exit(3);
+  pthread_join(t, 0);
+  return ns;
+}
 int main(int argc, char **argv) {
   if (argc < 4) return 2;
   cpu = atoi(argv[2]);
@@ -81,8 +100,9 @@ int main(int argc, char **argv) {
     char line[128];
     while (fgets(line, sizeof line, f)) {
       if (!strncmp(line, "quit", 4)) return 0;
-      if (sscanf(line, "%ld %d", &rounds, &cold) != 2) continue;
-      double ns = run();
+      int fill;
+      if (sscanf(line, "%ld %d %d", &rounds, &cold, &fill) != 3) continue;
+      double ns = fill ? run_full(fill) : run();
       FILE *o = fopen(res, "a");
       fprintf(o, "%.1f\n", ns);
       fclose(o);

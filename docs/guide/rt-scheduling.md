@@ -1116,7 +1116,8 @@ has a CPU list. The Health page then reports:
 
 `play_log/<run>/rt_cpus.json` has everything counted, below those limits too,
 with the time of ordinary threads. Interrupts are not counted. The program adds
-60 to 160 ns to every context switch on the machine while the launch runs;
+20 to 170 ns to every context switch on the machine while the launch runs, and
+about 320 ns on a watched CPU that has more than 64 unplanned real-time threads;
 `realtime: { watch_cpus: off }` in the `--config` file turns it off. It needs a
 kernel with type information (`/sys/kernel/btf/vmlinux`), which some vendor
 kernels lack, and does not work inside a container.

@@ -15,8 +15,11 @@ round, so drift on the host falls on both. `fifo` runs the bench as a node of
 `play_launch launch --sched-apply strict` (source install/setup.bash, and set
 PLAY_LAUNCH to the binary), so its threads are SCHED_FIFO without a privilege
 of our own; that launch's CPU watch is off, so to the helper the bench is an
-unplanned real-time process, the path that looks up a slot. `ordinary` runs
-it plainly, the path that only adds time. Build the bench with
+unplanned real-time process, the path that looks up a slot. `fifo` also times
+`<name>-full`: FILL threads that ended just before hold every place in the
+helper's table, so each switch searches all of it and finds none. The helper's
+own totals are read to check that this happened. `ordinary` runs it plainly,
+the path that only adds time. Build the bench with
 `gcc -O2 -pthread -o bench bench.c`.
 """
 import json, os, signal, statistics, subprocess, sys, tempfile, time
@@ -26,6 +29,10 @@ if len(sys.argv) != 8:
 mode, helper, bench, cpu, other, reps, out = sys.argv[1:8]
 cpu, other, reps = int(cpu), int(other), int(reps)
 WARM, COLD = 200_000, 3_000
+FILL = 100  # more than the helper's SLOTS (watch.bpf.c)
+# The kernel is still taking down the arm before for a moment after its helper
+# ends; without this pause the bare arm, which starts at once, read 50 ns slow.
+SETTLE_S = 1
 PLAY = os.environ.get("PLAY_LAUNCH", "install/play_launch/lib/play_launch/play_launch")
 
 wd = tempfile.mkdtemp(prefix="swbench-", dir=os.environ.get("SCRATCH", None))
@@ -63,10 +70,10 @@ try:
         time.sleep(0.2)
     res = os.path.join(wd, "result")
 
-    def measure(rounds, cold):
+    def measure(rounds, cold, fill=0):
         n = len(open(res).read().split()) if os.path.exists(res) else 0
         with open(os.path.join(wd, "cmd"), "w") as f:
-            f.write(f"{rounds} {cold}\n")
+            f.write(f"{rounds} {cold} {fill}\n")
         while True:
             lines = open(res).read().split() if os.path.exists(res) else []
             if len(lines) > n:
@@ -76,7 +83,7 @@ try:
     def with_watch(cpus, fn):
         if cpus is None:
             return fn()
-        path, cpus = cpus
+        path, cpus, full = cpus
         h = subprocess.Popen([path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         h.stdin.write(json.dumps({"Start": {"cpus": cpus}}) + "\n")
         h.stdin.flush()
@@ -84,7 +91,16 @@ try:
         if "Ready" not in line:
             sys.exit(f"helper: {line!r}")
         try:
-            return fn()
+            result = fn()
+            h.stdin.write(json.dumps({"Read": {"planned": []}}) + "\n")
+            h.stdin.flush()
+            u = json.loads(h.stdout.readline())["Usage"][0]
+            named = sum(t["ns"] for t in u["real_time"])
+            if full and u["unnamed_ns"] < 9 * named:
+                sys.exit(f"the table was not full: unnamed {u['unnamed_ns']} ns, named {named} ns")
+            if not full and u["unnamed_ns"]:
+                sys.exit(f"a thread found no place: unnamed {u['unnamed_ns']} ns")
+            return result
         finally:
             h.stdin.close()
             h.wait(timeout=10)
@@ -92,8 +108,10 @@ try:
     helpers = dict(kv.split("=", 1) for kv in helper.split(","))
     arms = {"none": None}
     for name, path in helpers.items():
-        arms[f"{name}-watched"] = (path, [cpu])
-        arms[f"{name}-other"] = (path, [other])
+        arms[f"{name}-watched"] = (path, [cpu], False)
+        arms[f"{name}-other"] = (path, [other], False)
+        if mode == "fifo":
+            arms[f"{name}-full"] = (path, [cpu], True)
     samples = {(a, c): [] for a in arms for c in ("warm", "cold")}
     measure(WARM, 0)  # warm up
     order = list(arms)
@@ -101,7 +119,9 @@ try:
         k = r % len(order)
         for a in order[k:] + order[:k]:
             def both():
-                return measure(WARM, 0), measure(COLD, 1)
+                fill = FILL if a.endswith("-full") else 0
+                time.sleep(SETTLE_S)
+                return measure(WARM, 0, fill), measure(COLD, 1, fill)
             w, c = with_watch(arms[a], both)
             samples[(a, "warm")].append(w)
             samples[(a, "cold")].append(c)
