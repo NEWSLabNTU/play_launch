@@ -325,7 +325,7 @@ overrides:
 #   /planning/planner/replan: declared, but no matching traffic in this run
 ```
 
-It prints to stdout and never edits your platform file. Three things to know
+It prints to stdout and never edits your platform file. Four things to know
 before pasting:
 
 - **It reports two numbers.** `cost` is CPU time: the whole callback, up to the
@@ -334,6 +334,11 @@ before pasting:
   publish, so it holds preemption and DDS wakeup, and nothing after the publish. Seeing 3 ms of cost against 40 ms of response is
   normal on a loaded machine, and declaring the 40 would waste eight times the
   bandwidth the node actually needs.
+- **`budget` is per node.** Paths that run in one callback, such as two outcomes of one
+  subscription, count once, and the comment says so. Several callbacks are summed, since
+  a run cannot show whether they fall in one period. The analysis charges the node's
+  `budget` to each of its callbacks, so with several of them a bound is longer than it
+  must be (#291).
 - **`budget` is the observed MAXIMUM**, not p99. Under CBS an invocation
   that overruns its runtime is throttled until the next replenishment, so a p99
   budget turns the slowest 1% of invocations into a full-period stall.

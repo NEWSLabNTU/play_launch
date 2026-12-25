@@ -1030,15 +1030,18 @@ fn render(
                 }
             }
         }
-        let measured_paths = paths
-            .iter()
-            .filter(|r| matches!(r.outcome, Outcome::Measured(_)))
-            .count();
-        if measured_paths > 1 {
+        let callbacks = measure::by_callback(paths);
+        for group in callbacks.iter().filter(|g| g.len() > 1) {
+            let names: Vec<&str> = group.iter().map(|(r, _)| r.name.as_str()).collect();
+            body.push_str(&format!(
+                "    # {} are one callback, so budget counts it once\n",
+                names.join(" and ")
+            ));
+        }
+        if callbacks.len() > 1 {
             body.push_str(
-                "    # budget is the SUM of the per-path maxima: this node has more than one\n\
-                 \x20   # measurable path and a trace cannot say whether they fire in the same\n\
-                 \x20   # period. Conservative; split it if you know better.\n",
+                "    # budget is the SUM over this node's callbacks: a trace cannot say whether they\n\
+                 \x20   # run in the same period. Conservative; split it if you know better.\n",
             );
         }
         // Phase 59: emit the canonical spelling. `measure` writes a fragment
@@ -1455,6 +1458,7 @@ mod tests {
                 timer_published: None,
                 until_publish: None,
                 between: None,
+                callback: None,
             }),
         }
     }
@@ -1612,7 +1616,7 @@ mod tests {
             measured("/n", "b", 4_500_000),
         ]);
         assert!(out.contains("budget: 7500us"), "{out}");
-        assert!(out.contains("SUM of the per-path maxima"), "{out}");
+        assert!(out.contains("SUM over this node's callbacks"), "{out}");
     }
 
     #[test]
