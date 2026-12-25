@@ -391,6 +391,69 @@ pub fn dds_env_conditions(
         .collect()
 }
 
+/// Subscriptions whose discovery bound, from this run, is longer than the
+/// platform file's `discovery: { allowance }` (#264). A bound is an upper
+/// bound on discovery, never the discovery time; with no allowance stated
+/// nothing is judged.
+pub fn discovery_slow_conditions(
+    bounds: &[crate::interception::discovery::DiscoveryBound],
+    allowance_ms: Option<f64>,
+) -> Vec<Condition> {
+    let Some(allowance) = allowance_ms else {
+        return Vec::new();
+    };
+    let over: Vec<_> = bounds
+        .iter()
+        .filter(|b| b.bound_ms.is_some_and(|ms| ms > allowance))
+        .collect();
+    if over.is_empty() {
+        return Vec::new();
+    }
+    let worst: Vec<String> = over
+        .iter()
+        .take(5)
+        .map(|b| {
+            format!(
+                "{} on {} ({:.0} ms, from {})",
+                b.node.as_deref().unwrap_or(&b.member),
+                b.topic,
+                b.bound_ms.unwrap_or_default(),
+                match b.how {
+                    Some(crate::interception::discovery::How::FirstSamplePublish) => {
+                        "its first sample's publish".to_string()
+                    }
+                    _ => format!(
+                        "its first take less a {:.0} ms publish period",
+                        b.period_ms.unwrap_or_default()
+                    ),
+                }
+            )
+        })
+        .collect();
+    vec![Condition {
+        key: "discovery_slow".to_string(),
+        kind: "discovery_slow",
+        severity: Severity::Warning,
+        subject: Subject {
+            kind: "run",
+            name: "discovery".to_string(),
+        },
+        title: format!(
+            "{} subscription{} matched later than the stated discovery allowance ({allowance:.0} ms)",
+            over.len(),
+            if over.len() == 1 { "" } else { "s" }
+        ),
+        detail: format!(
+            "Upper bounds on discovery, counted from when both ends existed: {}{}. A first \
+             interval this long is not covered by `discovery: {{ allowance }}` in the platform \
+             file; `check --against` this run names the allowance it needs",
+            worst.join("; "),
+            if over.len() > 5 { "; ..." } else { "" }
+        ),
+        link: None,
+    }]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -530,67 +593,4 @@ mod tests {
             c[0].detail
         );
     }
-}
-
-/// Subscriptions whose discovery bound, from this run, is longer than the
-/// platform file's `discovery: { allowance }` (#264). A bound is an upper
-/// bound on discovery, never the discovery time; with no allowance stated
-/// nothing is judged.
-pub fn discovery_slow_conditions(
-    bounds: &[crate::interception::discovery::DiscoveryBound],
-    allowance_ms: Option<f64>,
-) -> Vec<Condition> {
-    let Some(allowance) = allowance_ms else {
-        return Vec::new();
-    };
-    let over: Vec<_> = bounds
-        .iter()
-        .filter(|b| b.bound_ms.is_some_and(|ms| ms > allowance))
-        .collect();
-    if over.is_empty() {
-        return Vec::new();
-    }
-    let worst: Vec<String> = over
-        .iter()
-        .take(5)
-        .map(|b| {
-            format!(
-                "{} on {} ({:.0} ms, from {})",
-                b.node.as_deref().unwrap_or(&b.member),
-                b.topic,
-                b.bound_ms.unwrap_or_default(),
-                match b.how {
-                    Some(crate::interception::discovery::How::FirstSamplePublish) => {
-                        "its first sample's publish".to_string()
-                    }
-                    _ => format!(
-                        "its first take less a {:.0} ms publish period",
-                        b.period_ms.unwrap_or_default()
-                    ),
-                }
-            )
-        })
-        .collect();
-    vec![Condition {
-        key: "discovery_slow".to_string(),
-        kind: "discovery_slow",
-        severity: Severity::Warning,
-        subject: Subject {
-            kind: "run",
-            name: "discovery".to_string(),
-        },
-        title: format!(
-            "{} subscription{} matched later than the stated discovery allowance ({allowance:.0} ms)",
-            over.len(),
-            if over.len() == 1 { "" } else { "s" }
-        ),
-        detail: format!(
-            "Upper bounds on discovery, counted from when both ends existed: {}{}. A first \
-             interval this long is not covered by `discovery: {{ allowance }}` in the platform \
-             file; `check --against` this run names the allowance it needs",
-            worst.join("; "),
-            if over.len() > 5 { "; ..." } else { "" }
-        ),
-        link: None,
-    }]
 }
