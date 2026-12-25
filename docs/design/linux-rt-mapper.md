@@ -54,16 +54,16 @@ it. So the mapper may use any heuristic, and a mistake in it can cost a bound bu
 not make a false one.
 
 **The mapper should prefer plans the checker can state.** The proofs cover more
-than play_launch's certificate writer uses. It writes format 1 with one periodic
-callback for each thread, and calls everything else *bounded, not proved*:
+than play_launch's certificate writer uses. It writes format 1, and calls everything
+else *bounded, not proved*:
 
 | Linux configuration | Proofs at 1d27bf4 | The writer today |
 |---|---|---|
 | `SCHED_FIFO`, one callback a thread, periodic | proved | writes it |
-| Callbacks ranked in one container thread (`RankedExecutor`) | one level, one slot for each queue, a rank for each callback; `waits` where a callback can wait one more pass | refuses (`SeveralCallbacks`) |
+| Callbacks ranked in one container thread (`RankedExecutor`) | one level, one slot for each queue, a rank for each callback; `waits` where a callback can wait one more pass | writes it (#240) |
 | The executor's own work after a callback | format 4: each task's tail cost, and a bound to the end of the callback | not stated |
 | Locks under a ceiling or priority inheritance | format 3 | charged as blocking, "not proved" |
-| A callback released by a message | a task with a period and a jitter, if both are given | refuses (`NotPeriodic`) |
+| A callback released by a message | a task with a period and a jitter, if both are given | writes it; *bounded*, with the arithmetic checked (#234) |
 | A plain mutex | refused, whoever takes it | NOT BOUNDED |
 | `SCHED_RR`, a budget, real-time throttling, `SCHED_DEADLINE` | outside the model | says so |
 
@@ -76,7 +76,12 @@ Two rows need care:
   consumer. rlm's `Check/Arrivals.lean` proves the propagation's fixed point and
   says that a run's arrivals satisfying it is **not proved there**. Until it is,
   such a certificate shows the numbers follow from the stated jitter, and the
-  verdict stays *bounded*, with that reason.
+  verdict stays *bounded*, with that reason. That holds for every callback on the CPU,
+  a more urgent timer too: `Obeys.releases` in rlm's `Rta/Levels.lean` is a premise about
+  every task. Where a callback and what sends its message run in one busy period, the
+  analysis counts the message with its cause, and its bound can be lower than the
+  stated jitter gives. The certificate leaves such a claim out: 2,884 of 11,681 on
+  random systems, and Lean refuses exactly those.
 - **Throttling.** With `sched_rt_runtime_us` at its default, no plan on that CPU
   is proved where the limit can engage (row R4 of the realization map). The mapper
   cannot fix this. It reports it.
@@ -288,11 +293,11 @@ only the building of that is Linux's.
 |---|---|---|
 | S1 (done) | Fixtures A and B; `sched_rta` callable on a candidate plan; the order search on fixed CPUs (steps 1, 3 to 5) | nothing |
 | S2 (done) | The comparison with every order | S1 |
-| S3 | Certificates for ranked callbacks in one thread | nothing |
+| S3 (done) | Certificates for ranked callbacks in one thread | nothing |
 | S4 (done) | Which middleware locks cross processes, and which holders sleep | a run on the laptop |
 | S5 (done) | Placement (steps 2 and 6), `isolated_cpus` read | S1 |
 | S6 | Host terms from the platform file | nothing |
-| S7 | Certificates for locks, tails and message-released callbacks | S4, section 6 |
+| S7 | Certificates for message-released callbacks (done), tails (rlm v0.3.69), a lock whose takers share a level (rlm v0.3.70), and locks with a protocol once a user states one | S4, section 6 |
 | S8 | The laptop comparison | S1 |
 
 S1 and S8 answer the main question early: does a searched order beat the rules on a

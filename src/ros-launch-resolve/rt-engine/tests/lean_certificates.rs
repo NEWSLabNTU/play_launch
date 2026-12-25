@@ -288,3 +288,89 @@ fn ranked_callbacks_are_cases_the_lean_checker_accepts() {
     assert!(less < total);
     assert_eq!(bare, 0);
 }
+
+/// #234: callbacks that messages release, stated by a period and a jitter.
+/// rlm's Lean checker accepts each claim the writer keeps and refuses each it
+/// drops, so none is dropped that could be stated.
+#[test]
+fn claims_beside_messages_are_kept_exactly_where_the_lean_checker_accepts_them() {
+    use ros_launch_rt_engine::{Arrival, Callback, Core, Dispatch, Fact, Release, Thread};
+    let mut x: u64 = 88_172_645_463_325_252;
+    let mut below = |n: u64| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x % n
+    };
+    let (mut lines, mut kept) = (Vec::new(), Vec::new());
+    let mut dropped = 0;
+    for n in 0..3_000 {
+        let thread = |name: &str, priority: u64, cost: u64, release: Release| Thread {
+            name: name.into(),
+            priority: priority as i32,
+            dispatch: Dispatch::AnyOrder,
+            callbacks: vec![Callback {
+                name: name.into(),
+                cost: Fact::Known(cost),
+                best: None,
+                releases: vec![release],
+                rank: 0,
+            }],
+            missing: Vec::new(),
+        };
+        let every = |period, jitter| Release::Every(Fact::Known(Arrival { period, jitter }));
+        let after = |by: &str, transit| Release::After {
+            callback: by.into(),
+            transit: Fact::Known(transit),
+        };
+        let (p, q) = (20 + below(80), 10 + below(100));
+        let threads = [
+            thread("a", below(5), 1 + below(p / 4), every(p, below(p))),
+            thread("b", below(5), 1 + below(p / 3), after("a", below(6))),
+            thread("c", below(5), 1 + below(p / 3), after("b", below(6))),
+            thread("d", below(5), 1 + below(q / 3), every(q, below(q))),
+        ];
+        let mut cores = vec![Core::default(), Core::default()];
+        for t in threads {
+            cores[usize::from(below(4) == 0)].threads.push(t);
+        }
+        let found = analyse(&cores);
+        for (k, core) in cores.iter().enumerate() {
+            let producer = Producer {
+                name: "ros-launch-rt-engine".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+            };
+            let premises = Premises {
+                budgeted: false,
+                suspends: false,
+            };
+            let id = format!("message-{n}-{k}");
+            // Refused where a sender is overloaded: its message has no jitter.
+            let Ok(all) = case(
+                &found.stated(core),
+                &found.verdicts[k],
+                &id,
+                producer,
+                premises,
+            ) else {
+                continue;
+            };
+            let out = all.clone().drop_unstated();
+            dropped += out.len();
+            kept.extend(all.claims.iter().map(|c| !out.contains(&c.task)));
+            lines.push(serde_json::to_string(&all).unwrap());
+        }
+    }
+    eprintln!("{} claims beside messages, {dropped} dropped", kept.len());
+    assert!(dropped > 1_000 && kept.len() > 5_000, "neither is rare");
+    let Ok(exe) = std::env::var("RTA_CHECK") else {
+        eprintln!("SKIP: lean-rta: $RTA_CHECK names no rta-check executable (messages)");
+        return;
+    };
+    let answers = ask(&exe, lines.join("\n") + "\n");
+    assert_eq!(answers.len(), kept.len(), "one answer per claim");
+    for (a, kept) in answers.iter().zip(&kept) {
+        assert_eq!(a["answer"] == "bounded", *kept, "{a}");
+    }
+    eprintln!("lean-rta: {} claims beside messages agree", kept.len());
+}

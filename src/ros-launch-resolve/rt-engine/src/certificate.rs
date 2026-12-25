@@ -106,7 +106,8 @@ pub enum Unfit {
     /// another. The model orders a whole level by rank, and no rank relates
     /// the callbacks of two threads.
     RanksInTie(String),
-    /// Released by another callback's message, or by several streams.
+    /// Released by several streams, or by another callback's message that
+    /// [`crate::Analysis::stated`] did not turn into a period and a jitter.
     NotPeriodic(String),
     /// A fact is missing, so there is nothing to claim.
     Missing(String),
@@ -260,6 +261,26 @@ pub fn case(
     })
 }
 
+impl Case {
+    /// Drop each claim that the checker's inequalities do not give, and return
+    /// the tasks of those dropped.
+    ///
+    /// For a core that [`crate::Analysis::stated`] changed. Where a callback
+    /// and what sends its message run in one busy period, the analysis counts
+    /// the message with its cause, and its window can be shorter than the one
+    /// a period and a jitter give. The bound holds; the certificate cannot
+    /// state why. On any other core a claim that fails is a defect of the
+    /// engine and must reach the checker, so this is not called there.
+    pub fn drop_unstated(&mut self) -> Vec<usize> {
+        let tasks = &self.facts.tasks;
+        let (kept, dropped) = std::mem::take(&mut self.claims)
+            .into_iter()
+            .partition::<Vec<_>, _>(|c| solves(tasks, c.task, &c.found, c.r));
+        self.claims = kept;
+        dropped.into_iter().map(|c| c.task).collect()
+    }
+}
+
 /// The core with each load of several pairs reduced to one, chosen so that
 /// its bounded verdicts are the given ones; `None` when no choice is.
 fn single_pair(core: &Core, verdicts: &[Verdict]) -> Option<Core> {
@@ -385,6 +406,45 @@ fn found(tasks: &[Task], i: usize, section: Ns, length: Ns) -> Found {
     }
 }
 
+/// The Lean `Solves` inequalities with `X = 0`, and `covers` for the
+/// actual release, on separate threads: a mirror of
+/// `Check.solves`. It is not the oracle; `lake exe rta-check` is, and
+/// `tests/lean_certificates.rs` compares the two.
+fn solves(tasks: &[Task], i: usize, w: &Found, r: Ns) -> bool {
+    let me = &tasks[i];
+    let ahead = |t: &Task| (t.level, t.rank) <= (me.level, me.rank);
+    let before = |m: usize| m != i && ahead(&tasks[m]);
+    // `Blocking`: every task that can hold this one's level once started.
+    if tasks
+        .iter()
+        .any(|t| t.threshold <= me.level && !ahead(t) && t.cost > w.blocking)
+    {
+        return false;
+    }
+    let preempts = |m: usize| m != i && tasks[m].level < me.level;
+    let competes = |m: usize| m == i || before(m);
+    let sum = |k: &dyn Fn(usize) -> bool, g: &dyn Fn(&Task) -> Ns| -> Ns {
+        (0..tasks.len())
+            .filter(|&m| k(m))
+            .map(|m| g(&tasks[m]))
+            .sum()
+    };
+    if w.length == 0 || w.blocking + sum(&competes, &|t| demand(t, w.length)) > w.length {
+        return false;
+    }
+    (0..eta(me, w.length) as usize).all(|q| {
+        let s = w.starts.get(q).copied().unwrap_or(0);
+        let f = w.ends.get(q).copied().unwrap_or(0);
+        w.blocking + q as Ns * me.cost + sum(&before, &|t| demand(t, s + 1)) <= s
+            && s + me.cost
+                + sum(&preempts, &|t| {
+                    demand(t, f).saturating_sub(demand(t, s + 1))
+                })
+                <= f
+            && f <= r + (q as Ns * me.period).saturating_sub(me.jitter)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -417,45 +477,6 @@ mod tests {
             name: "ros-launch-rt-engine".into(),
             version: "test".into(),
         }
-    }
-
-    /// The Lean `Solves` inequalities with `X = 0`, and `covers` for the
-    /// actual release, on separate threads: a mirror of
-    /// `Check.solves` for this module's own tests. It is not the oracle;
-    /// `lake exe rta-check` is.
-    fn solves(tasks: &[Task], i: usize, w: &Found, r: Ns) -> bool {
-        let me = &tasks[i];
-        let ahead = |t: &Task| (t.level, t.rank) <= (me.level, me.rank);
-        let before = |m: usize| m != i && ahead(&tasks[m]);
-        // `Blocking`: every task that can hold this one's level once started.
-        if tasks
-            .iter()
-            .any(|t| t.threshold <= me.level && !ahead(t) && t.cost > w.blocking)
-        {
-            return false;
-        }
-        let preempts = |m: usize| m != i && tasks[m].level < me.level;
-        let competes = |m: usize| m == i || before(m);
-        let sum = |k: &dyn Fn(usize) -> bool, g: &dyn Fn(&Task) -> Ns| -> Ns {
-            (0..tasks.len())
-                .filter(|&m| k(m))
-                .map(|m| g(&tasks[m]))
-                .sum()
-        };
-        if w.length == 0 || w.blocking + sum(&competes, &|t| demand(t, w.length)) > w.length {
-            return false;
-        }
-        (0..eta(me, w.length) as usize).all(|q| {
-            let s = w.starts.get(q).copied().unwrap_or(0);
-            let f = w.ends.get(q).copied().unwrap_or(0);
-            w.blocking + q as Ns * me.cost + sum(&before, &|t| demand(t, s + 1)) <= s
-                && s + me.cost
-                    + sum(&preempts, &|t| {
-                        demand(t, f).saturating_sub(demand(t, s + 1))
-                    })
-                    <= f
-                && f <= r + (q as Ns * me.period).saturating_sub(me.jitter)
-        })
     }
 
     #[test]
