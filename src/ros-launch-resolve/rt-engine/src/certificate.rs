@@ -18,14 +18,19 @@
 //! the claim allows.
 //!
 //! **What the checker's model can state.** Separate preemptive threads on one
-//! CPU, one callback each, released periodically with jitter: a thread is a
-//! task, its level its place by priority (0 the most urgent), rank 0, a
-//! threshold of its own level, a slot of its own. A load is a task too, just
+//! CPU, each callback released periodically with jitter: a callback is a
+//! task, its level its thread's place by priority (0 the most urgent), a
+//! threshold of its own level, a slot of its own. A thread's callbacks take
+//! ranks where play_launch's executor runs them ([`Dispatch::Ranked`]), 0 the
+//! most urgent. That executor looks at everything ready before each callback,
+//! so none waits one more pass (`waits`), and it takes one message at a time
+//! (`bursts`). One callback of a lower rank may be running when another is
+//! released, which is the claim's `blocking`. A load is a task too, just
 //! above the threads it delays. Every premise the checker reads is stated
 //! false, which is what such a core is; a core that does not fit is refused
 //! with the reason ([`Unfit`]), never written with a guess.
 
-use crate::{Arrival, Core, Fact, Ns, Outcome, Release, Verdict};
+use crate::{Arrival, Core, Dispatch, Fact, Ns, Outcome, Release, Verdict};
 use serde::Serialize;
 
 /// The case format this writes (`format` in rlm's document).
@@ -94,9 +99,13 @@ pub struct Found {
 /// Why a core cannot be stated in the checker's model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unfit {
-    /// A thread runs several callbacks: the checker's level of one worker
-    /// with ranks is not what an rclcpp executor is.
+    /// A thread runs several callbacks in an order nothing states: rclcpp's
+    /// own executor.
     SeveralCallbacks(String),
+    /// A thread that runs its callbacks by rank shares its priority with
+    /// another. The model orders a whole level by rank, and no rank relates
+    /// the callbacks of two threads.
+    RanksInTie(String),
     /// Released by another callback's message, or by several streams.
     NotPeriodic(String),
     /// A fact is missing, so there is nothing to claim.
@@ -122,6 +131,8 @@ pub struct Premises {
 
 /// The case for one core and its verdicts (in [`crate::analyse`]'s order).
 /// Only [`Outcome::Bounded`] verdicts become claims.
+///
+/// The tasks are the threads' callbacks, in the order given, then the loads.
 ///
 /// Threads at one priority share a level, each with a slot of its own and
 /// rank 0: `SCHED_FIFO` runs a started thread until it blocks and passes the
@@ -151,26 +162,37 @@ pub fn case(
             })
             .and_then(|single| case(&single, verdicts, id, producer, premises));
     }
-    // (urgency, cost, arrival): a thread's urgency is 2 * priority, a load's
-    // just above the threads it delays.
-    let mut work: Vec<(i64, Ns, Arrival, Option<String>)> = Vec::new();
+    // (urgency, rank, cost, arrival, name): a thread's urgency is
+    // 2 * priority, a load's just above the threads it delays.
+    let mut work: Vec<(i64, u32, Ns, Arrival, Option<String>)> = Vec::new();
     for t in &core.threads {
         if let Some(m) = t.missing.first() {
             return Err(Unfit::Missing(m.clone()));
         }
-        let [cb] = t.callbacks.as_slice() else {
+        if t.dispatch != Dispatch::Ranked && t.callbacks.len() > 1 {
             return Err(Unfit::SeveralCallbacks(t.name.clone()));
-        };
-        let cost = match &cb.cost {
-            Fact::Known(c) => *c,
-            Fact::Missing(m) => return Err(Unfit::Missing(m.clone())),
-        };
-        let arrival = match cb.releases.as_slice() {
-            [Release::Every(Fact::Known(a))] => *a,
-            [Release::Every(Fact::Missing(m))] => return Err(Unfit::Missing(m.clone())),
-            _ => return Err(Unfit::NotPeriodic(cb.name.clone())),
-        };
-        work.push((2 * t.priority as i64, cost, arrival, Some(cb.name.clone())));
+        }
+        let mut ranks: Vec<i64> = t.callbacks.iter().map(|c| c.rank).collect();
+        ranks.sort_unstable_by(|a, b| b.cmp(a));
+        ranks.dedup();
+        let tied = |o: &crate::Thread| o.name != t.name && o.priority == t.priority;
+        if ranks.len() > 1 && core.threads.iter().any(tied) {
+            return Err(Unfit::RanksInTie(t.name.clone()));
+        }
+        for cb in &t.callbacks {
+            let cost = match &cb.cost {
+                Fact::Known(c) => *c,
+                Fact::Missing(m) => return Err(Unfit::Missing(m.clone())),
+            };
+            let arrival = match cb.releases.as_slice() {
+                [Release::Every(Fact::Known(a))] => *a,
+                [Release::Every(Fact::Missing(m))] => return Err(Unfit::Missing(m.clone())),
+                _ => return Err(Unfit::NotPeriodic(cb.name.clone())),
+            };
+            let rank = ranks.iter().position(|&r| r == cb.rank).unwrap() as u32;
+            let urgency = 2 * t.priority as i64;
+            work.push((urgency, rank, cost, arrival, Some(cb.name.clone())));
+        }
     }
     for l in &core.loads {
         let (cost, arrival) = match &l.work {
@@ -178,7 +200,7 @@ pub fn case(
             Fact::Missing(m) => return Err(Unfit::Missing(m.clone())),
         };
         let urgency = l.above.map_or(i64::MAX, |p| 2 * p as i64 + 1);
-        work.push((urgency, cost, arrival, None));
+        work.push((urgency, 0, cost, arrival, None));
     }
     let blocking = core
         .blocking
@@ -194,9 +216,9 @@ pub fn case(
     let level_of = |u: i64| urgencies.iter().position(|&x| x == u).unwrap() as u32;
     let tasks: Vec<Task> = work
         .iter()
-        .map(|&(u, cost, a, _)| Task {
+        .map(|&(u, rank, cost, a, _)| Task {
             level: level_of(u),
-            rank: 0,
+            rank,
             threshold: level_of(u),
             cost,
             period: a.period,
@@ -208,7 +230,7 @@ pub fn case(
         })
         .collect();
     let mut claims = Vec::new();
-    for (i, (_, _, _, name)) in work.iter().enumerate() {
+    for (i, (.., name)) in work.iter().enumerate() {
         let Some(name) = name else { continue };
         let Some(v) = verdicts.iter().find(|v| &v.callback == name) else {
             continue;
@@ -291,16 +313,27 @@ fn demand(t: &Task, window: Ns) -> Ns {
 }
 
 /// The busy period of length `length` (the engine's window) and the least
-/// start and end of each of its jobs that meet `Rta.Solves`.
-fn found(tasks: &[Task], i: usize, blocking: Ns, length: Ns) -> Found {
+/// start and end of each of its jobs that meet `Rta.Solves`. `section` is what
+/// the core states as blocking.
+fn found(tasks: &[Task], i: usize, section: Ns, length: Ns) -> Found {
     let me = &tasks[i];
-    // `before`: a more urgent task, or one of this level (rank 0 each), runs
-    // ahead of a job that has not started. `preempts`: only a more urgent one
+    // A callback of this level and a lower rank that has started runs on.
+    let running = tasks
+        .iter()
+        .filter(|t| t.level == me.level && t.rank > me.rank)
+        .map(|t| t.cost)
+        .max()
+        .unwrap_or(0);
+    let blocking = section.saturating_add(running);
+    // `before`: a more urgent task, or one of this level and at least this
+    // rank, runs ahead of a job that has not started. `preempts`: only a more urgent one
     // runs once it has (threshold = level).
     let before: Vec<&Task> = tasks
         .iter()
         .enumerate()
-        .filter(|&(m, t)| m != i && t.level <= me.level)
+        .filter(|&(m, t)| {
+            m != i && (t.level < me.level || (t.level == me.level && t.rank <= me.rank))
+        })
         .map(|(_, t)| t)
         .collect();
     let preempts: Vec<&Task> = tasks
@@ -392,7 +425,15 @@ mod tests {
     /// `lake exe rta-check` is.
     fn solves(tasks: &[Task], i: usize, w: &Found, r: Ns) -> bool {
         let me = &tasks[i];
-        let before = |m: usize| m != i && tasks[m].level <= me.level;
+        let ahead = |t: &Task| (t.level, t.rank) <= (me.level, me.rank);
+        let before = |m: usize| m != i && ahead(&tasks[m]);
+        // `Blocking`: every task that can hold this one's level once started.
+        if tasks
+            .iter()
+            .any(|t| t.threshold <= me.level && !ahead(t) && t.cost > w.blocking)
+        {
+            return false;
+        }
         let preempts = |m: usize| m != i && tasks[m].level < me.level;
         let competes = |m: usize| m == i || before(m);
         let sum = |k: &dyn Fn(usize) -> bool, g: &dyn Fn(&Task) -> Ns| -> Ns {
@@ -527,6 +568,74 @@ mod tests {
             case(&core, &[], "x", producer(), NONE),
             Err(Unfit::SeveralCallbacks(_))
         ));
+    }
+
+    fn ranked(name: &str, priority: i32, callbacks: &[(i64, Ns, Ns)]) -> Thread {
+        let mut t = thread(name, priority, 1, 1, 0);
+        t.dispatch = Dispatch::Ranked;
+        let one = t.callbacks.remove(0);
+        t.callbacks = callbacks
+            .iter()
+            .enumerate()
+            .map(|(n, &(rank, cost, period))| Callback {
+                name: format!("{name}.{n}"),
+                cost: Fact::Known(cost),
+                releases: vec![Release::Every(Fact::Known(Arrival { period, jitter: 0 }))],
+                rank,
+                ..one.clone()
+            })
+            .collect();
+        t
+    }
+
+    /// play_launch's executor: one level, a rank and a slot per callback. The
+    /// most urgent one waits for the longest less urgent one that is running.
+    #[test]
+    fn a_ranked_thread_is_one_level_with_ranks() {
+        let core = Core {
+            threads: vec![
+                ranked("box", 5, &[(7, 2, 40), (3, 6, 60), (3, 4, 80), (-1, 5, 90)]),
+                thread("above", 9, 1, 10, 0),
+            ],
+            blocking: vec![Blocking {
+                name: "kernel".into(),
+                longest: Fact::Known(1),
+            }],
+            ..Default::default()
+        };
+        let verdicts = analyse(std::slice::from_ref(&core)).verdicts.remove(0);
+        let case = case(&core, &verdicts, "ranked", producer(), NONE).unwrap();
+        let place: Vec<(u32, u32)> = case.facts.tasks.iter().map(|t| (t.level, t.rank)).collect();
+        assert_eq!(place, [(1, 0), (1, 1), (1, 1), (1, 2), (0, 0)]);
+        assert_eq!(case.facts.slot, [0, 1, 2, 3, 4]);
+        let blocking: Vec<Ns> = case.claims.iter().map(|c| c.found.blocking).collect();
+        assert_eq!(blocking, [7, 6, 6, 1, 1]);
+        for c in &case.claims {
+            assert!(solves(&case.facts.tasks, c.task, &c.found, c.r), "{c:?}");
+            assert!(!solves(
+                &case.facts.tasks,
+                c.task,
+                &c.found,
+                c.found.ends[0] - 1
+            ));
+        }
+    }
+
+    #[test]
+    fn ranks_beside_a_tied_thread_are_refused() {
+        let two = |ranks: [i64; 2]| Core {
+            threads: vec![
+                ranked("box", 5, &[(ranks[0], 2, 40), (ranks[1], 6, 60)]),
+                thread("equal", 5, 1, 10, 0),
+            ],
+            ..Default::default()
+        };
+        assert!(matches!(
+            case(&two([1, 0]), &[], "x", producer(), NONE),
+            Err(Unfit::RanksInTie(n)) if n == "box"
+        ));
+        // With one rank there is no order to state.
+        assert!(case(&two([1, 1]), &[], "x", producer(), NONE).is_ok());
     }
 
     /// Two threads at one priority are one level, each its own slot: the

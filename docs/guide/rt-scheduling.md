@@ -1511,8 +1511,9 @@ held a callback for 692 ms.
 **Proved or bounded.** Under each bound the table says what backs it:
 
 - *proved*: the configuration is one rlm's response-time theorem covers
-  (`SCHED_FIFO`, one CPU per node, one periodic callback per node, nothing on
-  the CPU the theorem leaves out), with tied priorities run first-come. It is
+  (`SCHED_FIFO`, one CPU per node, one periodic callback per node, or
+  several periodic ones that play_launch's container runs by rank at a priority
+  no other thread has, and nothing on the CPU the theorem leaves out), with tied priorities run first-come. It is
   proved once the theorem's checker accepts the bound's certificate and a
   run keeps the premises the plan cannot show. `check` writes each CPU's
   certificate (`--certificates <file>`, rlm's `rta-check` format) and has
@@ -1529,8 +1530,8 @@ held a callback for 692 ms.
 - *bounded, not proved*: sound by standard response-time analysis, with the
   reason it is not proved: `SCHED_RR` among equals, real-time throttling that
   can engage, the fair server of 6.12 and later, a reservation, several CPUs,
-  a lock charged as blocking, or a node with several callbacks or one released
-  by a message.
+  a lock charged as blocking, a node with its own `main()` and several
+  callbacks, or a callback released by a message.
 - `NOT BOUNDED`: a fact is missing, as above.
 
 With `--format json` each kind is an info finding, `response-kind`.
