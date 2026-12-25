@@ -410,12 +410,27 @@ evidence = [
 [[property]]
 id = "P13"
 [property.static]
-status = "planned"
+status = "partial"
+note = "With the host's limit on real-time work read (`--host`), `check --explain` takes each CPU's most real-time work in a period from the response-time analysis: with the limit off and no fair server, a CPU it can fill is `best-effort-starved`, and missing costs are `best-effort-share-unbounded`, never 0; with the limit on, a CPU it reaches is `rt-throttle-engages` (P20). On 6.12 and later the kernel's fair server guarantees best-effort threads a share of each CPU, so `best-effort-starved` is not judged there. A CPU is judged as one, not each best-effort thread on it, and with the limit unread nothing is claimed."
+evidence = [
+  { kind = "rule", ref = "best-effort-starved" },
+  { kind = "rule", ref = "best-effort-share-unbounded" },
+  { kind = "rule", ref = "rt-throttle-engages" },
+  { kind = "test", ref = "best_effort_threads_starve_where_real_time_work_fills_a_cpu_with_no_limit" },
+]
+issues = [257]
 [property.runtime]
 status = "planned"
-note = "Linux's real-time throttling or fair server protects best-effort work, but play_launch neither reads nor requires either (P20)."
+note = "Linux's real-time throttling or fair server protects best-effort work; play_launch reads the throttle at launch and every minute (P20) but requires neither."
 [property.monitor]
-status = "planned"
+status = "partial"
+note = "On a run with a real-time plan, each best-effort member process that may run on a real-time CPU has its threads' schedstat read every 5 s: a thread that waited to run for 90% of the window and ran for 1% or less is `be_starved`. A kernel without the wait time (CONFIG_SCHED_INFO) is `be_starvation_unwatched`, never no starvation. A composable in a process of its own under `isolated` is not a member and is not read."
+evidence = [
+  { kind = "health", ref = "be_starved" },
+  { kind = "health", ref = "be_starvation_unwatched" },
+  { kind = "test", ref = "a_thread_that_waited_and_did_not_run_is_starved" },
+  { kind = "test", ref = "a_member_off_the_real_time_cpus_is_not_read_and_missing_is_not_zero" },
+]
 
 [[property]]
 id = "P14"
