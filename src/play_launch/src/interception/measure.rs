@@ -657,6 +657,12 @@ pub enum ArrivalUnmeasured {
 /// is given the cycle nearest to its distance from the first take; a missed
 /// cycle is skipped, and two takes in one cycle refuse the measurement.
 /// Raw: the largest lateness seen, with no margin.
+///
+/// Two limits, stated rather than fixed. A take more than half a period
+/// late is placed in the next cycle and reads as early, so the figure holds
+/// only for lateness under half a period. And the figure is a spread from
+/// the least late take, not a lateness from the tick itself: the grid's
+/// origin is unknown, so a constant delay on every take reads 0.
 pub fn arrival_jitter(takes: &[u64], period_ns: f64) -> Result<TakeJitter, ArrivalUnmeasured> {
     if takes.len() < 2 || period_ns <= 0.0 {
         return Err(ArrivalUnmeasured::TooFewTakes);
