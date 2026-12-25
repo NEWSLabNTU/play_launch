@@ -1344,6 +1344,35 @@ platform file states that the analysis does not charge yet (`overheads`,
 `middleware_locks` there carries no protocol, so it bounds no wait until
 `--host` names one.
 
+The platform file can also state what the host must be for the bound to
+hold, under `requires.posix`. These are premises: checked, never charged.
+
+```yaml
+requires:
+  posix:
+    rt_cores: [2, 3]
+    tick_us: none               # nohz_full on the real-time cores
+    linux:
+      preempt_rt: true
+      kernel: ">= 6.1"
+      rt_throttle: off          # sched_rt_runtime_us = -1
+      interrupts_off_rt_cores: true
+      governor: performance
+      memlock: unlimited
+      swap: off
+```
+
+With a run's `host_model.json` given (`--host`), `check` compares each one
+with what the run recorded and reports one the host does not meet as
+`warning[host-premise-unmet]`, naming the fact and where it was read; the
+real-time throttle comes first, since it is the one most often left on.
+`check --explain` lists every premise as met, NOT MET or unknown. A premise
+the host model cannot answer (the fair server on 6.12 and later is readable
+only as root; the preemption mode of a kernel that is not PREEMPT_RT; the
+tick period) is listed as unknown and reported in one
+`host-premise-unchecked` note, never taken as met. Without `--host` every
+premise is unchecked.
+
 A `cost` is the most CPU time in any window of `period`, on one CPU.
 `interrupts` and `middleware_threads` may instead list several such pairs
 measured on the same work, `windows: [{ cost, period }, ...]`, with one

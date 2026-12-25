@@ -71,6 +71,22 @@ struct Model {
     /// The online CPUs of each core that has several.
     #[serde(default)]
     core_siblings: Vec<Vec<u32>>,
+    /// Each cpufreq governor, to the CPUs it runs.
+    #[serde(default)]
+    governor: BTreeMap<String, Vec<u32>>,
+    /// Interrupts that fired since boot, and the CPUs each runs on.
+    #[serde(default)]
+    interrupts: Vec<Interrupt>,
+}
+
+/// An interrupt line of the host model.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Interrupt {
+    pub irq: u32,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub cpus: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -520,6 +536,36 @@ impl Host {
 
     fn value(&self, name: &str) -> Option<&str> {
         self.model.as_ref()?.facts.get(name)?.value.as_deref()
+    }
+
+    /// Whether a run's host model was given (`--host host_model.json`).
+    pub fn has_model(&self) -> bool {
+        self.model.is_some()
+    }
+
+    /// A fact of the host model, as read.
+    pub fn fact(&self, name: &str) -> Option<&str> {
+        self.value(name)
+    }
+
+    /// Each cpufreq governor, to the CPUs it runs.
+    pub fn governors(&self) -> Option<&BTreeMap<String, Vec<u32>>> {
+        self.model.as_ref().map(|m| &m.governor)
+    }
+
+    /// The interrupts the run saw fire, with their CPUs.
+    pub fn interrupts(&self) -> &[Interrupt] {
+        self.model.as_ref().map_or(&[], |m| &m.interrupts)
+    }
+
+    /// Whether the kernel is PREEMPT_RT.
+    pub fn is_preempt_rt(&self) -> bool {
+        self.preempt_rt()
+    }
+
+    /// Whether the kernel release is at least `major.minor`.
+    pub fn release_at_least(&self, major: u32, minor: u32) -> bool {
+        self.release().is_some_and(|r| r >= (major, minor))
     }
 
     /// `(major, minor)`.

@@ -355,8 +355,8 @@ Applied scheduling: every thread or task runs with its planned policy, priority 
 
 Host premises: the platform meets what the timing results assume (preemption model, real-time throttling, interrupts, CPU frequency, memory residency).
 
-- **Checked before it runs: partly.** `check --explain` names each assumption and whether anything backs it. The host terms a bound charges come from the platform file's `measured.posix` as well as `--host`, which wins term by term; a term the two state differently is printed with both values. The host's facts are not yet compared with the premises the plan was made for (`requires.posix`); designed in `docs/design/host-model-and-rta.md`.
-  Evidence: `check_takes_host_terms_from_the_platform_file_and_shows_a_different_one` (test).
+- **Checked before it runs: partly.** `check --explain` names each assumption and whether anything backs it. The host terms a bound charges come from the platform file's `measured.posix` as well as `--host`, which wins term by term; a term the two state differently is printed with both values. Each premise the platform file's `requires.posix` states (the real-time throttle first, PREEMPT_RT, the kernel range, interrupts on the real-time cores, the governor, locked memory, swap, cores, the tick) is compared with the host model a run recorded (`--host`): one not met is `host-premise-unmet`, one the model cannot answer (the fair server on 6.12 and later, the preemption mode of a kernel that is not PREEMPT_RT, CONFIG_HZ) is `host-premise-unchecked`, never met.
+  Evidence: `check_takes_host_terms_from_the_platform_file_and_shows_a_different_one` (test), `check_names_each_host_premise_the_host_does_not_meet` (test).
   Open: [#35](https://github.com/nano-ros-project/play_launch/issues/35).
 - **Enforced while it runs: partly.** Only memory: real-time nodes are locked in RAM when the locked-memory limit is unlimited, or on request. The kernel, the frequency and the interrupts are left as they are.
   Evidence: `only_real_time_nodes_have_their_memory_locked` (test).
