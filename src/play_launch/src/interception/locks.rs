@@ -36,13 +36,16 @@ const SO_ENV: &str = "PLAY_LAUNCH_LOCKS_SO";
 const SO_NAME: &str = "libplay_launch_locks.so";
 
 /// The preload library that measures, or why `interception.locks` is
-/// refused: it is built and tested on x86_64 only so far, and a configured
-/// measurement is never dropped in silence.
+/// refused: it is built for x86_64 and aarch64, the two architectures
+/// play_launch ships, and a configured measurement is never dropped in
+/// silence. It reads no pthread internals; what differs between the two is
+/// the version of the condition-wait symbols it forwards to (`locks.c`,
+/// `COND_VERSION`: GLIBC_2.3.2 on x86_64, GLIBC_2.17, the only one, on
+/// aarch64, per glibc's abilists for 2.35 and 2.39).
 pub fn preload_library() -> eyre::Result<std::path::PathBuf> {
-    if !cfg!(target_arch = "x86_64") {
+    if !cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
         eyre::bail!(
-            "interception.locks is measured on x86_64 only so far; it is not yet built and \
-             tested on {}",
+            "interception.locks is built for x86_64 and aarch64 only; not for {}",
             std::env::consts::ARCH
         );
     }

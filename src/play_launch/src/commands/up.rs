@@ -1135,6 +1135,28 @@ pub(crate) async fn play(
         );
     }
 
+    // `interception.locks` measures only the real-time processes, through
+    // interception; a configured measurement that has none to measure is
+    // said so, never dropped in silence.
+    if runtime_config.interception.locks != crate::cli::config::LockHolds::Off {
+        let why = if !model_plan
+            .as_ref()
+            .is_some_and(|p| p.real_time_nodes().next().is_some())
+        {
+            Some("the plan has no real-time node (give one with --sched)")
+        } else if common.sched_opts.sched_apply
+            == crate::execution::sched_apply::SchedApplyMode::Off
+        {
+            Some("--sched-apply is off")
+        } else if interception_consumers.is_empty() {
+            Some("interception is off")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            warn!("interception.locks measures nothing in this run: {why}");
+        }
+    }
     let (sched_plan, sched_helper, sched_helper_join) = if let Some(mut plan) = model_plan {
         // Phase 44.4 §4: chain-member composable nodes co-located in a
         // non-isolated container can't receive distinct priorities —

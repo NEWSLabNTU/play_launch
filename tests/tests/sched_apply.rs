@@ -1437,6 +1437,52 @@ fn a_real_time_callback_that_blocks_or_overruns_is_reported() {
     let _ = proc.try_wait();
 }
 
+/// `interception.locks` with no real-time node to measure says so: a
+/// configured measurement is never dropped in silence (#223).
+#[test]
+fn a_lock_measurement_with_nothing_to_measure_says_so() {
+    let env = fixtures::install_env();
+    let work = tempfile::TempDir::new().unwrap();
+    let launch = work.path().join("one.launch.xml");
+    std::fs::write(
+        &launch,
+        "<launch><node pkg=\"demo_nodes_cpp\" exec=\"talker\" name=\"talker\"/></launch>",
+    )
+    .unwrap();
+    let config = work.path().join("config.yaml");
+    std::fs::write(&config, "interception:\n  locks: wall\n").unwrap();
+    let mut cmd = fixtures::play_launch_cmd(&env);
+    cmd.current_dir(work.path())
+        .args([
+            "launch",
+            "--disable-web-ui",
+            "--interception",
+            "on",
+            "--config",
+        ])
+        .arg(&config)
+        .arg(&launch)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let _proc = ManagedProcess::spawn(&mut cmd).expect("spawn play_launch");
+    let log = work.path().join("play_log/latest/play_launch.log");
+    let start = std::time::Instant::now();
+    loop {
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        if text.contains(
+            "interception.locks measures nothing in this run: the plan has no real-time node",
+        ) {
+            break;
+        }
+        assert!(
+            start.elapsed().as_secs() < 30,
+            "no warning in {}:\n{text}",
+            log.display()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 /// #124 (a): with `interception.locks: cpu`, the real-time processes report
 /// how long the middleware held each lock, attributed to its library, as the
 /// largest seen. A talker and a listener under SCHED_FIFO, on Fast DDS.

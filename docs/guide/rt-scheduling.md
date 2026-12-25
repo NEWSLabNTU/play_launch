@@ -1409,8 +1409,9 @@ hold about 1.6 ms, at startup. A lock taken by code of another library
 (inside `libstdc++.so`) is attributed to that one, or not seen. The
 measuring is a library of its own (`libplay_launch_locks.so`), preloaded only
 into those processes and only when asked, so nothing else has pthread's
-calls interposed. It is built and tested on x86_64 only so far; elsewhere
-`interception.locks` is refused, never dropped in silence.
+calls interposed. It is built for x86_64 and aarch64, the two architectures
+play_launch ships; elsewhere `interception.locks` is refused, never dropped
+in silence.
 
 **Reservations** (`reservations: required`) are analysed together, by earliest
 deadline across their partition: a node's callback ends within its
