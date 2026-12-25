@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<!-- rlm K55 (play_launch #190): visibility re-judged on the merged launch tree.
+     perception exports /v/objects and keeps /v/debug inside; mapping is closed
+     and holds a node no contract states, so /v/grid's closure is unknown. -->
+<launch>
+  <node pkg="demo_nodes_cpp" exec="listener" name="planner" namespace="/v"/>
+  <include file="$(dirname)/perception.launch.xml"/>
+  <include file="$(dirname)/mapping.launch.xml"/>
+</launch>

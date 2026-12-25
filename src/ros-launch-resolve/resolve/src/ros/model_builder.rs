@@ -1570,6 +1570,10 @@ pub fn build_system_model(
         );
     }
 
+    // rlm K55: a non-public name's bounding scope, as its model scope key,
+    // and its closure over the merged tree (`super::visibility`).
+    let visibility_of = |b: Option<&super::visibility::Bound>| b.map(|b| scope_key(Some(b.scope)));
+    let closed_of = |b: Option<&super::visibility::Bound>| b.map(|b| b.closed.clone());
     for (fqn_t, t) in &index.topics {
         structure.topics.insert(
             fqn_t.clone(),
@@ -1585,7 +1589,8 @@ pub fn build_system_model(
                     .iter()
                     .map(|e| resolve_endpoint_ref(&structure.nodes, e))
                     .collect(),
-                ..Default::default()
+                visibility: visibility_of(index.visibility.topics.get(fqn_t)),
+                closed: closed_of(index.visibility.topics.get(fqn_t)),
             },
         );
         let source_latency_ms = index
@@ -1692,7 +1697,8 @@ pub fn build_system_model(
                     .iter()
                     .map(|e| resolve_endpoint_ref(&structure.nodes, e))
                     .collect(),
-                ..Default::default()
+                visibility: visibility_of(index.visibility.services.get(fqn_s)),
+                closed: closed_of(index.visibility.services.get(fqn_s)),
             },
         );
     }
@@ -1723,7 +1729,8 @@ pub fn build_system_model(
                     .iter()
                     .map(|e| resolve_endpoint_ref(&structure.nodes, e))
                     .collect(),
-                ..Default::default()
+                visibility: visibility_of(index.visibility.actions.get(fqn_a)),
+                closed: closed_of(index.visibility.actions.get(fqn_a)),
             },
         );
     }

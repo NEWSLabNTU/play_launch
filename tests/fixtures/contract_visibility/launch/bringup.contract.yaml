@@ -1,0 +1,11 @@
+# The root is open: the planner, outside both closed scopes, reads the one
+# topic perception exports.
+nodes:
+  planner:
+    sub:
+      objects: {}
+
+topics:
+  /v/objects:
+    type: std_msgs/msg/String
+    sub: [planner/objects]

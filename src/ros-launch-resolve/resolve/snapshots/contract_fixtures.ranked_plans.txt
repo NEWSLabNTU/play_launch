@@ -6338,6 +6338,21 @@ RankedPlan {
     items: [],
     warnings: [],
 }
+== contract_visibility/launch/bringup.launch.xml
+RankedPlan {
+    items: [],
+    warnings: [],
+}
+== contract_visibility/launch/mapping.launch.xml
+RankedPlan {
+    items: [],
+    warnings: [],
+}
+== contract_visibility/launch/perception.launch.xml
+RankedPlan {
+    items: [],
+    warnings: [],
+}
 == contract_w1d/launch/bringup.launch.xml
 RankedPlan {
     items: [

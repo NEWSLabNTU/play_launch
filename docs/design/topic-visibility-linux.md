@@ -1,7 +1,8 @@
 # Topic visibility and locality on Linux
 
-Status: **draft** (2026-11-09). Implements, for the Linux realizer, the
-contract grammar in ros-launch-manifest `docs/design/visibility-and-exports.md`.
+Status: **draft** (2026-11-09); work item 1 **implemented** (2026-12-24,
+#190, against rlm K55). Implements, for the Linux realizer, the contract
+grammar in ros-launch-manifest `docs/design/visibility-and-exports.md`.
 The board realizer's companion is nano-ros RFC-0125.
 
 ## What the contract gives us
@@ -15,6 +16,27 @@ class per topic: `local`, `host`, `bounded(<scope>)` or `open`.
 play_launch is the realizer that knows the `grouping` on Linux: which nodes
 share a process (a component container) and which host each process runs on.
 This document says what play_launch does with each class.
+
+## Scopes on the merged tree (#190)
+
+play_launch judges no K55 rule and derives no closure itself. It builds
+rlm's `types::visibility::MergedView` of the merged launch tree and calls
+rlm's `findings_merged` (the diagnostics) and `wiring_facts` (the model's
+`visibility` and `closed`, through `model::Closure`), rlm #133. The view's
+scopes are the launch tree's file scopes, named by their model scope keys
+along the include chain; a contract's root `exports:` closes its file
+scope. Uses are every endpoint of the merged wiring, remap-derived ones
+included. A scope's `unstated_endpoints` are its launch nodes no contract
+fully states: no contract, no endpoint stated, or a launch remap to a name
+its contract never wires. rlm's per-file rules still run on each contract
+and remain the only judgment of inline `includes:` scopes.
+
+**Unknown closure is never closed.** Every consumer of the model's
+`closed` (play_launch's realizer, nano-ros, any tool) must treat
+`closed: { unknown_endpoints }` exactly as `closed: false`: the name is
+open, and no optimization or restriction that assumes closure may apply.
+Only `closed: true` licenses one. `model::locality` already answers `open`
+for it; a consumer that reads the field directly must do the same.
 
 ## Grouping: containers follow the scopes
 
@@ -98,6 +120,11 @@ into `open` shows up as a diff of this report in review.
 ## Work
 
 1. Read `visibility`/`closed` from the model; call the shared `locality()`.
+   Done (#190): `ros::visibility` builds rlm's `MergedView` of the merged
+   tree and fills both fields from rlm's `wiring_facts` (findings from
+   `findings_merged`), and `linux_localities`
+   calls `model::locality` with containers as the grouping and one host as
+   the placement. No consumer reads the classes yet (items 2 to 5).
 2. Container derivation for `compose_internal` scopes.
 3. Boundary config generation (zenohd ACL first, then bridges).
 4. Monitor violation + suggestion reports.
