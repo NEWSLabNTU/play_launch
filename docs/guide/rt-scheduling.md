@@ -1327,9 +1327,10 @@ measured:
       - name: nic
         handler:          { max: 12us, source: measured, n: 10000, run: osnoise }
         min_interarrival: { min: 1ms,  source: measured, n: 10000, run: osnoise }
-    middleware_threads:         # a `cost` in any `window`, or a sporadic
-      cost:   { max: 200us, source: measured, n: 900, run: "trace-cmd 15 min" }
-      window: { min: 10ms,  source: measured, n: 900, run: "trace-cmd 15 min" }
+    middleware_threads:         # sporadic; rlm's rate-limited form is a cost per window
+      cost:             { max: 200us, source: measured, n: 900, run: "trace-cmd 15 min" }
+      min_interarrival: { min: 10ms,  source: measured, n: 900, run: "trace-cmd 15 min" }
+      jitter:           { max: 9800us, source: measured, n: 900, run: "trace-cmd 15 min" }
       above: all
 ```
 
