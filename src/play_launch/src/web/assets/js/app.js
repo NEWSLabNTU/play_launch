@@ -1,6 +1,7 @@
 // play_launch web UI — Preact app entry point.
 
 import { render } from './vendor/preact.module.js';
+import { useState, useEffect } from './vendor/hooks.module.js';
 import { html } from './html.js';
 import * as store from './store.js';
 import './sse.js'; // side-effect: connects SSE, populates store
@@ -11,7 +12,6 @@ import { RightPanel } from './components/RightPanel.js';
 import { GraphPanel } from './components/GraphPanel.js';
 import { PanelResizer } from './components/PanelResizer.js';
 import { DiagnosticsView } from './components/DiagnosticsView.js';
-import { GraphView } from './components/GraphView.js';
 import { LaunchTreeView } from './components/LaunchTreeView.js';
 import { LaunchPanel } from './components/LaunchPanel.js';
 import { EntitiesView } from './components/EntitiesView.js';
@@ -34,6 +34,46 @@ window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', e =
         document.documentElement.setAttribute('data-theme', t);
     }
 });
+
+/**
+ * The Graph page, loaded the first time it is opened (#272). GraphView
+ * brings Cytoscape and ELK (about 0.6 MB of the 0.8 MB a first load fetched
+ * on a slow link), and no other page uses them, so they are fetched only
+ * then, and kept for the rest of the session.
+ */
+let graphView = null;
+function LazyGraphView() {
+    const [View, setView] = useState(() => graphView);
+    // The failure, when the import did not complete (a slow or dropped link
+    // is the likely case), and how many tries so far: a retry bumps it.
+    const [failed, setFailed] = useState(null);
+    const [attempt, setAttempt] = useState(0);
+    useEffect(() => {
+        if (View) return undefined;
+        let live = true;
+        setFailed(null);
+        // A retry asks for the module again under another URL: a failed
+        // dynamic import is cached by the browser for that URL.
+        const url = attempt === 0 ? './components/GraphView.js' : `./components/GraphView.js?retry=${attempt}`;
+        import(url).then((m) => {
+            graphView = m.GraphView;
+            if (live) setView(() => m.GraphView);
+        }).catch((err) => {
+            console.error('[graph] the graph view did not load:', err);
+            if (live) setFailed(String((err && err.message) || err));
+        });
+        return () => { live = false; };
+    }, [attempt]);
+    if (View) return html`<${View} />`;
+    if (failed) {
+        return html`
+            <div class="graph-loading graph-load-failed">
+                <div>The graph did not load: ${failed}</div>
+                <button class="graph-btn" onClick=${() => setAttempt((n) => n + 1)}>Try again</button>
+            </div>`;
+    }
+    return html`<div class="graph-loading">Loading the graph…</div>`;
+}
 
 /** Blocking overlay shown when SSE connection is lost (not on initial load). */
 function ConnectionOverlay() {
@@ -92,7 +132,7 @@ function App() {
             </div>
             ${view === 'graph' && html`
                 <div class="left-panel graph-container ${isOpen ? 'with-sidebar' : ''}">
-                    <${GraphView} />
+                    <${LazyGraphView} />
                 </div>
             `}
             <div class="left-panel ${isOpen ? 'with-sidebar' : ''}"

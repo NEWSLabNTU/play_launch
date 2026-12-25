@@ -441,3 +441,15 @@
         display: none;
     }
 }
+
+/* Shown while the Graph page's code loads, on its first opening (#272). */
+.graph-loading {
+    padding: 2rem;
+    color: var(--text-secondary, #6b7280);
+}
+.graph-load-failed {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    align-items: flex-start;
+}
