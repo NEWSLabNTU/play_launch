@@ -1067,7 +1067,8 @@ reports each CPU whose real-time work can fill a period
 (`best-effort-starved`), says when that is not known because a cost is missing
 (`best-effort-share-unbounded`), and, with the limit on, each CPU whose
 real-time work reaches it, where the kernel would stop a real-time node partway
-(`rt-throttle-engages`). On a 6.12 or later kernel the fair server guarantees
+(`rt-throttle-engages`). Without the limit read, it says the share was not
+judged (`best-effort-share-unread`, info). On a 6.12 or later kernel the fair server guarantees
 ordinary threads a share of each CPU, so `best-effort-starved` is not judged
 there. While a run goes, the Health page reports a best-effort node whose
 thread waited to run for most of 5 s and barely ran (`be_starved`), for nodes

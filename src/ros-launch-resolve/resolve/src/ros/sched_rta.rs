@@ -310,6 +310,9 @@ pub enum ShareVerdict {
     Throttled { runtime: Ns, period: Ns },
     /// Not bounded: these facts are missing.
     Unbounded { missing: Vec<String> },
+    /// Not judged: the host's limit on real-time work was not read, so
+    /// whether anything keeps a share for best-effort threads is unknown.
+    Unread,
 }
 
 /// `premises.json` of a run (play_launch's `health::premises`, format 1).
@@ -524,8 +527,21 @@ impl<'a> Builder<'a> {
             }
             return out;
         }
-        if self.host.fact("rt_runtime_us").map(str::trim) != Some("-1") {
-            return out;
+        match self.host.fact("rt_runtime_us").map(str::trim) {
+            Some("-1") => {}
+            // Unread: said once, unless the kernel keeps a share anyway.
+            None if !cores.is_empty()
+                && !cores
+                    .iter()
+                    .any(|c| c.loads.iter().any(|l| l.name == FAIR_SERVER_NAME)) =>
+            {
+                out.push(CpuShare {
+                    cpu: None,
+                    verdict: ShareVerdict::Unread,
+                });
+                return out;
+            }
+            _ => return out,
         }
         let period = self
             .host
@@ -2180,6 +2196,17 @@ impl Responses {
                         ms(*period)
                     ),
                 ),
+                ShareVerdict::Unread => Diagnostic {
+                    rule_id: "best-effort-share-unread".into(),
+                    severity: Severity::Info,
+                    path: "overrides".into(),
+                    span: None,
+                    message: "what real-time work leaves for best-effort threads is not judged: \
+                              the host's limit on real-time work (sched_rt_runtime_us) was not \
+                              read. Pass `--host` with the host_model.json of a run on the \
+                              target"
+                        .into(),
+                },
                 ShareVerdict::Unbounded { missing } => Diagnostic {
                     rule_id: "best-effort-share-unbounded".into(),
                     severity: Severity::Info,
@@ -3447,7 +3474,12 @@ topics:
         let mut unread = hosts::model("6.8.0-rt", true, -1);
         unread = unread.replace("\"rt_runtime_us\":{\"value\":\"-1\"},", "");
         assert!(!unread.contains("rt_runtime_us"), "{unread}");
-        assert!(share_rules(&with(&full, unread)).is_empty());
+        let found = share_rules(&with(&full, unread));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].starts_with("best-effort-share-unread: "),
+            "said, not claimed: {found:?}"
+        );
     }
 
     /// Realization map 5.3: a run's premises back a proved bound for that
