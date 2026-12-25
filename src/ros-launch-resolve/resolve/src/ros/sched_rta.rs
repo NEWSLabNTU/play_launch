@@ -135,10 +135,6 @@ pub const CLIENT_RESPONSE_PREMISE: &str = "a client's response callback is relea
     every run of each server of its service, though a server answers one client per run, so \
     with several clients of one server its bound counts responses meant for the others";
 
-/// What a client's response callback does not cover (GitHub #35).
-pub const CLIENT_BLOCKING_PREMISE: &str = "a callback waits for a service's response only \
-    where its contract says `call: blocking`, which gets no bound";
-
 fn up(ms: f64) -> Ns {
     (ms * MS).ceil() as Ns
 }
@@ -209,6 +205,9 @@ pub struct PathResponse {
     /// The one thing between a bounded path and a proof is a callback on its
     /// CPU that a message releases (#234).
     pub message: Option<Message>,
+    /// The clients, as `<node>/cli.<endpoint>`, that the bound takes not to
+    /// wait for their answer, though no contract says so (#265).
+    pub assumes: Vec<String>,
 }
 
 /// What the certificate says of a bound on a CPU where a message releases a
@@ -267,6 +266,8 @@ pub struct ChainResponse {
     pub best_ms: Option<f64>,
     /// The chain's `max_jitter`, if it states one.
     pub max_jitter_ms: Option<f64>,
+    /// As [`PathResponse::assumes`].
+    pub assumes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -871,12 +872,7 @@ impl<'a> Builder<'a> {
     /// partway through a callback can delay the threads below it by more than
     /// its execution time says.
     fn waits(&self, node: &str) -> Vec<String> {
-        let what = |ep: &str| {
-            format!(
-                "how long {node} waits for the answer of `cli.{ep}`: its contract says \
-                 `call: blocking`, and a wait inside a callback is not analysed"
-            )
-        };
+        let what = |ep: &str| wait_of(node, ep);
         let clients = self.graph.nodes.get(node).map(|n| &n.clients);
         let services = clients
             .into_iter()
@@ -1637,6 +1633,14 @@ fn no_cpu(executor: &str) -> String {
     )
 }
 
+/// What is missing where a callback of `node` waits for client `ep`'s answer.
+fn wait_of(node: &str, ep: &str) -> String {
+    format!(
+        "how long {node} waits for the answer of `cli.{ep}`: its contract says `call: \
+         blocking`, and a wait inside a callback is not analysed"
+    )
+}
+
 /// The longest a message from `from` takes to `to`, and what is missing for
 /// that to be a bound.
 fn transport(
@@ -1731,16 +1735,48 @@ pub fn responses(
     ranks: &CallbackRanks,
 ) -> Responses {
     let graph = build_global_graph(index);
-    responses_of(
-        index,
-        &graph,
-        &plan.plan,
-        &plan.target,
-        budgets,
-        host,
-        containers,
-        ranks,
-    )
+    let of = |index: &ManifestIndex, graph: &GlobalDataflowGraph| {
+        let (plan, target) = (&plan.plan, &plan.target);
+        responses_of(index, graph, plan, target, budgets, host, containers, ranks)
+    };
+    let mut out = of(index, &graph);
+    let (index, graph, unstated) = as_if_waiting(index, graph);
+    if !unstated.is_empty() && !out.paths.is_empty() {
+        out.name_unstated_calls(&of(&index, &graph), &unstated);
+    }
+    out
+}
+
+/// The same contracts with every client that states no `call` made to wait,
+/// and what is then missing for each, with the client's name.
+fn as_if_waiting(
+    index: &ManifestIndex,
+    mut graph: GlobalDataflowGraph,
+) -> (ManifestIndex, GlobalDataflowGraph, BTreeMap<String, String>) {
+    let mut index = index.clone();
+    let mut unstated = BTreeMap::new();
+    let mut note = |node: &str, ep: &str| {
+        unstated.insert(wait_of(node, ep), format!("{node}/cli.{ep}"));
+    };
+    for (fqn, n) in &mut graph.nodes {
+        for (ep, c) in n.clients.iter_mut().filter(|(_, c)| c.call.is_none()) {
+            c.call = Some(CallMode::Blocking);
+            note(fqn, ep);
+        }
+    }
+    for action in index.actions.values_mut() {
+        for client in &action.clients {
+            if let Some((node, ep)) = client.rsplit_once('/')
+                && !action.client_calls.contains_key(client)
+            {
+                action
+                    .client_calls
+                    .insert(client.clone(), CallMode::Blocking);
+                note(node, ep);
+            }
+        }
+    }
+    (index, graph, unstated)
 }
 
 /// The same for a plan that is still a candidate (`sched_search`).
@@ -1845,6 +1881,7 @@ pub(super) fn responses_of(
                 callbacks: names,
                 lean: false,
                 message: of_message,
+                assumes: Vec::new(),
                 node: node.to_string(),
                 path: path.clone(),
                 cpu: *cpu,
@@ -1864,7 +1901,6 @@ pub(super) fn responses_of(
         .any(|n| graph.nodes.get(*n).is_some_and(|g| !g.clients.is_empty()))
     {
         out.premises.insert(CLIENT_RESPONSE_PREMISE.to_string());
-        out.premises.insert(CLIENT_BLOCKING_PREMISE.to_string());
     }
     out.chains = chains(index, graph, &out.paths);
     out.cases = builder.cases.take();
@@ -2002,6 +2038,7 @@ fn chains(
             missing: missing.into_iter().collect(),
             best_ms,
             max_jitter_ms: sp.path.max_jitter.as_ref().and_then(|b| b.ms()),
+            assumes: Vec::new(),
         });
     }
     out
@@ -2397,11 +2434,41 @@ impl Responses {
         out
     }
 
+    /// Name, on each bound, the unstated calls it rests on: those without which
+    /// `waiting`, where they all wait, has none.
+    fn name_unstated_calls(&mut self, waiting: &Responses, unstated: &BTreeMap<String, String>) {
+        let named = |missing: &[String]| -> Vec<String> {
+            missing
+                .iter()
+                .filter_map(|m| unstated.get(m).cloned())
+                .collect()
+        };
+        for (p, w) in self.paths.iter_mut().zip(&waiting.paths) {
+            if let (Outcome::Bounded(_), Outcome::Unbounded { missing, .. }) =
+                (&p.outcome, &w.outcome)
+            {
+                p.assumes = named(missing);
+            }
+        }
+        for (c, w) in self.chains.iter_mut().zip(&waiting.chains) {
+            if c.missing.is_empty() {
+                c.assumes = named(&w.missing);
+            }
+        }
+    }
+
     /// The table `check --explain` prints; empty without a real-time path.
     pub fn render(&self) -> String {
         if self.paths.is_empty() {
             return String::new();
         }
+        let assumed = |clients: &[String]| match clients {
+            [] => String::new(),
+            c => format!(
+                "             assumes that no callback waits for the answer of {}: state `call`\n",
+                c.join(", ")
+            ),
+        };
         let mut notes: Vec<&String> = Vec::new();
         for m in self
             .paths
@@ -2468,6 +2535,7 @@ impl Responses {
             if p.kind != Kind::NotBounded {
                 out.push_str(&format!("             {}\n", p.describe()));
             }
+            out.push_str(&assumed(&p.assumes));
             let shares: Vec<String> = p.shares.iter().map(share).collect();
             if !shares.is_empty() {
                 out.push_str(&format!("             = {}\n", shares.join(" + ")));
@@ -2488,8 +2556,9 @@ impl Responses {
                 format!("over {:.2} ms  {}", c.total_ms, cite(&c.missing))
             };
             out.push_str(&format!(
-                "  event chain {}\n             {verdict}\n",
-                c.name
+                "  event chain {}\n             {verdict}\n{}",
+                c.name,
+                assumed(&c.assumes)
             ));
         }
         if !notes.is_empty() {
@@ -3002,7 +3071,7 @@ overrides:
         let t = r.render();
         assert!(t.contains("responses meant for the others"), "{t}");
         assert!(
-            t.contains("only where its contract says `call: blocking`"),
+            t.contains("no callback waits for the answer of /brake/cli.lookup"),
             "{t}"
         );
         assert!(!t.contains("a client's callbacks are not analysed"), "{t}");
@@ -3084,6 +3153,21 @@ overrides:
             ms(&run(&launch, &contract, &plan, &host, false), "/tick")
         };
         assert_eq!(tick("call: blocking,"), None);
+        // An unstated call is named on the bounds that rest on it, and only
+        // there: not on lidar, above detect.
+        let assumes = |call: &str| -> Vec<(String, Vec<String>)> {
+            let r = on_quiet(&with(call), PLAN);
+            let paths = r.paths.iter().map(|p| (p.node.clone(), p.assumes.clone()));
+            let chains = r.chains.iter().map(|c| (c.name.clone(), c.assumes.clone()));
+            paths.chain(chains).filter(|(_, a)| !a.is_empty()).collect()
+        };
+        let ask = || vec!["/detect/cli.ask".to_string()];
+        assert_eq!(
+            assumes(""),
+            ["/brake", "/detect", "stop"].map(|n| (n.to_string(), ask()))
+        );
+        assert_eq!(assumes("call: async,"), []);
+        assert_eq!(assumes("call: blocking,"), []);
         for call in ["call: async,", ""] {
             assert!(
                 ms(&on_quiet(&with(call), PLAN), "/brake").is_some(),

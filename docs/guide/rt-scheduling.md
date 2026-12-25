@@ -1606,6 +1606,9 @@ reservation delays the fixed-priority threads by its runtime in every period.
 blocking` on a client, its node, the nodes its messages release and the less urgent
 nodes on its CPU are NOT BOUNDED: the wait is no execution time, so no `budget` holds
 it. (Until 2026-12-25 the wait was left out and a bound was given, which was too low.)
+Where a contract does not state `call`, the client is taken not to wait, and each bound
+that rests on this says so: `assumes that no callback waits for the answer of
+/node/cli.ask`. State `call: async` to remove the line, if that is what the code does.
 
 **Without a PREEMPT_RT kernel nothing is bounded**, whatever you measured: such a
 kernel can hold a CPU for as long as it likes. The time the known facts give is
