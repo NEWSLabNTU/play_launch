@@ -17,6 +17,29 @@ use ros_launch_rt_engine::{
 };
 use std::io::Write;
 
+/// rlm's checker's answers, one per claim, in order.
+fn ask(exe: &str, input: String) -> Vec<serde_json::Value> {
+    let mut child = std::process::Command::new(exe)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("{exe}: {e}"));
+    // Written from a thread: the checker answers as it reads, and a pipe
+    // left unread would stop both sides.
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{exe} failed to decode a case: {text}"
+    );
+    text.lines()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{l}: {e}")))
+        .collect()
+}
+
 #[test]
 fn every_bounded_verdict_is_a_case_the_lean_checker_accepts() {
     let mut lines = Vec::new();
@@ -64,22 +87,7 @@ fn every_bounded_verdict_is_a_case_the_lean_checker_accepts() {
         );
         return;
     };
-    let mut child = std::process::Command::new(&exe)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap_or_else(|e| panic!("{exe}: {e}"));
-    // Written from a thread: the checker answers as it reads, and a pipe
-    // left unread would stop both sides.
-    let mut stdin = child.stdin.take().unwrap();
-    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
-    let out = child.wait_with_output().unwrap();
-    writer.join().unwrap().unwrap();
-    let text = String::from_utf8_lossy(&out.stdout);
-    let answers: Vec<serde_json::Value> = text
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{l}: {e}")))
-        .collect();
+    let answers = ask(&exe, input);
     let rejected: Vec<&serde_json::Value> = answers
         .iter()
         .filter(|a| a["answer"] != "bounded")
@@ -88,10 +96,6 @@ fn every_bounded_verdict_is_a_case_the_lean_checker_accepts() {
         "lean-rta: {} of {} claims bounded",
         answers.len() - rejected.len(),
         answers.len()
-    );
-    assert!(
-        out.status.success(),
-        "{exe} failed to decode a case: {text}"
     );
     assert_eq!(answers.len(), claims, "one answer per claim");
     assert!(
@@ -173,4 +177,114 @@ fn a_load_of_several_windows_is_a_case_the_lean_checker_accepts() {
         "lean-rta: several windows: {} claim(s) bounded",
         c.claims.len()
     );
+}
+
+/// Threads that run their callbacks by rank, alone or beside another thread:
+/// every bounded verdict is a claim the checker accepts (realization map R8).
+///
+/// Two controls: each claim one nanosecond lower, of which the checker must
+/// refuse some; and each case without the callback that may already be
+/// running in a claim's `blocking`, all of which it must refuse.
+#[test]
+fn ranked_callbacks_are_cases_the_lean_checker_accepts() {
+    use ros_launch_rt_engine::{Dispatch, Fact};
+    let mut cores = Vec::new();
+    let one: Vec<(u64, u64, u64)> = [1, 2, 3]
+        .iter()
+        .flat_map(|&c| [(c, 8, 0), (c, 12, 2), (c, 20, 1)])
+        .collect();
+    for &a in &one {
+        for &b in &one {
+            for ranks in [[2, 1, 0], [1, 1, 0], [2, 1, 1], [0, 0, 0]] {
+                for third in [None, Some((2, 30, 0))] {
+                    for beside in [None, Some(9), Some(1)] {
+                        let mut box_ = common::thread("box", 5, 1, 1, 0);
+                        box_.dispatch = Dispatch::Ranked;
+                        box_.callbacks = [Some(a), Some(b), third]
+                            .into_iter()
+                            .flatten()
+                            .zip(ranks)
+                            .enumerate()
+                            .map(|(n, ((c, p, j), rank))| {
+                                let mut cb = common::thread("box", 5, c, p, j).callbacks.remove(0);
+                                cb.name = format!("box/{n}");
+                                cb.rank = rank;
+                                cb
+                            })
+                            .collect();
+                        let mut core = ros_launch_rt_engine::Core {
+                            threads: vec![box_],
+                            ..Default::default()
+                        };
+                        if let Some(priority) = beside {
+                            core.threads
+                                .push(common::thread("other", priority, 1, 10, 0));
+                        }
+                        cores.push(core);
+                    }
+                }
+            }
+        }
+    }
+    let (mut right, mut lower, mut unblocked) = (vec![], vec![], vec![]);
+    for (n, core) in cores.iter().enumerate() {
+        let verdicts = analyse(std::slice::from_ref(core)).verdicts.remove(0);
+        let c = case(
+            core,
+            &verdicts,
+            &format!("ranked-{n:04}"),
+            Producer {
+                name: "ros-launch-rt-engine".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+            },
+            Premises {
+                budgeted: false,
+                suspends: false,
+            },
+        )
+        .unwrap_or_else(|e| panic!("{core:?}: {e:?}"));
+        let mut less = c.clone();
+        less.claims.iter_mut().for_each(|c| c.r -= 1);
+        let mut bare = c.clone();
+        bare.claims.retain(|c| c.found.blocking > 0);
+        bare.claims.iter_mut().for_each(|c| c.found.blocking = 0);
+        for (case, to) in [(c, &mut right), (less, &mut lower), (bare, &mut unblocked)] {
+            if !case.claims.is_empty() {
+                to.push(case);
+            }
+        }
+        assert!(
+            core.threads[0]
+                .callbacks
+                .iter()
+                .all(|c| matches!(c.cost, Fact::Known(_)))
+        );
+    }
+    let claims = |cases: &[ros_launch_rt_engine::certificate::Case]| -> usize {
+        cases.iter().map(|c| c.claims.len()).sum()
+    };
+    let total = claims(&right);
+    assert!(total > 1000 && claims(&unblocked) > 100, "{total}");
+    let Ok(exe) = std::env::var("RTA_CHECK") else {
+        eprintln!("SKIP: lean-rta: $RTA_CHECK names no rta-check executable; {total} not checked");
+        return;
+    };
+    let bounded = |cases: &[ros_launch_rt_engine::certificate::Case]| {
+        let lines: Vec<String> = cases
+            .iter()
+            .map(|c| serde_json::to_string(c).unwrap())
+            .collect();
+        let answers = ask(&exe, lines.join("\n") + "\n");
+        assert_eq!(answers.len(), claims(cases));
+        answers.iter().filter(|a| a["answer"] == "bounded").count()
+    };
+    let (all, less, bare) = (bounded(&right), bounded(&lower), bounded(&unblocked));
+    eprintln!(
+        "lean-rta: ranked: {all} of {total} claims bounded; one nanosecond lower {less}; \
+         without the callback that is running {bare} of {}",
+        claims(&unblocked)
+    );
+    assert_eq!(all, total);
+    assert!(less < total);
+    assert_eq!(bare, 0);
 }

@@ -454,27 +454,41 @@ impl<'a> Builder<'a> {
     /// thread there from being proved; `throttled` says the kernel's limit on
     /// real-time work was found to reach this CPU.
     fn note_rows(&self, core: &Core, throttled: bool) {
-        // What the certificate format can state (`certificate::case`): one
-        // callback per thread, released periodically, of a known cost.
-        let unfit = core
-            .threads
-            .iter()
-            .find_map(|t| match t.callbacks.as_slice() {
-                [c] if matches!(c.releases.as_slice(), [Release::Every(Fact::Known(_))])
-                    && matches!(c.cost, Fact::Known(_)) =>
-                {
-                    None
-                }
-                [_] => Some(format!(
-                    "{} is released by a message, and the certificate states periodic \
-                 releases only",
+        // What the certificate can state (`certificate::case`): callbacks
+        // released periodically, of a known cost, one per thread or ordered
+        // by rank on a priority of the thread's own.
+        let several = |t: &Thread| t.callbacks.len() > 1;
+        let unfit = core.threads.iter().find_map(|t| {
+            if several(t) && t.dispatch != Dispatch::Ranked {
+                return Some(format!(
+                    "{} runs several callbacks in rclcpp's order, and the certificate states \
+                     one per thread, or several that run by rank",
                     t.name
-                )),
-                _ => Some(format!(
-                    "{} runs several callbacks, and the certificate states one per thread",
-                    t.name
-                )),
-            });
+                ));
+            }
+            let equal = core
+                .threads
+                .iter()
+                .find(|o| o.name != t.name && o.priority == t.priority);
+            let ordered = t.callbacks.iter().any(|c| c.rank != t.callbacks[0].rank);
+            if let (true, Some(o)) = (ordered, equal) {
+                return Some(format!(
+                    "{} runs its callbacks by rank at the priority of {}, and no rank relates \
+                     the two",
+                    t.name, o.name
+                ));
+            }
+            t.callbacks
+                .iter()
+                .find_map(|c| match c.releases.as_slice() {
+                    [Release::Every(Fact::Known(_))] if matches!(c.cost, Fact::Known(_)) => None,
+                    _ => Some(format!(
+                        "{} is released by a message, and the certificate states periodic \
+                     releases only",
+                        c.name
+                    )),
+                })
+        });
         let server = core.loads.iter().any(|l| l.name == FAIR_SERVER_NAME);
         let lock = core
             .blocking
@@ -486,7 +500,11 @@ impl<'a> Builder<'a> {
                 .iter()
                 .filter(|o| o.name != t.name && o.priority == t.priority)
                 .collect();
-            let row = if equals.is_empty() { "R1" } else { "R2" };
+            let row = match (several(t), equals.is_empty()) {
+                (true, _) => "R8",
+                (false, true) => "R1",
+                (false, false) => "R2",
+            };
             let rr = |th: &Thread| self.class_of(&th.name) == Some("SCHED_RR");
             let (row, why) = if !equals.is_empty() && (rr(t) || equals.iter().any(|o| rr(o))) {
                 (
@@ -1349,11 +1367,12 @@ impl<'a> Builder<'a> {
                 premises,
             ) && !case.claims.is_empty()
             {
-                // `case` lists the threads first, in order, one callback each.
+                // `case` lists the callbacks first, in order.
                 let names = core
                     .threads
                     .iter()
-                    .map(|t| t.callbacks[0].name.clone())
+                    .flat_map(|t| &t.callbacks)
+                    .map(|c| c.name.clone())
                     .collect();
                 self.cases.borrow_mut().push((case, names));
             }
@@ -2898,6 +2917,73 @@ overrides:
         assert!(r.lean_rejected.is_empty(), "{:?}", r.lean_rejected);
         assert!(r.paths.iter().find(|p| p.node == "/lidar").unwrap().lean);
         eprintln!("lean-plan: {}", r.lean.as_deref().unwrap_or_default());
+    }
+
+    /// Two timer composables in one container beside lidar.
+    fn ranked_plan(plan: &str) -> Responses {
+        const TIMERS: &str = r#"
+nodes:
+  lidar:
+    pub: { scan: {} }
+    paths: { sample: { trigger: { timer: { rate: 50Hz } }, output: [scan], max_latency: 5ms } }
+  detect:
+    pub: { obstacles: {} }
+    paths: { detect: { trigger: { timer: { rate: 10Hz } }, output: [obstacles], max_latency: 40ms } }
+  brake:
+    pub: { cmd: {} }
+    paths: { brake: { trigger: { timer: { rate: 20Hz } }, output: [cmd], max_latency: 20ms } }
+topics:
+  /scan: { type: std_msgs/msg/Header, pub: [lidar/scan] }
+  /obstacles: { type: std_msgs/msg/Header, pub: [detect/obstacles] }
+  /cmd: { type: std_msgs/msg/Header, pub: [brake/cmd] }
+"#;
+        const BOX: &str = r#"<launch>
+  <node pkg="p" exec="lidar" name="lidar"/>
+  <node_container pkg="rclcpp_components" exec="component_container" name="box" namespace="/">
+    <composable_node pkg="p" plugin="p::Detect" name="detect"/>
+    <composable_node pkg="p" plugin="p::Brake" name="brake"/>
+  </node_container>
+</launch>"#;
+        let q = quiet();
+        let q: Vec<&str> = q.iter().map(String::as_str).collect();
+        run(BOX, TIMERS, plan, &q, false)
+    }
+
+    /// Realization map R8: composables that play_launch's container runs by
+    /// rank. brake comes first and waits for a detect that is running.
+    #[test]
+    fn composables_run_by_rank_are_proved() {
+        let plan = PLAN.to_string()
+            + "  box: { sched_class: SCHED_FIFO, priority: 20, core: 2, budget: 8ms }\n";
+        let mut r = ranked_plan(&plan);
+        for node in ["/detect", "/brake"] {
+            assert_eq!(kind(&r, node), Kind::Proved { row: "R8" }, "{node}");
+        }
+        assert_eq!(kind(&r, "/lidar"), Kind::Proved { row: "R1" });
+        assert_eq!(ms(&r, "/brake"), Some(13.0), "itself 3, lidar 2, detect 8");
+        let names = &r.cases[0].1;
+        assert_eq!(names.len(), 3, "{names:?}");
+
+        // At lidar's priority no rank relates the two threads.
+        let tied = ranked_plan(&plan.replace(
+            "box: { sched_class: SCHED_FIFO, priority: 20",
+            "box: { sched_class: SCHED_FIFO, priority: 30",
+        ));
+        match kind(&tied, "/brake") {
+            Kind::Bounded { row: "R8", why } => assert!(why.contains("no rank relates"), "{why}"),
+            k => panic!("{k:?}"),
+        }
+
+        let Some(exe) = real_checker("composables_run_by_rank_are_proved") else {
+            return;
+        };
+        r.check_with_lean(&Checker::Found(exe));
+        assert!(r.lean_rejected.is_empty(), "{:?}", r.lean_rejected);
+        assert!(r.paths.iter().all(|p| p.lean));
+        eprintln!(
+            "lean-ranked-plan: {}",
+            r.lean.as_deref().unwrap_or_default()
+        );
     }
 
     /// A certificate claiming less than the busy period is refused by rlm's
