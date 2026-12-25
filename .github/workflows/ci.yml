@@ -158,6 +158,13 @@ jobs:
 
   check:
     runs-on: ubuntu-22.04
+    # `issues: read` lets check-guarantees confirm each issue a ledger cell
+    # cites is still open (#286), so a PR that closes one it still cites fails
+    # its own gate. Listing permissions drops every other scope, so `contents`
+    # is named for the checkouts.
+    permissions:
+      contents: read
+      issues: read
     container:
       # Built by builder-image.yml, which pushes under the repository's owner.
       # The PULL names a fixed owner, not the running repository's, or a
@@ -253,6 +260,9 @@ jobs:
     - name: Run checks
       env:
         PLAY_LAUNCH_FIELD_CENSUS_NANO_ROS: external/nano-ros
+        # The image has no `gh`; the ledger check reads open issues through
+        # the REST API with this token (#286).
+        GITHUB_TOKEN: ${{ github.token }}
       run: just check
 
   # rlm's Lean checker judges every bounded verdict of the textbook domain
