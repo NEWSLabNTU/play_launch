@@ -36,9 +36,10 @@ struct task_struct {
 #define SLOTS 64
 /* How many slots a thread tries, from the one its id hashes to: all of them,
  * as before #229. The scan is unrolled (see slot_of), so this sets the
- * program's size: 64 gives 2931 instructions with clang 14 -O2 -mcpu=v3,
+ * program's size: 64 gives 3062 instruction slots with clang 14 -O2 -mcpu=v3,
  * under the 4096 a loader the kernel does not count as bpf_capable may load,
- * and loaded on 5.15 aarch64. */
+ * and loaded on 5.15 aarch64. Any growth (more slots, more work per slot)
+ * must stay under 4096: `just check-bpf-loops` refuses a program over it. */
 #define PROBES SLOTS
 /* A slot whose thread has not run for this long can be given to another:
  * the thread has most likely ended. play_launch reads every 5 s and keeps

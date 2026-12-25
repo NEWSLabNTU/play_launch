@@ -6,7 +6,10 @@ Linux before 5.3, and 5.15 for a loader the kernel does not count as
 to B", play_launch #229), before counting a single instruction. A jump to a
 lower address is not one by itself: it closes a loop only if its target can
 reach it again. This builds the graph from `llvm-objdump -d` and reports each
-edge on a cycle, so `just check` can refuse a loop before a kernel does.
+edge on a cycle, so `just check` can refuse a loop before a kernel does. It
+also refuses a program over 4096 instruction slots, the most such a loader may
+load. It reads control flow and size only: the verifier's other refusals (a
+pointer ORed, say) are caught by CI's bpf-load job, which loads the program.
 
 usage: bpf_cfg_acyclic.py <object.o> [<section>]
 """
@@ -71,7 +74,14 @@ for root in order[:1]:
             colour[nxt] = GREY
             stack.append((nxt, iter(succ[nxt])))
 
-print(f"{obj}: {len(order)} instructions, {len(loops)} loop edge(s)")
+# The kernel counts 8-byte slots (a `r = imm ll` takes two). A loader it does
+# not count as bpf_capable may load at most BPF_MAXINSNS of them, which is the
+# case the back-edge refusal on 5.15 points to (#229).
+MAXINSNS = 4096
+slots = order[-1] + (2 if prog[order[-1]].endswith(" ll") else 1)
+print(f"{obj}: {slots} instruction slots (limit {MAXINSNS}), {len(loops)} loop edge(s)")
 for a, b in loops:
     print(f"  back-edge from insn {a} to {b}: {prog[a]}")
-sys.exit(1 if loops else 0)
+if slots > MAXINSNS:
+    print(f"  {slots} slots is over the {MAXINSNS} a loader without bpf_capable may load")
+sys.exit(1 if loops or slots > MAXINSNS else 0)
