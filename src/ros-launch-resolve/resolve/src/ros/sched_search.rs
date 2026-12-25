@@ -38,7 +38,10 @@ pub const START: &str = "chain_aware";
 const ROUNDS: usize = 5;
 /// The most plans one search analyses. A CPU of n units takes n(n+1)/2 a
 /// round.
-const MOST_PLANS: usize = 5_000;
+const MOST_PLANS: usize = 2_000;
+/// Every order of a CPU is tried where there are no more than this: six units,
+/// or seven of which one is fixed.
+const EVERY_ORDER: usize = 720;
 
 /// What the search reads besides the plan.
 pub struct Facts<'a> {
@@ -90,6 +93,10 @@ pub struct Found {
     pub fixed: Vec<(String, &'static str)>,
     /// CPUs with more units than the band has numbers for, and how many.
     pub crowded: Vec<(u32, usize)>,
+    /// CPUs of which every order was tried.
+    pub every: BTreeSet<u32>,
+    /// CPUs with more than one unit.
+    pub shared: usize,
     /// Plans analysed.
     pub tried: usize,
 }
@@ -109,6 +116,7 @@ struct Search<'a> {
     graph: GlobalDataflowGraph,
     host: Host,
     tried: usize,
+    every_order: usize,
 }
 
 /// How bad a plan is: limits missed, then how far past them.
@@ -326,18 +334,7 @@ impl Search<'_> {
         levels: &[Level],
         limits: &BTreeMap<Hop, f64>,
     ) -> Option<Vec<i64>> {
-        let fixed: Vec<usize> = (0..levels.len()).filter(|&i| levels[i].fixed).collect();
-        let gaps: Vec<(i64, i64)> = (0..=fixed.len())
-            .map(|g| {
-                let above = g.checked_sub(1).map(|b| levels[fixed[b]].priority + 1);
-                let below = fixed.get(g).map(|&f| levels[f].priority - 1);
-                let (min, max) = (self.facts.band.min, self.facts.band.max);
-                (
-                    above.map_or(min, |a| a.max(min)),
-                    below.map_or(max, |b| b.min(max)),
-                )
-            })
-            .collect();
+        let (fixed, gaps) = self.gaps(levels);
         let holds = |g: usize| (gaps[g].1 - gaps[g].0 + 1).max(0) as usize;
         let mut filled: Vec<Vec<usize>> = vec![vec![]; gaps.len()];
         let mut order: Vec<usize> = vec![];
@@ -385,10 +382,132 @@ impl Search<'_> {
                 filled[gap].push(best);
             }
         }
+        self.place(levels, &order)
+    }
+
+    /// Whether nothing more may be analysed.
+    fn spent(&self) -> bool {
+        self.tried >= MOST_PLANS
+    }
+
+    /// `plan` with one CPU's levels in this order, from the lowest.
+    fn ordered(
+        &self,
+        plan: &ResolvedTaskTable,
+        levels: &[Level],
+        order: &[usize],
+    ) -> Option<ResolvedTaskTable> {
+        let mut out = plan.clone();
+        for (level, to) in levels.iter().zip(self.place(levels, order)?) {
+            for &t in &level.tasks {
+                set_priority(&mut out.tasks[t], to);
+            }
+        }
+        Some(out)
+    }
+
+    /// The best of every order of one CPU: of those that meet every limit the
+    /// one with the most room, else the least bad.
+    fn every(&mut self, plan: &ResolvedTaskTable, levels: &[Level]) -> Option<ResolvedTaskTable> {
+        let mut best: Option<(Vec<Miss>, f64, ResolvedTaskTable)> = None;
+        let mut orders = vec![vec![]];
+        for i in 0..levels.len() {
+            orders = orders
+                .iter()
+                .flat_map(|o: &Vec<usize>| {
+                    // Fixed levels stay in their own order.
+                    let from = o
+                        .iter()
+                        .rposition(|&b| levels[b].fixed && levels[i].fixed)
+                        .map_or(0, |b| b + 1);
+                    (from..=o.len()).map(move |at| {
+                        let mut o = o.clone();
+                        o.insert(at, i);
+                        o
+                    })
+                })
+                .collect();
+        }
+        for o in orders {
+            let Some(table) = self.ordered(plan, levels, &o) else {
+                continue;
+            };
+            let r = self.analyse(&table);
+            let (missed, room) = (misses(&r), least_room(&r));
+            if best.as_ref().is_none_or(|(m, most, _)| {
+                better(&missed, m) || (missed.is_empty() && m.is_empty() && room > *most)
+            }) {
+                best = Some((missed, room, table));
+            }
+        }
+        best.map(|(_, _, t)| t)
+    }
+
+    /// Move one unit at a time to where it helps most, while it helps.
+    fn climb(&mut self, plan: &ResolvedTaskTable, levels: &[Level]) -> ResolvedTaskTable {
+        let mut best = plan.clone();
+        let mut order: Vec<usize> = (0..levels.len()).collect();
+        order.sort_by_key(|&i| best.tasks[levels[i].tasks[0]].priority.level());
+        let mut missed = misses(&self.analyse(&best));
+        while !missed.is_empty() {
+            let mut step = None;
+            for from in 0..order.len() {
+                for to in 0..order.len() {
+                    if from == to || levels[order[from]].fixed || self.spent() {
+                        continue;
+                    }
+                    let mut o = order.clone();
+                    let unit = o.remove(from);
+                    o.insert(to, unit);
+                    let Some(table) = self.ordered(plan, levels, &o) else {
+                        continue;
+                    };
+                    let now = misses(&self.analyse(&table));
+                    if better(&now, &missed) {
+                        missed = now;
+                        step = Some((o, table));
+                    }
+                }
+            }
+            let Some((o, table)) = step else {
+                break;
+            };
+            (order, best) = (o, table);
+        }
+        best
+    }
+
+    /// The fixed levels, and the priorities free below, between and above
+    /// them.
+    fn gaps(&self, levels: &[Level]) -> (Vec<usize>, Vec<(i64, i64)>) {
+        let fixed: Vec<usize> = (0..levels.len()).filter(|&i| levels[i].fixed).collect();
+        let gaps: Vec<(i64, i64)> = (0..=fixed.len())
+            .map(|g| {
+                let above = g.checked_sub(1).map(|b| levels[fixed[b]].priority + 1);
+                let below = fixed.get(g).map(|&f| levels[f].priority - 1);
+                let (min, max) = (self.facts.band.min, self.facts.band.max);
+                (
+                    above.map_or(min, |a| a.max(min)),
+                    below.map_or(max, |b| b.min(max)),
+                )
+            })
+            .collect();
+        (fixed, gaps)
+    }
+
+    /// The priority of each level in this order, from the lowest: as high as
+    /// the band and the fixed level above allow. `None` when a gap between
+    /// fixed levels has too few numbers.
+    fn place(&self, levels: &[Level], order: &[usize]) -> Option<Vec<i64>> {
+        let (_, gaps) = self.gaps(levels);
         let mut out: Vec<i64> = levels.iter().map(|l| l.priority).collect();
-        for (g, units) in filled.iter().enumerate() {
+        let runs = order.split(|&i| levels[i].fixed);
+        for (units, (min, max)) in runs.zip(gaps) {
             for (n, &i) in units.iter().rev().enumerate() {
-                out[i] = gaps[g].1 - n as i64;
+                out[i] = max - n as i64;
+                if out[i] < min {
+                    return None;
+                }
             }
         }
         Some(out)
@@ -423,14 +542,39 @@ fn misses(r: &Responses) -> Vec<Miss> {
     paths.chain(chains).collect()
 }
 
+/// The least share of a limit that is left over.
+fn least_room(r: &Responses) -> f64 {
+    let left = |w: Option<f64>, limit: f64| w.map_or(f64::NEG_INFINITY, |w| 1.0 - w / limit);
+    let paths = r
+        .paths
+        .iter()
+        .filter_map(|p| Some(left(window(&p.outcome), p.max_latency_ms?)));
+    let chains = r
+        .chains
+        .iter()
+        .map(|c| left(Some(c.total_ms), c.max_latency_ms));
+    paths.chain(chains).fold(f64::INFINITY, f64::min)
+}
+
+/// How many orders a CPU has.
+fn orders(levels: &[Level]) -> usize {
+    let fixed = levels.iter().filter(|l| l.fixed).count();
+    (fixed + 1..=levels.len()).fold(1, |n: usize, i| n.saturating_mul(i))
+}
+
 /// Keep `table`'s order if it meets every limit, else change it to the best
 /// one found.
 pub fn search(table: &mut ResolvedTaskTable, facts: &Facts<'_>) -> Found {
+    search_with(table, facts, EVERY_ORDER)
+}
+
+fn search_with(table: &mut ResolvedTaskTable, facts: &Facts<'_>, every_order: usize) -> Found {
     let mut s = Search {
         facts,
         graph: build_global_graph(facts.index),
         host: Host::default(),
         tried: 0,
+        every_order,
     };
     let start = table.clone();
     let mut r = s.analyse(&start);
@@ -496,6 +640,31 @@ pub fn search(table: &mut ResolvedTaskTable, facts: &Facts<'_>) -> Found {
             break;
         }
     }
+    // What the above does not find: every order of a CPU where they are few,
+    // else one unit at a time from the best plan. With several CPUs again,
+    // since what one sends another changes with its order.
+    for _ in 0..searched.len().min(2) {
+        for cpu in &searched {
+            if found.after.is_empty() || s.spent() {
+                break;
+            }
+            let levels = &levels[cpu];
+            let plan = if orders(levels) <= s.every_order {
+                found.every.insert(*cpu);
+                s.every(table, levels)
+            } else {
+                Some(s.climb(table, levels))
+            };
+            if let Some(plan) = plan {
+                let now = misses(&s.analyse(&plan));
+                if better(&now, &found.after) {
+                    found.after = now;
+                    *table = plan;
+                }
+            }
+        }
+    }
+    found.shared = levels.values().filter(|l| l.len() > 1).count();
     found.tried = s.tried;
     for (was, is) in start.tasks.iter().zip(&table.tasks) {
         if let (Some(from), Some(to)) = (was.priority.level(), is.priority.level())
@@ -521,6 +690,14 @@ pub fn search(table: &mut ResolvedTaskTable, facts: &Facts<'_>) -> Found {
 }
 
 impl Found {
+    fn held(&self) -> &'static str {
+        if self.fixed.is_empty() {
+            ""
+        } else {
+            ", with the units that may not be moved where they are"
+        }
+    }
+
     /// What the user is told: facts about the plan, and what is wrong with it.
     pub fn describe(&self) -> (Vec<String>, Vec<String>) {
         let list = |m: &[Miss]| m.iter().map(Miss::to_string).collect::<Vec<_>>().join("; ");
@@ -551,10 +728,19 @@ impl Found {
         }));
         let mut warnings = vec![];
         if !self.after.is_empty() {
+            // Every order of the one CPU whose order matters.
+            let none = self.shared == 1 && self.every.len() == 1 && self.crowded.is_empty();
+            let what = if none {
+                format!("no order meets every limit; all were tried{}", self.held())
+            } else {
+                format!(
+                    "no order was found that meets every limit, in {} plans analysed; that does \
+                     not show there is none",
+                    self.tried
+                )
+            };
             warnings.push(format!(
-                "scheduling: {NAME}: no order was found that meets every limit, in {} plans \
-                 analysed; that does not show there is none. Still missed: {}",
-                self.tried,
+                "scheduling: {NAME}: {what}. Still missed, {basis}: {}",
                 list(&self.after)
             ));
         }
@@ -647,17 +833,19 @@ topics:
         }
     }
 
-    fn check(contract: &str, platform: &str) -> Checked {
+    /// A launch, its contract and its platform file, read once.
+    struct Loaded {
+        dir: tempfile::TempDir,
+        dump: LaunchDump,
+        index: ManifestIndex,
+    }
+
+    fn load(launch: &str, contract: &str) -> Loaded {
         let dir = tempfile::tempdir().unwrap();
-        let at = |name: &str, text: &str| {
-            let p = dir.path().join(name);
-            std::fs::write(&p, text).unwrap();
-            p
-        };
-        let launch = at("t.launch.xml", LAUNCH);
-        at("t.contract.yaml", contract);
-        let platform = at("t.system.posix.yaml", platform);
-        let record = crate::verbs::parse_launch_file(&launch, Default::default()).unwrap();
+        let path = dir.path().join("t.launch.xml");
+        std::fs::write(&path, launch).unwrap();
+        std::fs::write(dir.path().join("t.contract.yaml"), contract).unwrap();
+        let record = crate::verbs::parse_launch_file(&path, Default::default()).unwrap();
         let dump: LaunchDump =
             serde_json::from_str(&serde_json::to_string(&record).unwrap()).unwrap();
         let index = load_manifests(
@@ -678,26 +866,45 @@ topics:
             "{:?}",
             index.load_diagnostics
         );
-        let plan = derive_sched_plan(
-            &dump,
-            Some(&index),
-            &platform,
-            "posix",
-            SchedApplyMode::Warn,
-        )
-        .unwrap();
-        let budgets =
-            posix_budgets(&ros_launch_manifest_sched::parse_platform_file(&platform).unwrap());
-        let r = sched_rta::responses(
-            &index,
-            &plan,
-            &budgets,
-            &Host::default(),
-            &Containers::of(&dump, false),
-            &CallbackRanks::default(),
-        );
+        Loaded { dir, dump, index }
+    }
+
+    impl Loaded {
+        fn plan(&self, platform: &str) -> (DerivedSchedPlan, BTreeMap<String, u64>) {
+            let path = self.dir.path().join("p.yaml");
+            std::fs::write(&path, platform).unwrap();
+            let file = ros_launch_manifest_sched::parse_platform_file(&path).unwrap();
+            let mode = SchedApplyMode::Warn;
+            let plan = derive_sched_plan(&self.dump, Some(&self.index), &path, "posix", mode);
+            (plan.unwrap(), posix_budgets(&file))
+        }
+
+        /// The limits a table misses on the known facts.
+        fn missed(
+            &self,
+            graph: &GlobalDataflowGraph,
+            table: &ResolvedTaskTable,
+            budgets: &BTreeMap<String, u64>,
+        ) -> Vec<Miss> {
+            misses(&sched_rta::responses_of(
+                &self.index,
+                graph,
+                table,
+                "posix",
+                budgets,
+                &Host::default(),
+                &Containers::of(&self.dump, false),
+                &CallbackRanks::default(),
+            ))
+        }
+    }
+
+    fn check(contract: &str, platform: &str) -> Checked {
+        let l = load(LAUNCH, contract);
+        let (plan, budgets) = l.plan(platform);
+        let missed = l.missed(&build_global_graph(&l.index), &plan.plan, &budgets);
         Checked {
-            missed: misses(&r).iter().map(|m| m.what.clone()).collect(),
+            missed: missed.iter().map(|m| m.what.clone()).collect(),
             plan,
         }
     }
@@ -772,7 +979,7 @@ topics:
         let w = &found.plan.warnings;
         assert!(
             w.iter()
-                .any(|w| w.contains("no order was found") && w.contains("/c/ctrl/tick"))
+                .any(|w| w.contains("no order meets every limit") && w.contains("/c/ctrl/tick"))
         );
         // Held at 38, units fit below it, and the search puts them there.
         let found = check(&system_a(), &held.replace("priority: 10", "priority: 38"));
@@ -849,12 +1056,12 @@ topics:
         );
     }
 
-    fn orders(n: usize) -> Vec<Vec<usize>> {
+    fn all_orders(n: usize) -> Vec<Vec<usize>> {
         if n == 0 {
             return vec![vec![]];
         }
         let mut out = vec![];
-        for o in orders(n - 1) {
+        for o in all_orders(n - 1) {
             for at in 0..n {
                 let mut o = o.clone();
                 o.insert(at, n - 1);
@@ -864,61 +1071,210 @@ topics:
         out
     }
 
+    /// xorshift, so that a system can be named by its number.
+    struct Random(u64);
+
+    impl Random {
+        fn next(&mut self, from: f64, to: f64) -> f64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            from + (to - from) * ((self.0 >> 11) as f64 / (1u64 << 53) as f64)
+        }
+        fn pick<T: Copy>(&mut self, of: &[T]) -> T {
+            of[self.next(0.0, of.len() as f64) as usize]
+        }
+    }
+
+    struct System {
+        launch: String,
+        contract: String,
+        nodes: Vec<(String, u64)>,
+    }
+
+    /// `n` nodes on one CPU: one chain or two, of a timer and what its
+    /// messages release, and timers beside them.
+    fn system(seed: u64, n: usize) -> System {
+        let mut r = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        for _ in 0..8 {
+            r.next(0.0, 1.0);
+        }
+        let first = 2 + r.next(0.0, (n - 1) as f64) as usize;
+        let second = if n - first >= 2 && r.next(0.0, 1.0) < 0.5 {
+            n - first
+        } else {
+            0
+        };
+        let load = r.next(0.35, 0.9);
+        let parts: Vec<f64> = (0..n).map(|_| r.next(0.1, 1.0)).collect();
+        let whole: f64 = parts.iter().sum();
+        let (mut nodes, mut chains, mut topics) = (String::new(), String::new(), String::new());
+        let mut out = vec![];
+        let mut period = 0.0;
+        let mut spent = 0.0;
+        for (i, part) in parts.iter().enumerate() {
+            let starts = i == 0 || i >= first && (second == 0 || i == first);
+            if starts {
+                period = r.pick(&[10.0, 20.0, 40.0, 50.0, 100.0]);
+                spent = 0.0;
+            }
+            let work = (load * part / whole * period).max(0.05);
+            spent += work;
+            // A limit from tight to a whole period.
+            let limit = (work + (period - work) * r.next(0.05, 1.0)).max(work * 1.05);
+            let input = "    sub: { i: { link: local } }\n";
+            let trigger = if starts {
+                format!("{{ timer: {{ rate: {}Hz }} }}", 1000.0 / period)
+            } else {
+                "{ input: [i] }".into()
+            };
+            nodes += &format!(
+                "  /n{i}:\n{}    pub: {{ o: {{}} }}\n    paths: {{ p: {{ trigger: {trigger}, \
+                 output: [o], max_latency: {limit:.3}ms }} }}\n",
+                if starts { "" } else { input }
+            );
+            let chain = i < first || second > 0;
+            let last = i + 1 == first || i + 1 == n;
+            let sub = if chain && !last {
+                format!(", sub: [/n{}/i]", i + 1)
+            } else {
+                String::new()
+            };
+            topics += &format!("  /n{i}/o: {{ type: std_msgs/msg/Header, pub: [/n{i}/o]{sub} }}\n");
+            if chain && last {
+                let from = if i < first { 0 } else { first };
+                let limit = spent * r.next(1.05, 3.0);
+                chains += &format!(
+                    "  c{from}: {{ trigger: {{ input: [/n{from}/o] }}, output: [/n{i}/o], \
+                     max_latency: {limit:.3}ms }}\n"
+                );
+            }
+            out.push((format!("/n{i}"), (work * 1e3) as u64));
+        }
+        let launch = (0..n)
+            .map(|i| format!("  <node pkg=\"p\" exec=\"n{i}\" name=\"n{i}\"/>\n"))
+            .collect::<String>();
+        System {
+            launch: format!("<launch>\n{launch}</launch>"),
+            contract: format!(
+                "nodes:\n{nodes}links: {{ local: {{ max_transport: 100us }} }}\n\
+                 event_chains:\n{chains}topics:\n{topics}"
+            ),
+            nodes: out,
+        }
+    }
+
+    #[derive(Default, Debug)]
+    struct Tally {
+        systems: usize,
+        possible: usize,
+        rule: usize,
+        found: usize,
+        /// By the search without its step that tries every order.
+        alone: usize,
+        missed: Vec<u64>,
+    }
+
     /// Against every order: a plan the search calls right is right, and it
     /// never misses more than `chain_aware`. How often it finds an order
-    /// where one exists is printed, not promised.
+    /// where one exists is counted, not promised.
+    fn compare(n: usize, seeds: std::ops::Range<u64>) -> Tally {
+        let mut out = Tally::default();
+        for seed in seeds {
+            let s = system(seed, n);
+            let l = load(&s.launch, &s.contract);
+            let graph = build_global_graph(&l.index);
+            let platform = |rule: &str| {
+                let mut p = format!(
+                    "target: posix\npriority_assignment: {rule}\nresources: \
+                     {{ rt_priority_band: {{ min: 10, max: 40 }} }}\noverrides:\n"
+                );
+                for (node, us) in &s.nodes {
+                    p += &format!("  {node}: {{ core: 4, budget: {us}us }}\n");
+                }
+                p
+            };
+            let (rule, budgets) = l.plan(&platform(START));
+            let by_rule = l.missed(&graph, &rule.plan, &budgets);
+            let (got, _) = l.plan(&platform(NAME));
+            let after = l.missed(&graph, &got.plan, &budgets);
+            let mut alone = rule.plan.clone();
+            let facts = Facts {
+                index: &l.index,
+                target: "posix",
+                budgets: &budgets,
+                containers: &Containers::of(&l.dump, false),
+                ranks: &CallbackRanks::default(),
+                band: PriorityBand { min: 10, max: 40 },
+                pinned: &BTreeSet::new(),
+            };
+            let without = search_with(&mut alone, &facts, 0);
+            out.alone += usize::from(without.after.is_empty());
+            let claims = !got.warnings.iter().any(|w| w.contains("Still missed"));
+            assert_eq!(claims, after.is_empty(), "system {seed} of {n}");
+            assert!(
+                !better(&by_rule, &after),
+                "system {seed} of {n}: worse than the rule"
+            );
+            let possible = after.is_empty()
+                || all_orders(n).iter().any(|o| {
+                    let mut t = rule.plan.clone();
+                    for task in t.tasks.iter_mut().filter(|t| t.members.len() == 1) {
+                        let i = s.nodes.iter().position(|(n, _)| *n == task.members[0]);
+                        set_priority(task, 10 + o[i.unwrap()] as i64);
+                    }
+                    l.missed(&graph, &t, &budgets).is_empty()
+                });
+            out.systems += 1;
+            out.possible += usize::from(possible);
+            out.rule += usize::from(by_rule.is_empty());
+            out.found += usize::from(after.is_empty());
+            if possible && !after.is_empty() {
+                out.missed.push(seed);
+            }
+        }
+        out
+    }
+
     #[test]
     fn against_every_order() {
-        let (mut possible, mut found, mut repaired) = (0, 0, 0);
-        let mut seed: u64 = 7;
-        let mut next = |from: f64, to: f64| {
-            seed = seed
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            from + (to - from) * ((seed >> 33) as f64 / (1u64 << 31) as f64)
-        };
-        for _ in 0..15 {
-            let hz = [10, 20, 50, 100][next(0.0, 4.0) as usize];
-            let period = 1000.0 / f64::from(hz);
-            let work = [
-                next(1.0, 5.0),
-                next(5.0, 30.0),
-                next(2.0, 10.0),
-                next(0.05, 0.4) * period,
-            ];
-            let c = contract(
-                hz,
-                (period * next(0.4, 1.0)).round().max(1.0),
-                next(20.0, 100.0).round(),
-                next(40.0, 160.0).round(),
-            );
-            let exists = orders(4).iter().any(|o| {
-                let mut p = platform("manual", work);
-                for (n, at) in NODES.iter().zip(o) {
-                    p = p.replace(
-                        &format!("{n}: {{"),
-                        &format!("{n}: {{ sched_class: SCHED_FIFO, priority: {},", 20 + at),
+        let t = compare(4, 0..30);
+        println!("{t:?}");
+        assert!(t.found > t.rule, "no system tested the search");
+        assert_eq!(t.found, t.possible, "every order of four is tried");
+    }
+
+    /// The figures in docs/design/linux-rt-mapper.md: `cargo test --release
+    /// -p ros-launch-resolve every_order_at_length -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a minute or more"]
+    fn against_every_order_at_length() {
+        // In parts, so that the machine's CPUs share the work.
+        const PARTS: u64 = 4;
+        std::thread::scope(|s| {
+            for (n, systems) in [(3, 800), (4, 800), (5, 400), (6, 80)] {
+                s.spawn(move || {
+                    let part = systems / PARTS;
+                    let parts: Vec<Tally> = std::thread::scope(|s| {
+                        (0..PARTS)
+                            .map(|k| s.spawn(move || compare(n, k * part..(k + 1) * part)))
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .map(|h| h.join().unwrap())
+                            .collect()
+                    });
+                    let sum = |f: fn(&Tally) -> usize| parts.iter().map(f).sum::<usize>();
+                    println!(
+                        "{n} nodes: {} systems, an order exists for {}; {START} {}, the search \
+                         {}, without trying every order {}",
+                        sum(|t| t.systems),
+                        sum(|t| t.possible),
+                        sum(|t| t.rule),
+                        sum(|t| t.found),
+                        sum(|t| t.alone),
                     );
-                }
-                check(&c, &p).missed.is_empty()
-            });
-            let rule = check(&c, &platform("chain_aware", work));
-            let got = check(&c, &platform(NAME, work));
-            let claims = !got
-                .plan
-                .warnings
-                .iter()
-                .any(|w| w.contains("no order was found"));
-            assert_eq!(claims, got.missed.is_empty(), "{c} {work:?}");
-            assert!(got.missed.len() <= rule.missed.len(), "{c} {work:?}");
-            assert!(exists || !got.missed.is_empty(), "{c} {work:?}");
-            possible += usize::from(exists);
-            found += usize::from(got.missed.is_empty());
-            repaired += usize::from(got.missed.is_empty() && !rule.missed.is_empty());
-        }
-        println!(
-            "an order exists: {possible}, found: {found}, where chain_aware failed: {repaired}"
-        );
-        assert!(repaired > 0, "no system tested the search");
+                });
+            }
+        });
     }
 }
