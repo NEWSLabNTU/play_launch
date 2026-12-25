@@ -26,7 +26,7 @@ raw output. Every "longest" below is the largest value seen, never a proven limi
 | `SCHED_FIFO` or `SCHED_DEADLINE`? | `SCHED_FIFO`. Reservations gave up most of the benefit on stock `rclcpp` | 8 |
 | Does play_launch disturb the nodes it watches? | It did, three times. All three were found by these measurements and fixed | 7 |
 | What makes a large launch heavy on a small computer? | The number of processes, not how fast they are started | 8 |
-| Do the built-in priority rules find a schedule that works? | Not always: each fails a small system that the other schedules | 8 |
+| Do the built-in priority rules find a schedule that works? | Not always: each fails a small system that the other schedules. `response_time` kept every limit of both for 20 minutes | 8 |
 
 ## 2. The laptop
 
@@ -450,8 +450,34 @@ periodic task, and an `rclcpp` executor is an event loop. One run per arm.
 | A: a 100 Hz controller beside a chain with room to spare | **53.2** | 2.9 | 10 |
 | B: a tight chain beside another node | 33.7 | **84.1** | 70 |
 
-Each rule breaks a system that the other schedules, and nothing repairs the plan. The
-answer is [linux-rt-mapper.md](../design/linux-rt-mapper.md).
+Each rule breaks a system that the other schedules. `priority_assignment:
+response_time` searches for an order that keeps every limit
+([linux-rt-mapper.md](../design/linux-rt-mapper.md)).
+
+**The same comparison with real nodes** (2026-12-25, four nodes at `SCHED_FIFO` on CPU 4,
+Fast DDS with `UDPv4`, 20 minutes a run, `just mapper` in `examples/rt_av_demo`,
+[output](../reports/rt-laptop/data/mapper-on-nodes.txt)). Longest response in ms, with
+the calculated one in brackets:
+
+| | Other node | Its limit | Chain | Its limit | Missed |
+|---|---|---|---|---|---|
+| A, `chain_aware` | **32.8** (52.8) | 10 | 35.3 (43.3) | 200 | 47,540 of 118,850 |
+| A, `response_time` | 2.1 (2.2) | 10 | 45.6 (61.4) | 200 | 0 |
+| B, `deadline_monotonic` | 14.3 (14.8) | 60 | **49.6** (110.2) | 45 | 4,753 of 11,882 |
+| B, `chain_aware` and `response_time` | 39.4 (54.6) | 60 | 25.3 (32.6) | 45 | 0 |
+
+- **`response_time` missed nothing in either system.** Each of the other rules broke one.
+  In B it gives `chain_aware`'s plan, so the two were run once.
+- **It pays with the chain.** In A the chain takes 10 ms longer than with `chain_aware`,
+  and has 200 ms.
+- **B is not the B of the table above.** There the other node runs at 10 Hz, as the chain
+  does, so it delays the chain at most once a period: at most 37 ms of the 70, in an exact
+  simulation. The 84 ms is an upper bound that never occurs. Here the other node runs at
+  33 Hz with 60 ms allowed, and the chain has 45 ms.
+- **No job took longer than calculated.** Those figures leave out facts of the host that
+  were not stated, so they are no guarantee.
+- The first 10 s and the last 1 s of every run are left out alike. While the nodes start,
+  single jobs took up to 139 ms.
 
 ### How many processes start at once
 
@@ -540,8 +566,9 @@ on Jazzy.
 3. `rtla timerlat hist -c 4,6,8 -p 1000 -P f:95 -d 15m --no-aa`
 4. `rtla osnoise top -q -c 4,6,8 -p 10000 -r 9000 -P f:1 -d 15m`
 5. `just --set bound_cpus 4,6 bound` in `examples/rt_av_demo`; `just ab` for section 8
-6. The middleware trace of the [guide](../guide/rt-scheduling.md), section 2.10, then
+6. `just --set bound_cpus 4 --set duration 1200 mapper` there for the comparison of orders
+7. The middleware trace of the [guide](../guide/rt-scheduling.md), section 2.10, then
    `trace-cmd report trace.dat | middleware_cost.py <threads.txt> <events.jsonl> 10 20 50 100 200`
-7. `scripts/bpf_switch_cost/drive.py` for the CPU watch
+8. `scripts/bpf_switch_cost/drive.py` for the CPU watch
 
 An hour of this load writes about 700 GB to the disk.

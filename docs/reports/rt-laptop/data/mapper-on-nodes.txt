@@ -1,0 +1,79 @@
+Which order of priorities keeps every limit (play_launch #46, S8 of docs/design/linux-rt-mapper.md).
+2026-12-25 20:41 to 22:01 CST, the laptop of docs/research/linux-rt-study.md: 6.8.1-1069-realtime,
+tuned, no isolcpus, SMT off, on AC power, nothing else started. play_launch at a9ce7f2b (0.45.0),
+Jazzy, Fast DDS with UDPv4. Four runs of 20 minutes:
+  just --set ros_distro jazzy --set bound_cpus 4 --set duration 1200 mapper
+
+ctrl: from the timer's nominal instant to its end. chain: from the scan's publication to the path's.
+late: ran past its limit. never ran: a release the timer skipped because the job before it was still
+waiting. Left out in every run alike, by release time: the first 10 s and the last 1 s.
+
+== The run's output
+
+system a: work (2, 30, 5, 2) ms, ctrl at 100 Hz, CPU 4
+chain_aware, 1200 s, started 2026-12-25 20:41:42
+  lidar   FIFO 38 on CPU 4
+  detect  FIFO 39 on CPU 4
+  plan    FIFO 40 on CPU 4
+  ctrl    FIFO 37 on CPU 4
+  ctrl    limit  10 ms     83195 jobs   p50   2.048  p99  32.485  p99.9  32.650  max  32.773 ms   late 11885   never ran 35655   left out: first 10 s 700, last 1 s 74
+  chain   limit 200 ms     11884 jobs   p50  35.132  p99  35.159  p99.9  35.220  max  35.251 ms   late 0   never ran 0   left out: first 10 s 100, last 1 s 10
+response_time, 1200 s, started 2026-12-25 21:01:44
+  lidar   FIFO 38 on CPU 4
+  detect  FIFO 37 on CPU 4
+  plan    FIFO 39 on CPU 4
+  ctrl    FIFO 40 on CPU 4
+  ctrl    limit  10 ms    118855 jobs   p50   2.021  p99   2.063  p99.9   2.071  max   2.085 ms   late 0   never ran 0   left out: first 10 s 1000, last 1 s 103
+  chain   limit 200 ms     11882 jobs   p50  43.202  p99  43.424  p99.9  43.437  max  45.627 ms   late 0   never ran 0   left out: first 10 s 101, last 1 s 10
+system a: missed 47540 with chain_aware, 0 with response_time
+
+system b: work (2, 20, 5, 12) ms, ctrl at 33 Hz, CPU 4
+chain_aware and response_time give one plan, run once; their models differ in:
+  -    sha256: effbf193d18d5d81c2b1a183770de9757b2904e1b5918e1501b63e0ef9360632
+  +    sha256: b906038e7bfae20e5880732d68a18c46a3c17be0ee3fe5e82446f77a31c15714
+deadline_monotonic, 1200 s, started 2026-12-25 21:21:47
+  lidar   FIFO 40 on CPU 4
+  detect  FIFO 10 on CPU 4
+  plan    FIFO 10 on CPU 4
+  ctrl    FIFO 25 on CPU 4
+  ctrl    limit  60 ms     39222 jobs   p50  12.062  p99  14.192  p99.9  14.221  max  14.254 ms   late 0   never ran 0   left out: first 10 s 330, last 1 s 35
+  chain   limit  45 ms     11882 jobs   p50  43.343  p99  49.221  p99.9  49.243  max  49.634 ms   late 4753   never ran 0   left out: first 10 s 101, last 1 s 10
+chain_aware and response_time, 1200 s, started 2026-12-25 21:41:49
+  lidar   FIFO 38 on CPU 4
+  detect  FIFO 39 on CPU 4
+  plan    FIFO 40 on CPU 4
+  ctrl    FIFO 37 on CPU 4
+  ctrl    limit  60 ms     39221 jobs   p50  14.088  p99  39.287  p99.9  39.398  max  39.440 ms   late 0   never ran 0   left out: first 10 s 328, last 1 s 36
+  chain   limit  45 ms     11883 jobs   p50  25.119  p99  25.146  p99.9  25.187  max  25.250 ms   late 0   never ran 0   left out: first 10 s 101, last 1 s 10
+system b: missed 4753 with deadline_monotonic, 0 with chain_aware, 0 with response_time
+
+files: ~/repos/play_launch/examples/rt_av_demo/out/mapper/20261225-204139
+
+== Calculated for the same plans (play_launch check --explain), longest, ms
+Lower bounds of a bound: facts of the host were not stated, so check prints them as "over".
+                                      ctrl    chain
+a chain_aware                         52.80   43.30
+a response_time                        2.20   61.40
+b deadline_monotonic                  14.80  110.20
+b chain_aware and response_time       54.60   32.60
+
+== Every job, as counts per 0.5 ms of response (nothing left out)
+a/chain_aware ctrl: 2.0:71972 3.5:1 31.0:1 32.0:11427 32.5:564 33.0:1 49.0:1 55.5:1 69.5:1
+a/chain_aware chain: 35.0:11993 124.5:1
+a/response_time ctrl: 2.0:119958
+a/response_time chain: 43.0:11982 45.0:6 45.5:3 83.0:1 139.0:1
+b/deadline_monotonic ctrl: 12.0:33587 12.5:1 13.5:1198 14.0:4800 22.0:1
+b/deadline_monotonic chain: 37.0:4398 37.5:399 40.0:1199 43.0:1194 43.5:5 46.0:800 46.5:400 49.0:3596 49.5:1 82.0:1
+b/chain_aware ctrl: 12.0:19191 12.5:1 13.0:1 13.5:1 14.0:1199 15.5:1 17.0:1199 19.5:1 20.0:1199 20.5:3880 21.0:917 23.0:1198 23.5:1 26.0:1199 29.0:1198 29.5:1 30.0:1 32.0:1199 35.0:1199 37.0:1 38.0:799 38.5:400 39.0:4796 39.5:1 58.5:1 59.0:1
+b/chain_aware chain: 25.0:11993 115.0:1
+
+== The host before and after
+Fri Dec 25 12:41:38 PM UTC 2026
+6.8.1-1069-realtime
+BOOT_IMAGE=/boot/vmlinuz-6.8.1-1069-realtime root=UUID=355b453a-b222-4b1f-9c56-10dbe5c61ab9 ro quiet splash irqaffinity=0-3,10-19 rcu_nocbs=4-9 vt.handoff=7
+ 20:41:38 up 11:48,  2 users,  load average: 2.47, 2.44, 2.44
+a9ce7f2b measure: a budget holds the executor's work before a callback (#280)
+Fri Dec 25 02:01:49 PM UTC 2026
+ 22:01:49 up 13:08,  2 users,  load average: 1.55, 2.90, 2.97
+Dec 25 21:09:50 kernel: hrtimer: interrupt took 16719 ns
+(also five AppArmor messages of a firmware updater at 21:00:29 to 21:00:31, at the end of the first run)

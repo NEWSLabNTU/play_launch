@@ -21,7 +21,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
 # machines, which would make the deadline numbers meaningless.
 set(CMAKE_BUILD_TYPE Debug)
 
-foreach(node lidar_driver obstacle_detector brake_controller load_node)
+foreach(node lidar_driver obstacle_detector brake_controller load_node work_node)
   add_executable(${node} src/${node}.cpp)
   target_include_directories(${node} PRIVATE src)
   ament_target_dependencies(${node} rclcpp std_msgs)
