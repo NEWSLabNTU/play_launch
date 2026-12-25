@@ -428,6 +428,14 @@ jobs:
         sudo apt-get update -q && sudo apt-get install -y -q clang libcap2-bin
         cd src/play_launch_bpf_helper && cargo build --release
 
+    - name: The helper carries this checkout's program (#243)
+      run: |
+        helper=src/play_launch_bpf_helper/target/release/play_launch_bpf_helper
+        want=$(python3 scripts/bpf_source_hash.py src/play_launch_bpf_helper/src/watch.bpf.c)
+        have=$("$helper" --source-hash)
+        echo "source $want, helper $have"
+        test "$have" = "$want"
+
     - name: The program loads
       run: |
         helper=src/play_launch_bpf_helper/target/release/play_launch_bpf_helper
