@@ -153,6 +153,27 @@ measuring was 1 us a switch. These are medians, not a bound: a first version
 with hash maps cost 130 to 430 ns and raised the 99th percentile of two cold
 switches by about 3 us; the final one's was not measured.
 
+Measured again 2026-12-25 after the thread table changed (#217: 64 places
+searched in one pass, given back once stale or planned), on an AMD
+Threadripper 7960X at 6.8 PREEMPT_DYNAMIC, not PREEMPT_RT, with
+`scripts/bpf_switch_cost/` (the same method; main's build and #217's
+alternated in each of 15 rounds). Added per switch, warm cache, median:
+
+| | ordinary threads | unplanned real-time threads |
+|---|---|---|
+| CPU watched, before #217 | 79 ns | 144 ns |
+| CPU watched, #217 | 77 ns | 142 ns |
+| another CPU watched, before #217 | 43 ns | 84 ns |
+| another CPU watched, #217 | 30 ns | 96 ns |
+
+The two builds do not differ beyond the spread of the runs (an interquartile
+range of 40 to 220 ns). An unplanned real-time thread's switch costs about
+65 ns more than an ordinary one's in both, its slot being found and updated.
+On this host the cold runs (35 us a switch with the 4 MiB touched) spread by
+0.8 to 6 us, more than any difference, so they give no figure; the table
+above is warm only. The search through a full table (64 places, a planned
+check for each) runs only for a thread that has none, and was not timed.
+
 A trace-based timing model for ROS 2 built this way exists (arXiv
 2311.13333): eBPF probes on ROS 2 functions plus `sched_switch` give each
 callback's execution time. Its result is measured, not a bound.

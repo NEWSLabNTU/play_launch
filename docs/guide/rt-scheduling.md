@@ -1106,6 +1106,10 @@ has a CPU list. The Health page then reports:
 
 - `rt_foreign_thread`: a real-time process the plan does not have ran on such a
   CPU, for 100 us at a stretch or for 1% of 5 seconds;
+- `rt_foreign_unnamed`: the same, by real-time threads the watch had no room
+  to name. It keeps 64 per CPU and gives a place back once its process joins
+  the plan or its thread has not run for 10 s, so this is rare; it can also be
+  a node that ran before its schedule was set;
 - `rt_displaced`: a planned node was ready and the kernel ran ordinary work
   instead, because real-time threads had used up the share of a CPU that
   `kernel.sched_rt_runtime_us` allows (95% by default).

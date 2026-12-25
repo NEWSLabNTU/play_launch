@@ -30,8 +30,11 @@ pub struct CpuUsage {
     /// an ordinary thread or nothing ran instead.
     pub displaced: u64,
     pub displaced_ns: u64,
-    /// Real-time time of threads there was no room to name.
+    /// Real-time time of threads there was no room to name, and the longest
+    /// such run.
     pub unnamed_ns: u64,
+    #[serde(default)]
+    pub unnamed_longest_ns: u64,
     pub real_time: Vec<ThreadUsage>,
 }
 

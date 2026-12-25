@@ -1130,6 +1130,166 @@ fn an_unplanned_real_time_thread_on_a_planned_cpu_is_reported() {
     assert!(!other.path().join("play_log/latest/rt_cpus.json").exists());
 }
 
+/// The CPU watch has room to name 64 unplanned real-time threads per CPU. A
+/// process whose threads have ended must not keep that room: here one fills
+/// every place with threads that run once and end, and a second process that
+/// runs real-time once they are stale is still reported by name (#217; before,
+/// it found no place, and its time went into an unnamed total nothing judged).
+#[test]
+fn a_full_thread_table_still_names_a_new_unplanned_thread() {
+    if !fixtures::host_can_apply_rt_sched() || !fixtures::host_can_watch_cpus() {
+        eprintln!(
+            "SKIP: a_full_thread_table_still_names_a_new_unplanned_thread: needs `just setcap`"
+        );
+        return;
+    }
+    let cpus = fixtures::usable_cpus();
+    let cpu = cpus[1.min(cpus.len() - 1)];
+    let env = fixtures::install_env();
+    let until = |what: &str, secs: u64, done: &dyn Fn() -> bool| {
+        let start = std::time::Instant::now();
+        while !done() {
+            assert!(start.elapsed().as_secs() < secs, "{what}: never happened");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    let read = |p: &std::path::Path| std::fs::read_to_string(p).unwrap_or_default();
+
+    // The watched launch: one planned node on the CPU.
+    let watched = tempfile::TempDir::new().unwrap();
+    let sched = watched.path().join("bringup.system.posix.yaml");
+    std::fs::write(
+        &sched,
+        format!(
+            "target: posix\npriority_assignment: manual\noverrides:\n  \
+             talker: {{ sched_class: SCHED_FIFO, priority: 20, core: {cpu} }}\n"
+        ),
+    )
+    .unwrap();
+    let config = watched.path().join("config.yaml");
+    std::fs::write(
+        &config,
+        "realtime: { watch_cpus: auto, partition_cpus: off }\n",
+    )
+    .unwrap();
+    let launch = fixtures::test_workspace_path("simple_test").join("launch/pure_nodes.launch.xml");
+    let mut cmd = fixtures::play_launch_cmd(&env);
+    cmd.current_dir(watched.path())
+        .args(["launch", "--disable-web-ui", "--sched-apply", "strict"])
+        .arg("--sched")
+        .arg(&sched)
+        .arg("--config")
+        .arg(&config)
+        .arg(&launch)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let _first = ManagedProcess::spawn(&mut cmd).expect("spawn play_launch");
+    let log = watched.path().join("play_log/latest");
+    let totals = || read(&log.join("rt_cpus.json"));
+    until("the CPU watched", 30, &|| {
+        totals().contains(&format!("\"cpu\": {cpu},"))
+    });
+
+    // The other launch, which the first does not plan. Its nodes wait until
+    // they run under SCHED_FIFO; a thread they start inherits it.
+    let other = tempfile::TempDir::new().unwrap();
+    let wait_fifo = "import os, time, threading\n\
+         def burn(s):\n    end = time.thread_time() + s\n    \
+         while time.thread_time() < end: pass\n\
+         start = time.monotonic()\n\
+         while os.sched_getscheduler(0) != os.SCHED_FIFO:\n    \
+         assert time.monotonic() - start < 60\n    time.sleep(0.1)\n";
+    std::fs::write(
+        other.path().join("filler.py"),
+        format!(
+            "{wait_fifo}for _ in range(100):\n    \
+             t = threading.Thread(target=burn, args=(0.00005,))\n    t.start()\n    t.join()\n\
+             open('filled', 'w').close()\nwhile True: time.sleep(60)\n"
+        ),
+    )
+    .unwrap();
+    // A new thread, once every place the filler took is stale (10 s without
+    // a run): the process's other threads may have places of their own.
+    std::fs::write(
+        other.path().join("late.py"),
+        format!(
+            "{wait_fifo}while not os.path.exists('filled'): time.sleep(0.1)\n\
+             time.sleep(15)\n\
+             def work():\n    \
+             open('running.tmp', 'w').write(str(threading.get_native_id()))\n    \
+             os.rename('running.tmp', 'running')\n    \
+             while True:\n        burn(0.0003)\n        time.sleep(0.05)\n\
+             t = threading.Thread(target=work)\nt.start()\nt.join()\n"
+        ),
+    )
+    .unwrap();
+    let element = |name: &str, file: &str| {
+        format!(
+            "<node pkg=\"demo_nodes_cpp\" exec=\"talker\" name=\"{name}\" \
+             launch-prefix=\"python3 {}\"/>",
+            other.path().join(file).display()
+        )
+    };
+    let two = other.path().join("two.launch.xml");
+    std::fs::write(
+        &two,
+        format!(
+            "<launch>{}{}</launch>",
+            element("filler", "filler.py"),
+            element("late", "late.py")
+        ),
+    )
+    .unwrap();
+    let sched = other.path().join("two.system.posix.yaml");
+    std::fs::write(
+        &sched,
+        format!(
+            "target: posix\npriority_assignment: manual\noverrides:\n  \
+             filler: {{ sched_class: SCHED_FIFO, priority: 20, core: {cpu} }}\n  \
+             late: {{ sched_class: SCHED_FIFO, priority: 20, core: {cpu} }}\n"
+        ),
+    )
+    .unwrap();
+    let config = other.path().join("config.yaml");
+    std::fs::write(&config, "realtime: { watch_cpus: off }\n").unwrap();
+    let mut cmd = fixtures::play_launch_cmd(&env);
+    cmd.current_dir(other.path())
+        .args(["launch", "--disable-web-ui", "--sched-apply", "strict"])
+        .arg("--sched")
+        .arg(&sched)
+        .arg("--config")
+        .arg(&config)
+        .arg(&two)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let _second = ManagedProcess::spawn(&mut cmd).expect("spawn play_launch");
+    let node_pid = |name: &str| {
+        read(
+            &other
+                .path()
+                .join(format!("play_log/latest/node/{name}/pid")),
+        )
+    };
+    // The launch prefix's working directory is the launch's.
+    until("the filler's threads ran", 90, &|| {
+        other.path().join("filled").exists()
+    });
+    until("the late thread running", 60, &|| {
+        other.path().join("running").exists()
+    });
+    let late = node_pid("late").trim().to_string();
+    let worker = read(&other.path().join("running"));
+    // Named in the totals: a thread that found no place never is.
+    until("the late thread named", 40, &|| {
+        totals().contains(&format!("\"tid\": {worker},"))
+    });
+    let journal = read(&log.join("health.jsonl"));
+    assert!(
+        journal.contains(&format!("rt_foreign_thread:{cpu}:{late}")),
+        "{journal}"
+    );
+}
+
 /// A callback of a real-time node that sleeps, or uses more CPU time than its
 /// node states, is reported by name; a node within its budget is not. Nothing
 /// here needs a privilege: what is measured does not depend on the policy.

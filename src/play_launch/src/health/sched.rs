@@ -226,7 +226,8 @@ pub fn partition_condition(why: String) -> Condition {
 }
 
 /// Real-time CPUs doing work the plan does not have: one issue per process and
-/// CPU, and one per CPU whose planned threads were kept off it.
+/// CPU, one per CPU for such work the watch could not name, and one per CPU
+/// whose planned threads were kept off it.
 pub fn cpu_conditions(findings: &[CpuFinding]) -> Vec<Condition> {
     findings
         .iter()
@@ -248,6 +249,24 @@ pub fn cpu_conditions(findings: &[CpuFinding]) -> Vec<Condition> {
                         "{name} (pid {process}, {priority}) took {:.1}% of the CPU over 5 s, \
                          longest run {} us. Move it to another CPU, or give the plan CPUs of \
                          its own",
+                        share * 100.0,
+                        longest.as_micros()
+                    ),
+                ),
+                CpuFinding::Unnamed {
+                    cpu,
+                    share,
+                    longest,
+                } => (
+                    format!("rt_foreign_unnamed:{cpu}"),
+                    "rt_foreign_unnamed",
+                    format!("CPU {cpu}"),
+                    format!("real-time threads the CPU watch could not name ran on CPU {cpu}"),
+                    format!(
+                        "They took {:.1}% of the CPU over 5 s, longest run {} us. The watch \
+                         had no room left to name them, so it cannot tell a process the plan \
+                         does not have from a node that ran before its schedule was set; see \
+                         unplanned_real_time_unnamed_ms in rt_cpus.json",
                         share * 100.0,
                         longest.as_micros()
                     ),

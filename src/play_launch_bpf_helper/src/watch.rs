@@ -9,7 +9,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering::Relaxed},
 };
 
-const SLOTS: usize = 32;
+const SLOTS: usize = 64;
 /// `max_entries` of the two maps.
 const CPUS: usize = 1024;
 const PLANNED_WORDS: usize = 1 << 16;
@@ -28,6 +28,7 @@ struct Slot {
     runs: u32,
     ns: u64,
     max_ns: u64,
+    last: u64,
 }
 
 /// `struct cpu` in watch.bpf.c.
@@ -41,6 +42,7 @@ struct Cpu {
     since: u64,
     ordinary_ns: u64,
     lost_ns: u64,
+    lost_max_ns: u64,
     displaced_since: u64,
     displaced_ns: u64,
     displaced: u64,
@@ -48,7 +50,7 @@ struct Cpu {
 }
 
 // watch.bpf.c asserts the same numbers.
-const _: () = assert!(size_of::<Slot>() == 32 && size_of::<Cpu>() == 64 + 32 * SLOTS);
+const _: () = assert!(size_of::<Slot>() == 40 && size_of::<Cpu>() == 72 + 40 * SLOTS);
 
 pub struct Watch {
     cpus: Vec<u32>,
@@ -165,6 +167,7 @@ fn usage(cpu: u32, c: &Cpu, now: u64) -> CpuUsage {
         displaced: c.displaced,
         displaced_ns: c.displaced_ns,
         unnamed_ns: c.lost_ns,
+        unnamed_longest_ns: c.lost_max_ns,
         real_time: c
             .slots
             .iter()
@@ -318,6 +321,7 @@ mod tests {
             runs: 2,
             ns: 100,
             max_ns: 90,
+            last: 900,
         };
         let u = usage(3, &c, 5_000);
         assert_eq!((u.real_time.len(), u.real_time[0].ns), (1, 4_100));
