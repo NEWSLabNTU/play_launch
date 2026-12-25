@@ -1634,9 +1634,13 @@ deadline + release latency
 ```
 
 A reservation whose period equals its timer's has no room, so with a release latency of
-34 us its callback ends within its deadline and 68 us. Where the deadline is the node's
-`max_latency`, `check` reports that the response time can pass it by that much. (Until
-2026-12-26 such a node had no bound at all, #263.)
+34 us its callback ends within its deadline and 68 us. So where the platform file states
+`measured.posix.kernel_release_latency`, a reservation derived from the node's
+`max_latency` gets a deadline shorter by twice that, and the response time is within the
+limit. A latency given only with `--host` is not known when the plan is made, so then
+`check` reports the response time as past the limit by that much. The same holds where the
+runtime would not fit the shorter deadline. (Until 2026-12-26 such a node had no bound at
+all, #263.)
 
 Interrupts run above every reservation, so
 the test takes `m x m` times their largest share of one CPU, in windows from the shortest
