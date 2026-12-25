@@ -17,7 +17,23 @@ use std::io::{BufRead, Write};
 /// Longest request line. A plan has far fewer processes than fill it.
 const MAX_LINE: u64 = 1 << 20;
 
+/// FNV-1a 64 of the `watch.bpf.c` this helper's program was compiled from
+/// (build.rs). `just build-bpf-helper` compares it with the checkout's
+/// source after installing, so a helper built from another checkout's
+/// source is refused at install time, not mistaken for a kernel refusal at
+/// run time (#243).
+const SOURCE_HASH: &str = env!("WATCH_BPF_C_FNV1A64");
+
 fn main() {
+    // The one argument: print which source the program came from and exit,
+    // before any request is read or any capability used.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == "--source-hash")
+    {
+        println!("{SOURCE_HASH}");
+        return;
+    }
     // SAFETY: prctl with integer arguments only.
     unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) };
     let mut watch = None;
@@ -55,5 +71,21 @@ fn main() {
         {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The program compiled in is this checkout's `watch.bpf.c`: a build
+    /// script another checkout ran in a shared target directory would carry
+    /// that checkout's hash (#243).
+    #[test]
+    fn the_helper_carries_this_checkouts_source() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/watch.bpf.c");
+        let text = std::fs::read(path).expect("the source is in the checkout");
+        let hash = text.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+        });
+        assert_eq!(super::SOURCE_HASH, format!("{hash:016x}"));
     }
 }

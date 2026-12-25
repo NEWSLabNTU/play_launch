@@ -358,14 +358,29 @@ build-bpf-helper:
     #!/usr/bin/env bash
     set -e
     cd src/play_launch_bpf_helper
+    # Its own target directory, in this checkout. The colcon-generated
+    # .cargo/config.toml names one shared target directory, and a worktree
+    # under the repository inherits it; cargo then judges this checkout's
+    # watch.bpf.c by its age against a build script another checkout ran,
+    # and keeps that checkout's program (#243).
+    export CARGO_TARGET_DIR="$PWD/target"
     cargo build --release
-    dir=$(cargo metadata --format-version 1 --no-deps 2>/dev/null \
-        | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+    built="$CARGO_TARGET_DIR/release/play_launch_bpf_helper"
     dest=../../install/play_launch/lib/play_launch
     # Replaced only when it differs, so an unchanged helper keeps its
     # capabilities.
-    cmp -s "$dir/release/play_launch_bpf_helper" "$dest/play_launch_bpf_helper" \
-        || install -D "$dir/release/play_launch_bpf_helper" "$dest/play_launch_bpf_helper"
+    cmp -s "$built" "$dest/play_launch_bpf_helper" \
+        || install -D "$built" "$dest/play_launch_bpf_helper"
+    # The installed helper must carry this checkout's program. One built from
+    # another source loads a program nobody reviewed here, and a refused one
+    # reads as a kernel or capability problem at run time (#235).
+    want=$(python3 ../../scripts/bpf_source_hash.py src/watch.bpf.c)
+    have=$("$dest/play_launch_bpf_helper" --source-hash)
+    if [ "$have" != "$want" ]; then
+        echo "error: the installed play_launch_bpf_helper was compiled from another watch.bpf.c" >&2
+        echo "  (its source hash $have, this checkout's $want). See #243." >&2
+        exit 1
+    fi
     echo "Built: install/play_launch/lib/play_launch/play_launch_bpf_helper"
 
 # The CPU watch's BPF program has no loop in its control flow. A kernel that
