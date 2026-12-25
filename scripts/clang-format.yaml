@@ -1,0 +1,25 @@
+# The C++ style `just check` and `just format` hold play_launch_container to.
+# A copy of ament_clang_format's Humble configuration, kept here so the
+# verdict does not depend on which ROS distribution is installed: Jazzy's
+# ament_clang_format adds `BraceWrapping: AfterEnum: true`, so the same
+# code passed on Humble and failed on Jazzy (#145). Change it on purpose,
+# together with a reformat (`just format`).
+---
+Language: Cpp
+BasedOnStyle: Google
+
+AccessModifierOffset: -2
+AlignAfterOpenBracket: AlwaysBreak
+BraceWrapping:
+  AfterClass: true
+  AfterFunction: true
+  AfterNamespace: true
+  AfterStruct: true
+BreakBeforeBraces: Custom
+ColumnLimit: 100
+ConstructorInitializerIndentWidth: 0
+ContinuationIndentWidth: 2
+DerivePointerAlignment: false
+PointerAlignment: Middle
+ReflowComments: false
+...
