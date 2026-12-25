@@ -639,6 +639,71 @@ pub fn take_jitter(run: &Run, spec: &PathSpec) -> Option<TakeJitter> {
     })
 }
 
+/// Why an input's arrival jitter was not measured ([`arrival_jitter`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrivalUnmeasured {
+    /// Fewer than two takes.
+    TooFewTakes,
+    /// Two takes fell in one cycle of the grid, so the input does not
+    /// arrive once per cycle and no tick can be named for each take.
+    SeveralPerCycle,
+}
+
+/// How late an input that arrives once per cycle of a source timer was
+/// taken after its nominal instant (play_launch #185): the same quantity as
+/// a timer path's take jitter J, on the source timer's grid t_0 + k * period.
+/// An rcl timer does not drift, so the grid is fixed by its period; t_0 is
+/// the earliest the takes allow, so the least late take reads 0. Each take
+/// is given the cycle nearest to its distance from the first take; a missed
+/// cycle is skipped, and two takes in one cycle refuse the measurement.
+/// Raw: the largest lateness seen, with no margin.
+///
+/// Two limits, stated rather than fixed. A take more than half a period
+/// late is placed in the next cycle and reads as early, so the figure holds
+/// only for lateness under half a period. And the figure is a spread from
+/// the least late take, not a lateness from the tick itself: the grid's
+/// origin is unknown, so a constant delay on every take reads 0.
+pub fn arrival_jitter(takes: &[u64], period_ns: f64) -> Result<TakeJitter, ArrivalUnmeasured> {
+    if takes.len() < 2 || period_ns <= 0.0 {
+        return Err(ArrivalUnmeasured::TooFewTakes);
+    }
+    let mut takes = takes.to_vec();
+    takes.sort_unstable();
+    let first = takes[0];
+    let mut cycles: Vec<(u64, f64)> = Vec::with_capacity(takes.len());
+    for &t in &takes {
+        let k = (((t - first) as f64) / period_ns).round();
+        if cycles.last().is_some_and(|&(_, last)| last == k) {
+            return Err(ArrivalUnmeasured::SeveralPerCycle);
+        }
+        cycles.push((t, k));
+    }
+    // Offset of each take from its cycle's start, relative to the first
+    // take's grid; the grid's origin is the smallest of them.
+    let offsets: Vec<(f64, u64)> = cycles
+        .iter()
+        .map(|&(t, k)| ((t - first) as f64 - k * period_ns, t))
+        .collect();
+    let origin = offsets
+        .iter()
+        .map(|&(o, _)| o)
+        .fold(f64::INFINITY, f64::min);
+    let mut late: Vec<(u64, u64)> = offsets
+        .iter()
+        .map(|&(o, t)| (((o - origin) / 1e3).round() as u64, t))
+        .collect();
+    late.sort_unstable();
+    let &(max_us, at) = late.last().expect("two takes or more");
+    let us: Vec<u64> = late.iter().map(|&(l, _)| l).collect();
+    let clamp = |v: u64| u32::try_from(v).unwrap_or(u32::MAX);
+    Ok(TakeJitter {
+        max_us: clamp(max_us),
+        p99_us: clamp(dist(&us).p99),
+        n: us.len(),
+        at_s: (at - first) as f64 / 1e9,
+    })
+}
+
 /// play_launch #105: a path with no input is costed from its timer's
 /// callbacks ([`timer_callbacks`]). Cost: each callback's CPU time, the ones
 /// that published nothing included. Response (rlm register K53, play_launch
@@ -1188,6 +1253,37 @@ mod tests {
             j.l = None;
         }
         assert_eq!(take_jitter(&run, &timer_spec()), None);
+    }
+
+    /// play_launch #185: an input that arrives once per cycle of a 100 ms
+    /// timer, taken 30 ms late once, reports 30 ms; a missed cycle is
+    /// skipped; two takes in one cycle are refused.
+    #[test]
+    fn arrival_jitter_is_the_latest_take_on_the_source_grid() {
+        let ms = 1_000_000u64;
+        let p = 100.0 * ms as f64;
+        // On the grid 7 ms after each tick, one 30 ms later, cycle 4 missed.
+        let takes = [7 * ms, 107 * ms, 237 * ms, 307 * ms, 507 * ms];
+        assert_eq!(
+            arrival_jitter(&takes, p),
+            Ok(TakeJitter {
+                max_us: 30_000,
+                p99_us: 30_000,
+                n: 5,
+                at_s: 0.23,
+            })
+        );
+        // The first take being the late one moves the origin, not the answer.
+        let takes = [37 * ms, 107 * ms, 207 * ms];
+        assert_eq!(arrival_jitter(&takes, p).map(|j| j.max_us), Ok(30_000));
+        assert_eq!(
+            arrival_jitter(&[7 * ms, 20 * ms, 107 * ms], p),
+            Err(ArrivalUnmeasured::SeveralPerCycle)
+        );
+        assert_eq!(
+            arrival_jitter(&[7 * ms], p),
+            Err(ArrivalUnmeasured::TooFewTakes)
+        );
     }
 
     /// An `events.jsonl` written before #185 still reads.

@@ -527,6 +527,21 @@ gaps, and adds that variation itself: the largest response of the path minus
 its smallest. Copy `paths:` as well as `timers:` into the platform file, or
 state the path's `max_latency`. With neither, the bound is unverified.
 
+A path released by an input, rather than a timer, gets the same measure for
+that input when it arrives once per cycle of a source timer. That holds when
+the topic has one publishing path, and that path is a timer's or is released
+by one input that arrives once per cycle in turn, back to a timer. The comment
+`arrivals:` gives how late each take came after its tick's nominal instant on
+that timer's grid, raw. An input taken twice in one cycle is reported as not
+arriving once per cycle. Two limits apply. A take more than half a period late
+is counted in the next cycle and reads as early, so the figure holds only for
+lateness under half a period. And it is a spread from the least late take: the
+tick's own instant is not seen, so a delay every take shares reads 0. It is a comment and never an entry: the lateness is
+the source timer's `jitter` plus the upstream route's response spread (each
+hop's `measured.paths` maximum less its minimum), which the platform file
+already states. A lateness above that sum means one of those numbers is
+wrong.
+
 A run that did not record J (made with an older version, or with events
 switched on after it started) gets no `jitter` entry: its publish gap is only a
 comment, because it may be below J. Run it again to measure J. A `jitter`
