@@ -1627,7 +1627,9 @@ needs the partition's CPUs (the host model of a run started inside it, or the te
 `interrupts` and `kernel_release_latency` for them, a PREEMPT_RT kernel, and a
 subscription's stream as an `arrival_curve`; one that is not stated is named, and there is
 no bound. There is none on 6.12 and later either: the kernel's server for ordinary work is
-one more reservation on each CPU, and the test does not count it yet. (Until 2026-12-26
+one more reservation on each CPU, and the test does not count it yet. Nor is there one
+where `middleware_locks` is above 0, has no bounding `protocol` or is not stated: the test
+counts no wait for a lock (#320). (Until 2026-12-26
 the interrupts were left out, so a bound could come out too low, #314.) A node with several callbacks under
 one reservation has no bound, since their runs share its runtime. A callback
 that a message releases has none either: the thread that receives the message is not
