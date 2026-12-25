@@ -153,17 +153,34 @@ Built-in mappers:
 | `response_time` | `chain_aware`'s order, each node's `budget` and the limits in the contract | `chain_aware`'s order where the response-time analysis meets every limit with it; otherwise the best order a search finds |
 | `manual` | nothing: every node starts in the default task | `overrides:` alone place nodes (§4) |
 
+**Which one to choose:**
+
+- **Every real-time node has a `budget`: `response_time`.** It keeps `chain_aware`'s plan
+  whenever that meets the limits, and looks for another only when it does not.
+  [`play_launch measure`](#121-budget--and-where-the-number-comes-from) gives you the
+  budgets.
+- **Budgets are missing: `chain_aware`.** Without them `response_time` has nothing to
+  analyse. With some of them missing it counts too little work and moves only the nodes
+  that have one.
+
+Behind this are two systems of four real nodes, each on one CPU of one laptop, 20 minutes
+a run: `chain_aware` missed 47,540 limits in one, `deadline_monotonic` 4,753 in the other,
+and `response_time` none in either
+([study](../research/linux-rt-study.md#which-order)). A search for 30 nodes on three CPUs
+took 2.5 s. **Not tested with real nodes:** several CPUs, larger systems, and any other
+computer, a Jetson Orin included. So read what `check --explain` says of your own plan.
+
 `rate_monotonic`/`deadline_monotonic` rank each node from **its own**
 declared facts in isolation — a good fit when nodes don't need end-to-end
-budget reasoning across a pipeline. Prefer `chain_aware` once you have a
+budget reasoning across a pipeline. `chain_aware` is for a
 multi-node causal pipeline with a budget that matters end-to-end (a
-sensor→filter→control path, a perception→planning→control corridor): it
+sensor→filter→control path, a perception→planning→control corridor). It
 ranks the members of a derived route by their position in the pipeline
 (drain-toward-sink) instead of their local rate/deadline alone, and the
 end-to-end budget you state gets `chain-latency` /
 `chain-sampling-feasibility` checking for free. With no `event_chains:`
 declared, `chain_aware` degrades to exactly the criticality-RM/DM fallback
-(§1.7) — it's a safe default even before you've stated a budget.
+(§1.7), so it needs no chain either.
 
 **`response_time` acts on the analysis** where the others are only judged by it.
 `chain_aware` puts every feasible chain above all other work, so a 100 Hz controller
