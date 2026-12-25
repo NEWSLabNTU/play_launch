@@ -1057,6 +1057,19 @@ the change lasts and kept in `health.jsonl`. A throttle that engaged at any
 point of the run fails the `throttling` premise in `premises.json`, even if it
 was turned off again. A CPU partition that stops holding is `rt_partition_lost`.
 
+**Best-effort work starved.** With the limit off, real-time work can take a
+CPU whole, and every other thread there waits until it stops. With
+`--host play_log/<run>/host_model.json` naming the limit, `check --explain`
+reports each CPU whose real-time work can fill a period
+(`best-effort-starved`), says when that is not known because a cost is missing
+(`best-effort-share-unbounded`), and, with the limit on, each CPU whose
+real-time work reaches it, where the kernel would stop a real-time node partway
+(`rt-throttle-engages`). A 6.12 or later kernel keeps a share for ordinary work
+in any case. While a run goes, the Health page reports a best-effort node whose
+thread waited to run for most of 5 s and barely ran (`be_starved`), for nodes
+that may run on a real-time CPU; on a kernel that does not keep a thread's wait
+time it says the check is not running (`be_starvation_unwatched`).
+
 Two of these are judged for each real-time node before a run, when you pass
 `check --host play_log/<run>/host_model.json`:
 

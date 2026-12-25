@@ -50,7 +50,7 @@ These are shared with nano-ros, whose own status on a microcontroller can differ
 | [P10](#p10) | Honest gap reports: a missing number is reported, never assumed | not yet | partly | n/a | n/a |
 | [P11](#p11) | Sound refusals: every refusal has a witness | partly | partly | n/a | n/a |
 | [P12](#p12) | Startup and discovery transients | not yet | not yet | not yet | partly |
-| [P13](#p13) | Liveness: best-effort levels are not starved | not yet | not yet | not yet | not yet |
+| [P13](#p13) | Liveness: best-effort levels are not starved | not yet | partly | not yet | partly |
 | [P14](#p14) | Composition across images: assume-guarantee over links | not yet | partly | not yet | not yet |
 | [P15](#p15) | Partitioned multi-core | not yet | partly | not yet | not yet |
 | [P16](#p16) | Plan conformance: the image realises the plan | not yet | partly | partly | partly |
@@ -297,7 +297,12 @@ Startup and discovery transients.
 
 Liveness: best-effort levels are not starved.
 
-- **Enforced while it runs: not yet.** Linux's real-time throttling or fair server protects best-effort work, but play_launch neither reads nor requires either (P20).
+- **Checked before it runs: partly.** With the host's limit on real-time work read (`--host`), `check --explain` takes each CPU's most real-time work in a period from the response-time analysis: with the limit off and no fair server, a CPU it can fill is `best-effort-starved`, and missing costs are `best-effort-share-unbounded`, never 0; with the limit on, a CPU it reaches is `rt-throttle-engages` (P20). A CPU is judged as one, not each best-effort thread on it, and with the limit unread nothing is claimed.
+  Evidence: `best-effort-starved` (check), `best-effort-share-unbounded` (check), `rt-throttle-engages` (check), `best_effort_threads_starve_where_real_time_work_fills_a_cpu_with_no_limit` (test).
+  Open: [#257](https://github.com/nano-ros-project/play_launch/issues/257).
+- **Enforced while it runs: not yet.** Linux's real-time throttling or fair server protects best-effort work; play_launch reads the throttle at launch and every minute (P20) but requires neither.
+- **Monitored while it runs: partly.** On a run with a real-time plan, each best-effort member process that may run on a real-time CPU has its threads' schedstat read every 5 s: a thread that waited to run for 90% of the window and ran for 1% or less is `be_starved`. A kernel without the wait time (CONFIG_SCHED_INFO) is `be_starvation_unwatched`, never no starvation. A composable in a process of its own under `isolated` is not a member and is not read.
+  Evidence: `be_starved` (Health page), `be_starvation_unwatched` (Health page), `a_thread_that_waited_and_did_not_run_is_starved` (test), `a_member_off_the_real_time_cpus_is_not_read_and_missing_is_not_zero` (test).
 
 ### P14
 
