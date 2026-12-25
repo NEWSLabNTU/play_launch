@@ -717,6 +717,9 @@ impl ContractView {
                                     attempts,
                                     backoff_ms: o.backoff_ms(),
                                     reaction,
+                                    // The manifest path has no walk's route.
+                                    route_ms: None,
+                                    outputs: Vec::new(),
                                 },
                             );
                         }
@@ -1049,6 +1052,17 @@ impl ContractView {
                         Some(r) => CallReaction::Chain(r.clone()),
                         None => CallReaction::None,
                     };
+                    // #187: a chain's outputs, judged within R of the
+                    // last timeout.
+                    let outputs = match &reaction {
+                        CallReaction::Chain(c) => m
+                            .contracts
+                            .event_chains
+                            .get(c)
+                            .map(|p| p.output.clone())
+                            .unwrap_or_default(),
+                        _ => Vec::new(),
+                    };
                     view.cli_on_timeout.insert(
                         ep_ref.clone(),
                         super::call_timeout::OnTimeoutWatch {
@@ -1056,6 +1070,8 @@ impl ContractView {
                             attempts,
                             backoff_ms: o.backoff_ms.unwrap_or(0.0),
                             reaction,
+                            route_ms: o.route_ms,
+                            outputs,
                         },
                     );
                 }

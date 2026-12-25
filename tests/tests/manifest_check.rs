@@ -5978,6 +5978,25 @@ fn a_call_on_a_reaction_route_is_bounded_or_reported() {
     assert!(check_fixture("contract_call_late_effect").contains("warning[call-late-effect]"));
 }
 
+/// #187: the model carries R, the route the walk charged a client's timeout
+/// reaction, so `on-timeout-runtime` can report a reaction violated on a
+/// real run. `contract_call_rejected`'s fallback is the 10 ms
+/// emergency_stop route.
+#[test]
+fn a_timeout_reactions_charged_route_reaches_the_model() {
+    let Some(model) = resolve_fixture_model("contract_call_rejected") else {
+        return;
+    };
+    let routes: Vec<Option<f64>> = model
+        .contracts
+        .cli_endpoints
+        .values()
+        .filter_map(|c| c.on_timeout.as_ref())
+        .map(|o| o.route_ms)
+        .collect();
+    assert_eq!(routes, vec![Some(10.0)]);
+}
+
 // ── Phase 103: defects the contract grammar review found ──
 
 /// A fixture copied with one text edit (`from` must occur), for the

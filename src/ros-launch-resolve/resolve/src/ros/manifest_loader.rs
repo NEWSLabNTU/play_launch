@@ -598,6 +598,12 @@ pub struct ManifestIndex {
     /// The fault-reaction arithmetic per (hazard, rung), for `--explain`
     /// (phase 83).
     pub budgets: Vec<LevelBudget>,
+    /// R per service client, keyed `<node FQN>/<endpoint>`: the route the
+    /// walk charged the reaction its `on_timeout` falls to, the largest over
+    /// the hazards whose walk crosses it (play_launch #187). It reaches the
+    /// model as `OnTimeoutContract::route_ms`; a client no walk reached has
+    /// no entry, which is unknown, never 0.
+    pub call_reaction_routes: BTreeMap<String, f64>,
     /// `(scope, event chain)` with no route in the merged graph
     /// (`chain-unrouted`, autoware-contract #46): nothing judged its
     /// `max_latency`, which the bounds table says.
@@ -3599,6 +3605,9 @@ pub(crate) struct CallVerdict {
     /// The failure branch, when it governs: `2000.00 ms timeout
     /// (cli.operate) + 188.33 ms emergency_stop route`.
     pub(crate) governing: Option<String>,
+    /// Each judged client's reaction route after its last attempt, as
+    /// (`<node FQN>/<endpoint>`, ms), for [`ManifestIndex::call_reaction_routes`].
+    pub(crate) reaction_routes: Vec<(String, f64)>,
 }
 
 /// The rung a call's route is judged on, for [`judge_calls`].
@@ -3706,6 +3715,7 @@ pub(crate) fn judge_calls(
         note: String::new(),
         terms: Vec::new(),
         governing: None,
+        reaction_routes: Vec::new(),
     };
     if w.calls.is_empty() {
         return verdict;
@@ -3981,6 +3991,9 @@ pub(crate) fn judge_calls(
             );
             continue;
         };
+        verdict
+            .reaction_routes
+            .push((format!("{}/{}", c.node, c.ep), fallback_ms));
         let failure = wait + fallback_ms;
         let retries = if attempts > 1 {
             format!(
@@ -4510,6 +4523,14 @@ fn check_fault_reaction(
     let mut expiry_warned: HashSet<(usize, String)> = HashSet::new();
     // Phase 85 I1: the guard edges some route charged a link on.
     let mut charged_links: BTreeSet<String> = BTreeSet::new();
+    // #187: R per client, the largest over the walks that cross it.
+    let mut reaction_routes: BTreeMap<String, f64> = BTreeMap::new();
+    let mut note_routes = |v: &CallVerdict| {
+        for (client, ms) in &v.reaction_routes {
+            let r = reaction_routes.entry(client.clone()).or_insert(*ms);
+            *r = r.max(*ms);
+        }
+    };
     let hazards = index.hazards.clone();
     let topics = index.topics.clone();
     let services = index.services.clone();
@@ -5076,6 +5097,7 @@ fn check_fault_reaction(
                         &mut diags,
                         &mut charged_links,
                     );
+                    note_routes(&v);
                     if v.governing.is_some() {
                         route_terms = v.terms.clone();
                     }
@@ -5590,6 +5612,7 @@ fn check_fault_reaction(
                     &mut diags,
                     &mut charged_links,
                 );
+                note_routes(&v);
                 if v.governing.is_some() {
                     floor_call_terms = Some(v.terms.clone());
                 }
@@ -5797,6 +5820,7 @@ fn check_fault_reaction(
     diags.retain(|d| seen.insert((d.rule_id.clone(), d.path.clone(), d.message.clone())));
     index.merge_diagnostics.extend(diags);
     index.budgets = budgets;
+    index.call_reaction_routes = reaction_routes;
     index.charged_transport = charged_links;
 }
 

@@ -10,11 +10,17 @@
 //! timed out is not seen as one, and one sent after the timeout but before
 //! the backoff is a violation.
 //!
+//! A `{ reaction: <chain> }` is judged against R, the route the walk
+//! charged it, which the model carries (`OnTimeoutContract::route_ms`, rlm
+//! v0.3.68, #187): no publish on the chain's outputs within
+//! `[T_last, T_last + R]` is a violation. One within it does not make the
+//! reaction hold, since nothing links a client's give-up to a later
+//! publish.
+//!
 //! What a run cannot show is left unverified, never passed: a late retry
-//! without the client path's release jitter, a `{ reaction: <chain> }`
-//! (the route the walk charged it is not in the model, and no output can
-//! be linked back to the timeout), and `{ enters: <mode> }` (no topic
-//! carries the mode).
+//! without the client path's release jitter, a chain reaction with no R or
+//! whose outputs did follow (no output can be linked back to the timeout),
+//! and `{ enters: <mode> }` (no topic carries the mode).
 
 use ros_launch_manifest_check::conformance::{CallReaction, Verdict, call_timeout_verdict};
 
@@ -26,6 +32,10 @@ pub struct OnTimeoutWatch {
     pub attempts: u32,
     pub backoff_ms: f64,
     pub reaction: CallReaction,
+    /// R, ms: the route the walk charged a chain reaction. `None`: unknown.
+    pub route_ms: Option<f64>,
+    /// The chain reaction's output topics, whose publishes are its outputs.
+    pub outputs: Vec<String>,
 }
 
 /// One call: its attempts' sends and the responses taken to them, as
@@ -113,8 +123,12 @@ pub fn why_unverified(w: &OnTimeoutWatch, t: &Track) -> &'static str {
         (_, true) => "a late retry cannot be told without the client path's release jitter",
         (CallReaction::Mode(_), _) => "the mode it enters is carried by no topic",
         (CallReaction::Chain(_), _) if t.sends.len() >= w.attempts as usize => {
-            "its reaction's route is not known at run time and no output can be linked back \
-             to the timeout"
+            if w.route_ms.is_none() {
+                "its reaction's route is not in the model"
+            } else {
+                "its reaction chain published in time, but no output can be linked back to \
+                 the timeout"
+            }
         }
         _ => "a retry's timing cannot be told without the client path's release jitter",
     }
@@ -132,6 +146,8 @@ mod tests {
             attempts,
             backoff_ms: 5.0,
             reaction,
+            route_ms: None,
+            outputs: Vec::new(),
         }
     }
 
