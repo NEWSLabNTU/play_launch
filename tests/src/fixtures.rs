@@ -853,3 +853,71 @@ pub fn usable_cpus() -> Vec<usize> {
         .filter(|&c| unsafe { libc::CPU_ISSET(c, &set) })
         .collect()
 }
+
+/// A test's work directory that survives the test's failure (#310).
+///
+/// Made under `<repo>/tmp/test-work/` and deleted when the test passes, like
+/// a `TempDir`. When the test panics, it is moved to
+/// `<repo>/tmp/test-failures/<label>-<unix ms>/` instead, and the path is
+/// printed, so the run's `play_log` (each member's `out` and `err`,
+/// `play_launch.log`) and anything else the test wrote can be read after.
+/// Declare it before the processes that write into it, so that they are
+/// stopped (dropped) first.
+pub struct WorkDir {
+    dir: Option<tempfile::TempDir>,
+    label: String,
+}
+
+impl WorkDir {
+    pub fn new(label: &str) -> Self {
+        let parent = repo_root().join("tmp/test-work");
+        std::fs::create_dir_all(&parent)
+            .unwrap_or_else(|e| panic!("cannot create {}: {e}", parent.display()));
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("{label}-"))
+            .tempdir_in(&parent)
+            .unwrap_or_else(|e| panic!("cannot create a work dir in {}: {e}", parent.display()));
+        Self {
+            dir: Some(dir),
+            label: label.to_string(),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        self.dir.as_ref().expect("the work dir").path()
+    }
+
+    /// Where a failed test's directory is moved.
+    fn kept_path(&self) -> PathBuf {
+        let ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or_default();
+        repo_root()
+            .join("tmp/test-failures")
+            .join(format!("{}-{ms}", self.label))
+    }
+}
+
+impl Drop for WorkDir {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        let Some(dir) = self.dir.take() else {
+            return;
+        };
+        let here = dir.keep();
+        let there = self.kept_path();
+        let kept = match there
+            .parent()
+            .map(std::fs::create_dir_all)
+            .transpose()
+            .and_then(|_| std::fs::rename(&here, &there))
+        {
+            Ok(()) => there,
+            Err(_) => here,
+        };
+        eprintln!("kept the failed test's work dir: {}", kept.display());
+    }
+}
