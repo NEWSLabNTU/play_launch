@@ -1618,11 +1618,23 @@ impl RuleEngine {
 
     /// `depends-on-runtime` (rlm v0.3.48, #259): a node took a sample of a
     /// topic that `depends_on` another while it had taken none of that one,
-    /// though it had been sent. Before it is sent, or with the take's node
+    /// though one was sent after its own subscription to it was created and
+    /// the discovery allowance passed. Before that, or with the take's node
     /// unknown, it is `depends-on-unverified`, a log line.
     fn check_depends_on(&mut self, event: &InterceptionEvent) {
         match event.kind {
-            EventKind::Publish => self.depends.publish(event.topic_hash),
+            EventKind::Publish => self.depends.publish(event.topic_hash, event.monotonic_ns),
+            // Its owner is still pending here: the init below takes it.
+            EventKind::SubscriptionInit => {
+                if let Some(&node) = self.endpoint_owner.get(&event.handle) {
+                    let allowance = self
+                        .view
+                        .discovery_allowance_ms
+                        .map_or(0, |ms| (ms * 1e6) as u64);
+                    self.depends
+                        .subscribe(node, event.topic_hash, event.monotonic_ns, allowance);
+                }
+            }
             EventKind::Take if !self.blind_subs.contains(&(event.topic_hash, event.handle)) => {
                 let fqn = self.topic_hash_to_fqn.get(&event.topic_hash).cloned();
                 let needs = fqn
@@ -1649,8 +1661,8 @@ impl RuleEngine {
                         format!("{fqn}#{:x}", event.handle),
                         format!(
                             "topic '{fqn}': a subscriber took a sample before it had taken any \
-                             of '{needs}', which it depends_on and which has been published, so \
-                             it could not use that sample"
+                             of '{needs}', which it depends_on and which was published after its \
+                             subscription to it was matched, so it could not use that sample"
                         ),
                         event.monotonic_ns,
                         Some(event.monotonic_ns),
@@ -1666,9 +1678,10 @@ impl RuleEngine {
                     {
                         self.sink.note(Note::Warn(format!(
                             "[runtime] topic '{fqn}' depends_on '{needs}': a sample was taken \
-                             before any of '{needs}' was published, or by a node interception \
-                             could not name, so whether it was usable is unverified \
-                             (depends-on-unverified)"
+                             before any of '{needs}' could have reached its node (none was \
+                             published since its subscription was created and matched), or by \
+                             a node interception could not name, so whether it was usable is \
+                             unverified (depends-on-unverified)"
                         )));
                     }
                     _ => {}
@@ -7526,6 +7539,23 @@ mod tests {
         let (out, re) = run("dep_unverified", &|re| {
             re.observe(&ev(Take, "/delta", 2, 10, 0));
         });
+        assert!(!out.contains("depends-on-runtime"), "{out}");
+        assert!(
+            re.seen
+                .contains_key(&("depends-on-unverified".to_string(), "/delta".to_string()))
+        );
+        // Key frames sent before the viewer's subscriptions exist, then a
+        // delta: its key subscription was not there to take them, so this
+        // is unverified, never a violation.
+        let (mut re, tmp) = trace_engine(view(), "dep_early_key");
+        re.observe(&ev(Publish, "/key", 10, 5, 0));
+        for (t, h) in [("/key", 1), ("/delta", 2)] {
+            re.observe(&ev(EndpointOwner, "/viewer", h, 20, 0));
+            re.observe(&ev(SubscriptionInit, t, h, 20, 0));
+        }
+        re.observe(&ev(Take, "/delta", 2, 30, 0));
+        let out = violations(&mut re, &tmp);
+        let _ = std::fs::remove_dir_all(&tmp);
         assert!(!out.contains("depends-on-runtime"), "{out}");
         assert!(
             re.seen

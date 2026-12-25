@@ -230,7 +230,7 @@ depends_on is well-founded and respected.
   Evidence: `depends-on-cycle` (check), `depends-on-unknown` (check), `depends-on-unread` (check), `depends_on_is_judged_on_the_merged_tree` (test), `depends_on_cycles_and_unread_dependencies_are_judged_across_contracts` (test).
   Open: [#259](https://github.com/nano-ros-project/play_launch/issues/259).
 - **Enforced while it runs: not yet.** play_launch delivers what the middleware takes; holding back a sample that cannot be used yet is the node's.
-- **Monitored while it runs: partly.** With interception on, a subscriber that takes a sample before its node took any of the topic it depends on, once that topic was published, is `depends-on-runtime`; before it was published, or with the node unknown, `depends-on-unverified`. Which sample of the other topic each one needs is not in any event, so only the first is judged.
+- **Monitored while it runs: partly.** With interception on, a subscriber that takes a sample before its node took any of the topic it depends on, once a sample of that topic was published after the node's own subscription to it was created and the discovery allowance passed, is `depends-on-runtime`; before that, or with the node unknown, `depends-on-unverified`. Which sample of the other topic each one needs is not in any event, so only the first is judged.
   Evidence: `depends-on-runtime` (monitor), `a_dependent_sample_taken_before_any_of_its_topic_is_reported` (test).
 
 ### P6

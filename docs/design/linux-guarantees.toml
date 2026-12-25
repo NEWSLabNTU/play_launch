@@ -300,7 +300,7 @@ status = "planned"
 note = "play_launch delivers what the middleware takes; holding back a sample that cannot be used yet is the node's."
 [property.monitor]
 status = "partial"
-note = "With interception on, a subscriber that takes a sample before its node took any of the topic it depends on, once that topic was published, is `depends-on-runtime`; before it was published, or with the node unknown, `depends-on-unverified`. Which sample of the other topic each one needs is not in any event, so only the first is judged."
+note = "With interception on, a subscriber that takes a sample before its node took any of the topic it depends on, once a sample of that topic was published after the node's own subscription to it was created and the discovery allowance passed, is `depends-on-runtime`; before that, or with the node unknown, `depends-on-unverified`. Which sample of the other topic each one needs is not in any event, so only the first is judged."
 evidence = [
   { kind = "monitor-key", ref = "depends-on-runtime" },
   { kind = "test", ref = "a_dependent_sample_taken_before_any_of_its_topic_is_reported" },

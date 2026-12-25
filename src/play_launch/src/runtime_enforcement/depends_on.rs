@@ -6,17 +6,21 @@
 //! sample needs is not in any event, so the one thing judged here is the
 //! first: a node that takes a sample of `a` while it has taken no sample of
 //! `b` at all has a sample it cannot use. That is a violation only once `b`
-//! exists, i.e. some publisher has sent it in this run; before that the take
-//! is unverified, logged once, never a violation.
+//! was available to that node: a sample of `b` was published after the
+//! node's own subscription to `b` was created, plus the discovery allowance
+//! (as `outage.rs` charges a subscription). Before that, a subscription not
+//! yet created or matched explains the missing `b`, so the take is
+//! unverified, logged once, never a violation.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// What one take of a dependent topic shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     /// The node had taken a sample of `b` before.
     Usable,
-    /// `b` had been published, and this node had taken none of it.
+    /// A sample of `b` was published after this node's subscription to it
+    /// was matched, and the node had taken none of `b`.
     Unusable,
     /// No sample of `b` was published yet, or the take's node is unknown:
     /// nothing can be said.
@@ -27,13 +31,24 @@ pub enum Verdict {
 pub struct Watch {
     /// (node hash, topic hash) of every take by a known node.
     taken: HashSet<(u64, u64)>,
-    /// Topics some publisher sent in this run.
-    published: HashSet<u64>,
+    /// (node hash, topic hash) -> when the node's subscription to the topic
+    /// is matched at the latest: its creation plus the discovery allowance.
+    ready: HashMap<(u64, u64), u64>,
+    /// Topic hash -> its latest publish.
+    published: HashMap<u64, u64>,
 }
 
 impl Watch {
-    pub fn publish(&mut self, topic: u64) {
-        self.published.insert(topic);
+    pub fn publish(&mut self, topic: u64, at: u64) {
+        self.published.insert(topic, at);
+    }
+
+    /// `node` created a subscription to `topic` at `at`; it is matched by
+    /// `at + allowance` at the latest. The first one counts.
+    pub fn subscribe(&mut self, node: u64, topic: u64, at: u64, allowance: u64) {
+        self.ready
+            .entry((node, topic))
+            .or_insert(at.saturating_add(allowance));
     }
 
     /// A take of `topic` by `node` (`None` when its owner is unknown).
@@ -43,10 +58,20 @@ impl Watch {
             self.taken.insert((n, topic));
         }
         let needs = needs?;
-        Some(match node {
-            Some(n) if self.taken.contains(&(n, needs)) => Verdict::Usable,
-            Some(_) if self.published.contains(&needs) => Verdict::Unusable,
-            _ => Verdict::Unverified,
+        let Some(n) = node else {
+            return Some(Verdict::Unverified);
+        };
+        if self.taken.contains(&(n, needs)) {
+            return Some(Verdict::Usable);
+        }
+        let available = match (self.ready.get(&(n, needs)), self.published.get(&needs)) {
+            (Some(ready), Some(sent)) => sent >= ready,
+            _ => false,
+        };
+        Some(if available {
+            Verdict::Unusable
+        } else {
+            Verdict::Unverified
         })
     }
 }
@@ -60,15 +85,24 @@ mod tests {
     const NODE: u64 = 7;
 
     #[test]
-    fn a_dependent_sample_before_any_of_its_topic_is_unusable_once_that_topic_exists() {
+    fn a_dependent_sample_before_any_of_its_topic_is_unusable_once_that_topic_reached_it() {
         let mut w = Watch::default();
-        // No key frame published yet: unverified, not a violation.
+        // Key frames sent before the viewer's key subscription exists.
+        w.publish(KEY, 5);
+        w.subscribe(NODE, KEY, 10, 100);
+        assert_eq!(
+            w.take(Some(NODE), DELTA, Some(KEY)),
+            Some(Verdict::Unverified),
+            "the subscription was not there yet"
+        );
+        // A key frame inside the discovery allowance: still not a fact.
+        w.publish(KEY, 50);
         assert_eq!(
             w.take(Some(NODE), DELTA, Some(KEY)),
             Some(Verdict::Unverified)
         );
-        w.publish(KEY);
-        // Key frames exist and this node has none.
+        // Past it: the viewer should have one, and has none.
+        w.publish(KEY, 120);
         assert_eq!(
             w.take(Some(NODE), DELTA, Some(KEY)),
             Some(Verdict::Unusable)
@@ -84,5 +118,9 @@ mod tests {
         assert_eq!(w.take(Some(NODE), DELTA, Some(KEY)), Some(Verdict::Usable));
         // A take whose node is unknown is never judged.
         assert_eq!(w.take(None, DELTA, Some(KEY)), Some(Verdict::Unverified));
+        // A node with no subscription to the key topic is never judged here
+        // (`check` names it, depends-on-unread).
+        w.publish(KEY, 500);
+        assert_eq!(w.take(Some(3), DELTA, Some(KEY)), Some(Verdict::Unverified));
     }
 }
