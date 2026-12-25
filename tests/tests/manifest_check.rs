@@ -1788,6 +1788,10 @@ fn a_hazard_is_timed_by_the_slowest_fault_class_it_claims() {
         "error[hazard-unguarded]: hazard 'imu_age_under_qos' guards '/safety/imu' `on: omission`",
         "`max_outage: 30ms` is declared on '/safety/obstacle_detector/imu' but under a `qos` \
          fault-reaction mechanism nothing in the node evaluates it",
+        // rlm v0.3.69: a QoS deadline alone guards an omission.
+        "hazard 'status_deadline': detection 30.00ms (/safety/obstacle_detector/status detects \
+         within 30.00ms)",
+        "= 237.00ms fits",
     ] {
         assert!(
             out.contains(needle),
@@ -1807,6 +1811,7 @@ fn a_hazard_is_timed_by_the_slowest_fault_class_it_claims() {
         .and_then(|r| r.split(". ").next())
         .expect("the message names what counts");
     assert!(counts.contains("lease_duration"), "{unguarded}");
+    assert!(counts.contains("`deadline`"), "{unguarded}");
     assert!(
         counts.contains("`max_outage` on a subscriber whose fault-reaction mechanism is"),
         "{unguarded}"
@@ -1814,7 +1819,7 @@ fn a_hazard_is_timed_by_the_slowest_fault_class_it_claims() {
     assert_eq!(
         out.matches("error[hazard-unguarded]").count(),
         1,
-        "only the imu hazard is unguarded:\n{out}"
+        "only the imu hazard is unguarded, not the deadline-only status:\n{out}"
     );
     assert!(
         !out.contains("manifest-parse"),

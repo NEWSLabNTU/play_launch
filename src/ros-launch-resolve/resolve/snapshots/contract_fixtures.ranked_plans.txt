@@ -2931,6 +2931,16 @@ RankedPlan {
             provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=2)",
         },
         RankItem {
+            node: "/safety/obstacle_detector",
+            path: "declare_status_lost",
+            fine_group: 2,
+            coarse_group: None,
+            tie_group: Some(
+                2,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=Some(High) budget_ms=2)",
+        },
+        RankItem {
             node: "/safety/brake_controller",
             path: "emergency_stop",
             fine_group: 3,

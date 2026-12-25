@@ -2190,12 +2190,18 @@ fn upstream_topics(
 ///
 /// Which mechanism counts for which class:
 ///
-/// - `omission`: the effective QoS `lease_duration`; and `max_age`, but only
-///   under a `diagnostics` or `application` fault-reaction mechanism, where the node
-///   evaluates the age of its newest sample on its own clock and so notices
-///   when samples stop. Under `qos`, the default, only DDS liveliness and
-///   deadline events fire, and nothing evaluates an age limit while no message
-///   arrives (#0046).
+/// - `omission`: the effective QoS `lease_duration` and `deadline` (rlm
+///   v0.3.69, 1d27bf4: the requested deadline bounds the gap between two
+///   samples, so `deadline_missed` fires when the topic goes silent, one
+///   deadline after the last sample at the latest); and `max_outage`, but
+///   only under a `diagnostics` or `application` fault-reaction mechanism,
+///   where the node evaluates the age of its newest sample on its own clock
+///   and so notices when samples stop. Under `qos`, the default, only DDS
+///   liveliness and deadline events fire, and nothing evaluates an age limit
+///   while no message arrives (#0046). The two QoS events are not gated on
+///   the mechanism: the caller counts only subscribers that state a
+///   `fault_reaction`, which is the contract saying the node acts on them
+///   (rclcpp takes a QoS event only where a callback is registered).
 /// - `late`: the effective QoS `deadline` and `max_latency` (a sample later
 ///   than it counts as lost, judged on arrival).
 /// - `loss`: `max_outage`, under the same condition as `omission` (rlm
@@ -2228,7 +2234,7 @@ fn detector_interval_ms(
             } else {
                 None
             };
-            min(ms(qos.lease_duration), outage)
+            min(min(ms(qos.lease_duration), ms(qos.deadline)), outage)
         }
         F::Late => min(ms(qos.deadline), ms(props.max_latency.duration())),
         F::Loss if max_outage_evaluated(props) => ms(props.max_outage.duration()),
@@ -2329,7 +2335,7 @@ fn detectors_that_count(kind: ros_launch_manifest_types::FaultKind) -> &'static 
     use ros_launch_manifest_types::FaultKind as F;
     match kind {
         F::Omission => {
-            "a QoS `lease_duration` on the subscriber or the topic, or `max_outage` on a subscriber whose fault-reaction mechanism is `diagnostics` or `application`"
+            "a QoS `lease_duration` or `deadline` on the subscriber or the topic, or `max_outage` on a subscriber whose fault-reaction mechanism is `diagnostics` or `application`"
         }
         F::Late => "a QoS `deadline`, or `max_latency` on the subscriber",
         F::Loss => {
@@ -2364,11 +2370,12 @@ fn declared_detectors_not_counting(
             ms(d)
         ));
     }
-    if kind != F::Late
+    if !matches!(kind, F::Omission | F::Late)
         && let Some(d) = qos.deadline
     {
         out.push(format!(
-            "`deadline: {}ms` is declared on '{sub_ref}' but counts only for `on: late`",
+            "`deadline: {}ms` is declared on '{sub_ref}' but counts only for `on: omission` \
+             and `on: late`",
             ms(d)
         ));
     }
@@ -11509,9 +11516,9 @@ mod tests {
     }
 
     /// W1: the interval is PER CLASS, the min over that class's mechanisms
-    /// only. The L4 heartbeat's lease (30ms) is its omission detector and
-    /// its latency bound (20ms) its late detector; neither leaks into the
-    /// other.
+    /// only. The L4 heartbeat's deadline (25ms, faster than its 30ms lease)
+    /// is its omission detector and its latency bound (20ms) its late
+    /// detector; neither leaks into the other.
     #[test]
     fn detector_interval_is_per_fault_class() {
         use ros_launch_manifest_types::FaultKind as F;
@@ -11522,8 +11529,9 @@ mod tests {
         );
         let at = |k| detector_interval_ms(&props, None, k);
         // Under `qos`, the default mechanism, nothing in the node evaluates
-        // `max_outage`, so the lease is the omission detector.
-        assert_eq!(at(F::Omission), Some(30.0));
+        // `max_outage`, so the omission detectors are the lease and the
+        // deadline (rlm v0.3.69), the faster winning.
+        assert_eq!(at(F::Omission), Some(25.0));
         // Late: min over the deadline and `max_latency`.
         assert_eq!(at(F::Late), Some(20.0));
         // Loss is `max_outage` (rlm v0.3.48), unevaluated here; `reported`
@@ -11539,6 +11547,40 @@ mod tests {
                 "a rate floor is not a detector ({k:?})"
             );
         }
+    }
+
+    /// rlm v0.3.69 (1d27bf4): a QoS deadline detects an omission as well as
+    /// lateness, under any mechanism, as the lease does; a deadline alone
+    /// guards `on: omission` with the deadline as its detection time.
+    #[test]
+    fn a_qos_deadline_detects_an_omission() {
+        use ros_launch_manifest_types::FaultKind as F;
+        for mechanism in ["", ", mechanism: qos", ", mechanism: diagnostics"] {
+            let props = fdti_sub(&format!(
+                "        qos: {{ deadline: 30ms }}\n        \
+                 fault_reaction: {{ on: [omission], reaction: r{mechanism} }}\n"
+            ));
+            let at = |k| detector_interval_ms(&props, None, k);
+            assert_eq!(at(F::Omission), Some(30.0), "{mechanism}");
+            assert_eq!(at(F::Late), Some(30.0), "{mechanism}");
+            assert_eq!(at(F::Loss), None, "a deadline is not a loss bound");
+            assert!(
+                declared_detectors_not_counting("/n/s", &props, None, F::Omission).is_empty(),
+                "the deadline is not declared in vain for an omission"
+            );
+        }
+        // On the topic, the same.
+        let topic = ros_launch_manifest_types::QosDecl {
+            deadline: Some(ros_launch_manifest_types::duration::Duration::from_micros(
+                40_000,
+            )),
+            ..Default::default()
+        };
+        let bare = fdti_sub("        fault_reaction: { on: [omission], reaction: r }\n");
+        assert_eq!(
+            detector_interval_ms(&bare, Some(&topic), F::Omission),
+            Some(40.0)
+        );
     }
 
     /// W3: `max_outage` (rlm v0.3.48, `max_age` before) counts toward an

@@ -6,7 +6,7 @@
 # is detection, the FDTI, and each hazard pins one rule of it:
 #
 #   scan_classes      on: [omission, late]. /safety/scan has a 100ms lease
-#                     (omission) and a 40ms deadline (late). The interval must
+#                     (omission) and a 40ms `max_latency` (late). The interval must
 #                     cover BOTH classes, so it is the max, 100ms -- not the
 #                     40ms a min over every mechanism would give.
 #   scan_unnamed      the same guard with `on:` omitted: every class the
@@ -15,14 +15,22 @@
 #   imu_age_under_qos on: omission; /safety/imu declares only `max_outage: 30ms`
 #                     under the default `mechanism: qos`. Nothing evaluates an
 #                     age limit while no message arrives, so the omission is
-#                     unguarded, and the message says the age limit counts
-#                     only for `on: late`.
+#                     unguarded, and the message says nothing in the node
+#                     evaluates the age limit.
 #   odom_age_evaluated on: omission; /safety/odom declares the same 30ms age
 #                     limit under `mechanism: application`, where the node
 #                     evaluates the age on its own clock. It notices silence:
 #                     detection 30ms. Its reaction is the watchdog's 200 Hz
 #                     timer path, not one odom triggers, so that hop is
 #                     charged its 5ms tick: reaction 12ms, not 7ms.
+#   status_deadline   on: omission; /safety/status declares only a 30ms QoS
+#                     deadline. A deadline bounds the gap between samples, so
+#                     `deadline_missed` fires when the topic goes silent (rlm
+#                     v0.3.69): detection 30ms, where before v0.3.69 it was
+#                     unguarded. Its reaction is released by that event (K54);
+#                     the route is 7ms as for the others. Its `within: 40ms`
+#                     is judged on rlm's event hop, which adds the deadline to
+#                     the path's 2ms (ros-contract #135, open), so 32ms.
 use:
   iso26262: "^1"
 
@@ -50,6 +58,12 @@ hazards:
     on: omission
     ftti: 500ms
     reaction: safety.stop
+  status_deadline:
+    integrity: ASIL_D
+    monitors: [/safety/status]
+    on: omission
+    ftti: 500ms
+    reaction: safety.stop
 
 nodes:
   lidar_driver:
@@ -57,17 +71,19 @@ nodes:
       scan: {}
       imu: {}
       odom: {}
+      status: {}
     paths:
       sample:
         trigger: { timer: { rate: 50Hz } }
-        output: [scan, imu, odom]
+        output: [scan, imu, odom, status]
         max_latency: 2ms
 
   obstacle_detector:
     sub:
       scan:
         min_rate: 50Hz
-        qos: { liveliness: manual_by_topic, lease_duration: 100ms, deadline: 40ms }
+        max_latency: 40ms
+        qos: { liveliness: manual_by_topic, lease_duration: 100ms }
         fault_reaction:
           on: [omission, late]
           reaction: declare_scan_lost
@@ -88,6 +104,13 @@ nodes:
           on: [omission]
           reaction: declare_odom_lost
           within: 10ms
+      status:
+        min_rate: 50Hz
+        qos: { deadline: 30ms }
+        fault_reaction:
+          on: [omission]
+          reaction: declare_status_lost
+          within: 40ms
     pub:
       obstacles: {}
     paths:
@@ -108,6 +131,11 @@ nodes:
         # by odom itself it would never run once odom stops (rlm v0.3.65,
         # K46), so the tick is a sampling hop, 5ms.
         trigger: { timer: { rate: 200Hz } }
+        output: [obstacles]
+        max_latency: 2ms
+      declare_status_lost:
+        # Released by the deadline event itself (K54).
+        trigger: { event: { deadline_missed: [status] } }
         output: [obstacles]
         max_latency: 2ms
 
@@ -151,6 +179,10 @@ topics:
     type: std_msgs/msg/String
     pub: [lidar_driver/odom]
     sub: [obstacle_detector/odom]
+  /safety/status:
+    type: std_msgs/msg/String
+    pub: [lidar_driver/status]
+    sub: [obstacle_detector/status]
   /safety/obstacles:
     type: std_msgs/msg/String
     pub: [obstacle_detector/obstacles]
