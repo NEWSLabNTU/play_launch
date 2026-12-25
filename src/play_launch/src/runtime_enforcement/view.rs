@@ -207,6 +207,10 @@ pub struct PathLatencyWatch {
     /// Its output publishers, `<node FQN>/<endpoint>`.
     pub outputs: Vec<String>,
     pub max_latency_ms: f64,
+    /// `miss { max, in, max_consecutive }` (ros-contract 4.3): with it
+    /// stated, `max_latency` is a weakly-hard deadline, a late job one
+    /// counted miss (#278).
+    pub miss: Option<super::drop::DropBound>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -706,6 +710,13 @@ impl ContractView {
                                 .map(|e| format!("{node_fqn}/{e}"))
                                 .collect(),
                             max_latency_ms: ms,
+                            miss: path.miss.as_ref().and_then(|m| {
+                                let b = super::drop::DropBound {
+                                    window: m.tolerate.count_per().map(|c| (c.n, c.w)),
+                                    max_consecutive: m.consecutive.count(),
+                                };
+                                (b.window.is_some() || b.max_consecutive.is_some()).then_some(b)
+                            }),
                         });
                     }
                 }
@@ -1222,6 +1233,13 @@ impl ContractView {
                     inputs,
                     outputs: p.output.clone(),
                     max_latency_ms: ms,
+                    miss: p.miss.as_ref().and_then(|m| {
+                        let b = super::drop::DropBound {
+                            window: m.tolerate_n.zip(m.tolerate_w),
+                            max_consecutive: m.consecutive,
+                        };
+                        (b.window.is_some() || b.max_consecutive.is_some()).then_some(b)
+                    }),
                 });
             }
         }
@@ -1929,6 +1947,7 @@ mod tests {
                 inputs: vec!["/a/filter/points".into()],
                 outputs: vec!["/a/filter/filtered".into()],
                 max_latency_ms: 4.0,
+                miss: None,
             }]
         );
         assert!(vi.lifecycle_nodes.contains("/a/sensor"));
