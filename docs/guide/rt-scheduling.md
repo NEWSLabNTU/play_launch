@@ -1119,8 +1119,9 @@ kernels lack, and does not work inside a container.
 
 **Keeping other programs off (experimental).** A launch can also give the
 real-time nodes CPUs that no other program can use. On one laptop, such a
-partition and `isolcpus` gave the same worst cases: at most 34 us for a
-`cyclictest` wake-up, and 11.95 ms for the data age of a three-node chain
+partition and `isolcpus` showed no difference in the worst case in two runs per
+method: at most 34 us for a `cyclictest` wake-up, and 11.95 ms for the data age
+of a three-node chain
 ([report](../reports/rt-laptop/README.md#5-a-cpu-partition-against-isolcpus)).
 
 ```bash

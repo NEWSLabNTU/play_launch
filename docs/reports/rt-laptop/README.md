@@ -12,8 +12,9 @@ this machine, and can `play_launch check --explain` give a bound for it?
   saving. CPU isolation did not stop them.
 - The demo's chain is still `NOT BOUNDED`. One fact is missing: how long the
   DDS library holds a lock (#124).
-- A CPU partition made by play_launch and `isolcpus` gave the same worst cases,
-  for `cyclictest` and for real nodes (section 5).
+- A CPU partition made by play_launch and `isolcpus` showed no difference in the
+  worst case in two runs per method, for `cyclictest` and for real nodes
+  (section 5).
 - play_launch's own parameter check was the largest burst of middleware work on
   the real-time CPU. It no longer runs beside real-time nodes (#159).
 
@@ -196,10 +197,28 @@ What to know about these runs:
   four node runs. In that build the thread that judges the contract used more CPU
   time the longer a run lasted (#201, fixed by #203). It ran on other CPUs than
   the chain.
-- Real-time throttling was on, and Wi-Fi interrupts could reach CPU 4. CPU 4 took
-  about 1070 interrupts a second in the partition runs and 860 in the others.
+- CPU 4 took about 1070 interrupts a second in the partition runs and 860 in the
+  others.
+- Threads outside the plan ran more on CPU 4 in the partition. Ordinary ones, which
+  cannot preempt the chain, ran for 1.5 s of the 20 minutes against about 1 ms. The
+  kernel's `rcuc/4` ran for 0.8 to 0.9 s against 0.14 s, never longer than 30 us at
+  a stretch.
+- In partition 1, real-time threads that `rt_cpus.json` had no room to name ran on
+  CPU 4 for 1.9 s in all, against 0.02 to 0.04 s in the other runs. Which threads
+  is not known.
 - The partition held CPU 4 only. `isolcpus` held CPUs 4 to 9.
 - It is one laptop, and these are the largest values seen, not limits.
+
+**What the Health page reported.** `premises: held` in the output is the demo's own
+check: no callback went over its budget or gave up the CPU. play_launch checks
+more, and reported:
+
+| Issue | Runs | What it was |
+|---|---|---|
+| `premise_failed` | all | The premise is `throttling`: `sched_rt_runtime_us` was left at 950000, so the kernel may hold real-time threads back on any CPU, CPU 4 included. It did not on CPU 4: `rt_cpus.json` counts no planned thread displaced by ordinary work (`planned_displaced: 0`) in any run. The other two premises, `priorities` and `suspension`, held |
+| `swapping` | all | The load's memory: 2 to 4 MiB of swap in use. It is a figure for the whole host. The nodes' memory was locked, and play_launch reported neither unlocked memory (`rt_memory_not_locked`) nor a wait for the disk after startup (`rt_disk_fault`) for any of them, so no sign that it reached the chain |
+| `rt_foreign_thread` | `isolcpus` 1 | The Wi-Fi interrupt thread `irq/176-s-iwlwifi:queue_2`, priority 50, ran on CPU 4 for up to 108 us at a stretch and 19 ms in all. It can delay the chain by that much. In `isolcpus` 2, another Wi-Fi queue ran there for up to 16 us, below the limit for a report |
+| `monitor_late` | all | One or two checks of the contract in about 120,000 came later than 50 ms, by 2 to 35 ms. The likely cause is #201: a 20-minute partition run with the fix (b58fe1d6) had none, its longest wait was 14 ms, and the monitor used 3.6 s of CPU time against 335 to 374 s |
 
 ## To repeat it
 
