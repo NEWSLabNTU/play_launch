@@ -44,22 +44,47 @@ mod tests {
         out
     }
 
+    /// This thread's CPU time, ns.
+    fn thread_cpu_ns() -> u64 {
+        let mut t: libc::timespec = unsafe { std::mem::zeroed() };
+        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+        t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+    }
+
     /// One test, since the switch is process-wide. The wrappers keep each
     /// hold (the 2 ms one is the longest, in wall and CPU time), a condition
     /// wait is not a hold, and the cost of a lock and unlock pair through
     /// the wrappers is printed and stays small.
+    ///
+    /// Every bound on a hold comes from what this thread did, never from how
+    /// long the host let it run (#303): the long hold spins 2 ms of its own
+    /// CPU time, so a preempted spin is longer in wall time but never shorter
+    /// in CPU time, and each hold is bounded above by the wall time measured
+    /// around it.
     #[test]
     fn holds_are_kept_per_lock_and_a_wait_is_not_one() {
         unsafe { pl_locks_enable(1 | 2 | 4) };
         let mut m: libc::pthread_mutex_t = libc::PTHREAD_MUTEX_INITIALIZER;
         let mut c: libc::pthread_cond_t = libc::PTHREAD_COND_INITIALIZER;
-        unsafe {
+        let around = |f: &mut dyn FnMut()| {
+            let s = std::time::Instant::now();
+            f();
+            s.elapsed().as_nanos() as u64
+        };
+        let spin_ns = 2_000_000;
+        // The long hold: 2 ms of this thread's CPU time under the mutex.
+        let outer_spin = around(&mut || unsafe {
             libc::pthread_mutex_lock(&mut m);
-            let start = std::time::Instant::now();
-            while start.elapsed() < std::time::Duration::from_millis(2) {}
+            let start = thread_cpu_ns();
+            while thread_cpu_ns() - start < spin_ns {}
             libc::pthread_mutex_unlock(&mut m);
-            // A 20 ms wait under the mutex, which a hold must not include.
+        });
+        // A 20 ms wait under the mutex, which a hold must not include: the
+        // two holds around it are each bounded by the time around them.
+        let before_wait = around(&mut || unsafe {
             libc::pthread_mutex_lock(&mut m);
+        });
+        unsafe {
             let mut t: libc::timespec = std::mem::zeroed();
             libc::clock_gettime(libc::CLOCK_REALTIME, &mut t);
             t.tv_nsec += 20_000_000;
@@ -68,35 +93,42 @@ mod tests {
                 t.tv_nsec -= 1_000_000_000;
             }
             libc::pthread_cond_timedwait(&mut c, &mut m, &t);
-            libc::pthread_mutex_unlock(&mut m);
         }
+        let after_wait = around(&mut || unsafe {
+            libc::pthread_mutex_unlock(&mut m);
+        });
         let addr = &m as *const _ as u64;
         let row = rows()
             .into_iter()
             .find(|r| r.lock == addr)
             .expect("the mutex");
         assert_eq!(row.holds, 3, "two holds around the wait, one before");
+        // The longest is the spin: at least its CPU time, and no longer than
+        // the time around it. A hold that took the wait in would be 20 ms
+        // longer than the time around it, and fail here unless the spin
+        // itself was held off the CPU for longer than the wait.
+        let ceiling = outer_spin.max(before_wait).max(after_wait);
         assert!(
-            (2_000_000..15_000_000).contains(&row.max_wall),
-            "{}",
+            (spin_ns..=ceiling).contains(&row.max_wall),
+            "max_wall {} outside {spin_ns}..={ceiling}",
             row.max_wall
         );
-        assert!(row.max_cpu >= 1_500_000, "{}", row.max_cpu);
+        assert!(row.max_cpu >= spin_ns, "max_cpu {}", row.max_cpu);
         assert!(!unsafe { pl_locks_site(row.site) }.is_null(), "its site");
 
         // A reading takes the longest: the next one has only the holds since.
-        unsafe {
+        let outer_pair = around(&mut || unsafe {
             libc::pthread_mutex_lock(&mut m);
             libc::pthread_mutex_unlock(&mut m);
-        }
+        });
         let again = rows()
             .into_iter()
             .find(|r| r.lock == addr)
             .expect("the mutex");
         assert_eq!(again.holds, 4, "holds count from the start");
         assert!(
-            (1..2_000_000).contains(&again.max_wall),
-            "the 2 ms hold was read before: {}",
+            (1..=outer_pair).contains(&again.max_wall),
+            "the 2 ms hold was read before: {} outside 1..={outer_pair}",
             again.max_wall
         );
 
