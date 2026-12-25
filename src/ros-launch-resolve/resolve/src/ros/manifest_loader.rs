@@ -8031,7 +8031,9 @@ pub(crate) fn reaction_facts(
 ) -> ros_launch_manifest_types::consequence::ReactionFacts {
     use ros_launch_manifest_types::{
         FaultKind,
-        consequence::{ReactionFacts, silence_is_noticed_by_the_node, timer_polls},
+        consequence::{
+            Detectors, ReactionFacts, detection_ms, silence_is_noticed_by_the_node, timer_polls,
+        },
     };
     let readers = graph.paths_reading(node_fqn, ep);
     let readers: Vec<&str> = readers.iter().map(String::as_str).collect();
@@ -8039,6 +8041,17 @@ pub(crate) fn reaction_facts(
     // within the subscription's effective deadline or lease.
     let qos = graph.sub_qos(node_fqn, ep, props.qos.as_ref());
     let covers = |k: FaultKind| ov.on.is_empty() || ov.on.contains(&k);
+    // ros-contract v0.3.69 (#135): when the subscriber detects each fault
+    // class, read from the same detectors as `NodeDecl::reaction_facts_in`.
+    // A bound that is not stated (or not a number of ms) stays `None`, so a
+    // class with no detector is missing, never detected at 0 ms.
+    let detectors = Detectors {
+        deadline_ms: qos.deadline.map(|d| d.as_millis_f64()),
+        lease_ms: qos.lease_duration.map(|d| d.as_millis_f64()),
+        max_outage_ms: props.max_outage.as_ref().and_then(|b| b.ms()),
+        max_latency_ms: props.max_latency.as_ref().and_then(|b| b.ms()),
+        mechanism: ov.mechanism,
+    };
     ReactionFacts {
         polls: timer_polls(&ov.reaction, props.state == Some(true), &readers),
         silent: silence_is_noticed_by_the_node(&ov.on, ov.mechanism, props.max_outage.is_some()),
@@ -8046,6 +8059,8 @@ pub(crate) fn reaction_facts(
         lease_ms: qos.lease_duration.map(|d| d.as_millis_f64()),
         covers_late: covers(FaultKind::Late),
         covers_omission: covers(FaultKind::Omission),
+        omission_detection_ms: detection_ms(FaultKind::Omission, &detectors),
+        late_detection_ms: detection_ms(FaultKind::Late, &detectors),
     }
 }
 
