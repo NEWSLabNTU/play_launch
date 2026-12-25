@@ -370,6 +370,8 @@ pub fn create_router(
         .route("/api/nodes/:name/logs/stderr", get(sse::stream_stderr))
         // SSE endpoint for state updates
         .route("/api/state/updates", get(sse::stream_state_updates))
+        // The members' stderr activity, for the pages that show it (#272)
+        .route("/api/activity/stream", get(sse::stream_activity))
         // SSE endpoints for metrics streaming
         .route("/api/metrics/system", get(sse::stream_system_metrics))
         .route("/api/metrics/node/:name", get(sse::stream_node_metrics))

@@ -199,7 +199,7 @@ export function loadNodes(nodeArray) {
  * @param {import('./types').StateEvent} event
  */
 /**
- * Apply an `activity` event from the global stream: the members whose
+ * Apply an event from `/api/activity/stream`: the members whose
  * stderr changed, with their new time, size and preview. One map copy for
  * the whole batch.
  * @param {{id: string, stderr_last_modified: number|null, stderr_size: number, stderr_preview: string[]|null}[]} rows
@@ -391,6 +391,32 @@ export function debounceFetchNodes() {
         fetchNodes();
     }, 300);
 }
+
+/** Each member's stderr activity (the icon, its preview, the "Last
+ * Activity" sort) is shown only on the Nodes and Launch pages, so its
+ * stream is open only while one of them is, and the tab is visible (#272).
+ * Each connection starts with every member, so a page opened later is
+ * current at once. It used to ride the global stream to every page. */
+export const activityWanted = computed(() =>
+    currentView.value === 'nodes' || currentView.value === 'launch-tree');
+let _activitySource = null;
+effect(() => {
+    const wanted = activityWanted.value && pageVisible.value;
+    if (wanted && _activitySource === null && typeof EventSource !== 'undefined') {
+        _activitySource = new EventSource('/api/activity/stream');
+        _activitySource.onmessage = (e) => {
+            if (e.data === 'keep-alive') return;
+            try {
+                applyActivity(JSON.parse(e.data));
+            } catch (err) {
+                console.warn('[activity] bad event:', err);
+            }
+        };
+    } else if (!wanted && _activitySource !== null) {
+        _activitySource.close();
+        _activitySource = null;
+    }
+});
 
 /** The graph is read only while something on screen shows it: the Graph
  * page, the Nodes page (its cards carry topic counts), or a Topics tab
