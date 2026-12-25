@@ -88,6 +88,11 @@ pub struct JobRecord {
     /// recorded before it was asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub l: Option<u32>,
+    /// The thread's CPU nanoseconds from the start of the executor's wait to
+    /// this callback's start (#280). Absent in a run recorded before it was
+    /// asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub w: Option<u32>,
 }
 
 /// Which side of the wire an event is.
@@ -196,6 +201,9 @@ pub struct PathStats {
     /// published one of its outputs: the response's samples. The rest ran
     /// too and are in the cost. `None` for an input path.
     pub timer_published: Option<usize>,
+    /// The executor's CPU time before each callback, from the start of its wait
+    /// (#280). `None` in a recording that does not have it.
+    pub between: Option<Dist>,
     /// An input path whose callbacks were recorded (#280): the CPU time from the
     /// take to the publish alone, which `cost` was before. `None` for a timer
     /// path, and for an input path whose `cost` is still that.
@@ -455,7 +463,9 @@ fn measure_one(run: &Run, spec: &PathSpec, by_name: &HashMap<&str, u64>) -> Outc
     costs.sort_unstable();
     resps.sort_unstable();
     let until_publish = dist(&costs);
-    let mut whole: Vec<u64> = message_callbacks(run, spec, &in_hashes)
+    let callbacks = message_callbacks(run, spec, &in_hashes);
+    let between = between(callbacks.iter().copied());
+    let mut whole: Vec<u64> = callbacks
         .into_iter()
         .filter(|j| j.c <= j.e + CLOCK_SKEW_TOLERANCE_NS)
         .map(|j| j.c.min(j.e))
@@ -476,7 +486,23 @@ fn measure_one(run: &Run, spec: &PathSpec, by_name: &HashMap<&str, u64>) -> Outc
         impossible_rejected: impossible,
         timer_published: None,
         until_publish: recorded.then_some(until_publish),
+        between,
     })
+}
+
+fn between<'a>(jobs: impl Iterator<Item = &'a JobRecord>) -> Option<Dist> {
+    let mut ns: Vec<u64> = jobs.filter_map(|j| j.w.map(u64::from)).collect();
+    ns.sort_unstable();
+    (!ns.is_empty()).then(|| dist(&ns))
+}
+
+/// How many callbacks the process of ring `node` ran, by what starts them.
+pub fn callbacks_of(run: &Run, node: &str) -> usize {
+    let jobs = run.jobs.iter().chain(&run.message_jobs);
+    jobs.filter(|j| j.n == node)
+        .map(|j| (j.k, j.id))
+        .collect::<std::collections::HashSet<_>>()
+        .len()
 }
 
 /// The callbacks of the subscriptions that take the path's inputs (#280), each
@@ -661,6 +687,7 @@ fn measure_timer(run: &Run, spec: &PathSpec, by_name: &HashMap<&str, u64>) -> Ou
         impossible_rejected: impossible,
         timer_published: Some(published),
         until_publish: None,
+        between: between(callbacks.iter().map(|(j, _)| *j)),
     })
 }
 
@@ -684,7 +711,9 @@ fn dist(sorted: &[u64]) -> Dist {
     }
 }
 
-/// Sum of per-path maxima for one node, in microseconds.
+/// Sum of per-path maxima for one node, in microseconds: each path's callback,
+/// and the executor's work before it. The two maxima need not have come
+/// together; they could.
 ///
 /// `overrides` in a platform file is keyed by node, but cost is per path. A
 /// node with two measurable paths has no single correct budget — whether both
@@ -695,7 +724,7 @@ pub fn node_budget_us(results: &[&PathResult]) -> Option<u64> {
     let total: u64 = results
         .iter()
         .filter_map(|r| match &r.outcome {
-            Outcome::Measured(s) => Some(s.cost.max),
+            Outcome::Measured(s) => Some(s.cost.max + s.between.as_ref().map_or(0, |b| b.max)),
             Outcome::NotMeasured(_) => None,
         })
         .sum();
@@ -1043,6 +1072,7 @@ mod tests {
             c: cpu,
             tid,
             l: None,
+            w: None,
         }
     }
 
@@ -1297,6 +1327,7 @@ mod tests {
                 impossible_rejected: 0,
                 timer_published: None,
                 until_publish: None,
+                between: None,
             }),
         };
         let a = mk("a", 3_000_000);
@@ -1340,6 +1371,7 @@ mod tests {
                 impossible_rejected: 0,
                 timer_published: None,
                 until_publish: None,
+                between: None,
             }),
         };
         assert_eq!(node_budget_us(&[&r]), Some(8_001));
@@ -1546,5 +1578,36 @@ mod tests {
         assert_eq!(s.response.max, 2_000_000);
         let old = stats(lines.join("\n"));
         assert_eq!((old.cost.max, old.until_publish), (2_000_000, None));
+        assert_eq!((s.between, old.between), (None, None));
+    }
+
+    /// #280: the executor's work before a callback is in the budget, and apart
+    /// from the callback's own cost.
+    #[test]
+    fn a_budget_holds_the_executors_work_before_the_callback() {
+        let run = parse_run(
+            r#"{"r":"t","h":2,"n":"/out"}
+{"r":"e","n":"/n","d":"pub","h":2,"s":5,"ns":0,"t":2000,"c":0,"tid":7}
+{"r":"j","n":"/n","id":3,"t":3000,"e":2000000,"c":1000000,"tid":7,"w":60000}
+{"r":"j","n":"/n","id":3,"t":9000000,"e":3000000,"c":2000000,"tid":7,"w":50000}
+{"r":"j","n":"/n","id":4,"k":1,"t":19000000,"e":3000000,"c":2000000,"tid":7,"w":90000}"#,
+        );
+        let spec = PathSpec {
+            key: "/n/p".into(),
+            node: "/n".into(),
+            name: "p".into(),
+            inputs: vec![],
+            outputs: vec!["/out".into()],
+        };
+        let r = &measure(&run, &[spec])[0];
+        let Outcome::Measured(s) = &r.outcome else {
+            panic!("{r:?}")
+        };
+        assert_eq!(
+            (s.cost.max, s.between.as_ref().unwrap().max),
+            (2_000_000, 60_000)
+        );
+        assert_eq!(node_budget_us(&[r]), Some(2_060));
+        assert_eq!(callbacks_of(&run, "/n"), 2);
     }
 }

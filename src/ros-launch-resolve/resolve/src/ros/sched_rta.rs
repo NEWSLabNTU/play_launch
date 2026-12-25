@@ -52,9 +52,10 @@ const PROVED_NOTE: &str = "  Proved: the row names rlm's theorem answer_sound, a
     priorities as planned, no throttling engaged) are checked while it runs (Health). That the \
     stated costs include the executor's own work is not checked.\n";
 
-/// What every bound assumes and nothing measures yet: an executor, rclcpp's or
+/// What every bound assumes: an executor, rclcpp's or
 /// play_launch's, works between two callbacks: it rebuilds its wait set, waits
-/// and picks the next. A budget from `measure` holds only the first of these.
+/// and picks the next. A budget from `measure` holds this for the container it
+/// was measured in; nothing checks a budget written by hand.
 const GIVEN: &str = "given that the stated costs include the executor's work between callbacks";
 
 /// Where `check` finds rlm's Lean checker, `rta-check`, or why it did not.
@@ -2577,8 +2578,8 @@ impl Responses {
             "  Taken as given: callbacks do not block, a node runs one executor thread and publishes \
              once per run, and it has no callback the contract does not state. The stated costs \
              include the whole callback and the executor's own work until the next one. A budget \
-             from `play_launch measure` holds the callback up to the executor's next wait, not \
-             the wait's own CPU time and the picking of the next callback. {} \
+             from `play_launch measure` holds that for the container it was measured in; one \
+             written by hand, or measured before 0.47, has to. {} \
              `callbacks.json` of a run lists every callback and each one that blocked.\n",
             match &self.parameter_services {
                 Some(from) => format!(

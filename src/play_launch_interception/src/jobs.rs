@@ -53,9 +53,8 @@ pub(crate) enum Trigger {
 struct Reading {
     mono_ns: u64,
     cpu_ns: u64,
-    /// Times the thread left the CPU by itself, and by force.
+    /// Times the thread left the CPU by itself.
     gave_up: i64,
-    preempted: i64,
 }
 
 impl Reading {
@@ -70,7 +69,6 @@ impl Reading {
             mono_ns: monotonic_ns(),
             cpu_ns: thread_cpu_ns(),
             gave_up: used.ru_nvcsw as i64,
-            preempted: used.ru_nivcsw as i64,
         }
     }
 }
@@ -83,6 +81,10 @@ struct Open {
     start: Reading,
     /// A timer's: how long after its nominal instant it started.
     late_ns: Option<u64>,
+    /// The thread's CPU time from the start of the wait before it to its own
+    /// start: the executor's work that no callback's own time holds (#280). 0
+    /// when it followed another callback without a wait.
+    between_ns: u64,
 }
 
 type Sink = Arc<Mutex<Producer<InterceptionEvent>>>;
@@ -103,6 +105,8 @@ thread_local! {
     /// rcl implements one take by calling another through the hooked symbol.
     static INSIDE: Cell<bool> = const { Cell::new(false) };
     static LAST_WAIT_SET: Cell<usize> = const { Cell::new(0) };
+    /// The thread's CPU time when it last went to wait, until a callback starts.
+    static WAITED_FROM: Cell<Option<u64>> = const { Cell::new(None) };
     /// A fingerprint of the handles this thread's last wait set held, so a
     /// wait whose set is unchanged takes no lock.
     static LAST_WAITED: Cell<(usize, u64)> = const { Cell::new((0, 0)) };
@@ -149,7 +153,9 @@ fn before(
     }
     let now = Reading::now();
     close(sink, &now);
+    let waited_from = WAITED_FROM.with(|w| w.take());
     let open = Open {
+        between_ns: waited_from.map_or(0, |w| now.cpu_ns.saturating_sub(w)),
         trigger,
         id: id as u64,
         start: now,
@@ -159,6 +165,7 @@ fn before(
     let ret = call();
     if ret != 0 {
         OPEN.with(|o| *o.borrow_mut() = None);
+        WAITED_FROM.with(|w| w.set(waited_from));
     }
     INSIDE.with(|i| i.set(false));
     ret
@@ -190,9 +197,14 @@ pub(crate) unsafe fn before_wait(wait_set: *const c_void) {
             SHARED.store(true, Relaxed);
         }
     }
-    if OPEN.with(|o| o.borrow().is_some()) {
-        close(sink, &Reading::now());
-    }
+    let cpu_ns = if OPEN.with(|o| o.borrow().is_some()) {
+        let now = Reading::now();
+        close(sink, &now);
+        now.cpu_ns
+    } else {
+        thread_cpu_ns()
+    };
+    WAITED_FROM.with(|w| w.set(Some(cpu_ns)));
 }
 
 /// Adds the handles `wait_set` holds to [`WAITED`], unless this thread's
@@ -241,7 +253,7 @@ fn job_event(open: &Open, end: &Reading, shared: bool) -> InterceptionEvent {
         ],
         topic_hash: end.mono_ns.saturating_sub(start.mono_ns),
         stamp_sec: count(start.gave_up, end.gave_up) as i32,
-        stamp_nanosec: count(start.preempted, end.preempted) as u32,
+        stamp_nanosec: u32::try_from(open.between_ns).unwrap_or(u32::MAX),
         handle: open.id,
         monotonic_ns: end.mono_ns,
         cpu_ns: end.cpu_ns.saturating_sub(start.cpu_ns),
@@ -325,11 +337,16 @@ mod tests {
             "the timer's job ends at its first poll: {timer_job:?}"
         );
         assert_eq!(message_job._pad[0], Trigger::Message as u8);
+        // #280: the timer's callback came after a wait, so the CPU time since
+        // that wait started is with it. The message's followed it without one.
+        assert!(timer_job.stamp_nanosec > 0, "{timer_job:?}");
+        assert_eq!(message_job.stamp_nanosec, 0, "{message_job:?}");
         assert_eq!(message_job.handle, executor_sub.0 as u64);
     }
 
     fn timer(start: Reading, late_ns: Option<u64>) -> Open {
         Open {
+            between_ns: 0,
             trigger: Trigger::Timer,
             id: 7,
             start,

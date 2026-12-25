@@ -220,8 +220,8 @@ next callback are not in them; the next section has those.
 
 ### What an executor costs between two callbacks
 
-The CPU time from the start of the executor's wait to the start of the next callback, in
-no budget today (2026-12-25, #280,
+The CPU time from the start of the executor's wait to the start of the next callback. No
+budget held it before #280 (2026-12-25,
 [output](../reports/rt-laptop/data/executor-overhead.txt)). One container at `SCHED_FIFO`
 20 on CPU 4, with nodes that have four timers each and callbacks that only publish; 40 s
 a run:
@@ -237,6 +237,8 @@ a run:
 - **It grows with the container,** by about 7 us for each node, since either executor
   visits every timer, subscription and service each time.
 - **Choosing by rank costs nothing extra** against rclcpp's executor.
+- `play_launch measure`, which adds this to a budget since then, found at most 70, 105 and
+  153 us for the same three containers in runs of their own.
 - In nearly every one of these waits the thread slept first, so the figures hold going to
   sleep and waking. What it costs when the next callback is already waiting was seen once
   (81 us, ten nodes). They also hold a part of the interceptor's own work.

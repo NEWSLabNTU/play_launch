@@ -71,9 +71,12 @@ pub struct CallbackUse {
     /// callback returned waits there on the executor's lock until its next
     /// `rcl_wait`, so the figure is not the callback's (play_launch #202).
     pub elapsed_max_us: Option<f64>,
+    /// The most CPU time of a run and the executor's work before it, from the
+    /// start of its wait: what `budget_us` is to hold (#280).
+    pub cost_max_us: f64,
     pub budget_us: Option<f64>,
-    /// Runs that used more CPU time than `budget_us`: CPU time, so a wait on
-    /// the executor's lock is no part of it.
+    /// Runs whose cost was more than `budget_us`: CPU time, so a wait on the
+    /// executor's lock is no part of it.
     pub over_budget: u64,
     /// Runs in which the thread gave up the CPU by itself; `None` when the
     /// node's executor has several threads, where that cannot be told.
@@ -88,6 +91,7 @@ struct Totals {
     runs: u64,
     cpu_ns: u64,
     cpu_max: u64,
+    cost_max: u64,
     elapsed_max: u64,
     over_budget: u64,
     blocked: u64,
@@ -154,7 +158,9 @@ impl JobBook {
         t.cpu_ns += e.cpu_ns;
         t.cpu_max = t.cpu_max.max(e.cpu_ns);
         t.elapsed_max = t.elapsed_max.max(elapsed);
-        t.over_budget += u64::from(budget.is_some_and(|b| e.cpu_ns > b));
+        let cost = e.cpu_ns + u64::from(e.stamp_nanosec);
+        t.cost_max = t.cost_max.max(cost);
+        t.over_budget += u64::from(budget.is_some_and(|b| cost > b));
         if e.stamp_sec > 0 {
             t.blocked += 1;
             t.blocked_longest = t.blocked_longest.max((elapsed, e.cpu_ns));
@@ -193,6 +199,7 @@ impl JobBook {
                     cpu_mean_us: us(t.cpu_ns) / t.runs as f64,
                     cpu_max_us: us(t.cpu_max),
                     elapsed_max_us: own.then(|| us(t.elapsed_max)),
+                    cost_max_us: us(t.cost_max),
                     budget_us: budget.map(us),
                     over_budget: t.over_budget,
                     blocked: own.then_some(t.blocked),

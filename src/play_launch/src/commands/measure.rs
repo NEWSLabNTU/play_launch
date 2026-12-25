@@ -96,7 +96,10 @@ pub fn handle_measure(args: &MeasureArgs) -> eyre::Result<()> {
     // reads as the path's `min_latency` on this target).
     let paths = render_measured_paths(&results, &events_path);
     print!("{}", under_measured(&paths, "paths", &mut opened));
-    print!("{}", render(&results, &run, &events_path, &args.model));
+    print!(
+        "{}",
+        render(&results, &run, &events_path, &args.model, &model)
+    );
     if let Some((_, snap)) = &calls {
         print!("{}", render_calls(snap, &model));
     }
@@ -791,7 +794,36 @@ fn ms(ns: u64) -> String {
     format!("{:.2}", ns as f64 / 1_000_000.0)
 }
 
-fn render(results: &[PathResult], run: &Run, events_path: &Path, model_path: &Path) -> String {
+/// The executor that ran `node` in this run: how the fragment names it, and
+/// what it held (#280). Its work between callbacks grows with that.
+fn executor_of(run: &Run, model: &SystemModel, node: &str) -> String {
+    let nodes = &model.structure.nodes;
+    // A composable with a process of its own has a ring of its own.
+    let own = run.events.iter().any(|e| e.n == node);
+    let container = nodes.get(node).and_then(|n| n.container.as_deref());
+    match container.filter(|_| !own) {
+        Some(c) => format!(
+            "container {c} as it was (nodes: {}, callbacks seen: {})",
+            nodes
+                .values()
+                .filter(|n| n.container.as_deref() == Some(c))
+                .count(),
+            measure::callbacks_of(run, c)
+        ),
+        None => format!(
+            "its own process as it was (callbacks seen: {})",
+            measure::callbacks_of(run, node)
+        ),
+    }
+}
+
+fn render(
+    results: &[PathResult],
+    run: &Run,
+    events_path: &Path,
+    model_path: &Path,
+    model: &SystemModel,
+) -> String {
     let mut out = String::new();
     out.push_str(&header(run, events_path, model_path));
 
@@ -842,6 +874,21 @@ fn render(results: &[PathResult], run: &Run, events_path: &Path, model_path: &Pa
                     ),
                     _ => {}
                 }
+                body.push_str(&match &s.between {
+                    Some(b) => format!(
+                        "    #   plus its executor's work before it: p50 {} p99 {} max {} us, in \
+                         {}\n",
+                        b.p50.div_ceil(1000),
+                        b.p99.div_ceil(1000),
+                        b.max.div_ceil(1000),
+                        executor_of(run, model, node)
+                    ),
+                    None => {
+                        "    #   without its executor's work before it: this run did not record \
+                             that. Record a new run\n"
+                            .to_string()
+                    }
+                });
                 body.push_str(&format!(
                     "    #   response min {} p50 {} p99 {} max {} ms (cost + preemption + wakeup)\n",
                     ms(s.response.min),
@@ -977,8 +1024,10 @@ fn header(run: &Run, events_path: &Path, model_path: &Path) -> String {
     h.push_str(
         "#\n\
          # budget is the observed MAXIMUM thread-CPU time of a path's whole callback, up to the\n\
-         # executor's next wait — a SCHED_DEADLINE runtime is CPU time, not elapsed time. The\n\
-         # wait's own CPU time and picking the next callback are not in it. p50/p99 are\n\
+         # executor's next wait, plus the maximum of the executor's work before a callback, from\n\
+         # the start of its wait. That work grows with the nodes in the container, so measure\n\
+         # again when those change. It includes the interceptor's own, which is the safe side.\n\
+         # A SCHED_DEADLINE runtime is CPU time, not elapsed time. p50/p99 are\n\
          # shown for judgement, not for pasting: under CBS an invocation that exceeds its runtime\n\
          # is throttled to the next replenishment, so a p99 budget turns the slowest 1% of\n\
          # invocations into a full-period stall.\n\
@@ -1217,6 +1266,7 @@ mod tests {
                 impossible_rejected: 0,
                 timer_published: None,
                 until_publish: None,
+                between: None,
             }),
         }
     }
@@ -1227,6 +1277,7 @@ mod tests {
             &Run::default(),
             Path::new("play_log/x/interception/events.jsonl"),
             Path::new("m.yaml"),
+            &SystemModel::default(),
         )
     }
 
@@ -1481,5 +1532,36 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let err = resolve_events_path(dir.path()).unwrap_err().to_string();
         assert!(err.contains("interception.enabled: true"), "{err}");
+    }
+
+    /// #280: a budget is a fact about the executor it was measured in, so the
+    /// fragment names the container and what it held.
+    #[test]
+    fn the_fragment_names_the_executor_and_what_it_held() {
+        let model = SystemModel::from_yaml_str(
+            "meta: { version: 1, generator: test }\nstructure:\n  scopes: {}\n  nodes:\n    \
+             /box: { scope: a, package: p, executable: e }\n    \
+             /a: { scope: a, package: p, executable: e, container: /box }\n    \
+             /b: { scope: a, package: p, executable: e, container: /box }\n",
+        )
+        .unwrap();
+        let job = |n: &str, id: u32| {
+            format!(r#"{{"r":"j","n":"{n}","id":{id},"t":9,"e":4,"c":2,"tid":1,"w":3}}"#)
+        };
+        let run = measure::parse_run(&[job("/box", 1), job("/box", 2), job("/box", 2)].join("\n"));
+        assert_eq!(
+            executor_of(&run, &model, "/a"),
+            "container /box as it was (nodes: 2, callbacks seen: 2)"
+        );
+        // With a process of its own it has events of its own.
+        let own = format!(
+            "{}\n{}",
+            job("/a", 1),
+            r#"{"r":"e","n":"/a","d":"pub","h":2,"s":5,"ns":0,"t":2,"c":0,"tid":1}"#
+        );
+        assert_eq!(
+            executor_of(&measure::parse_run(&own), &model, "/a"),
+            "its own process as it was (callbacks seen: 1)"
+        );
     }
 }

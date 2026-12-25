@@ -296,18 +296,24 @@ play_launch measure play_log/latest --model system_model.yaml
 
 ```yaml
 overrides:
-  /safety/obstacle_detector:
-    # DETECT
+  /safety/brake_controller:
+    # brake: cost p50 3.03 p99 3.07 max 3.15 ms   n=1977 callbacks
+    #   of which up to the publish: p50 3.00 p99 3.02 max 3.04 ms; the rest is what the callback and
+    #   its executor do after it
+    #   plus its executor's work before it: p50 48 p99 71 max 91 us, in its own process as it was (callbacks seen: 3)
+    #   response min 3.01 p50 3.02 p99 3.04 max 6.13 ms (cost + preemption + wakeup)
+    budget: 3237us
 
 # Not measured — these carry real cost, it just wasn't observable:
-#   /safety/lidar_driver/sample: timer-triggered — no input take to measure from.
+#   /planning/planner/replan: declared, but no matching traffic in this run
 ```
 
 It prints to stdout and never edits your platform file. Three things to know
 before pasting:
 
-- **It reports two numbers.** `cost` is CPU time, what `budget` takes: the whole
-  callback, up to the executor's next wait. `response` is wall clock from the take to the
+- **It reports two numbers.** `cost` is CPU time: the whole callback, up to the
+  executor's next wait. `budget` takes its maximum plus that of the executor's work
+  before a callback. `response` is wall clock from the take to the
   publish, so it holds preemption and DDS wakeup, and nothing after the publish. Seeing 3 ms of cost against 40 ms of response is
   normal on a loaded machine, and declaring the 40 would waste eight times the
   bandwidth the node actually needs.
@@ -318,8 +324,7 @@ before pasting:
   is not a WCET, and nothing downstream treats it as proof.
 
 Paths that could not be measured are listed with the reason rather than left
-out, because a missing path reads as a path that costs nothing. Timer-triggered
-paths are the common case: they have no input take to measure from.
+out, because a missing path reads as a path that costs nothing.
 
 ### 1.2.2 `reservations:` — `SCHED_DEADLINE`, and why you probably don't want it
 
@@ -1633,18 +1638,27 @@ container each of its callbacks has a time of its own
 ([2.11](#211-the-most-urgent-callback-first)); a node with its own `main()` has
 one for all of them, since rclcpp may pick any first.
 
-**A measured budget is not the whole cost.** After a callback an executor, rclcpp's or
-play_launch's, rebuilds its wait set, waits, and picks the next one. A bound, a proved
-one too, holds only if the `budget` covers that work. One from `play_launch measure` does
-not cover all of it. It holds a callback from its take or timer call to the executor's next wait, so the
-rebuilding is in it. The wait's own CPU time and the picking are left out. A budget from a
-run recorded before 2026-12-26 is lower for a path that a message triggers: it ends at
-the publish, and leaves out what the callback does after it. Measure those again.
+**A budget must hold the executor's own work.** After a callback an executor, rclcpp's
+or play_launch's, rebuilds its wait set, waits, and picks the next one. A bound, a proved
+one too, holds only if the `budget` covers that work. One from `play_launch measure` does:
+it is the longest callback, from its take or timer call to the executor's next wait, plus
+the executor's longest work from there to the next callback.
 
-How much that is has not been measured yet (#280). Until it is charged, give a `budget`
-some room above the measured maximum. With interception on, a run compares each
-callback's CPU time up to the next wait with the budget (`rt_budget_exceeded`), so that a
-budget that is too low by more than the last part shows.
+- **That work depends on the container.** Measured on one laptop with nodes of four timers
+  each, it was at most 0.07 ms with one node in the container, 0.11 ms with four and
+  0.15 ms with ten. The comment above a budget names the container and what it held.
+  **Measure again when you add nodes to a container or remove them.**
+- **It includes the interceptor's own work,** which a run without interception does not
+  have. That is the safe side.
+- **A bound counts the last callback's share too,** though the callback has ended by
+  then. So it is longer than it must be, by up to those 0.07 to 0.15 ms, until the
+  certificates state that work apart (#234).
+- **A budget you write by hand** has to hold the work as well, and nothing checks that. So
+  does one measured before version 0.47: measure it again. `measure` says so when a
+  recording is too old to have it.
+
+With interception on, a run compares each callback, with the executor's work before it,
+against the budget (`rt_budget_exceeded`).
 
 Taken as given, and printed below the table: callbacks do not block, a node has
 one executor thread, publishes once per run, and has no callback the contract

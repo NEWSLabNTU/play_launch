@@ -97,7 +97,7 @@ pub fn callback_conditions(rows: &[CallbackUse]) -> Vec<Condition> {
         let of_node = || rows.iter().filter(|r| r.node == node);
         if let Some(r) = of_node()
             .filter(|r| r.over_budget > 0)
-            .max_by(|a, b| a.cpu_max_us.total_cmp(&b.cpu_max_us))
+            .max_by(|a, b| a.cost_max_us.total_cmp(&b.cost_max_us))
         {
             out.push(condition(
                 node,
@@ -106,12 +106,12 @@ pub fn callback_conditions(rows: &[CallbackUse]) -> Vec<Condition> {
                 "a real-time callback ran longer than its stated execution time",
                 format!(
                     "{}: {} of {} runs used more CPU time than `budget` ({:.0} us), at most \
-                     {:.0} us",
+                     {:.0} us with the executor's work before them",
                     r.callback,
                     r.over_budget,
                     r.runs,
                     r.budget_us.unwrap_or_default(),
-                    r.cpu_max_us
+                    r.cost_max_us
                 ),
             ));
         }
