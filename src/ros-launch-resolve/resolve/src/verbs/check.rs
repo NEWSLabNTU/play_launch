@@ -519,6 +519,13 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
             }
         }
         index.merge_diagnostics.extend(silence_diags);
+        // #264: the discovery allowance against what the run took.
+        let (discovery_diags, discovery_line) =
+            crate::ros::discovery_against::check_against(index.discovery_allowance_ms, run);
+        if let Some(line) = discovery_line {
+            crate::say!("Discovery in {}: {line}", run.display());
+        }
+        index.merge_diagnostics.extend(discovery_diags);
         let against = crate::ros::contract_vs_code::check_against(&index, run)?;
         crate::say!(
             "Compared with {}: {} endpoint(s) created{}, {} contract-vs-code finding(s)",

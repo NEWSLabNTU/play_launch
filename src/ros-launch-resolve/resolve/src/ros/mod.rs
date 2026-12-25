@@ -12,6 +12,7 @@ pub mod causal_graph;
 pub mod contract_values;
 pub mod contract_vs_code;
 pub mod dds_env;
+pub mod discovery_against;
 pub mod extensions;
 pub mod graph_identity;
 pub mod hazard_sentence;
