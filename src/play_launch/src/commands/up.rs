@@ -970,17 +970,26 @@ pub(crate) async fn play(
     for split in crate::health::discovery::dds_env_splits(&system_model) {
         warn!("dds-env-split: {}", split.message());
     }
-    // play_launch #245: the same rule as `check`, on the plan applied here.
-    for message in model_plan.iter().flat_map(|plan| {
+    // play_launch #245: the same rule as `check`, on the plan applied here and
+    // in the environment the nodes inherit. Strict means the plan or no start,
+    // and priorities that a shared lock inverts are not the plan. A
+    // best-effort peer stays a warning: no plan of ours removes it.
+    for found in model_plan.iter().flat_map(|plan| {
         plan.shared_memory_inversions(
             &system_model,
             container_mode == crate::cli::options::ContainerMode::Isolated,
         )
     }) {
-        warn!(
-            "{}: {message}",
-            ros_launch_resolve::ros::shm_inversion::RULE
-        );
+        use ros_launch_resolve::ros::shm_inversion::{Inversion, RULE};
+        let strict =
+            common.sched_opts.sched_apply == crate::execution::sched_apply::SchedApplyMode::Strict;
+        if strict && matches!(found, Inversion::SameCpu { .. }) {
+            eyre::bail!(
+                "--sched-apply strict: {RULE}: {}. Or start with --sched-apply warn",
+                found.message()
+            );
+        }
+        warn!("{RULE}: {}", found.message());
     }
     let mut pure_node_contexts = prepare_node_contexts_from_model(
         &system_model,
