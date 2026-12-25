@@ -2118,6 +2118,27 @@ fn nodes_that_can_invert_over_shared_memory_are_named_before_a_run() {
         assert!(!text.contains(rule), "{off:?}: {text}");
     }
 
+    // A contract names who exchanges messages: the listener, now best
+    // effort, takes the same locks as the talker, on whatever CPU.
+    let both = std::fs::read_to_string(&sched).unwrap();
+    let contract = work.path().join("pair.contract.yaml");
+    std::fs::write(
+        &contract,
+        "nodes:\n  /talker: { pub: { chatter: {} } }\n  \
+         /listener: { sub: { chatter: {} } }\ntopics:\n  \
+         /chatter: { type: std_msgs/msg/String, pub: [/talker/chatter], \
+         sub: [/listener/chatter] }\n",
+    )
+    .unwrap();
+    let talker = both.lines().filter(|l| !l.contains("listener:"));
+    std::fs::write(&sched, talker.collect::<Vec<_>>().join("\n")).unwrap();
+    let text = checked(&[]);
+    let line = text.lines().find(|l| l.contains(rule)).expect(&text);
+    assert!(line.contains("/talker (by /listener)"), "{line}");
+    assert!(!checked(&[("FASTDDS_BUILTIN_TRANSPORTS", "UDPv4")]).contains(rule));
+    std::fs::remove_file(&contract).unwrap();
+    std::fs::write(&sched, both).unwrap();
+
     let log = work.path().join("play_log/latest/play_launch.log");
     let mut cmd = command("launch", &[]);
     cmd.args(["--disable-all", "--sched-apply", "warn"])

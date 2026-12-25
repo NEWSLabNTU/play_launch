@@ -22,6 +22,7 @@ raw output. Every "longest" below is the largest value seen, never a proven limi
 | Is a CPU partition as good as `isolcpus`? | No difference in the worst case, in two runs per method | 4 |
 | How old is the data at the end of a three-node ROS chain? | At most 11.95 ms, with 13 ms of work in it, of which 11 ms count | 5 |
 | Can that be guaranteed? | Not yet. One fact is missing: how long the middleware can hold a lock | 6, 9 |
+| Is a node safe from best-effort programs once it has its own CPU? | Not with Fast DDS's shared memory: up to 27 ms late. With `UDPv4`, at most 0.05 ms | 6 |
 | `SCHED_FIFO` or `SCHED_DEADLINE`? | `SCHED_FIFO`. Reservations gave up most of the benefit on stock `rclcpp` | 8 |
 | Does play_launch disturb the nodes it watches? | It did, three times. All three were found by these measurements and fixed | 7 |
 | What makes a large launch heavy on a small computer? | The number of processes, not how fast they are started | 8 |
@@ -268,8 +269,8 @@ The longest holds seen, one full run per DDS, in us
   of a priority between the two would hold the sender off for as long as it runs. The
   order of the locks is from Fast DDS's source (`RobustInterprocessCondition.hpp`); the
   counts agree with it, 2265 preempted senders to 2265 waits on each hop.
-- **`FASTDDS_BUILTIN_TRANSPORTS=UDPv4` removes them.** No shared lock was left. What the
-  change costs in latency and CPU was not measured.
+- **`FASTDDS_BUILTIN_TRANSPORTS=UDPv4` removes them.** No shared lock was left. For its
+  cost see below.
 - **Within one process nothing waited** in steady state, on one CPU or on three, as the
   argument above says. (Not counted: taking a mutex again after a condition wait.)
 - **Holders do sleep, rarely.** In all 11 runs together, 7 of 30 million steady holds of
@@ -280,6 +281,47 @@ The longest holds seen, one full run per DDS, in us
   node, 1 of 145 such holds slept and none was preempted, though each has some 100 us
   that the thread's CPU clock does not count. Probably that is interrupt work charged to
   the kernel; not checked.
+
+**A best-effort sender stops real-time nodes that have a CPU each** (2026-12-25,
+[everything](../reports/rt-laptop/data/shm-best-effort.txt),
+[the program](../reports/rt-laptop/data/shm-best-effort.cpp)). `send` (`SCHED_FIFO` 21,
+CPU 4) and `recv` (22, CPU 8) run alone on their CPUs. `busy`, a best-effort node, sends
+to `recv` too, from CPU 12, which it shares with eight `stress-ng` programs. The time
+`send` spends inside `publish()`, in us:
+
+| | Messages | Median | 99.9% | Longest | Over 1 ms |
+|---|---|---|---|---|---|
+| no `busy`, 100 Hz, two runs | 5950 | 17 | 35 | 62 | 0 |
+| `busy`, 100 Hz, two runs | 5926 | 18 | 70 and 1628 | **17710** | 4 |
+| `busy`, no shared memory, 100 Hz, two runs | 5958 | 20 | 41 | 44 | 0 |
+| no `busy`, 1000 Hz | 29713 | 20 | 35 | 39 | 0 |
+| `busy`, 1000 Hz | 49668 | 12 | 32 | **27036** | 7 |
+| `busy`, no shared memory, 1000 Hz | 49801 | 23 | 42 | 49 | 0 |
+
+- **A CPU of its own does not protect a real-time node.** `busy` is preempted while it
+  holds a lock of `recv`'s port, and `send`, which needs the same lock, waits until the
+  busy CPU runs `busy` again. The wait was seen in the lock itself: up to 12.4 ms in
+  `send` and 12.8 ms in `recv`. It has no limit.
+- It is rare, about once in 7000 messages at 1000 Hz, so a short test can miss it.
+- While `send` waits, it holds private locks of its own, and its other threads waited for
+  those (up to 12.5 ms). So the argument above for private locks fails too as soon as
+  such a shared lock exists.
+- With `busy` on a CPU without other work, nothing was over 0.05 ms in one run. Only its
+  preemption does harm.
+- play_launch's own node and any `ros2` command use the same transport. Whether they take
+  the locks of a real-time node's port in steady state was not measured.
+
+**What `UDPv4` costs**, one run each, one sender and one receiver, 100 Hz, medians:
+
+| | Shared memory | `UDPv4` |
+|---|---|---|
+| 1 KB: latency / in `publish()` | 71 / 21 us | 74 / 26 us |
+| 1 MB: latency / in `publish()` | 405 / 287 us | 486 / 374 us |
+| 1 MB: CPU time of sender + receiver in 35 s | 2.54 s | 2.98 s |
+
+So about 5 us for a small message, and a fifth more latency and CPU for a large one.
+Several receivers of one large message were not measured, and are where shared memory
+should help most. No message was missing in these runs, as far as the counts show.
 
 ## 7. What play_launch itself cost
 
@@ -430,7 +472,8 @@ Each of these went wrong here once.
 | A timer interrupt 0.995 ms late | once, on CPU 2, with SMT and turbo on |
 | CPU 6's 428 us of interference in 10 ms | not traced |
 | What a Fast DDS start waits for in its 333 ms lock hold | it sleeps; section 6 |
-| Shared memory off: what it costs in latency and CPU | section 6 |
+| `UDPv4` with several receivers of large messages | not measured; section 6 |
+| Whether play_launch's own node takes a real-time node's shared-memory locks | not measured; section 6 |
 | Brake's longest response in a partition | section 4 |
 | The NVIDIA driver, SMT on, 6.12 or later (fair server), several real-time CPUs at once, reservations inside a partition | not measured |
 | Any other machine | everything in sections 3, 4, 6 and 7 is one laptop |

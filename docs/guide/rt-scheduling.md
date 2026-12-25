@@ -1445,26 +1445,36 @@ preempted by any other, so its wait has no bound. Both, and a lock with no
 `longest` was charged once whatever the lock, which is sound only for the
 first two.)
 
-**Real-time nodes of different priorities on one CPU, with Fast DDS.** Fast DDS
-passes messages between nodes on one machine through shared memory, and the locks
-in it are shared between the nodes, with no priority inheritance. A more urgent
-receiver then waits for a less urgent sender about once per message, and any node
-with a priority between the two makes that wait longer. `check` and `launch` warn
-about it before the run (`shm-priority-inversion`) and name the nodes. Three ways
-out:
+**With Fast DDS, turn its shared memory off for a real-time system.** Fast DDS
+passes messages between nodes on one machine through shared memory. The locks in
+it are shared between the nodes, with no priority inheritance: a node that is
+preempted while it holds one stops every other node that needs it. `check` and
+`launch` warn about two cases before the run (`shm-priority-inversion`) and name
+the nodes:
 
-- `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` in the environment of all of them, so that
-  Fast DDS uses no shared memory. **What this costs in latency and CPU time is not
-  measured**, and large messages are likely to cost the most: measure it on your
-  system.
-- One priority per CPU: give nodes of different priorities a CPU each.
+- **A best-effort node exchanges messages with a real-time one, or with a node
+  that a real-time one also exchanges messages with.** On a test machine a
+  real-time node, alone on its CPU, was stopped for up to 27 ms this way. A CPU
+  of its own does not help.
+- **Real-time nodes of different priorities share a CPU.** The more urgent
+  receiver waits for the less urgent sender about once per message, and any node
+  with a priority between the two makes that wait longer.
+
+Two ways out of both:
+
+- `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` in the environment of **all** the nodes, so
+  that none uses shared memory. With one sender and one receiver it cost about
+  5 us for a 1 KB message, and about a fifth more latency and CPU time for a 1 MB
+  one. Several receivers of one large message are not measured; try it on your
+  system if you have those.
 - Cyclone DDS (`RMW_IMPLEMENTATION=rmw_cyclonedds_cpp`), which had no such lock
   when measured, without its own shared-memory option.
 
-The warning reads the environment that `check` or `launch` runs in and what the
-launch file sets for a node. It covers nodes confined to one CPU each. It does not
-read a Fast DDS profile file, and says so when one is set. A best-effort node that
-sends to a real-time one takes the same locks; that is not reported.
+The warning reads the environment that `check` or `launch` runs in, what the
+launch file sets for a node, and the topics in the contracts. For nodes without
+a stated topic it says that it cannot tell. For priorities on one CPU it
+covers nodes whose plan gives them that one CPU. It does not read a Fast DDS
+profile file, and says so when one is set.
 
 To see how long the middleware holds its locks on the target, set
 `interception.locks: wall` (or `cpu`) in the `--config` file and run with
