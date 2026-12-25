@@ -107,8 +107,9 @@ Weakly-hard deadline misses: at most m in any K.
 
 - **Checked before it runs: not yet.**
   Open: [#31](https://github.com/nano-ros-project/play_launch/issues/31).
-- **Monitored while it runs: partly.** Judged on event chains, not on a path's jobs, and only where the output carries the input's stamp. Counting starts at the chain's first matched output.
-  Evidence: `miss-window-runtime` (monitor), `miss-consecutive-runtime` (monitor).
+- **Monitored while it runs: partly.** Judged on event chains where the output carries the input's stamp (counting from the chain's first matched output), and on a node path's jobs as `path-latency-runtime` identifies them (`path-miss-window-runtime`, `path-miss-consecutive-runtime`). With `miss` stated, a late job is a counted miss, not a violation. On a path, an activation that published none of its outputs is not seen, so the window is a lower bound on misses (`path-miss-partial`).
+  Evidence: `miss-window-runtime` (monitor), `miss-consecutive-runtime` (monitor), `path-miss-window-runtime` (monitor), `a_stated_miss_judges_a_paths_late_jobs_by_its_window` (test).
+  Open: [#278](https://github.com/nano-ros-project/play_launch/issues/278).
 
 ### P2
 
