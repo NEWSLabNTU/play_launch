@@ -1,0 +1,402 @@
+Which middleware locks are shared between processes, and which holders sleep.
+2026-12-25, the laptop of docs/research/linux-rt-study.md, 6.8.1-1069-realtime, tuned.
+rt_av_demo under play_launch, Jazzy, Fast DDS 2.14.8 or Cyclone DDS, SCHED_FIFO 20 / 21 / 22.
+
+own  each node on its own CPU (4, 6, 8), no load
+one  all three on CPU 4, stress-ng on the other CPUs
+udp  as "one", with FASTDDS_BUILTIN_TRANSPORTS=UDPv4 (no shared memory)
+
+Phases, seconds after a node starts: startup to 20, steady to 80 (runs 1) or 65 (runs 2),
+churn (a node joins and leaves every 2 s) to 105 or 85, then shutdown.
+slept       holds with a voluntary context switch (getrusage). On PREEMPT_RT that includes
+            waiting for a lock inside the kernel (SM_RTLOCK_WAIT, kernel/sched/core.c).
+preempted   holds with an involuntary one.
+contended   the lock was held when asked for (trylock said EBUSY). In runs "own 1", "own 1b"
+            and "one 1" this was counted in pthread_mutex_lock alone, NOT in timedlock, which
+            is what Fast DDS takes its shared locks with: their 0 for SHARED means nothing.
+            Never counted: taking the mutex again at the end of a condition wait.
+SHARED      the process-shared bit of the mutex itself.
+The tool is lock-kinds.patch, applied to play_launch_locks. In "own 1" lidar_driver did not
+stop on SIGINT or SIGTERM and was killed, so it has no figures there.
+
+######## own 1
+===== kinds-fastrtps-1 processes 2
+phase kind: holds slept preempted contended | longest us, longest that slept us, longest wait us
+startup   mutex SHARED          2556      0      0      0 |      28.1       0.0       0.0
+startup   mutex plain private   1244083     32      0      4 |  333716.2  333716.2  331026.5
+steady    mutex SHARED          2383      0      0      0 |      28.0       0.0       0.0
+steady    mutex plain private   3487048      0      0      0 |     223.2       0.0       0.0
+churn     mutex SHARED          6860      0      0      0 |      24.2       0.0       0.0
+churn     mutex plain private   1615047    176      0      2 |    2421.8    1793.0     163.4
+shutdown  mutex SHARED          1749      0      0      0 |      21.4       0.0       0.0
+shutdown  mutex plain private    239192     21      0      2 |   22866.1   22866.1      94.0
+-- steady slept 0 sites
+-- steady contended 0 sites
+-- churn slept 15 sites
+      31 of    1203      713.8 us  dds.udp.26678/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2e87f9 ?
+      14 of      86      762.2 us  dds.udp.26678/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2d8a2c eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(eprosima::fastrtp
+      14 of      86      760.3 us  dds.udp.26678/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2d8a7e eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(eprosima::fastrtp
+      14 of      86      758.5 us  dds.udp.26678/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2d8ac2 eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(eprosima::fastrtp
+      14 of    7045      940.5 us  dds.udp.26650/dds.udp.26678 mutex plain private | libfastrtps.so.2.14+320ef0 eprosima::fastrtps::rtps::ReceiverResource::OnDataReceived(unsigned char const
+      14 of     144      893.3 us  dds.udp.26678/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+4dd43d eprosima::fastrtps::rtps::EDPSimpleSUBListener::onNewCacheChangeAdded(eprosima
+      14 of     951       45.8 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+305c09 eprosima::fastrtps::rtps::StatefulReader::send_acknack(eprosima::fastrtps::rtps::WriterPro
+      12 of     661      578.0 us  dds.asyn.0.0/dds.udp.26650 mutex plain private | libfastrtps.so.2.14+2cf2c8 eprosima::fastrtps::rtps::RTPSWriter::send_nts(eprosima::fastrtps::rtps::CDRMes
+      12 of      19      233.1 us  dds.udp.26678/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+5d05ee ?
+      12 of     661      580.0 us  dds.asyn.0.0/dds.udp.26650 mutex plain private | libfastrtps.so.2.14+2be364 ?
+       8 of     434      598.5 us  dds.asyn.0.0 mutex plain private | libfastrtps.so.2.14+50f4fb void* eprosima::thread::ThreadProxy<eprosima::create_thread<eprosima::fastdds::rtps::FlowC
+       6 of      60     1793.0 us  dds.asyn.0.0 mutex plain private | libfastrtps.so.2.14+50f386 void* eprosima::thread::ThreadProxy<eprosima::create_thread<eprosima::fastdds::rtps::FlowC
+       6 of     190      600.1 us  dds.asyn.0.0 mutex plain private | libfastrtps.so.2.14+50f7dd void* eprosima::thread::ThreadProxy<eprosima::create_thread<eprosima::fastdds::rtps::FlowC
+       3 of     110       30.8 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+303280 eprosima::fastrtps::rtps::StatefulReader::send_acknack(eprosima::fastrtps::rtps::WriterPro
+-- churn contended 1 sites
+       2 of      63      163.4 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+2d2ba8 eprosima::fastrtps::rtps::StatefulWriter::perform_nack_supression(eprosima::fastrtps::rtps
+-- startup slept 13 sites
+       8 of     896   333182.5 us  dds.udp.26678/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2e87f9 ?
+       4 of      34       41.0 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+303280 eprosima::fastrtps::rtps::StatefulReader::send_acknack(eprosima::fastrtps::rtps::WriterPro
+       4 of    2108   333716.2 us  dds.udp.26678/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+320ef0 eprosima::fastrtps::rtps::ReceiverResource::OnDataReceived(unsigned char const
+       3 of     190   333357.0 us  dds.udp.26678/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+4dd43d eprosima::fastrtps::rtps::EDPSimpleSUBListener::onNewCacheChangeAdded(eprosima
+       2 of      95   333244.4 us  dds.udp.26678/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2d8a2c eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(eprosima::fastrtp
+       2 of      95   333242.7 us  dds.udp.26678/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2d8a7e eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(eprosima::fastrtp
+       2 of      95   333240.8 us  dds.udp.26678/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2d8ac2 eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(eprosima::fastrtp
+       2 of     738       36.8 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+305c09 eprosima::fastrtps::rtps::StatefulReader::send_acknack(eprosima::fastrtps::rtps::WriterPro
+       1 of      18      143.6 us  dds.udp.26678 mutex plain private | libfastrtps.so.2.14+5d05ee ?
+       1 of      28   323840.0 us  dds.asyn.0.0 mutex plain private | libfastrtps.so.2.14+2be364 ?
+       1 of       4   323934.0 us  dds.asyn.0.0 mutex plain private | libfastrtps.so.2.14+50f386 void* eprosima::thread::ThreadProxy<eprosima::create_thread<eprosima::fastdds::rtps::FlowC
+       1 of      24   323861.0 us  dds.asyn.0.0 mutex plain private | libfastrtps.so.2.14+50f4fb void* eprosima::thread::ThreadProxy<eprosima::create_thread<eprosima::fastdds::rtps::FlowC
+       1 of       5   323862.8 us  dds.asyn.0.0 mutex plain private | libfastrtps.so.2.14+50f73f void* eprosima::thread::ThreadProxy<eprosima::create_thread<eprosima::fastdds::rtps::FlowC
+-- startup contended 4 sites
+       1 of    1136      114.2 us  dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2d2386 eprosima::fastrtps::rtps::StatefulWriter::matched_reader_is_matched(eprosima::fastrtps::rt
+       1 of      27   323922.1 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+2d2ba8 eprosima::fastrtps::rtps::StatefulWriter::perform_nack_supression(eprosima::fastrtps::rtps
+       1 of      28   323825.2 us  dds.asyn.0.0 mutex plain private | libfastrtps.so.2.14+2cf2c8 eprosima::fastrtps::rtps::RTPSWriter::send_nts(eprosima::fastrtps::rtps::CDRMessage_t*, ep
+       1 of    1023   331026.5 us  dds.udp.26680 mutex plain private | libfastrtps.so.2.14+4c1066 eprosima::fastrtps::rtps::PDP::assert_remote_participant_liveliness(eprosima::fastrtps::rt
+
+######## own 1b
+===== kinds-fastrtps-2 processes 3
+phase kind: holds slept preempted contended | longest us, longest that slept us, longest wait us
+startup   mutex SHARED         25672      0      0      0 |      25.4       0.0       0.0
+startup   mutex plain private   2034899     56      0      6 |  336242.6  336242.6  336193.3
+steady    mutex SHARED         68341      0      0      0 |      22.2       0.0       0.0
+steady    mutex plain private   5820666      0      0      0 |     218.9       0.0       0.0
+churn     mutex SHARED         36999      0      0      0 |      27.1       0.0       0.0
+churn     mutex plain private   2658416    234      0     10 |   10337.7   10337.7   10270.6
+shutdown  mutex SHARED          6580      0      0      0 |      19.6       0.0       0.0
+shutdown  mutex plain private    406830     59      0     10 |   20550.4   20550.4    1833.8
+-- steady slept 0 sites
+-- steady contended 0 sites
+-- churn slept 18 sites
+      35 of    2120     8490.4 us  dds.udp.26676/dds.udp.26678/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2e87f9 ?
+      30 of   13983    10337.7 us  dds.shm.26679/dds.shm.26681/dds.udp.26676 mutex plain private | libfastrtps.so.2.14+320ef0 eprosima::fastrtps::rtps::ReceiverResource::OnDataReceived(unsig
+      27 of     129     8543.9 us  dds.udp.26676/dds.udp.26678/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2d8a2c eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(epr
+      27 of     129     8542.1 us  dds.udp.26676/dds.udp.26678/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2d8a7e eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(epr
+      27 of     129     8540.3 us  dds.udp.26676/dds.udp.26678/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2d8ac2 eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(epr
+      27 of     216     9150.8 us  dds.udp.26676/dds.udp.26678/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+4dd43d eprosima::fastrtps::rtps::EDPSimpleSUBListener::onNewCacheChange
+      12 of      51      195.5 us  dds.udp.26676/dds.udp.26678/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+5d05ee ?
+       9 of    1784     1521.2 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+305c09 eprosima::fastrtps::rtps::StatefulReader::send_acknack(eprosima::fastrtps::rtps::WriterPro
+       9 of    3281     8393.6 us  dds.asyn.0.0 mutex plain private | libfastrtps.so.2.14+2be364 ?
+       7 of    3281     8390.6 us  dds.asyn.0.0 mutex plain private | libfastrtps.so.2.14+2cf2c8 eprosima::fastrtps::rtps::RTPSWriter::send_nts(eprosima::fastrtps::rtps::CDRMessage_t*, ep
+       5 of      53    10129.6 us  dds.asyn.0.0 mutex plain private | libfastrtps.so.2.14+50f386 void* eprosima::thread::ThreadProxy<eprosima::create_thread<eprosima::fastdds::rtps::FlowC
+       5 of     454     8414.1 us  dds.asyn.0.0 mutex plain private | libfastrtps.so.2.14+50f4fb void* eprosima::thread::ThreadProxy<eprosima::create_thread<eprosima::fastdds::rtps::FlowC
+       5 of     391     8415.6 us  dds.asyn.0.0 mutex plain private | libfastrtps.so.2.14+50f7dd void* eprosima::thread::ThreadProxy<eprosima::create_thread<eprosima::fastdds::rtps::FlowC
+       2 of    1250     1279.9 us  obstacle_detect mutex plain private | libfastrtps.so.2.14+50839e ?
+-- churn contended 7 sites
+       2 of   10148    10270.6 us  dds.udp.26678/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+4c1066 eprosima::fastrtps::rtps::PDP::assert_remote_participant_liveliness(eprosima::
+       2 of    1374     1504.8 us  dds.udp.26676/dds.udp.26678 mutex plain private | libfastrtps.so.2.14+2e87f9 ?
+       2 of    1654     1250.6 us  dds.asyn.0.0 mutex plain private | libfastrtps.so.2.14+2cf2c8 eprosima::fastrtps::rtps::RTPSWriter::send_nts(eprosima::fastrtps::rtps::CDRMessage_t*, ep
+       1 of      72       52.9 us  dds.udp.26676 mutex plain private | libfastrtps.so.2.14+4dd026 eprosima::fastrtps::rtps::EDPBaseSUBListener::add_reader_from_change(eprosima::fastrtps::r
+       1 of    2344     1885.0 us  dds.shm.7009 mutex plain private | libfastrtps.so.2.14+3011ad eprosima::fastrtps::rtps::StatefulReader::processHeartbeatMsg(eprosima::fastrtps::rtps::GU
+       1 of     776      441.8 us  dds.udp.26678 mutex plain private | libfastrtps.so.2.14+2d2386 eprosima::fastrtps::rtps::StatefulWriter::matched_reader_is_matched(eprosima::fastrtps::rt
+       1 of    1282      366.5 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+2d2ba8 eprosima::fastrtps::rtps::StatefulWriter::perform_nack_supression(eprosima::fastrtps::rtps
+-- startup slept 14 sites
+      13 of     500   333248.8 us  dds.udp.26676/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2e87f9 ?
+       6 of     105   333314.2 us  dds.udp.26676/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2d8a2c eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(eprosima::fastrtp
+       6 of     105   333312.4 us  dds.udp.26676/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2d8a7e eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(eprosima::fastrtp
+       6 of     105   333310.5 us  dds.udp.26676/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2d8ac2 eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(eprosima::fastrtp
+       6 of     209   333484.9 us  dds.udp.26676/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+4dd43d eprosima::fastrtps::rtps::EDPSimpleSUBListener::onNewCacheChangeAdded(eprosima
+       5 of    2931   336242.6 us  dds.shm.26681/dds.udp.26676 mutex plain private | libfastrtps.so.2.14+320ef0 eprosima::fastrtps::rtps::ReceiverResource::OnDataReceived(unsigned char const
+       4 of     334   323099.5 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+305c09 eprosima::fastrtps::rtps::StatefulReader::send_acknack(eprosima::fastrtps::rtps::WriterPro
+       4 of      34       40.2 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+303280 eprosima::fastrtps::rtps::StatefulReader::send_acknack(eprosima::fastrtps::rtps::WriterPro
+       1 of    1061      136.5 us  dds.udp.26676 mutex plain private | libfastrtps.so.2.14+2be364 ?
+       1 of    1043      171.4 us  lidar_driver mutex plain private | libfastrtps.so.2.14+2d6a73 eprosima::fastrtps::rtps::StatefulWriter::unsent_change_added_to_history(eprosima::fastrtp
+       1 of    1012      153.6 us  lidar_driver mutex plain private | libfastrtps.so.2.14+50839e ?
+       1 of      20      119.8 us  dds.udp.26676 mutex plain private | libfastrtps.so.2.14+5d05ee ?
+       1 of    1025      180.6 us  lidar_driver mutex plain private | libfastrtps.so.2.14+36516f eprosima::fastdds::dds::DataWriterImpl::perform_create_new_change(eprosima::fastrtps::rtps
+       1 of    1016      173.1 us  lidar_driver mutex plain private | libfastrtps.so.2.14+2f16f3 eprosima::fastrtps::rtps::WriterHistory::add_change_(eprosima::fastrtps::rtps::CacheChange
+-- startup contended 6 sites
+       1 of     271   323067.0 us  dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2e87f9 ?
+       1 of     104       55.4 us  dds.udp.26680 mutex plain private | libfastrtps.so.2.14+4dd026 eprosima::fastrtps::rtps::EDPBaseSUBListener::add_reader_from_change(eprosima::fastrtps::r
+       1 of    1847   336193.3 us  dds.udp.26680 mutex plain private | libfastrtps.so.2.14+4c1066 eprosima::fastrtps::rtps::PDP::assert_remote_participant_liveliness(eprosima::fastrtps::rt
+       1 of    1228      156.4 us  dds.udp.26676 mutex plain private | libfastrtps.so.2.14+2d2386 eprosima::fastrtps::rtps::StatefulWriter::matched_reader_is_matched(eprosima::fastrtps::rt
+       1 of    1021      265.6 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+2d2ba8 eprosima::fastrtps::rtps::StatefulWriter::perform_nack_supression(eprosima::fastrtps::rtps
+       1 of    1061      127.9 us  dds.asyn.0.0 mutex plain private | libfastrtps.so.2.14+2cf2c8 eprosima::fastrtps::rtps::RTPSWriter::send_nts(eprosima::fastrtps::rtps::CDRMessage_t*, ep
+
+######## own 1
+===== kinds-cyclonedds-1 processes 3
+phase kind: holds slept preempted contended | longest us, longest that slept us, longest wait us
+startup   mutex plain private    470505      0      0      0 |     830.1       0.0       0.0
+steady    mutex plain private   1215183      0      0      0 |     127.4       0.0       0.0
+churn     mutex plain private    632398      2      0      0 |     165.3     112.5       0.0
+shutdown  mutex plain private    150538     18      0      0 |  204075.7  204075.7       0.0
+shutdown  rwlock plain private         6      0      0      0 |       1.7       0.0       0.0
+-- steady slept 0 sites
+-- steady contended 0 sites
+-- churn slept 1 sites
+       2 of  254174      112.5 us  tev mutex plain private | libddsc.so.0+ee54d ddsrt_mutex_lock
+-- churn contended 0 sites
+-- startup slept 0 sites
+-- startup contended 0 sites
+
+######## own 1b
+===== kinds-cyclonedds-2 processes 3
+phase kind: holds slept preempted contended | longest us, longest that slept us, longest wait us
+startup   mutex plain private    433267      0      0      0 |     846.8       0.0       0.0
+steady    mutex plain private   1101613      0      0      0 |     130.5       0.0       0.0
+churn     mutex plain private    586051      0      0      0 |     159.3       0.0       0.0
+shutdown  mutex plain private    139815     18      0      0 |  203495.7  203495.7       0.0
+shutdown  rwlock plain private         6      0      0      0 |       2.0       0.0       0.0
+-- steady slept 0 sites
+-- steady contended 0 sites
+-- churn slept 0 sites
+-- churn contended 0 sites
+-- startup slept 0 sites
+-- startup contended 0 sites
+
+######## one 1
+===== one-fastrtps processes 3
+phase kind: holds slept preempted contended | longest us, longest that slept us, longest wait us
+startup   mutex SHARED         25910   2013   2012      0 |     302.8     302.8       0.0
+startup   mutex plain private   1661652     31  12730      0 |   59283.7    1016.0       0.0
+steady    mutex SHARED         68313   6040   6044      0 |     306.1     286.9       0.0
+steady    mutex plain private   4681223      0  36562      0 |   12911.8       0.0       0.0
+churn     mutex SHARED         34158   2544   2551      0 |     390.8     390.8       0.0
+churn     mutex plain private   2108065     34  16663      6 |  199573.2  199573.2  188695.1
+shutdown  mutex SHARED          7646    406    414      0 |     288.1     283.1       0.0
+shutdown  mutex plain private    364771     15   2540      0 |  131080.5   36192.9       0.0
+-- steady slept 1 sites
+    6040 of   53808      286.9 us  dds.shm.26669/obstacle_detect mutex SHARED | libfastrtps.so.2.14+2c3fc9 ?
+-- steady contended 0 sites
+-- churn slept 12 sites
+    2544 of   26044      390.8 us  dds.shm.7004/obstacle_detect mutex SHARED | libfastrtps.so.2.14+2c3fc9 ?
+       7 of    3209   199573.2 us  dds.udp.26668 mutex plain private | libfastrtps.so.2.14+320ef0 eprosima::fastrtps::rtps::ReceiverResource::OnDataReceived(unsigned char const*, unsigned 
+       5 of     655   198879.4 us  dds.udp.26668 mutex plain private | libfastrtps.so.2.14+2e87f9 ?
+       4 of      36   199145.3 us  dds.udp.26668 mutex plain private | libfastrtps.so.2.14+4dd43d eprosima::fastrtps::rtps::EDPSimpleSUBListener::onNewCacheChangeAdded(eprosima::fastrtps::
+       3 of      35   198946.5 us  dds.udp.26668 mutex plain private | libfastrtps.so.2.14+2d8a2c eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(eprosima::fastrtps::rtps::Rea
+       3 of      35   198944.4 us  dds.udp.26668 mutex plain private | libfastrtps.so.2.14+2d8a7e eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(eprosima::fastrtps::rtps::Rea
+       3 of      35   198942.2 us  dds.udp.26668 mutex plain private | libfastrtps.so.2.14+2d8ac2 eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(eprosima::fastrtps::rtps::Rea
+       2 of     487       53.1 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+305c09 eprosima::fastrtps::rtps::StatefulReader::send_acknack(eprosima::fastrtps::rtps::WriterPro
+       2 of      86     1640.7 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+2d9c4a eprosima::fastrtps::rtps::StatefulWriter::send_periodic_heartbeat(bool, bool)
+       2 of      86     1638.9 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+2d9c68 eprosima::fastrtps::rtps::StatefulWriter::send_periodic_heartbeat(bool, bool)
+       2 of    1506     1617.2 us  dds.ev.0/obstacle_detect mutex plain private | libfastrtps.so.2.14+2be364 ?
+       1 of    1391      130.0 us  obstacle_detect mutex plain private | libfastrtps.so.2.14+2cf2c8 eprosima::fastrtps::rtps::RTPSWriter::send_nts(eprosima::fastrtps::rtps::CDRMessage_t*, ep
+-- churn contended 4 sites
+       3 of    3209   188695.1 us  dds.shm.26669 mutex plain private | libfastrtps.so.2.14+4c1066 eprosima::fastrtps::rtps::PDP::assert_remote_participant_liveliness(eprosima::fastrtps::rt
+       1 of      44   175555.3 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+2d9c4a eprosima::fastrtps::rtps::StatefulWriter::send_periodic_heartbeat(bool, bool)
+       1 of     388      134.1 us  dds.udp.26668 mutex plain private | libfastrtps.so.2.14+2d2386 eprosima::fastrtps::rtps::StatefulWriter::matched_reader_is_matched(eprosima::fastrtps::rt
+       1 of     115     1573.9 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+2cf2c8 eprosima::fastrtps::rtps::RTPSWriter::send_nts(eprosima::fastrtps::rtps::CDRMessage_t*, ep
+-- startup slept 11 sites
+    2013 of   20146      302.8 us  dds.shm.26681/dds.shm.7004 mutex SHARED | libfastrtps.so.2.14+2c3fc9 ?
+       7 of    3940     1016.0 us  dds.udp.26668/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+320ef0 eprosima::fastrtps::rtps::ReceiverResource::OnDataReceived(unsigned char const
+       7 of     208      412.6 us  dds.udp.26668/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+4dd43d eprosima::fastrtps::rtps::EDPSimpleSUBListener::onNewCacheChangeAdded(eprosima
+       5 of     104       78.9 us  dds.udp.26668 mutex plain private | libfastrtps.so.2.14+4dd454 eprosima::fastrtps::rtps::EDPSimpleSUBListener::onNewCacheChangeAdded(eprosima::fastrtps::
+       3 of     627      212.9 us  dds.udp.26668/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2e87f9 ?
+       2 of     105      264.5 us  dds.udp.26668/obstacle_detect mutex plain private | libfastrtps.so.2.14+2d8a2c eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(eprosima::fastr
+       2 of     105      263.1 us  dds.udp.26668/obstacle_detect mutex plain private | libfastrtps.so.2.14+2d8a7e eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(eprosima::fastr
+       2 of     105      261.5 us  dds.udp.26668/obstacle_detect mutex plain private | libfastrtps.so.2.14+2d8ac2 eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(eprosima::fastr
+       1 of      20      101.2 us  dds.udp.26668 mutex plain private | libfastrtps.so.2.14+5d05ee ?
+       1 of     113       36.5 us  brake_controlle mutex plain private | libfastrtps.so.2.14+4c59d2 eprosima::fastrtps::rtps::PDP::addReaderProxyData(eprosima::fastrtps::rtps::GUID_t const&,
+       1 of     209       18.5 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+305c09 eprosima::fastrtps::rtps::StatefulReader::send_acknack(eprosima::fastrtps::rtps::WriterPro
+-- startup contended 0 sites
+
+######## one 1
+===== one-cyclonedds processes 3
+phase kind: holds slept preempted contended | longest us, longest that slept us, longest wait us
+startup   mutex plain private    399218      0   4197      0 |   12797.2       0.0       0.0
+steady    mutex plain private    987740      1  12110      0 |   11872.3      72.3       0.0
+churn     mutex plain private    527841      1   5413      0 |   16673.9     209.2       0.0
+shutdown  mutex plain private    123336     18   1164      0 |  204154.1  204154.1       0.0
+shutdown  rwlock plain private         6      0      0      0 |       2.2       0.0       0.0
+-- steady slept 1 sites
+       1 of  302053       72.3 us  tev mutex plain private | libddsc.so.0+ee54d ddsrt_mutex_lock
+-- steady contended 0 sites
+-- churn slept 1 sites
+       1 of  162803      209.2 us  tev mutex plain private | libddsc.so.0+ee54d ddsrt_mutex_lock
+-- churn contended 0 sites
+-- startup slept 0 sites
+-- startup contended 0 sites
+
+######## own 2
+===== own2-fastrtps processes 3
+phase kind: holds slept preempted contended | longest us, longest that slept us, longest wait us
+startup   mutex SHARED         25609      0      0     11 |      27.2       0.0      40.6
+startup   mutex plain private   1841251     60      0      3 |    8292.9    8168.3    7678.7
+steady    mutex SHARED         51294      0      0      0 |      24.6       0.0       0.0
+steady    mutex plain private   3927179      4      0      0 |     216.4     190.6       0.0
+churn     mutex SHARED         29638      1      0     26 |     115.5     115.5     102.1
+churn     mutex plain private   1927131    199      0      5 |    7550.2    7550.2    4148.4
+shutdown  mutex SHARED          5674      0      0     12 |      19.5       0.0     640.0
+shutdown  mutex plain private    282916     35      0      4 |   20109.9   20109.9    1188.6
+-- steady slept 4 sites
+       1 of    2280      176.7 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+2be364 ?
+       1 of    2280       87.5 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+2cf2c8 eprosima::fastrtps::rtps::RTPSWriter::send_nts(eprosima::fastrtps::rtps::CDRMessage_t*, ep
+       1 of      15      190.6 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+4c7f16 eprosima::fastrtps::rtps::PDPStatelessWriter::reschedule_all_samples()
+       1 of      15      187.1 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+50862a ?
+-- steady contended 0 sites
+-- churn slept 19 sites
+      23 of    1582      570.3 us  dds.udp.26676/dds.udp.26678/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2e87f9 ?
+      19 of    1388     4036.4 us  dds.ev.0/lidar_driver mutex plain private | libfastrtps.so.2.14+2be364 ?
+      19 of     101      636.7 us  dds.udp.26676/dds.udp.26678/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2d8a2c eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(epr
+      19 of     101      634.8 us  dds.udp.26676/dds.udp.26678/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2d8a7e eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(epr
+      19 of     101      633.0 us  dds.udp.26676/dds.udp.26678/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2d8ac2 eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(epr
+      19 of   10330      851.2 us  dds.udp.26676/dds.udp.26678/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+320ef0 eprosima::fastrtps::rtps::ReceiverResource::OnDataReceived(unsig
+      18 of     171      799.1 us  dds.udp.26676/dds.udp.26678/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+4dd43d eprosima::fastrtps::rtps::EDPSimpleSUBListener::onNewCacheChange
+      17 of    1388     3039.4 us  dds.asyn.0.0/dds.ev.0 mutex plain private | libfastrtps.so.2.14+2cf2c8 eprosima::fastrtps::rtps::RTPSWriter::send_nts(eprosima::fastrtps::rtps::CDRMessage_
+       9 of     304     3138.0 us  dds.asyn.0.0 mutex plain private | libfastrtps.so.2.14+50f4fb void* eprosima::thread::ThreadProxy<eprosima::create_thread<eprosima::fastdds::rtps::FlowC
+       9 of     260     3139.5 us  dds.asyn.0.0 mutex plain private | libfastrtps.so.2.14+50f7dd void* eprosima::thread::ThreadProxy<eprosima::create_thread<eprosima::fastdds::rtps::FlowC
+       6 of      37     7550.2 us  dds.asyn.0.0 mutex plain private | libfastrtps.so.2.14+50f386 void* eprosima::thread::ThreadProxy<eprosima::create_thread<eprosima::fastdds::rtps::FlowC
+       6 of      24      173.6 us  dds.udp.26678/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+5d05ee ?
+       3 of    1000     4071.2 us  lidar_driver mutex plain private | libfastrtps.so.2.14+2d6a73 eprosima::fastrtps::rtps::StatefulWriter::unsent_change_added_to_history(eprosima::fastrtp
+       3 of    1000     4053.3 us  lidar_driver mutex plain private | libfastrtps.so.2.14+50839e ?
+-- churn contended 3 sites
+      26 of   29638      102.1 us  dds.shm.26681/dds.shm.7008/dds.shm.7009 mutex SHARED | libfastrtps.so.2.14+2c3fc9 ?
+       3 of    1022     4148.4 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+2d2ba8 eprosima::fastrtps::rtps::StatefulWriter::perform_nack_supression(eprosima::fastrtps::rtps
+       2 of    1204     4023.4 us  dds.asyn.0.0 mutex plain private | libfastrtps.so.2.14+2cf2c8 eprosima::fastrtps::rtps::RTPSWriter::send_nts(eprosima::fastrtps::rtps::CDRMessage_t*, ep
+-- startup slept 10 sites
+      13 of     810      443.5 us  dds.udp.26676/dds.udp.26678/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2e87f9 ?
+       8 of    3074     8168.3 us  dds.udp.26650/dds.udp.26676 mutex plain private | libfastrtps.so.2.14+320ef0 eprosima::fastrtps::rtps::ReceiverResource::OnDataReceived(unsigned char const
+       7 of     110      481.5 us  dds.udp.26676/dds.udp.26678 mutex plain private | libfastrtps.so.2.14+2d8a2c eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(eprosima::fastrtp
+       7 of     110      480.2 us  dds.udp.26676/dds.udp.26678 mutex plain private | libfastrtps.so.2.14+2d8a7e eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(eprosima::fastrtp
+       7 of     110      478.8 us  dds.udp.26676/dds.udp.26678 mutex plain private | libfastrtps.so.2.14+2d8ac2 eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(eprosima::fastrtp
+       7 of     209      595.9 us  dds.udp.26676/dds.udp.26678 mutex plain private | libfastrtps.so.2.14+4dd43d eprosima::fastrtps::rtps::EDPSimpleSUBListener::onNewCacheChangeAdded(eprosima
+       4 of      43      260.4 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+303280 eprosima::fastrtps::rtps::StatefulReader::send_acknack(eprosima::fastrtps::rtps::WriterPro
+       3 of      40      125.5 us  dds.udp.26676/dds.udp.26678 mutex plain private | libfastrtps.so.2.14+5d05ee ?
+       3 of     317      490.3 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+305c09 eprosima::fastrtps::rtps::StatefulReader::send_acknack(eprosima::fastrtps::rtps::WriterPro
+       1 of     120      161.5 us  dds.udp.26678 mutex plain private | libfastrtps.so.2.14+4dc6ed eprosima::fastrtps::rtps::EDPSimplePUBListener::onNewCacheChangeAdded(eprosima::fastrtps::
+-- startup contended 4 sites
+      11 of   25609       40.6 us  dds.shm.26677/dds.shm.7009/dds.shm.7010 mutex SHARED | libfastrtps.so.2.14+2c3fc9 ?
+       1 of      20     7678.7 us  dds.udp.26678 mutex plain private | libfastrtps.so.2.14+4cc15c eprosima::fastrtps::rtps::PDPListener::onNewCacheChangeAdded(eprosima::fastrtps::rtps::RTP
+       1 of     207      474.5 us  dds.udp.26678 mutex plain private | libfastrtps.so.2.14+2e87f9 ?
+       1 of      54       23.7 us  lidar_driver mutex plain private | libfastrtps.so.2.14+304a17 eprosima::fastrtps::rtps::StatefulReader::matched_writer_add(eprosima::fastrtps::rtps::Wri
+
+######## own 2
+===== own2-cyclonedds processes 3
+phase kind: holds slept preempted contended | longest us, longest that slept us, longest wait us
+startup   mutex plain private    433917      0      0      0 |     834.1       0.0       0.0
+steady    mutex plain private    826443      0      0      0 |     124.2       0.0       0.0
+churn     mutex plain private    462819      2      0      0 |     143.9     143.9       0.0
+shutdown  mutex plain private    119549     18      0      0 |  197519.8  197519.8       0.0
+shutdown  rwlock plain private         6      0      0      0 |       1.9       0.0       0.0
+-- steady slept 0 sites
+-- steady contended 0 sites
+-- churn slept 1 sites
+       2 of  172012      143.9 us  tev mutex plain private | libddsc.so.0+ee54d ddsrt_mutex_lock
+-- churn contended 0 sites
+-- startup slept 0 sites
+-- startup contended 0 sites
+
+######## one 2
+===== one2-fastrtps processes 3
+phase kind: holds slept preempted contended | longest us, longest that slept us, longest wait us
+startup   mutex SHARED         26842   1992   1987   1995 |     212.1     122.0    2234.0
+startup   mutex plain private   1844348     56  12660     10 |  333244.2  333244.2  331332.2
+steady    mutex SHARED         51231   4530   4530   4530 |      64.1      64.1      62.1
+steady    mutex plain private   3927193      0  27525      0 |   12810.1       0.0       0.0
+churn     mutex SHARED         29520   2031   2039   2038 |     106.2      96.5     157.3
+churn     mutex plain private   1880982     43  13615      9 |  337530.5  337530.5  337138.4
+shutdown  mutex SHARED          5772    247    259    247 |      96.2       8.6       6.0
+shutdown  mutex plain private    267365     25   1576      1 |  163451.8  163451.8     993.5
+-- steady slept 1 sites
+    4530 of   40356       64.1 us  dds.shm.26673/dds.shm.26681 mutex SHARED | libfastrtps.so.2.14+2c3fc9 ?
+-- steady contended 1 sites
+    4530 of   40356       62.1 us  dds.shm.26673/dds.shm.26681 mutex SHARED | libfastrtps.so.2.14+2c3fc9 ?
+-- churn slept 16 sites
+    2031 of   22455       96.5 us  dds.shm.26673/dds.shm.7010 mutex SHARED | libfastrtps.so.2.14+2c3fc9 ?
+       8 of    1157   333154.6 us  dds.udp.26672/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2e87f9 ?
+       8 of    6141   337530.5 us  dds.udp.26672/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+320ef0 eprosima::fastrtps::rtps::ReceiverResource::OnDataReceived(unsigned char const
+       6 of     942   325633.1 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+305c09 eprosima::fastrtps::rtps::StatefulReader::send_acknack(eprosima::fastrtps::rtps::WriterPro
+       3 of     108   337388.8 us  dds.udp.26672/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+4dd43d eprosima::fastrtps::rtps::EDPSimpleSUBListener::onNewCacheChangeAdded(eprosima
+       3 of      66   333211.0 us  dds.udp.26672/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2d8a2c eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(eprosima::fastrtp
+       3 of      66   333209.1 us  dds.udp.26672/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2d8a7e eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(eprosima::fastrtp
+       3 of      66   333207.1 us  dds.udp.26672/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2d8ac2 eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(eprosima::fastrtp
+       2 of    1299   325376.6 us  dds.asyn.0.0/obstacle_detect mutex plain private | libfastrtps.so.2.14+2be364 ?
+       1 of     166      221.6 us  dds.asyn.0.0 mutex plain private | libfastrtps.so.2.14+2cf2c8 eprosima::fastrtps::rtps::RTPSWriter::send_nts(eprosima::fastrtps::rtps::CDRMessage_t*, ep
+       1 of      12      276.0 us  dds.asyn.0.0 mutex plain private | libfastrtps.so.2.14+50f386 void* eprosima::thread::ThreadProxy<eprosima::create_thread<eprosima::fastdds::rtps::FlowC
+       1 of     990   325396.9 us  obstacle_detect mutex plain private | libfastrtps.so.2.14+50839e ?
+       1 of     990   325413.1 us  obstacle_detect mutex plain private | libfastrtps.so.2.14+36516f eprosima::fastdds::dds::DataWriterImpl::perform_create_new_change(eprosima::fastrtps::rtps
+       1 of     990   325404.5 us  obstacle_detect mutex plain private | libfastrtps.so.2.14+36586a eprosima::fastdds::dds::DataWriterImpl::perform_create_new_change(eprosima::fastrtps::rtps
+-- churn contended 8 sites
+    2038 of   29520      157.3 us  dds.shm.26673/dds.shm.7001/dds.shm.7010 mutex SHARED | libfastrtps.so.2.14+2c3fc9 ?
+       2 of       7   307532.4 us  dds.udp.26650 mutex plain private | libfastrtps.so.2.14+4c0ef2 eprosima::fastrtps::rtps::PDP::remove_remote_participant(eprosima::fastrtps::rtps::GUID_t 
+       2 of    3124   337138.4 us  dds.udp.26650 mutex plain private | libfastrtps.so.2.14+4c1066 eprosima::fastrtps::rtps::PDP::assert_remote_participant_liveliness(eprosima::fastrtps::rt
+       1 of     553   325567.0 us  dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2e87f9 ?
+       1 of    1076      410.8 us  dds.udp.26680 mutex plain private | libfastrtps.so.2.14+3011ad eprosima::fastrtps::rtps::StatefulReader::processHeartbeatMsg(eprosima::fastrtps::rtps::GU
+       1 of     582     4048.1 us  dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2d2386 eprosima::fastrtps::rtps::StatefulWriter::matched_reader_is_matched(eprosima::fastrtps::rt
+       1 of     681      395.4 us  dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2fe983 eprosima::fastrtps::rtps::StatefulReader::matched_writer_remove(eprosima::fastrtps::rtps::
+       1 of    1133   321632.3 us  obstacle_detect mutex plain private | libfastrtps.so.2.14+2cf2c8 eprosima::fastrtps::rtps::RTPSWriter::send_nts(eprosima::fastrtps::rtps::CDRMessage_t*, ep
+-- startup slept 18 sites
+    1992 of   20882      122.0 us  dds.shm.26681/dds.shm.7005 mutex SHARED | libfastrtps.so.2.14+2c3fc9 ?
+      11 of    4026   331348.5 us  dds.shm.7010/dds.udp.26672 mutex plain private | libfastrtps.so.2.14+320ef0 eprosima::fastrtps::rtps::ReceiverResource::OnDataReceived(unsigned char const*
+       6 of     618   333231.7 us  dds.ev.0/dds.udp.26672 mutex plain private | libfastrtps.so.2.14+2e87f9 ?
+       6 of      81   313772.2 us  dds.udp.26672/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2d8a2c eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(eprosima::fastrtp
+       6 of      81   313770.3 us  dds.udp.26672/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2d8a7e eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(eprosima::fastrtp
+       6 of      81   313768.3 us  dds.udp.26672/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2d8ac2 eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(eprosima::fastrtp
+       5 of     208   314214.2 us  dds.udp.26672/dds.udp.26680 mutex plain private | libfastrtps.so.2.14+4dd43d eprosima::fastrtps::rtps::EDPSimpleSUBListener::onNewCacheChangeAdded(eprosima
+       3 of     463   333244.2 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+305c09 eprosima::fastrtps::rtps::StatefulReader::send_acknack(eprosima::fastrtps::rtps::WriterPro
+       2 of     120      130.6 us  dds.udp.26672 mutex plain private | libfastrtps.so.2.14+4dc6ed eprosima::fastrtps::rtps::EDPSimplePUBListener::onNewCacheChangeAdded(eprosima::fastrtps::
+       2 of     120       68.1 us  dds.udp.26672 mutex plain private | libfastrtps.so.2.14+4dc704 eprosima::fastrtps::rtps::EDPSimplePUBListener::onNewCacheChangeAdded(eprosima::fastrtps::
+       2 of       6    26619.4 us  lidar_driver/obstacle_detect mutex plain private | librmw_fastrtps_cpp.so+21a45 ?
+       1 of     104       82.9 us  dds.udp.26672 mutex plain private | libfastrtps.so.2.14+4dd454 eprosima::fastrtps::rtps::EDPSimpleSUBListener::onNewCacheChangeAdded(eprosima::fastrtps::
+       1 of    1232      112.7 us  dds.shm.7005 mutex plain private | libfastrtps.so.2.14+5d5b23 ?
+       1 of      41     2285.1 us  dds.asyn.0.0 mutex plain private | libfastrtps.so.2.14+2be364 ?
+-- startup contended 10 sites
+    1995 of   20882     2234.0 us  dds.shm.26681/dds.shm.7005 mutex SHARED | libfastrtps.so.2.14+2c3fc9 ?
+       2 of    1516   314552.8 us  dds.shm.26681 mutex plain private | libfastrtps.so.2.14+2da972 eprosima::fastrtps::rtps::StatefulWriter::process_acknack(eprosima::fastrtps::rtps::GUID_t
+       1 of     104       61.9 us  dds.udp.26672 mutex plain private | libfastrtps.so.2.14+4dd026 eprosima::fastrtps::rtps::EDPBaseSUBListener::add_reader_from_change(eprosima::fastrtps::r
+       1 of     343     2735.7 us  dds.udp.26672 mutex plain private | libfastrtps.so.2.14+2e87f9 ?
+       1 of    1285    14869.8 us  dds.udp.26680 mutex plain private | libfastrtps.so.2.14+2fc564 eprosima::fastrtps::rtps::StatefulReader::matched_writer_is_matched(eprosima::fastrtps::rt
+       1 of    1999   290037.2 us  dds.shm.7010 mutex plain private | libfastrtps.so.2.14+4c1066 eprosima::fastrtps::rtps::PDP::assert_remote_participant_liveliness(eprosima::fastrtps::rt
+       1 of     322   331332.2 us  dds.shm.7010 mutex plain private | libfastrtps.so.2.14+3011ad eprosima::fastrtps::rtps::StatefulReader::processHeartbeatMsg(eprosima::fastrtps::rtps::GU
+       1 of    1021      104.2 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+2d2ba8 eprosima::fastrtps::rtps::StatefulWriter::perform_nack_supression(eprosima::fastrtps::rtps
+       1 of      35   313465.8 us  dds.udp.26680 mutex plain private | libfastrtps.so.2.14+337db9 eprosima::fastrtps::rtps::RTPSParticipantImpl::createSenderResources(eprosima::fastrtps::r
+       1 of     130    11248.3 us  dds.udp.26662 mutex plain private | libfastrtps.so.2.14+4c50c2 eprosima::fastrtps::rtps::PDP::addWriterProxyData(eprosima::fastrtps::rtps::GUID_t const&,
+
+######## one 2
+===== one2-cyclonedds processes 3
+phase kind: holds slept preempted contended | longest us, longest that slept us, longest wait us
+startup   mutex plain private    398332      1   4258      0 |   13198.1      59.4       0.0
+steady    mutex plain private    755492      0   9088      0 |   11982.0       0.0       0.0
+churn     mutex plain private    408012      0   4340      0 |   14813.4       0.0       0.0
+shutdown  mutex plain private     70822     18    632      0 |  206831.8  206831.8       0.0
+shutdown  rwlock plain private         6      0      0      0 |       2.0       0.0       0.0
+-- steady slept 0 sites
+-- steady contended 0 sites
+-- churn slept 0 sites
+-- churn contended 0 sites
+-- startup slept 1 sites
+       1 of  122223       59.4 us  tev mutex plain private | libddsc.so.0+ee54d ddsrt_mutex_lock
+-- startup contended 0 sites
+
+######## udp
+===== udp-fastrtps processes 3
+phase kind: holds slept preempted contended | longest us, longest that slept us, longest wait us
+startup   mutex plain private   1642357      7  12863      0 |   97022.8   16414.7       0.0
+steady    mutex plain private   3478037      2  28136      0 |   13336.5      80.2       0.0
+churn     mutex plain private   1670707      8  13399      1 |   17360.1    3714.1    3835.8
+shutdown  mutex plain private    249282      9   1750      0 |   81501.6   27583.2       0.0
+-- steady slept 2 sites
+       1 of     226       80.2 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+305c09 eprosima::fastrtps::rtps::StatefulReader::send_acknack(eprosima::fastrtps::rtps::WriterPro
+       1 of     241       66.6 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+2e87f9 ?
+-- steady contended 0 sites
+-- churn slept 8 sites
+       1 of    1000     3699.6 us  obstacle_detect mutex plain private | libfastrtps.so.2.14+50839e ?
+       1 of    1000     3714.1 us  obstacle_detect mutex plain private | libfastrtps.so.2.14+36516f eprosima::fastdds::dds::DataWriterImpl::perform_create_new_change(eprosima::fastrtps::rtps
+       1 of    1000     3706.2 us  obstacle_detect mutex plain private | libfastrtps.so.2.14+36586a eprosima::fastdds::dds::DataWriterImpl::perform_create_new_change(eprosima::fastrtps::rtps
+       1 of    1110     3679.3 us  obstacle_detect mutex plain private | libfastrtps.so.2.14+2be364 ?
+       1 of    1000     3704.1 us  obstacle_detect mutex plain private | libfastrtps.so.2.14+2d6a73 eprosima::fastrtps::rtps::StatefulWriter::unsent_change_added_to_history(eprosima::fastrtp
+       1 of    1110     3677.2 us  obstacle_detect mutex plain private | libfastrtps.so.2.14+2cf2c8 eprosima::fastrtps::rtps::RTPSWriter::send_nts(eprosima::fastrtps::rtps::CDRMessage_t*, ep
+       1 of     389       23.0 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+305c09 eprosima::fastrtps::rtps::StatefulReader::send_acknack(eprosima::fastrtps::rtps::WriterPro
+       1 of     511       14.0 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+2e87f9 ?
+-- churn contended 1 sites
+       1 of    1015     3835.8 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+2d2ba8 eprosima::fastrtps::rtps::StatefulWriter::perform_nack_supression(eprosima::fastrtps::rtps
+-- startup slept 3 sites
+       3 of     549       28.8 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+2e87f9 ?
+       3 of     409       40.4 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+305c09 eprosima::fastrtps::rtps::StatefulReader::send_acknack(eprosima::fastrtps::rtps::WriterPro
+       1 of       1    16414.7 us  lidar_driver mutex plain private | librclcpp.so+1d2fc6 ?
+-- startup contended 0 sites
