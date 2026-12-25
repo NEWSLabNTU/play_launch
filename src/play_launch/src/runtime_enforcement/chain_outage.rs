@@ -13,8 +13,8 @@
 //! from its first fresh take on, which shows its outputs carry an input's
 //! stamp. One that took [`super::STAMP_EVIDENCE_OUTPUTS`] samples and none
 //! fresh is `chain-outage-unverified`, never a violation. A take whose input
-//! publish is not read yet (another process's ring) waits for it, and no
-//! outage is judged past a waiting take.
+//! publish is not read yet (another process's ring) waits for it, up to
+//! 1 s, and the end is judged up to the oldest waiting take, never past it.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -86,19 +86,24 @@ impl Book {
         }
     }
 
-    /// Episodes that began by `now`: an end judged (it had a fresh take),
-    /// with no take still waiting, whose last fresh take is older than its
-    /// bound. Each episode once.
+    /// Episodes that began by `now`: an end judged (it had a fresh take)
+    /// whose last fresh take is older than its bound. A take still waiting
+    /// for its input publish may turn out fresh, but only at its own time,
+    /// so the end is judged up to the oldest waiting take, never past it
+    /// (as `outage.rs` advances no further than a held take). A steady
+    /// stream of takes that never resolve therefore cannot hold the verdict
+    /// off. Each episode once.
     pub fn judge(&mut self, now: u64) -> Vec<Breach> {
         let mut out = Vec::new();
         for ((chain, handle), end) in self.ends.iter_mut() {
             let Some(fresh) = end.last_fresh_ns else {
                 continue;
             };
-            if end.in_episode || !end.pending.is_empty() {
+            if end.in_episode {
                 continue;
             }
-            if now.saturating_sub(fresh) > end.bound_ns {
+            let upto = end.pending.front().map_or(now, |&(_, at)| at.min(now));
+            if upto.saturating_sub(fresh) > end.bound_ns {
                 end.in_episode = true;
                 out.push(Breach {
                     chain: chain.clone(),
@@ -165,18 +170,40 @@ mod tests {
         assert_eq!(b.judge(150 * MS).len(), 1);
     }
 
+    /// Review on #275: after the fresh takes stop, takes at 100 Hz whose
+    /// stamps no input published (each waiting 1 s to expire) keep a take
+    /// waiting at every instant. The end is judged up to the oldest one, so
+    /// the outage is still reported.
+    #[test]
+    fn a_stream_of_takes_that_never_resolve_does_not_hide_an_outage() {
+        let mut b = Book::default();
+        b.take("c", 7, 50 * MS, 1, 12 * MS);
+        b.resolve(12 * MS, input);
+        let mut found = Vec::new();
+        for k in 0..300u64 {
+            let at = 20 * MS + k * 10 * MS;
+            b.take("c", 7, 50 * MS, 5000 + k, at);
+            b.resolve(at, input);
+            found.extend(b.judge(at));
+        }
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].since_ns, 12 * MS);
+    }
+
     #[test]
     fn a_waiting_take_holds_the_judgement_and_no_stamp_is_unverified() {
         let mut b = Book::default();
         b.take("c", 7, 50 * MS, 1, 12 * MS);
         b.resolve(12 * MS, input);
-        // Stamp 2000's input publish is not read yet: nothing is judged.
-        b.take("c", 7, 50 * MS, 2000, 70 * MS);
-        b.resolve(70 * MS, input);
-        assert!(b.judge(70 * MS).is_empty());
+        // Stamp 2000's input publish is not read yet: nothing is judged past
+        // the take, which may still turn out fresh (its time, 40 ms after
+        // the last fresh take, is within the bound).
+        b.take("c", 7, 50 * MS, 2000, 52 * MS);
+        b.resolve(52 * MS, input);
+        assert!(b.judge(200 * MS).is_empty());
         // ...until it expires unread.
-        b.resolve(70 * MS + WAIT_NS + 1, input);
-        assert_eq!(b.judge(70 * MS + WAIT_NS + 1).len(), 1);
+        b.resolve(52 * MS + WAIT_NS + 1, input);
+        assert_eq!(b.judge(52 * MS + WAIT_NS + 1).len(), 1);
 
         // Outputs that never carry an input stamp: unverified, not judged.
         let mut b = Book::default();
