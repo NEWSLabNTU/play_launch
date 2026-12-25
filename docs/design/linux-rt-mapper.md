@@ -1,0 +1,266 @@
+# Choosing CPUs and priorities by analysis: the Linux real-time mapper
+
+**Status:** decided, 2026-12-25 (section 8). Nothing here is implemented.
+**Read at:** play_launch 7ca5524e; ros-contract (rlm) main 1d27bf4, which has the
+proofs of rlm #124 and #129 that v0.3.68 does not.
+**Builds on:** `linux-guarantee-chain.md` (the process), `linux-realization-map.md`
+(which plans are proved), `host-model-and-rta.md` (the analysis), rlm's
+`docs/scheduling.md` (the mappers) and `docs/design/shared-timing-analysis.md`
+(who owns what).
+**Tracks:** #46 (W3 and W5), #59, #124.
+
+## 1. The problem
+
+A plan is made and then judged, and the judgement changes nothing. The mapper
+orders nodes by a rule; `check --explain` computes response times for that
+order; if one passes its limit, the user gets a warning and has to find a better
+order by hand. No built-in mapper reads a response time, and none chooses a CPU:
+a node is on one only if `overrides.<node>.core` says so, and nothing reads
+`resources.isolated_cpus`.
+
+The rules fail on small systems. Four nodes on one CPU, checked with
+`check --explain --host` (host terms assumed; bounds in ms):
+
+**System A**: a 10 Hz chain lidar, detect, plan (2, 30 and 5 ms of work, 200 ms
+allowed) and a 100 Hz controller outside it (2 ms of work, 10 ms allowed).
+
+| | `chain_aware` | `deadline_monotonic` | Allowed |
+|---|---|---|---|
+| controller | **53.2** | 2.9 | 10 |
+| chain | 44.7 | 64.1 | 200 |
+
+**System B**: the same nodes with 2, 20 and 5 ms of work and 70 ms allowed for the
+chain; the other node is 10 Hz, 12 ms of work, 45 ms allowed.
+
+| | `chain_aware` | `deadline_monotonic` | Allowed |
+|---|---|---|---|
+| other node | 41.5 | 13.3 | 45 |
+| chain | 33.7 | **84.1** | 70 |
+
+Each rule breaks a system that the other one schedules. `chain_aware` puts every
+feasible chain above all other work, whatever that work needs.
+`deadline_monotonic` sees each node's own limit and not the chain's. Neither is a
+defect of its rule: each is a good first guess.
+
+## 2. What the proofs change
+
+rlm's checker takes a claimed response time and tests it; `answer_sound` says a
+claim that passes holds in every run that meets the premises. Two things follow
+for a mapper.
+
+**The search needs no proof.** However an order is found, the same check judges
+it. So the mapper may use any heuristic, and a mistake in it can cost a bound but
+not make a false one.
+
+**The mapper should prefer plans the checker can state.** The proofs cover more
+than play_launch's certificate writer uses. It writes format 1 with one periodic
+callback for each thread, and calls everything else *bounded, not proved*:
+
+| Linux configuration | Proofs at 1d27bf4 | The writer today |
+|---|---|---|
+| `SCHED_FIFO`, one callback a thread, periodic | proved | writes it |
+| Callbacks ranked in one container thread (`RankedExecutor`) | one level, one slot for each queue, a rank for each callback; `waits` where a callback can wait one more pass | refuses (`SeveralCallbacks`) |
+| The executor's own work after a callback | format 4: each task's tail cost, and a bound to the end of the callback | not stated |
+| Locks under a ceiling or priority inheritance | format 3 | charged as blocking, "not proved" |
+| A callback released by a message | a task with a period and a jitter, if both are given | refuses (`NotPeriodic`) |
+| A plain mutex | refused, whoever takes it | NOT BOUNDED |
+| `SCHED_RR`, a budget, real-time throttling, `SCHED_DEADLINE` | outside the model | says so |
+
+Two rows need care:
+
+- **Message-released callbacks.** Along a one-to-one route the consumer's releases
+  keep the source's period, with a jitter of the upstream spread (worst less best
+  response, plus the transit's spread). Stating that is standard. But the
+  upstream response is itself a claim, and on one CPU it can depend on the
+  consumer. rlm's `Check/Arrivals.lean` proves the propagation's fixed point and
+  says that a run's arrivals satisfying it is **not proved there**. Until it is,
+  such a certificate shows the numbers follow from the stated jitter, and the
+  verdict stays *bounded*, with that reason.
+- **Throttling.** With `sched_rt_runtime_us` at its default, no plan on that CPU
+  is proved where the limit can engage (row R4 of the realization map). The mapper
+  cannot fix this. It reports it.
+
+### Locks: a placement that avoids the question
+
+Every real-time bound on a stock RMW is NOT BOUNDED today, because the
+middleware's mutexes have no protocol (#124). Placement removes part of that.
+
+play_launch gives all threads of a process one policy, one priority and one CPU.
+Take a mutex that only that process uses. Under `SCHED_FIFO` its holder can be
+preempted only by a higher priority, which belongs to another process and never
+takes the mutex. A preempted holder returns to the head of its priority's list, so
+it runs again before its equals. So no thread of the process ever finds the mutex
+held, **if no holder gives up the CPU while it holds it**. In rlm's model this is
+the `hold` rule: a started job runs to completion against its own level.
+
+The argument has four premises, and each can be watched:
+
+| Premise | Why | Kept or watched by |
+|---|---|---|
+| No holder gives up the CPU | above | `interception.locks` (wall time against CPU time); `callbacks.json` for callbacks |
+| The unit is on **one CPU** | on two CPUs, two threads of one priority run at once, and one can find the mutex held | step 2 of section 3 places every unit so; the affinity is read back. A unit whose override names several CPUs keeps the lock fact missing |
+| **Every thread** of the process has the unit's priority | a thread below it can be preempted by its own process while it holds the mutex | the sweep. A thread started by one already swept inherits policy, priority and CPU. The gap is a thread started by one not swept yet: the sweep repeats until it finds nothing new, and `sched_changed` reports a later difference within 5 s. So the premise starts once the sweep has settled, and what runs before that has no bound |
+| **`RankedExecutor` does not yield inside a callback** | a `sched_yield` sends the holder behind its equals | by its code: `let_equals_run` has one call, before `rcl_wait` and between callbacks, so a middleware call has returned by then. A test should pin it |
+
+This is option 2 of #124, and it turns "no bound" into premises that can be
+watched. It does not cover:
+
+- a mutex shared **between** processes, which shared-memory transport may use
+  between two nodes of different priority. Not checked; `interception.locks` can
+  tell which locks those are.
+- a holder that sleeps. #124's measurements have a Fast DDS discovery lock whose
+  every 216 us hold spent more than 20 us off the CPU. Whether it slept or was
+  preempted is not known.
+- a container under `isolated`, whose composables are separate processes: each is
+  its own case.
+
+So it is a proposal for rlm (section 6), with a measurement to make first.
+
+## 3. The method
+
+    rank (rlm)  ->  place  ->  order  ->  analyse  ->  repair  ->  realize  ->  certify
+
+Work is done in **units**: one process, or one container with everything in it,
+since each gets one priority and one CPU.
+
+1. **Rank.** `chain_aware_rank` from rlm, unchanged: the starting order.
+2. **Place.** CPUs come from `resources.isolated_cpus`. An override's `core` is
+   fixed, and a unit is always given exactly one CPU. Units of one chain stay together where they fit, since a hop on the same
+   CPU adds no jitter that the analysis has to carry across. Otherwise the unit
+   with the most work goes to the CPU with the most room. A CPU with its SMT
+   sibling online, or of another core type than the one the costs were measured
+   on, is used last and reported.
+3. **Order and analyse.** Analyse the starting order. **If every limit is met, it is
+   the plan.** A system that works today keeps its order.
+4. **Repair.** Otherwise, for each CPU that fails, fill the priorities from the
+   bottom (Audsley's method): give the lowest free one to a unit that meets its
+   limits with all the others above it. Of several, take the one lowest in the
+   starting order, so rlm's reasons still decide where the numbers do not.
+   A chain's limit is split into a limit for each hop first, in proportion to
+   cost; if the chain still fails, its hops' limits are tightened and the step
+   repeats, a fixed number of times.
+5. **Judge the whole.** Analyse the complete plan again. Only this counts.
+6. **Move.** If a CPU still fails, move its least constrained unit to another CPU
+   and repeat, a fixed number of times.
+
+Then the band, ties and overrides are applied as today, and if the band is too
+narrow and levels are merged, the merged plan is analysed again.
+
+**Audsley's method is exact only where a unit's response depends on which units are
+above it and not on their order.** That holds for independent units on one CPU. It
+fails where a message arrives from a unit below, or from another CPU, since its
+jitter then depends on that unit's own response. So here it is a search heuristic,
+and step 5 is what makes the answer right.
+
+### Rules
+
+- **"No order was found" is not "no order exists".** The report says which was
+  tried. For up to 7 units on a CPU every order can be tried, and only then may it
+  say none exists for that placement.
+- **Same inputs, same plan.** The search reads the contract, the platform file and
+  the budgets. It never reads the running host: a plan that changed between two
+  launches would make every measurement worthless. Host terms come from the
+  platform file's `measured.<target>`, which `check` does not read yet. Today they
+  come from `--host`, which `launch` does not take. So until S6, `check --host` may
+  show what the search would choose, and a plan that is applied is searched without
+  host terms; the report names the files a plan was searched with.
+- **One CPU for each unit.** The search never widens a unit's CPU set: the lock
+  argument and the one-CPU analysis both rest on it.
+- **A missing fact stays missing.** Without the lock fact nothing is bounded, but the
+  known facts still give a window, which the engine carries beside the verdict. The
+  search compares those windows, and every verdict stays NOT BOUNDED. The plan
+  improves; the claim does not. A unit with no `budget` is not moved: it keeps
+  its place in the starting order, and the report names it.
+- **An exact tie stays a tie** (rlm design issue 53): two units with equal facts are
+  one level. If that level fails, the report says so. Splitting it by name would let
+  renaming a node decide who preempts whom.
+- **An override is never changed.** If one makes a limit unreachable, the report
+  names it.
+- **`SCHED_RR` and reservations are never chosen.** The first is not provable, and
+  the second lost to fixed priority when it was measured (phase 60, W8).
+
+### What the user sees
+
+`check --explain` prints, for each unit that moved, its place before and after and
+the limit that forced it; for each limit, the bound and the room left; and for a
+failure, the largest shares of the bound that breaks it, which is what to change.
+
+## 4. Where it lives
+
+| Piece | Owner | Why |
+|---|---|---|
+| `chain_aware_rank`, ties, the `SchedMapper` registry | rlm | unchanged, and shared with nano-ros |
+| Arithmetic | `ros-launch-rt-engine` | exists |
+| The search | `ros-launch-resolve`, a new `ros/sched_search.rs` | it needs the engine, which rlm must not depend on; layer 2 has no ROS |
+| Building the CPU's task set from a plan | `ros/sched_rta.rs` | exists; it must be callable on a candidate plan |
+| Certificates | `rt-engine/src/certificate.rs` | grows to formats 3 and 4 |
+
+It is named by the platform file, `priority_assignment: response_time`, which
+play_launch handles before it looks a name up in rlm's registry. A `SchedMapper`
+sees only `MapperInput`, which has no host terms and no release structure, so the
+search is a step after `chain_aware` and not one more entry in the registry. It
+needs no new grammar.
+
+**nano-ros must refuse the name, and say which name it refused**, as play_launch
+refuses any name its registry does not hold. It must not fall back to another rule
+in silence. It cannot meet the name today: it reads no v2 platform file, and a
+platform file is for one `target:`. The rule is for when it does.
+
+nano-ros can use the same search later: it is written over the engine's `Core`, and
+only the building of that is Linux's.
+
+## 5. How to tell it works
+
+1. **Systems A and B** become fixtures. Both must be scheduled. Each must fail with
+   the rule that fails today, or the test shows nothing.
+2. **Against every order.** On generated systems of up to 6 units, compare with the
+   exhaustive answer. Two numbers: how often the search finds an order when one
+   exists (reported, not asserted to be all), and how often it accepts a plan the
+   analysis rejects (must be 0).
+3. **Never worse.** A system whose starting order meets its limits keeps it exactly.
+   The existing plan snapshots pin this.
+4. **On the laptop.** Systems A and B as real nodes with known costs, `chain_aware`
+   against `response_time`, 20 minutes each. In A the controller must miss its
+   10 ms with the first and not with the second. The baseline must miss, or the
+   run is inconclusive.
+5. **Certificates.** Each new form is run through `rta-check` with a case that must
+   be refused beside each that must pass.
+
+## 6. Requests to rlm
+
+1. **A lock whose takers are all on one level blocks nobody**, plain mutexes
+   included, on one core, where no section suspends. It should follow from `hold`.
+   Today `"plain"` is refused whoever takes it.
+2. **A run's arrivals along a route meet the propagated jitter**, given each hop's
+   checked response: the step `Check/Arrivals.lean` leaves out. With it, a chain on
+   one CPU could be proved and not only bounded.
+3. A question: is a unit's middleware work, stated as a task on the unit's own
+   level with a slot of its own, the reading `answer_sound` wants?
+
+## 7. Order of work
+
+| | Work | Needs |
+|---|---|---|
+| S1 | Fixtures A and B; `sched_rta` callable on a candidate plan; the order search on fixed CPUs (steps 1, 3 to 5) | nothing |
+| S2 | The comparison with every order | S1 |
+| S3 | Certificates for ranked callbacks in one thread | nothing |
+| S4 | Which middleware locks cross processes, and which holders sleep | a run on the laptop |
+| S5 | Placement (steps 2 and 6), `isolated_cpus` read | S1 |
+| S6 | Host terms from the platform file | nothing |
+| S7 | Certificates for locks, tails and message-released callbacks | S4, section 6 |
+| S8 | The laptop comparison | S1 |
+
+S1 and S8 answer the main question early: does a searched order beat the rules on a
+real machine?
+
+## 8. Decisions
+
+Taken in the review of 2026-12-25 (PR #230):
+
+1. **Opt in.** `chain_aware` stays the recommended rule until S8 shows on real nodes
+   that the searched order wins.
+2. **`priority_assignment: response_time`**, handled before the registry lookup, as
+   section 4 says.
+3. **It replaces #46's W3 and W5.** Of W3's `deadline_decomposition` mapper, the split
+   of a chain's limit survives as part of step 4; S2 answers W5's synthesis spike.
+   The pull request that implements S1 updates #46's list.
