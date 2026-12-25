@@ -3735,6 +3735,7 @@ gate. `rt_workspace` is a real colcon workspace (`rt_demo` package) exercising R
   - `manifest-slides.md` — presentation slides for launch manifest + RCL interception
 - **Archived designs**: `docs/design/archive/` — completed/abandoned designs
 - **Research**: `docs/research/data-quality-semantics.md` — data loss, latency, sync semantics survey
+- **Linux RT study**: `docs/research/linux-rt-study.md` — every real-time measurement and finding in one place, with its raw data; add new ones there
 - **Launch Tree IR**: `docs/roadmap/phase-22-launch_tree_ir.md` — IR design (feature-gated behind `--features ir`)
 - **Topic Introspection**: `docs/roadmap/phase-25-topic_introspection.md` — graph view, namespace grouping, ELK layout, edge bundling
 - **RCL Interception**: `docs/roadmap/phase-29-rcl_interception.md` — LD_PRELOAD interceptor, SPSC shared memory, frontier/stats plugins

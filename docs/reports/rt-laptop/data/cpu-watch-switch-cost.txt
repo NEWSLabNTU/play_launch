@@ -1,0 +1,25 @@
+scripts/bpf_switch_cost/drive.py, CPU 4 watched, 6 as the other CPU, 15 rounds; before = helper of 96a5cb72, after = #219. ns.
+fifo none/warm median 1942.3 added 0.0 IQR 8.2 min/max 1930.7 1947.3
+fifo before-watched/warm median 1993.8 added 51.5 IQR 4.9 min/max 1983.3 2013.6
+fifo before-other/warm median 1963.0 added 20.7 IQR 8.7 min/max 1953.0 1973.1
+fifo before-full/warm median 2004.9 added 62.6 IQR 4.0 min/max 1995.7 2018.1
+fifo after-watched/warm median 1997.1 added 54.8 IQR 8.2 min/max 1986.5 2024.5
+fifo after-other/warm median 1960.8 added 18.5 IQR 5.1 min/max 1955.4 1973.7
+fifo after-full/warm median 2257.9 added 315.6 IQR 26.7 min/max 2242.6 2294.6
+fifo none/cold median 168339.4 added 0.0 IQR 824.4 min/max 164432.9 172500.5
+fifo before-watched/cold median 171721.3 added 3381.9 IQR 6960.8 min/max 164559.2 172141.7
+fifo before-other/cold median 169776.4 added 1437.0 IQR 840.0 min/max 164582.3 172745.5
+fifo before-full/cold median 164803.4 added -3536.0 IQR 8029.1 min/max 164613.4 172761.2
+fifo after-watched/cold median 171819.0 added 3479.6 IQR 6617.0 min/max 164622.4 172710.8
+fifo after-other/cold median 169623.5 added 1284.1 IQR 470.9 min/max 164660.6 172667.7
+fifo after-full/cold median 166735.5 added -1603.9 IQR 7400.6 min/max 164866.6 172947.3
+ordinary none/warm median 2158.1 added 0.0 IQR 7.8 min/max 2148.6 2176.5
+ordinary before-watched/warm median 2193.7 added 35.6 IQR 17.9 min/max 2165.3 2207.8
+ordinary before-other/warm median 2172.8 added 14.7 IQR 18.8 min/max 2144.8 2198.0
+ordinary after-watched/warm median 2199.1 added 41.0 IQR 20.1 min/max 2168.3 2222.0
+ordinary after-other/warm median 2176.3 added 18.2 IQR 12.9 min/max 2164.7 2184.2
+ordinary none/cold median 164491.4 added 0.0 IQR 56.8 min/max 164410.4 164992.0
+ordinary before-watched/cold median 164657.6 added 166.2 IQR 35.0 min/max 164566.0 164739.8
+ordinary before-other/cold median 164610.7 added 119.3 IQR 56.0 min/max 164543.8 164659.2
+ordinary after-watched/cold median 164653.5 added 162.1 IQR 53.8 min/max 164587.8 164770.8
+ordinary after-other/cold median 164606.9 added 115.5 IQR 51.3 min/max 164533.4 164653.5

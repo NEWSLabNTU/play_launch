@@ -1,0 +1,412 @@
+# Real-time ROS 2 on Linux: what was measured, and what it means
+
+**Dates:** 2026-08-05 to 2026-12-25. **Place to look first** for any number about
+play_launch and real-time Linux.
+**Covers:** the measurements on the PREEMPT_RT laptop, the earlier scheduling
+comparisons on other hosts, and what each says for the design.
+**Not here:** kernel mechanisms and theory
+([linux-realization-survey.md](linux-realization-survey.md)), how to configure a
+system ([guide](../guide/rt-scheduling.md)), and what is proved
+([linux-realization-map.md](../design/linux-realization-map.md)).
+Raw output is in [`docs/reports/rt-laptop/data/`](../reports/rt-laptop/data/).
+
+**When you add a measurement, add it here**, with its date, build, boot options and
+raw output. Every "longest" below is the largest value seen, never a proven limit.
+
+## 1. In short
+
+| Question | Answer | Section |
+|---|---|---|
+| How late does this laptop wake a real-time thread? | At most 34 us on CPUs kept for it, over four hours under load | 3, 4 |
+| What caused delays above 1 ms? | Mostly the Intel graphics chip leaving power saving. CPU isolation did not stop them; keeping the chip awake did | 3 |
+| Is a CPU partition as good as `isolcpus`? | No difference in the worst case, in two runs per method | 4 |
+| How old is the data at the end of a three-node ROS chain? | At most 11.95 ms, with 13 ms of work in it, of which 11 ms count | 5 |
+| Can that be guaranteed? | Not yet. One fact is missing: how long the middleware can hold a lock | 6, 9 |
+| `SCHED_FIFO` or `SCHED_DEADLINE`? | `SCHED_FIFO`. Reservations gave up most of the benefit on stock `rclcpp` | 8 |
+| Does play_launch disturb the nodes it watches? | It did, three times. All three were found by these measurements and fixed | 7 |
+| What makes a large launch heavy on a small computer? | The number of processes, not how fast they are started | 8 |
+| Do the built-in priority rules find a schedule that works? | Not always: each fails a small system that the other schedules | 8 |
+
+## 2. The laptop
+
+| | |
+|---|---|
+| CPU | Intel i9-13900H: 6 performance cores (CPUs 0-11, two threads each), 8 efficiency cores (12-19) |
+| Kernel | 6.8.1-1069-realtime (Ubuntu 24.04, PREEMPT_RT). Its throttle is `sched_rt_runtime_us` = 950000, left on |
+| ROS | Jazzy, Fast DDS 2.14.8; Cyclone DDS 0.10.5 where named |
+| CPUs for real-time work | 4, 6, 8, performance cores whose sibling threads are offline |
+| Tuning | SMT off, turbo off, idle states C2 and C3 off, governor `performance`, on mains power |
+| Graphics | Intel chip held awake; `nouveau` off for every comparison after 2026-12-24 12:00 |
+| Load | `stress-ng --cpu 14 --io 2 --vm 2 --vm-bytes 1G --hdd 1` |
+
+**The setup to use** (chosen 2026-12-25): no `isolcpus`; `irqaffinity=0-3,10-19
+rcu_nocbs=4-9`; the tuning on at every boot; Docker off while measuring.
+
+SMT off takes CPUs 1, 3, 5, 7, 9 and 11 offline. A node pinned to one of them is
+refused with `EINVAL`.
+
+## 3. What delays a real-time thread
+
+### Wake-up latency, before and after tuning
+
+`cyclictest`, one thread a CPU, priority 95, period 1 ms, one hour under load
+([before](../reports/rt-laptop/data/cyclictest-before.txt),
+[after](../reports/rt-laptop/data/cyclictest-after.txt)). Both runs had SMT, turbo
+and the deep idle states off. "After" adds the boot options (with `isolcpus`) and
+the graphics chip held awake.
+
+| | Before | After |
+|---|---|---|
+| Later than 1 ms | 121 | 0 |
+| Longest, any CPU | 1877 us | 80 us |
+| Longest, CPUs 4 / 6 / 8 | 1717 / 53 / 1382 us | 23 / 24 / 20 us |
+| Longest, efficiency cores | 1660 us | 80 us |
+
+### The graphics chip
+
+The delays above 1 ms hit one CPU at a time, 20 to 39 s apart. A trace of one shows
+the desktop waking the graphics chip: the `i915` driver reloads its firmware
+(`intel_dmc_load_program`) and holds that CPU for 1.08 ms.
+
+| Power saving | Time | Later than 1 ms |
+|---|---|---|
+| `auto`, the default | 5 min | 10 |
+| `on`, held awake | 10 min | 0 |
+
+([auto](../reports/rt-laptop/data/igpu-auto.txt),
+[on](../reports/rt-laptop/data/igpu-on.txt)). The fix is `on` in
+`/sys/bus/pci/devices/0000:00:02.0/power/control`, from a udev rule.
+
+### The kernel on the reserved CPUs
+
+`rtla`, 15 minutes each ([timerlat](../reports/rt-laptop/data/timerlat.txt),
+[osnoise](../reports/rt-laptop/data/osnoise.txt)):
+
+| CPU | Latest thread wake-up | Most interference in 10 ms |
+|---|---|---|
+| 4 | 19 us | 105 us |
+| 6 | 18 us | 428 us |
+| 8 | 20 us | 60 us |
+
+### Interrupts
+
+`irqaffinity` does not move all of them. Nine Wi-Fi queues stayed on CPUs 4, 6 and 8
+until moved by hand through `/proc/irq/<n>/smp_affinity_list`, which a reboot
+undoes. The largest effect seen: a Wi-Fi interrupt thread (priority 50, above the
+nodes) ran on CPU 4 for up to 108 us at a stretch.
+
+## 4. Keeping other programs off a CPU: partition or `isolcpus`
+
+`isolcpus` is a boot option. A partition is a cgroup that play_launch makes for one
+run, with a helper that holds `CAP_DAC_OVERRIDE`.
+
+### What the kernel allows (tested on 6.8.1)
+
+- A top-level partition needs only `CAP_DAC_OVERRIDE`. One inside the user's own
+  cgroup was refused ([one of the test runs](../reports/rt-laptop/data/partition-capabilities.txt)).
+- **Writing `partition` can succeed and still give no partition.** Read it back:
+  `root invalid` means no isolation at all.
+- A CPU isolated by `isolcpus=domain` cannot join a partition on this kernel.
+- **Turning the cpuset controller on undoes `isolcpus`** for ordinary programs until
+  the next reboot. So use one or the other.
+- `SCHED_DEADLINE` is accepted in a `root` partition for a thread on all of its CPUs,
+  and refused for one on some of them.
+
+### Wake-up latency
+
+`cyclictest`, two one-hour runs per method, 3.6 million wake-ups per CPU and run
+([output](../reports/rt-laptop/data/partition-cyclictest.txt)). In us,
+CPU 4 / 6 / 8:
+
+| Run | p99.99 | Longest |
+|---|---|---|
+| partition 1 | 20 / 20 / 20 | 32 / 28 / 34 |
+| partition 2 | 21 / 21 / 21 | 29 / 26 / 31 |
+| `isolcpus` 1 | 15 / 14 / 14 | 22 / 23 / 17 |
+| `isolcpus` 2 | 21 / 15 / 15 | 34 / 33 / 31 |
+
+`isolcpus` is about 5 us lower at p99.99 on five of six CPU-runs. The longest are the
+same, 34 us.
+
+### Real nodes
+
+The chain of `rt_av_demo` on CPU 4, two 20-minute runs per method, about 59,700 scans
+each ([output](../reports/rt-laptop/data/partition-nodes.txt)). In ms, p50 / p99 /
+p99.9 / longest:
+
+| Run | Data age at `brake_cmd` | Response of detect | Response of brake |
+|---|---|---|---|
+| partition 1 | 11.124 / 11.248 / 11.402 / 11.949 | 8.076 / 8.164 / 8.304 / 8.610 | 3.048 / 3.084 / 3.111 / 3.339 |
+| partition 2 | 11.132 / 11.370 / 11.418 / 11.591 | 8.084 / 8.294 / 8.329 / 8.360 | 3.048 / 3.077 / 3.096 / 3.510 |
+| `isolcpus` 1 | 11.128 / 11.374 / 11.438 / 11.486 | 8.081 / 8.294 / 8.348 / 8.396 | 3.047 / 3.083 / 3.102 / 3.202 |
+| `isolcpus` 2 | 11.123 / 11.324 / 11.425 / 11.890 | 8.076 / 8.257 / 8.329 / 9.129 | 3.047 / 3.084 / 3.109 / 3.152 |
+
+Two later partition runs, on builds with #203 and with #219, had a longest data age of
+11.483 and 11.545 ms ([output](../reports/rt-laptop/data/partition-nodes-later-builds.txt)).
+
+The longest data age differs by 0.06 ms between the methods, and by 0.36 and 0.40 ms
+between two runs of one method. So: **no difference in the worst case in two runs per
+method.** The longest response of brake was 0.14 to 0.36 ms higher in both partition
+runs above; of the two later ones, one was in the range of `isolcpus` (3.123 ms) and
+one was not (3.302 ms). Whether that is the method is open.
+
+What differed between the arms:
+
+- **Boot options.** The hour-long partition runs still had `isolcpus=managed_irq,4-9`,
+  which steers managed interrupts and isolates nothing else. The partition runs with
+  real nodes had no `isolcpus`. The `isolcpus` runs had `managed_irq,domain,4-9`
+  throughout.
+- **CPUs held.** With real nodes the partition held CPU 4 only, `isolcpus` CPUs 4-9.
+- **Other work on CPU 4.** In the partition, about 1070 interrupts a second against
+  860; ordinary threads for 1.5 s of 20 minutes against 1 ms; the kernel's `rcuc/4`
+  for 0.8 to 0.9 s against 0.14 s, never longer than 30 us at a stretch.
+
+Health reported issues in these runs. None shows that a run is unusable:
+
+| Issue | What it was |
+|---|---|
+| `premise_failed` | throttling was on. No planned thread was displaced by ordinary work on CPU 4 in any run, so it did not engage there |
+| `swapping` | 2 to 4 MiB from the load, a figure for the whole host. The nodes' memory was locked, and no disk wait after startup was reported for them |
+| `rt_foreign_thread` | in one `isolcpus` run, the Wi-Fi interrupt thread of section 3 |
+| `monitor_late` | play_launch's own fault, #201 (section 7) |
+
+## 5. Observed against analysed
+
+`just bound` in `examples/rt_av_demo` runs the chain and compares each response with
+the analysis. Its host terms are **assumed**. 60 s a run
+([output](../reports/rt-laptop/data/bound.txt)):
+
+| ms | Observed | Analysed |
+|---|---|---|
+| detect | 9.25 | 19.30 |
+| brake | 3.21 | 12.20 |
+| chain | 12.46 | 31.50 |
+
+The same on another host (Neoverse-N1, 5.15, not real-time, 2026-12-21):
+
+| Chain, ms | Observed | Analysed |
+|---|---|---|
+| three nodes, CPU 80% busy | 15.0 | 29.7 |
+| with a more urgent node, 85% busy | 33.9 | 248.3 |
+| that run against an analysis that does not know the node | 33.9 | 29.7, exceeded as it must be |
+
+Every bound held where the analysis knew the whole system. It loosens fast as the CPU
+fills, because `rclcpp` may run any ready callback first.
+
+**One broken premise is worth more than a millisecond of analysis.** On the N1 one chain
+took 700 ms: a node had waited 692 ms for the disk inside a `printf`. The callback
+monitor had reported it.
+
+## 6. The middleware
+
+### Its threads
+
+The CPU time of the nodes' threads other than their executors, on CPU 4, three nodes, 15
+minutes. The most in any sliding window
+([with](../reports/rt-laptop/data/middleware-with-check.txt),
+[without](../reports/rt-laptop/data/middleware-without-check.txt), computed by
+[`middleware_cost.py`](../reports/rt-laptop/middleware_cost.py)):
+
+| Window | With play_launch's parameter check | Without |
+|---|---|---|
+| 10 ms | 1666 us | 375 us |
+| 20 ms | 2037 us | 441 us |
+| 50 ms | 3627 us | 618 us |
+| 100 ms | 3882 us | 889 us |
+| 200 ms | 4099 us | 1479 us |
+
+The second run also had swap off and the Wi-Fi interrupts moved, so the check is the
+likely cause and not an isolated one. It no longer runs beside real-time nodes (#159).
+
+**Which window you state decides the result.** The same trace, for the chain's limit of
+200 ms: as 1666 us in 10 ms two nodes are `OVERLOADED`; as 3882 us in 100 ms the known
+facts give 97.52 ms; without the check, 441 us in 20 ms gives 31.51 ms. Since #161 a
+term can state several windows, and the analysis takes the least.
+
+### Its locks
+
+The longest holds seen, one full run per DDS, in us
+([everything](../reports/rt-laptop/data/middleware-locks.md)):
+
+| | Startup | Steady | Nodes join and leave |
+|---|---|---|---|
+| Fast DDS | 334202 | 216 | 9981 |
+| Cyclone DDS, its own library | 130 | 130 | 164 |
+
+- Both protect their data with plain mutexes: no priority inheritance, no ceiling. A
+  holder can be preempted by any other thread, so **the wait has no limit** (#124). This
+  one fact keeps every ROS chain here at `NOT BOUNDED`.
+- A value from steady state is far too low once a node joins or leaves.
+- A 333 ms hold came in 2 of 5 Fast DDS startups. The holder used under 6 ms of CPU, so
+  it was waiting or preempted. The cause is not known.
+- A way around part of it: threads of one process, on one CPU and at one priority, do not
+  find a process-private mutex held, if no holder sleeps
+  ([mapper design](../design/linux-rt-mapper.md), section 2). Which locks are shared
+  between processes, and which holders sleep, is not measured.
+
+## 7. What play_launch itself cost
+
+| | Cost | State |
+|---|---|---|
+| Parameter check, every 10 minutes | a burst of 1666 us in 10 ms on the real-time CPU | off beside real-time nodes (#159) |
+| Contract monitor | grew from 2% to about 45% of a core in 20 minutes at constant traffic; 1 or 2 late checks, up to 85 ms | fixed (#201, #203): 0.4% throughout, 3.6 s of CPU in 20 minutes against 335 to 374 s, longest wait 14 ms ([output](../reports/rt-laptop/data/partition-nodes-later-builds.txt)) |
+| CPU watch's table of threads | could fill at startup, and an unplanned thread was then not reported | fixed (#217, #219) |
+
+**The CPU watch, per context switch** on this kernel, median of 15 alternating rounds
+([output](../reports/rt-laptop/data/cpu-watch-switch-cost.txt)); a switch takes about
+2 us without it:
+
+| | Ordinary threads | Unplanned real-time threads |
+|---|---|---|
+| CPU watched | 41 ns | 55 ns |
+| CPU watched, table full (the worst case) | - | 316 ns |
+| another CPU watched | 18 ns | 19 ns |
+
+With a cold cache, ordinary threads: 162 ns and 116 ns.
+
+On another host the same change cost more (Threadripper 7960X, 6.8, not real-time, warm
+cache, [source](../design/linux-guarantee-chain.md)): 77 ns for ordinary threads and
+142 ns for unplanned real-time ones on the watched CPU, 30 ns and 96 ns with another CPU
+watched. That run did not have the 1 s pause described in section 10, so its baseline may
+read slow and the added cost low.
+
+**The CPU watch counts a node's first 5 s as unplanned**, since it learns the plan at its
+second reading. That explained 1.9 s of unnamed real-time work in one partition run,
+which looked like a leak in the partition and was very likely the nodes themselves: 8
+short launches under load gave 1894 and 773 ms, the long runs 1919 and 772 ms
+([output](../reports/rt-laptop/data/cpu-watch-startup.txt)).
+
+**The kernel lends priority.** A kernel worker ran once on CPU 4 at the lidar node's
+priority, for 2.6 us. So a kernel thread at a node's priority is not by itself a sign of
+a wrong plan.
+
+**Recording lock holds** costs 33 to 36 ns per lock in wall time, about 750 ns with CPU
+time.
+
+## 8. Choosing the schedule
+
+### Real-time scheduling against none
+
+The demo's chain with a 60 ms limit, all work on one CPU of a 32-thread host, not
+real-time (2026-08-05, [report](../reports/rt-mixed-criticality/)):
+
+| | Off | `SCHED_FIFO` |
+|---|---|---|
+| Past the limit | 272 of 1013 | 0 of 1039 |
+| p99 | 106.6 ms | 13.3 ms |
+
+It cost 26 to 37% of the ordinary work's throughput. On a host with a CPU to spare there
+was nothing to improve: no load tried made the chain late.
+
+### Reservations
+
+Three arms in one container (2026-08-11,
+[result](../reports/rt-mixed-criticality/reservations-result.md)):
+
+| | Past the limit | p99 | Ordinary work |
+|---|---|---|---|
+| Off | 217 of 1013 | 155.0 ms | - |
+| `SCHED_FIFO` | 9 of 1030 | 19.9 ms | -16% |
+| `SCHED_DEADLINE` | 42 of 1038 | 148.6 ms | -5% |
+
+Larger budgets made it worse (59 late). The likely reason is that a reservation expects a
+periodic task, and an `rclcpp` executor is an event loop. One run per arm.
+
+### Which order
+
+`check --explain` on two systems of four nodes on one CPU, host terms assumed
+([output](../reports/rt-laptop/data/mapper-two-systems.txt)). Analysed, not run:
+
+| ms | `chain_aware` | `deadline_monotonic` | Allowed |
+|---|---|---|---|
+| A: a 100 Hz controller beside a chain with room to spare | **53.2** | 2.9 | 10 |
+| B: a tight chain beside another node | 33.7 | **84.1** | 70 |
+
+Each rule breaks a system that the other schedules, and nothing repairs the plan. The
+answer is [linux-rt-mapper.md](../design/linux-rt-mapper.md).
+
+### How many processes start at once
+
+Autoware on an AGX Orin (12 cores, 64 GiB), 84 composables, 2026-08-16
+([phase 61](../roadmap/phase-61-edge-startup-storm.md),
+[guide](../guide/edge-machines.md)):
+
+| | `isolated`: a process per composable | `observable`: a process per container |
+|---|---|---|
+| Processes | 144 | 60 |
+| Startup | 10.7 s | 8.4 s |
+| Most tasks ready to run | 506 | 128 |
+| Highest load average (1 min) | 190 | 45 |
+| Memory taken | 3.5 GiB | 1.4 GiB |
+
+The launch that was first reproduced reached 484 ready tasks and a load of 203, and used
+85% of all 12 cores for 49 s. Starting the processes 12 at a time did not help: it took
+23.8 s instead of 10.6 s for 10% fewer ready tasks. The number of processes is what costs.
+`isolated` buys fault containment for that price: a crash takes down one composable and not
+its whole container. No real-time latency was measured here.
+
+## 9. What stands between this and a guarantee
+
+1. **Middleware locks** (section 6). The only missing fact for `rt_av_demo` once the
+   others are measured.
+2. **Throttling.** With `sched_rt_runtime_us` at 950000 no plan is *proved* where the limit
+   can engage. It is on here by choice, so that a runaway node cannot freeze the machine.
+3. **Measured is not bounded.** The host terms are the largest values of some runs.
+4. **Proofs.** rlm's checker covers more than play_launch writes certificates for
+   ([mapper design](../design/linux-rt-mapper.md), section 2).
+
+## 10. How to measure without fooling yourself
+
+Each of these went wrong here once.
+
+- **Repeat each arm.** After one `isolcpus` run it looked clearly better; the second run
+  made it a tie.
+- **A baseline that beats the treated arm is a broken baseline.** The switch cost first
+  came out negative: the untreated arm started while the kernel was still removing the
+  previous helper, and read about 50 ns slow. A pause of 1 s fixed it.
+- **Hold everything but one thing constant, and write down what you could not.** See the
+  boot options in section 4.
+- **Do not rebuild between arms**, and record the commit. A build also drops the helpers'
+  capabilities.
+- **Reproduce the conditions, load included.** The unnamed time of section 7 did not come
+  back in 13 launches without load, and came back twice in 8 with it.
+- **Read the premises before the numbers.** A swap, a throttle or a blocked callback
+  explains more than a percentile.
+- **Look at the kernel log of the run.** `nouveau` logged 64 errors in one second of one
+  hour, whose longest delays were 46 us on a reserved CPU and 392 us elsewhere. That hour
+  is not used in section 4.
+- **Name what is running.** The first explanation of the unnamed threads (a kernel thread
+  with a borrowed priority) was plausible and wrong.
+
+## 11. Open
+
+| | |
+|---|---|
+| Single delays of 306 to 869 us on CPUs that are not reserved | one or two in one hour of each method; the kernel log shows nothing. Not on a reserved CPU |
+| A timer interrupt 0.995 ms late | once, on CPU 2, with SMT and turbo on |
+| CPU 6's 428 us of interference in 10 ms | not traced |
+| The 333 ms lock hold at a Fast DDS start | section 6 |
+| Brake's longest response in a partition | section 4 |
+| The NVIDIA driver, SMT on, 6.12 or later (fair server), several real-time CPUs at once, reservations inside a partition | not measured |
+| Any other machine | everything in sections 3, 4, 6 and 7 is one laptop |
+
+## 12. Bugs these measurements found
+
+#125 (memory unlocked unless started from the repository root), #132 and #135 (a protected
+node crashed on Jazzy), #143 (`strict` failed a node after one slow attempt), #159, #199
+(a wrong wording), #201, #217, and the test problems #144 and #197. #145 lists what fails
+on Jazzy.
+
+## 13. To repeat it
+
+1. Set the boot options and tuning of section 2. Check
+   `/sys/devices/system/cpu/isolated` and `.../online`, and `/proc/cmdline`.
+2. `cyclictest -q -m -p 95 -i 1000 -D 60m -t 14 -a 0,2,4,6,8,10,12-19 -h 1000`
+3. `rtla timerlat hist -c 4,6,8 -p 1000 -P f:95 -d 15m --no-aa`
+4. `rtla osnoise top -q -c 4,6,8 -p 10000 -r 9000 -P f:1 -d 15m`
+5. `just --set bound_cpus 4,6 bound` in `examples/rt_av_demo`; `just ab` for section 8
+6. The middleware trace of the [guide](../guide/rt-scheduling.md), section 2.10, then
+   `trace-cmd report trace.dat | middleware_cost.py <threads.txt> <events.jsonl> 10 20 50 100 200`
+7. `scripts/bpf_switch_cost/drive.py` for the CPU watch
+
+An hour of this load writes about 700 GB to the disk.

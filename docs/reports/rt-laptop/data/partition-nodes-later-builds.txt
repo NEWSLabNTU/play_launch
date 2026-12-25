@@ -1,0 +1,135 @@
+== ptrial
+arm partition isolated  | nouveau False | commit 96a5cb72 | demo-partition-20261225-085532
+lidar: group 0::/play_launch-1000-0 threads (class, priority, cpus): {('FIFO', '30', '4'): 15}
+detect: group 0::/play_launch-1000-0 threads (class, priority, cpus): {('FIFO', '20', '4'): 15}
+brake: group 0::/play_launch-1000-0 threads (class, priority, cpus): {('FIFO', '25', '4'): 15}
+load exit 0 | interrupts on CPU 4 per s: 1168
+ms, the first 5 s left out; scans without a brake_cmd: 1
+  data age at brake_cmd (scan published to it)   n   2701 p50  11.153 p99  11.360 p99.9  11.480 max  11.536
+  detect response (scan to obstacles published)  n   2702 p50   8.099 p99   8.299 p99.9   8.401 max   8.467
+  brake response (obstacles to brake_cmd)        n   2701 p50   3.054 p99   3.090 p99.9   3.107 max   3.121
+  /safety/brake callback 5875afd12a30 start to e n   5404 p50   0.005 p99   0.014 p99.9   0.019 max   0.025
+  /safety/brake callback 5875afd12a30 late start n   5404 p50   0.018 p99   0.055 p99.9   0.058 max   0.061
+  /safety/lidar callback 5bcd829f5600 start to e n   2702 p50   2.035 p99   2.074 p99.9   2.090 max   2.098
+  /safety/lidar callback 5bcd829f5600 late start n   2702 p50   0.050 p99   0.060 p99.9   0.064 max   0.065
+  play_launch's own age: /safety/brake_cmd samples 2944 p99 12.496 max (start-up included) 156.8
+  play_launch's own age: /safety/obstacles samples 2945 p99 10.0 max (start-up included) 153.659
+premises: held
+health: ['delivery_latency', 'param_unchecked', 'premise_failed', 'rt_host', 'silent']
+kernel log lines: 0
+finished
+
+== main1
+arm partition isolated  | nouveau False | commit b58fe1d6 | demo-partition-20261225-094017
+lidar: group 0::/play_launch-1000-0 threads (class, priority, cpus): {('FIFO', '30', '4'): 15}
+detect: group 0::/play_launch-1000-0 threads (class, priority, cpus): {('FIFO', '20', '4'): 15}
+brake: group 0::/play_launch-1000-0 threads (class, priority, cpus): {('FIFO', '25', '4'): 15}
+load exit 0 | interrupts on CPU 4 per s: 1069
+ms, the first 5 s left out; scans without a brake_cmd: 1
+  data age at brake_cmd (scan published to it)   n  59721 p50  11.121 p99  11.334 p99.9  11.410 max  11.483
+  detect response (scan to obstacles published)  n  59722 p50   8.075 p99   8.271 p99.9   8.317 max   8.369
+  brake response (obstacles to brake_cmd)        n  59721 p50   3.045 p99   3.076 p99.9   3.100 max   3.123
+  /safety/brake callback 5ff72624ca30 start to e n 119443 p50   0.003 p99   0.005 p99.9   0.007 max   0.016
+  /safety/brake callback 5ff72624ca30 late start n 119443 p50   0.011 p99   0.032 p99.9   0.222 max   0.334
+  /safety/lidar callback 59e7cd8ad730 start to e n  59722 p50   2.025 p99   2.050 p99.9   2.063 max   2.083
+  /safety/lidar callback 59e7cd8ad730 late start n  59722 p50   0.049 p99   0.057 p99.9   0.062 max   0.193
+  play_launch's own age: /safety/brake_cmd samples 59955 p99 12.496 max (start-up included) 71.524
+  play_launch's own age: /safety/obstacles samples 59961 p99 10.0 max (start-up included) 11.394
+premises: held
+health: ['param_unchecked', 'premise_failed', 'rt_host', 'silent', 'swapping']
+kernel log lines: 1
+finished
+
+== name1
+arm partition isolated  | nouveau False | commit 96e54459 | demo-partition-20261225-105637
+lidar: group 0::/play_launch-1000-0 threads (class, priority, cpus): {('FIFO', '30', '4'): 15}
+detect: group 0::/play_launch-1000-0 threads (class, priority, cpus): {('FIFO', '20', '4'): 15}
+brake: group 0::/play_launch-1000-0 threads (class, priority, cpus): {('FIFO', '25', '4'): 15}
+load exit 0 | interrupts on CPU 4 per s: 1116
+ms, the first 5 s left out; scans without a brake_cmd: 0
+  data age at brake_cmd (scan published to it)   n  59723 p50  11.119 p99  11.319 p99.9  11.400 max  11.545
+  detect response (scan to obstacles published)  n  59723 p50   8.076 p99   8.259 p99.9   8.315 max   8.471
+  brake response (obstacles to brake_cmd)        n  59723 p50   3.043 p99   3.071 p99.9   3.089 max   3.302
+  /safety/brake callback 62adb215fa30 start to e n 119446 p50   0.004 p99   0.014 p99.9   0.018 max   0.020
+  /safety/brake callback 62adb215fa30 late start n 119446 p50   0.014 p99   0.050 p99.9   0.055 max   0.080
+  /safety/lidar callback 5afb2e61a780 start to e n  59723 p50   2.025 p99   2.048 p99.9   2.059 max   2.084
+  /safety/lidar callback 5afb2e61a780 late start n  59723 p50   0.049 p99   0.056 p99.9   0.061 max   0.068
+  play_launch's own age: /safety/brake_cmd samples 59957 p99 11.545 max (start-up included) 11.545
+  play_launch's own age: /safety/obstacles samples 59957 p99 8.471 max (start-up included) 8.471
+premises: held
+health: ['param_unchecked', 'premise_failed', 'rt_host', 'silent', 'swapping']
+kernel log lines: 0
+finished
+
+== main1: CPU share of play_launch's threads each minute (b58fe1d6, with #203)
+    12 s total   0.8%  play_launch 0.2%, pl-monitor 0.2%, play_launch-wor 0.2%, pl-rclrs 0.2%
+    72 s total   1.0%  pl-monitor 0.4%, play_launch-wor 0.2%, play_launch-wor 0.1%, pl-rclrs-diag 0.1%
+   132 s total   1.0%  pl-monitor 0.4%, play_launch-wor 0.2%, play_launch-wor 0.1%, pl-rclrs 0.1%
+   192 s total   1.1%  pl-monitor 0.4%, play_launch-wor 0.2%, play_launch-wor 0.2%, pl-rclrs-diag 0.1%
+   252 s total   1.1%  pl-monitor 0.4%, play_launch-wor 0.3%, play_launch-wor 0.1%, play_launch-wor 0.1%
+   312 s total   1.0%  pl-monitor 0.4%, play_launch-wor 0.2%, play_launch-wor 0.1%, pl-rclrs-diag 0.1%
+   372 s total   1.0%  pl-monitor 0.4%, play_launch-wor 0.2%, play_launch-wor 0.1%, pl-rclrs 0.1%
+   432 s total   1.0%  pl-monitor 0.4%, play_launch-wor 0.2%, play_launch-wor 0.1%, pl-rclrs 0.1%
+   492 s total   1.0%  pl-monitor 0.4%, play_launch-wor 0.1%, play_launch-wor 0.1%, play_launch-wor 0.1%
+   553 s total   1.2%  pl-monitor 0.3%, play_launch-wor 0.3%, play_launch-wor 0.1%, play_launch-wor 0.1%
+   613 s total   0.9%  pl-monitor 0.4%, play_launch-wor 0.3%, play_launch-wor 0.1%, pl-rclrs 0.1%
+   673 s total   1.3%  pl-monitor 0.4%, play_launch-wor 0.2%, play_launch-wor 0.2%, play_launch-wor 0.2%
+   733 s total   1.3%  pl-monitor 0.4%, play_launch-wor 0.3%, play_launch-wor 0.2%, play_launch-wor 0.1%
+   793 s total   1.0%  pl-monitor 0.4%, play_launch-wor 0.2%, play_launch-wor 0.1%, pl-rclrs 0.1%
+   853 s total   1.2%  pl-monitor 0.4%, play_launch-wor 0.3%, play_launch-wor 0.2%, pl-rclrs-diag 0.1%
+   913 s total   1.0%  pl-monitor 0.4%, play_launch-wor 0.2%, play_launch-wor 0.2%, pl-rclrs-diag 0.1%
+   973 s total   1.2%  pl-monitor 0.4%, play_launch-wor 0.3%, play_launch-wor 0.2%, pl-rclrs 0.1%
+  1033 s total   1.3%  pl-monitor 0.4%, play_launch-wor 0.3%, play_launch-wor 0.2%, pl-rclrs 0.1%
+  1093 s total   1.2%  pl-monitor 0.4%, play_launch-wor 0.3%, play_launch-wor 0.1%, play_launch-wor 0.1%
+  1153 s total   1.4%  pl-monitor 0.4%, play_launch-wor 0.4%, play_launch-wor 0.2%, pl-rclrs-diag 0.1%
+  1213 s total   0.0%  
+
+== name1: rt_cpus.json (96e54459, with #219)
+[
+  {
+    "cpu": 4,
+    "unplanned_ordinary_ms": 1349.959608,
+    "planned_displaced": 0,
+    "planned_displaced_ms": 0.0,
+    "unplanned_real_time_unnamed_ms": 0.0,
+    "unplanned_real_time_unnamed_longest_us": 0.0,
+    "unplanned_real_time": [
+      {
+        "name": "migration/4",
+        "tid": 42,
+        "process": 42,
+        "priority": "real-time priority 99",
+        "runs": 300,
+        "total_ms": 0.73264,
+        "longest_us": 3.504
+      },
+      {
+        "name": "rcuc/4",
+        "tid": 43,
+        "process": 43,
+        "priority": "real-time priority 1",
+        "runs": 171847,
+        "total_ms": 670.287497,
+        "longest_us": 26.047
+      },
+      {
+        "name": "ktimers/4",
+        "tid": 44,
+        "process": 44,
+        "priority": "real-time priority 1",
+        "runs": 2741,
+        "total_ms": 33.673963,
+        "longest_us": 64.404
+      },
+      {
+        "name": "kworker/4:0-mm_percpu_wq",
+        "tid": 102408,
+        "process": 102408,
+        "priority": "real-time priority 30",
+        "runs": 1,
+        "total_ms": 0.002566,
+        "longest_us": 2.566
+      }
+    ]
+  }
+]

@@ -1,0 +1,124 @@
+Four nodes on one CPU, play_launch check --explain --host, host terms assumed. ms.
+
+== system A, chain_aware
+  task /p/plan          prio=40 sched_class=SCHED_FIFO core=4    members=1
+  task /p/detect        prio=39 sched_class=SCHED_FIFO core=4    members=1
+  task /p/lidar         prio=38 sched_class=SCHED_FIFO core=4    members=1
+  task /c/ctrl          prio=37 sched_class=SCHED_FIFO core=4    members=1
+  /c/ctrl/tick  [CPU 4, priority 37]
+             53.19 ms  LATE, past 10 ms
+  /p/detect/detect  [CPU 4, priority 39]
+             37.76 ms  within 100 ms
+  /p/lidar/sample  [CPU 4, priority 38]
+             40.79 ms  within 50 ms
+  /p/plan/plan  [CPU 4, priority 40]
+             5.93 ms  within 60 ms
+  event chain see
+             44.69 ms  within 200 ms
+
+== system A, deadline_monotonic
+  task /c/ctrl          prio=40 sched_class=SCHED_FIFO core=4    members=1
+  task /p/lidar         prio=30 sched_class=SCHED_FIFO core=4    members=1
+  task /p/plan          prio=20 sched_class=SCHED_FIFO core=4    members=1
+  task /p/detect        prio=10 sched_class=SCHED_FIFO core=4    members=1
+  /c/ctrl/tick  [CPU 4, priority 40]
+             2.93 ms  within 10 ms
+  /p/detect/detect  [CPU 4, priority 10]
+             53.19 ms  within 100 ms
+  /p/lidar/sample  [CPU 4, priority 30]
+             4.93 ms  within 50 ms
+  /p/plan/plan  [CPU 4, priority 20]
+             9.93 ms  within 60 ms
+  event chain see
+             64.12 ms  within 200 ms
+
+-- system A, contract
+nodes:
+  /p/lidar:
+    pub: { scan: {} }
+    paths: { sample: { trigger: { timer: { rate: 10Hz } }, output: [scan], max_latency: 50ms } }
+  /p/detect:
+    sub: { scan: { link: local } }
+    pub: { objects: {} }
+    paths: { detect: { trigger: { input: [scan] }, output: [objects], max_latency: 100ms } }
+  /p/plan:
+    sub: { objects: { link: local } }
+    pub: { path: {} }
+    paths: { plan: { trigger: { input: [objects] }, output: [path], max_latency: 60ms } }
+  /c/ctrl:
+    pub: { cmd: {} }
+    paths: { tick: { trigger: { timer: { rate: 100Hz } }, output: [cmd], max_latency: 10ms } }
+links: { local: { max_transport: 500us } }
+event_chains:
+  see: { trigger: { input: [/p/scan] }, output: [/p/path], max_latency: 200ms }
+topics:
+  /p/scan: { type: rt_av_demo/msg/Stamped, pub: [/p/lidar/scan], sub: [/p/detect/scan] }
+  /p/objects: { type: rt_av_demo/msg/Stamped, pub: [/p/detect/objects], sub: [/p/plan/objects] }
+  /p/path: { type: rt_av_demo/msg/Stamped, pub: [/p/plan/path] }
+  /c/cmd: { type: rt_av_demo/msg/Stamped, pub: [/c/ctrl/cmd] }
+
+== system B, chain_aware
+  task /p/plan          prio=40 sched_class=SCHED_FIFO core=4    members=1
+  task /p/detect        prio=39 sched_class=SCHED_FIFO core=4    members=1
+  task /p/lidar         prio=38 sched_class=SCHED_FIFO core=4    members=1
+  task /c/ctrl          prio=37 sched_class=SCHED_FIFO core=4    members=1
+  /c/ctrl/tick  [CPU 4, priority 37]
+             41.53 ms  within 45 ms
+  /p/detect/detect  [CPU 4, priority 39]
+             26.73 ms  within 100 ms
+  /p/lidar/sample  [CPU 4, priority 38]
+             28.73 ms  within 50 ms
+  /p/plan/plan  [CPU 4, priority 40]
+             5.93 ms  within 100 ms
+  event chain see
+             33.66 ms  within 70 ms
+
+== system B, deadline_monotonic
+  task /c/ctrl          prio=40 sched_class=SCHED_FIFO core=4    members=1
+  task /p/lidar         prio=25 sched_class=SCHED_FIFO core=4    members=1
+  task deadline_us=100000 prio=10 sched_class=SCHED_FIFO core=4    members=1
+  task deadline_us=100000 prio=10 sched_class=SCHED_FIFO core=4    members=1
+  /c/ctrl/tick  [CPU 4, priority 40]
+             13.33 ms  within 45 ms
+  /p/detect/detect  [CPU 4, priority 10]
+             41.53 ms  within 100 ms
+  /p/lidar/sample  [CPU 4, priority 25]
+             15.33 ms  within 50 ms
+  /p/plan/plan  [CPU 4, priority 10]
+             41.53 ms  within 100 ms
+  event chain see
+             84.06 ms  LATE, past 70 ms
+
+-- system B, contract
+nodes:
+  /p/lidar:
+    pub: { scan: {} }
+    paths: { sample: { trigger: { timer: { rate: 10Hz } }, output: [scan], max_latency: 50ms } }
+  /p/detect:
+    sub: { scan: { link: local } }
+    pub: { objects: {} }
+    paths: { detect: { trigger: { input: [scan] }, output: [objects], max_latency: 100ms } }
+  /p/plan:
+    sub: { objects: { link: local } }
+    pub: { path: {} }
+    paths: { plan: { trigger: { input: [objects] }, output: [path], max_latency: 100ms } }
+  /c/ctrl:
+    pub: { cmd: {} }
+    paths: { tick: { trigger: { timer: { rate: 10Hz } }, output: [cmd], max_latency: 45ms } }
+links: { local: { max_transport: 500us } }
+event_chains:
+  see: { trigger: { input: [/p/scan] }, output: [/p/path], max_latency: 70ms }
+topics:
+  /p/scan: { type: rt_av_demo/msg/Stamped, pub: [/p/lidar/scan], sub: [/p/detect/scan] }
+  /p/objects: { type: rt_av_demo/msg/Stamped, pub: [/p/detect/objects], sub: [/p/plan/objects] }
+  /p/path: { type: rt_av_demo/msg/Stamped, pub: [/p/plan/path] }
+  /c/cmd: { type: rt_av_demo/msg/Stamped, pub: [/c/ctrl/cmd] }
+
+-- terms
+terms:
+  kernel_release_latency: { longest: 80us, source: assumed }
+  interrupts: { cost: 100us, period: 10ms, source: assumed }
+  middleware_threads: { cost: 300us, period: 10ms, source: assumed }
+  middleware_locks: { longest: 50us, source: assumed, protocol: ceiling }
+
+-- work (budget), ms: A lidar 2 detect 30 plan 5 ctrl 2; B lidar 2 detect 20 plan 5 ctrl 12; all core 4, band 10-40
