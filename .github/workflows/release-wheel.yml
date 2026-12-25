@@ -177,11 +177,11 @@ jobs:
             }
 
             apt-get update
-            apt_install software-properties-common curl git build-essential pkg-config ca-certificates
+            apt_install software-properties-common curl git build-essential pkg-config ca-certificates gnupg
 
-            # Add ROS 2 repository
-            curl -sSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key \
-              -o /usr/share/keyrings/ros-archive-keyring.gpg
+            # Add ROS 2 repository (the key is checked by fingerprint: a bad
+            # download otherwise surfaces as NO_PUBKEY at apt-get update)
+            bash scripts/fetch_ros_key.sh
             echo \"deb [arch=${DEB_ARCH} signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/${{ matrix.repo || 'ros2' }}/ubuntu ${{ matrix.codename }} main\" \
               > /etc/apt/sources.list.d/ros2.list
 
@@ -357,9 +357,8 @@ jobs:
               return 1
             }
             apt-get update
-            apt_install curl ca-certificates python3-pip
-            curl -sSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key \
-              -o /usr/share/keyrings/ros-archive-keyring.gpg
+            apt_install curl ca-certificates python3-pip gnupg
+            bash scripts/fetch_ros_key.sh
             echo \"deb [arch=${DEB_ARCH} signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/${{ matrix.repo || 'ros2' }}/ubuntu ${{ matrix.codename }} main\" \
               > /etc/apt/sources.list.d/ros2.list
             apt-get update
