@@ -463,6 +463,9 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
         index
             .merge_diagnostics
             .extend(crate::ros::host_cores::check(&derived, &host));
+        index
+            .merge_diagnostics
+            .extend(crate::ros::host_partition::check(&derived, &host));
         // Phase 93 S5: the platform file's budgets are a timer's work when
         // its contract states none.
         if let Ok(file) = ros_launch_manifest_sched::parse_platform_file(&resolved.path) {
@@ -516,6 +519,13 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
             }
         }
         index.merge_diagnostics.extend(silence_diags);
+        // #264: the discovery allowance against what the run took.
+        let (discovery_diags, discovery_line) =
+            crate::ros::discovery_against::check_against(index.discovery_allowance_ms, run);
+        if let Some(line) = discovery_line {
+            crate::say!("Discovery in {}: {line}", run.display());
+        }
+        index.merge_diagnostics.extend(discovery_diags);
         let against = crate::ros::contract_vs_code::check_against(&index, run)?;
         crate::say!(
             "Compared with {}: {} endpoint(s) created{}, {} contract-vs-code finding(s)",

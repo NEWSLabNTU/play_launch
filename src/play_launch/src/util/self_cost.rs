@@ -35,10 +35,12 @@ pub enum Subsystem {
     Web,
     /// The Health page's log watcher.
     Logs,
+    /// The best-effort starvation read (`health/starvation.rs`).
+    Starvation,
 }
 
 impl Subsystem {
-    pub const ALL: [Subsystem; 7] = [
+    pub const ALL: [Subsystem; 8] = [
         Subsystem::Diagnostics,
         Subsystem::Interception,
         Subsystem::Entities,
@@ -46,6 +48,7 @@ impl Subsystem {
         Subsystem::Graph,
         Subsystem::Web,
         Subsystem::Logs,
+        Subsystem::Starvation,
     ];
 
     pub fn name(self) -> &'static str {
@@ -57,6 +60,7 @@ impl Subsystem {
             Subsystem::Graph => "graph",
             Subsystem::Web => "web",
             Subsystem::Logs => "logs",
+            Subsystem::Starvation => "starvation",
         }
     }
 }

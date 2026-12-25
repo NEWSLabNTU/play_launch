@@ -391,6 +391,93 @@ pub fn dds_env_conditions(
         .collect()
 }
 
+/// Discovery against the platform file's `discovery: { allowance }` (#264).
+/// `discovery_slow` only where a lower bound shows a subscription matched
+/// later than the allowance; an upper bound past it is `discovery_unverified`
+/// (info), since a publisher slow to send inflates it. With no allowance
+/// stated nothing is judged.
+pub fn discovery_slow_conditions(
+    bounds: &[crate::interception::discovery::DiscoveryBound],
+    allowance_ms: Option<f64>,
+) -> Vec<Condition> {
+    let Some(allowance) = allowance_ms else {
+        return Vec::new();
+    };
+    let late: Vec<_> = bounds
+        .iter()
+        .filter(|b| b.lower_ms.is_some_and(|ms| ms > allowance))
+        .collect();
+    let who = |b: &crate::interception::discovery::DiscoveryBound| {
+        b.node.as_deref().unwrap_or(&b.member).to_string()
+    };
+    let mut out = Vec::new();
+    if !late.is_empty() {
+        let worst: Vec<String> = late
+            .iter()
+            .take(5)
+            .map(|b| {
+                format!(
+                    "{} on {} (at least {:.0} ms)",
+                    who(b),
+                    b.topic,
+                    b.lower_ms.unwrap_or_default()
+                )
+            })
+            .collect();
+        out.push(Condition {
+            key: "discovery_slow".to_string(),
+            kind: "discovery_slow",
+            severity: Severity::Warning,
+            subject: Subject {
+                kind: "run",
+                name: "discovery".to_string(),
+            },
+            title: format!(
+                "{} subscription{} matched later than the stated discovery allowance ({allowance:.0} ms)",
+                late.len(),
+                if late.len() == 1 { "" } else { "s" }
+            ),
+            detail: format!(
+                "Each missed a sample its publisher sent after both ends existed and took a later \
+                 one, so it matched after that publish: {}{}. Its first interval is not covered by \
+                 `discovery: {{ allowance }}` in the platform file",
+                worst.join("; "),
+                if late.len() > 5 { "; ..." } else { "" }
+            ),
+            link: None,
+        });
+    }
+    let unshown = bounds
+        .iter()
+        .filter(|b| {
+            b.bound_ms.is_some_and(|ms| ms > allowance)
+                && !b.lower_ms.is_some_and(|ms| ms > allowance)
+        })
+        .count();
+    if unshown > 0 {
+        out.push(Condition {
+            key: "discovery_unverified".to_string(),
+            kind: "discovery_unverified",
+            severity: Severity::Info,
+            subject: Subject {
+                kind: "run",
+                name: "discovery".to_string(),
+            },
+            title: format!(
+                "{unshown} subscription{} could have matched later than the stated discovery \
+                 allowance ({allowance:.0} ms)",
+                if unshown == 1 { "" } else { "s" }
+            ),
+            detail: "Their upper bound is past it, but a publisher slow to send gives the same \
+                     bound, and no missed sample shows the match was late. This is not evidence \
+                     that the allowance is short"
+                .to_string(),
+            link: None,
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

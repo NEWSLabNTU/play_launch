@@ -187,9 +187,12 @@ beside a slow chain can miss its limit although another order serves both. With
   it, and each node it could not move and why. A warning lists the limits still missed when
   it finds no order. With six units or fewer on the only shared CPU it has tried every
   order, and says that there is none; otherwise there may be one that it did not find.
-- The search reads no host terms, since `launch` takes none and must choose the same plan as
-  `check`. It leaves each node as much room as it can. `check --explain --host` then says
-  whether the plan holds on that host, and it is not a guarantee until that says so.
+- The search counts the host terms that the platform file states under `measured.<target>`
+  (the kernel's release latency, interrupts, the middleware's threads), so state them there
+  once you have measured them. It does not use `--host`, which `launch` does not take: the
+  two must choose the same plan. What is not stated is not counted, and the search leaves
+  each node as much room as it can. `check --explain --host` then says whether the plan
+  holds on that host, and it is not a guarantee until that says so.
 
 All derived mappers spread the ranking linearly across
 `resources.rt_priority_band`; a node with no matching fact (no timer path
@@ -1057,6 +1060,20 @@ the change lasts and kept in `health.jsonl`. A throttle that engaged at any
 point of the run fails the `throttling` premise in `premises.json`, even if it
 was turned off again. A CPU partition that stops holding is `rt_partition_lost`.
 
+**Best-effort work starved.** With the limit off, real-time work can take a
+CPU whole, and every other thread there waits until it stops. With
+`--host play_log/<run>/host_model.json` naming the limit, `check --explain`
+reports each CPU whose real-time work can fill a period
+(`best-effort-starved`), says when that is not known because a cost is missing
+(`best-effort-share-unbounded`), and, with the limit on, each CPU whose
+real-time work reaches it, where the kernel would stop a real-time node partway
+(`rt-throttle-engages`). On a 6.12 or later kernel the fair server guarantees
+ordinary threads a share of each CPU, so `best-effort-starved` is not judged
+there. While a run goes, the Health page reports a best-effort node whose
+thread waited to run for most of 5 s and barely ran (`be_starved`), for nodes
+that may run on a real-time CPU; on a kernel that does not keep a thread's wait
+time it says the check is not running (`be_starvation_unwatched`).
+
 Two of these are judged for each real-time node before a run, when you pass
 `check --host play_log/<run>/host_model.json`:
 
@@ -1201,6 +1218,12 @@ when:
 - no CPU would be left for other programs, or one of the CPUs is offline or in
   another partition;
 - it runs in a container.
+
+`check` names the first and the sixth of these before a run:
+`partition-unplaced` (info) for real-time nodes with no CPU list,
+`partition-straddles` for a node planned on real-time CPUs and others, and,
+with `--host play_log/<run>/host_model.json`, `partition-cpu-offline` and
+`partition-no-room` against that host's online CPUs.
 
 The Health page reports `rt_partition_lost` when the kernel gives the partition
 up during the run. The kernel's own threads and interrupts can still run on

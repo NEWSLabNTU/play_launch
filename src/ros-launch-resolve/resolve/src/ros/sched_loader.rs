@@ -1102,6 +1102,7 @@ pub fn derive_sched_plan(
                         ranks: &super::callback_ranks::CallbackRanks::of_model(&model),
                         band: *band,
                         pinned: &pinned,
+                        host: &super::host_terms::Host::for_search(&file.target, &file.measured),
                     },
                     &sched_place::Cpus {
                         usable: isolated_cpus,

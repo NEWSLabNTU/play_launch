@@ -254,6 +254,12 @@ impl CpuSet {
     }
 }
 
+impl AsRef<[u32]> for CpuSet {
+    fn as_ref(&self) -> &[u32] {
+        &self.0
+    }
+}
+
 impl std::fmt::Display for CpuSet {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let list: Vec<String> = self.0.iter().map(|c| c.to_string()).collect();

@@ -6,10 +6,12 @@
 //! a whole, and only that result counts. A mistake here costs a bound and does
 //! not make a false one.
 //!
-//! **It reads no host.** `launch` and `check` must choose the same plan, and
-//! `launch` takes no `--host`. So every response here is the window that the
-//! known facts give, not a bound. That is why the search leaves the most room
-//! it can: the host's terms come on top.
+//! **It never reads the running host, nor `--host`.** `launch` and `check`
+//! must choose the same plan, and `launch` takes no `--host`. The host terms
+//! it charges are the platform file's `measured.<target>`, which both read.
+//! What that does not state is missing, so a response here can be the window
+//! that the known facts give and not a bound. That is why the search leaves
+//! the most room it can: a missing term comes on top.
 //!
 //! Units on one CPU are ordered; `sched_place` gives a unit its CPU. A unit is a thread
 //! with a priority of its own. Units that the rule ties are separate where
@@ -65,6 +67,8 @@ pub struct Facts<'a> {
     pub band: PriorityBand,
     /// Nodes whose policy or priority an override states.
     pub pinned: &'a BTreeSet<String>,
+    /// The platform file's `measured.<target>`, and nothing of `--host`.
+    pub host: &'a Host,
 }
 
 /// A limit the known facts already break.
@@ -96,6 +100,8 @@ pub struct Moved {
 
 #[derive(Debug, Clone, Default)]
 pub struct Found {
+    /// The platform file states host terms, and the responses hold them.
+    pub host_terms: bool,
     /// What `chain_aware`'s order misses. Empty: that order is the plan.
     pub before: Vec<Miss>,
     /// What the plan misses.
@@ -128,7 +134,6 @@ pub(super) type Hop = (String, String);
 pub(super) struct Search<'a> {
     facts: &'a Facts<'a>,
     graph: GlobalDataflowGraph,
-    host: Host,
     pub(super) tried: usize,
     effort: Effort,
 }
@@ -169,7 +174,6 @@ impl<'a> Search<'a> {
         Search {
             facts,
             graph: build_global_graph(facts.index),
-            host: Host::default(),
             tried: 0,
             effort,
         }
@@ -184,7 +188,7 @@ impl<'a> Search<'a> {
             table,
             f.target,
             f.budgets,
-            &self.host,
+            f.host,
             f.containers,
             f.ranks,
         )
@@ -610,6 +614,7 @@ pub(super) fn search_with(
         before: before.clone(),
         after: before,
         tried: 1,
+        host_terms: facts.host.states_terms(),
         ..Default::default()
     };
     let mut plan = start.clone();
@@ -727,7 +732,11 @@ impl Found {
     /// What the user is told: facts about the plan, and what is wrong with it.
     pub fn describe(&self) -> (Vec<String>, Vec<String>) {
         let list = |m: &[Miss]| m.iter().map(Miss::to_string).collect::<Vec<_>>().join("; ");
-        let basis = "on the known facts, without the host's terms";
+        let basis = if self.host_terms {
+            "on the known facts, with the platform file's host terms"
+        } else {
+            "on the known facts, without the host's terms"
+        };
         if self.before.is_empty() {
             let note = format!("{NAME}: {START}'s order meets every limit {basis}, and is kept");
             return (vec![note], vec![]);
@@ -915,13 +924,24 @@ topics:
             table: &ResolvedTaskTable,
             budgets: &BTreeMap<String, u64>,
         ) -> Vec<Miss> {
+            self.missed_on(graph, table, budgets, &Host::default())
+        }
+
+        /// The same with a host's terms.
+        fn missed_on(
+            &self,
+            graph: &GlobalDataflowGraph,
+            table: &ResolvedTaskTable,
+            budgets: &BTreeMap<String, u64>,
+            host: &Host,
+        ) -> Vec<Miss> {
             misses(&sched_rta::responses_of(
                 &self.index,
                 graph,
                 table,
                 "posix",
                 budgets,
-                &Host::default(),
+                host,
                 &Containers::of(&self.dump, false),
                 &CallbackRanks::default(),
             ))
@@ -973,6 +993,48 @@ topics:
         assert_eq!(rule.priorities(), kept.priorities());
         assert_eq!(rule.plan.provenance, kept.plan.provenance);
         assert!(kept.plan.notes.iter().any(|n| n.contains("and is kept")));
+    }
+
+    /// `chain_aware`'s order meets every limit of the callbacks alone, and
+    /// misses one once the kernel's release latency is charged. A search that
+    /// is not told the term keeps that order.
+    #[test]
+    fn a_host_term_of_the_platform_file_changes_the_order() {
+        let l = load(LAUNCH, &contract(10, 40.0, 100.0, 100.0));
+        let graph = build_global_graph(&l.index);
+        let plain = platform(NAME, B);
+        let stating = |target: &str| {
+            format!(
+                "{plain}measured:\n  {target}:\n    kernel_release_latency: \
+                 {{ max: 3ms, source: stated, run: test }}\n"
+            )
+        };
+        let read = |text: &str| {
+            let path = l.dir.path().join("host.yaml");
+            std::fs::write(&path, text).unwrap();
+            let file = ros_launch_manifest_sched::parse_platform_file(&path).unwrap();
+            Host::for_search("posix", &file.measured)
+        };
+        let host = read(&stating("posix"));
+        let says = |p: &DerivedSchedPlan, t: &str| p.notes.iter().any(|n| n.contains(t));
+
+        let (without, budgets) = l.plan(&plain);
+        assert!(says(&without, "without the host's terms, and is kept"));
+        let late = l.missed_on(&graph, &without.plan, &budgets, &host);
+        assert_eq!(late[0].what, "/c/ctrl/tick", "{late:?}");
+
+        let (with, _) = l.plan(&stating("posix"));
+        assert!(says(
+            &with,
+            "order misses, on the known facts, with the platform file's host terms: /c/ctrl/tick"
+        ));
+        assert!(l.missed_on(&graph, &with.plan, &budgets, &host).is_empty());
+        assert!(!with.warnings.iter().any(|w| w.contains(NAME)));
+
+        // Another target's terms are not this one's.
+        let other = stating("board");
+        assert!(!read(&other).states_terms());
+        assert_eq!(l.plan(&other).0.plan, without.plan);
     }
 
     #[test]
@@ -1242,6 +1304,7 @@ topics:
                 ranks: &CallbackRanks::default(),
                 band: PriorityBand { min: 10, max: 40 },
                 pinned: &BTreeSet::new(),
+                host: &Host::default(),
             };
             let none = Effort {
                 every_order: 0,

@@ -287,6 +287,29 @@ pub struct Responses {
     pub lean: Option<String>,
     /// Claims rlm's checker did not accept, and checker failures: errors.
     pub lean_rejected: Vec<(String, String)>,
+    /// What real-time work leaves of each CPU for best-effort work (P13).
+    pub shares: Vec<CpuShare>,
+}
+
+/// What the real-time work of one CPU leaves of a period for best-effort
+/// threads (#257, P13), against the host's limit on real-time work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CpuShare {
+    /// `None`: the threads confined to no CPU of their own, analysed as one.
+    pub cpu: Option<u32>,
+    pub verdict: ShareVerdict,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShareVerdict {
+    /// Real-time work can take a whole period, or more, and nothing in the
+    /// kernel keeps any of it for best-effort threads.
+    Starves { most: Option<Ns>, period: Ns },
+    /// The kernel's limit stops real-time work at its share of a period, and
+    /// the work here can reach it: a real-time node is cut short (P20).
+    Throttled { runtime: Ns, period: Ns },
+    /// Not bounded: these facts are missing.
+    Unbounded { missing: Vec<String> },
 }
 
 /// `premises.json` of a run (play_launch's `health::premises`, format 1).
@@ -405,6 +428,7 @@ struct Builder<'a> {
     messages: std::cell::RefCell<BTreeMap<String, Message>>,
     /// Each CPU's certificate, with the callback each claim's task is.
     cases: std::cell::RefCell<Vec<(Case, Vec<String>)>>,
+    shares: std::cell::RefCell<Vec<CpuShare>>,
 }
 
 impl<'a> Builder<'a> {
@@ -460,6 +484,7 @@ impl<'a> Builder<'a> {
             rows: Default::default(),
             messages: Default::default(),
             cases: Default::default(),
+            shares: Default::default(),
         }
     }
 
@@ -475,6 +500,70 @@ impl<'a> Builder<'a> {
                     .find_map(|(n, _)| self.placed.get(n.as_str()))
             })
             .and_then(|p| p.task.sched_class.as_deref())
+    }
+
+    /// What each CPU's real-time work leaves for best-effort threads (#257).
+    /// Judged only where the host's limit on real-time work was read: off
+    /// (`sched_rt_runtime_us` -1) it may leave nothing; on, it reaches the
+    /// CPUs in `limited`. A kernel with a server for ordinary work (6.12 and
+    /// later) keeps a share for it whatever the real-time work does.
+    fn shares_of(
+        &self,
+        cpus: &[Option<u32>],
+        cores: &[Core],
+        found: &ros_launch_rt_engine::Analysis,
+        limited: &BTreeSet<usize>,
+    ) -> Vec<CpuShare> {
+        let mut out = Vec::new();
+        if let Some((runtime, period)) = self.host.throttle() {
+            for &c in limited {
+                out.push(CpuShare {
+                    cpu: cpus[c],
+                    verdict: ShareVerdict::Throttled { runtime, period },
+                });
+            }
+            return out;
+        }
+        if self.host.fact("rt_runtime_us").map(str::trim) != Some("-1") {
+            return out;
+        }
+        let period = self
+            .host
+            .fact("rt_period_us")
+            .and_then(|p| p.trim().parse::<u64>().ok())
+            .filter(|&p| p > 0)
+            .map_or(1_000_000_000, |p| p * 1_000);
+        for (c, core) in cores.iter().enumerate() {
+            if core.loads.iter().any(|l| l.name == FAIR_SERVER_NAME) {
+                continue;
+            }
+            let verdicts = &found.verdicts[c];
+            let overloaded = verdicts
+                .iter()
+                .any(|v| matches!(v.outcome, Outcome::Overloaded));
+            let missing: BTreeSet<String> = verdicts
+                .iter()
+                .flat_map(|v| match &v.outcome {
+                    Outcome::Unbounded { missing, .. } => missing.clone(),
+                    _ => Vec::new(),
+                })
+                .collect();
+            let most = found.most_work(c, period);
+            let verdict = if overloaded || most.is_some_and(|w| w >= period) {
+                ShareVerdict::Starves { most, period }
+            } else if !missing.is_empty() {
+                ShareVerdict::Unbounded {
+                    missing: missing.into_iter().collect(),
+                }
+            } else {
+                continue;
+            };
+            out.push(CpuShare {
+                cpu: cpus[c],
+                verdict,
+            });
+        }
+        out
     }
 
     /// Each callback's row on one CPU (realization map, section 4). The
@@ -1449,6 +1538,7 @@ impl<'a> Builder<'a> {
                 });
             }
         }
+        *self.shares.borrow_mut() = self.shares_of(&cpus, &cores, &found, &limited);
         let mut out: BTreeMap<String, (Option<u32>, Verdict)> = cpus
             .iter()
             .zip(found.verdicts)
@@ -1725,6 +1815,7 @@ pub(super) fn responses_of(
     }
     out.chains = chains(index, graph, &out.paths);
     out.cases = builder.cases.take();
+    out.shares = builder.shares.take();
     out.parameter_services = host.parameter_services().map(|(_, _, from)| from);
     if builder.placed.values().any(|p| p.cluster.is_some()) {
         out.premises.insert(cluster::GLOBAL_FP_PREMISE.to_string());
@@ -2058,6 +2149,50 @@ impl Responses {
             span: None,
         };
         let mut out = Vec::new();
+        for share in &self.shares {
+            let cpu = share.cpu.map_or_else(
+                || "the CPUs of the real-time threads with no CPU of their own".to_string(),
+                |c| format!("CPU {c}"),
+            );
+            let ms = |ns: Ns| ns as f64 / MS;
+            out.push(match &share.verdict {
+                ShareVerdict::Starves { most, period } => warning(
+                    "best-effort-starved",
+                    "overrides".into(),
+                    format!(
+                        "real-time work on {cpu} can take {} of every {:.0} ms, and the host's \
+                         limit on real-time work is off (sched_rt_runtime_us -1), so a \
+                         best-effort thread there can get no time at all. Move best-effort work \
+                         off it (a CPU partition), or turn the limit on",
+                        most.map_or("all".to_string(), |w| format!("{:.2} ms", ms(w))),
+                        ms(*period)
+                    ),
+                ),
+                ShareVerdict::Throttled { runtime, period } => warning(
+                    "rt-throttle-engages",
+                    "overrides".into(),
+                    format!(
+                        "real-time work on {cpu} can use more than the host's limit on it, \
+                         {:.0} ms of every {:.0} ms (sched_rt_runtime_us), so the kernel can \
+                         stop a real-time node partway and give the rest of the period to \
+                         best-effort threads",
+                        ms(*runtime),
+                        ms(*period)
+                    ),
+                ),
+                ShareVerdict::Unbounded { missing } => Diagnostic {
+                    rule_id: "best-effort-share-unbounded".into(),
+                    severity: Severity::Info,
+                    path: "overrides".into(),
+                    span: None,
+                    message: format!(
+                        "what real-time work on {cpu} leaves for best-effort threads is NOT \
+                         BOUNDED, and the host's limit on real-time work is off: missing {}",
+                        missing.join(", ")
+                    ),
+                },
+            });
+        }
         for (path, message) in &self.lean_rejected {
             out.push(Diagnostic {
                 rule_id: "response-certificate-rejected".into(),
@@ -3256,6 +3391,63 @@ topics:
         ]);
         assert_eq!(row(&kind(&r, "/lidar")), "R10");
         assert!(matches!(kind(&r, "/lidar"), Kind::Bounded { .. }));
+    }
+
+    /// #257 (P13): where real-time work can fill a CPU and the host's limit
+    /// on it is off, best-effort threads there starve; with the limit on and
+    /// reached, a real-time node is cut short; a 6.12 kernel's server keeps a
+    /// share either way.
+    #[test]
+    fn best_effort_threads_starve_where_real_time_work_fills_a_cpu_with_no_limit() {
+        // lidar alone on CPU 2.
+        let apart = PLAN
+            .replace(
+                "detect: { sched_class: SCHED_FIFO, priority: 20, core: 2,",
+                "detect: { sched_class: SCHED_FIFO, priority: 20, core: 3,",
+            )
+            .replace(
+                "brake: { sched_class: SCHED_FIFO, priority: 25, core: 2,",
+                "brake: { sched_class: SCHED_FIFO, priority: 25, core: 3,",
+            );
+        let share_rules = |r: &Responses| -> Vec<String> {
+            r.diagnostics()
+                .into_iter()
+                .filter(|d| {
+                    d.rule_id.starts_with("best-effort") || d.rule_id == "rt-throttle-engages"
+                })
+                .map(|d| format!("{}: {}", d.rule_id, d.message))
+                .collect()
+        };
+        let with = |plan: &str, host: String| {
+            let h = [host, QUIET.to_string()];
+            let h: Vec<&str> = h.iter().map(String::as_str).collect();
+            run(LAUNCH, CONTRACT, plan, &h, false)
+        };
+        // Negative control: 2 ms in 20 ms leaves the rest.
+        assert!(share_rules(&on_quiet(CONTRACT, &apart)).is_empty());
+
+        // 20 ms in 20 ms: the whole CPU.
+        let full = apart.replace("core: 2, budget: 2ms", "core: 2, budget: 20ms");
+        let found = share_rules(&with(&full, hosts::model("6.8.0-rt", true, -1)));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].starts_with("best-effort-starved: real-time work on CPU 2 can take"),
+            "{found:?}"
+        );
+        // The same plan with the limit on: not starved, but cut short.
+        let found = share_rules(&with(&full, hosts::model("6.8.0-rt", true, 950_000)));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].starts_with("rt-throttle-engages: real-time work on CPU 2"),
+            "{found:?}"
+        );
+        // A 6.12 kernel's server keeps a share for best-effort work.
+        assert!(share_rules(&with(&full, hosts::model("6.12.0-rt", true, -1))).is_empty());
+        // The limit unread: nothing is claimed.
+        let mut unread = hosts::model("6.8.0-rt", true, -1);
+        unread = unread.replace("\"rt_runtime_us\":{\"value\":\"-1\"},", "");
+        assert!(!unread.contains("rt_runtime_us"), "{unread}");
+        assert!(share_rules(&with(&full, unread)).is_empty());
     }
 
     /// Realization map 5.3: a run's premises back a proved bound for that
