@@ -783,29 +783,36 @@ impl Host {
         Blocking { name, longest }
     }
 
+    /// The interrupts on one real-time CPU, above everything: the platform
+    /// file's rows, each a load of its own, else the `--host` term.
+    pub fn interrupt_loads(&self) -> Vec<Load> {
+        if !self.platform_interrupts.is_empty() {
+            return self.platform_interrupts.clone();
+        }
+        vec![load(
+            "interrupts",
+            &self.terms.interrupts,
+            "interrupt time on the CPU: measure it with `rtla osnoise` and state \
+             `terms.interrupts`",
+        )]
+    }
+
+    /// Whether the kernel has a deadline server for ordinary work on each CPU
+    /// (6.12 and later).
+    pub fn has_fair_server(&self) -> bool {
+        self.release().is_some_and(|r| r >= (6, 12))
+    }
+
     /// What delays every thread again and again, except the throttle.
     pub fn loads(&self) -> Vec<Load> {
-        let mut out = vec![
-            load(
-                "interrupts",
-                &self.terms.interrupts,
-                "interrupt time on the CPU: measure it with `rtla osnoise` and state \
-                 `terms.interrupts`",
-            ),
-            load(
-                "the middleware's threads",
-                &self.terms.middleware_threads,
-                "CPU time of the middleware's own threads, which have their node's priority: \
-                 `terms.middleware_threads`",
-            ),
-        ];
-        // The platform file's interrupt rows, each a load of its own, in
-        // place of the one `--host` term none stated.
-        if !self.platform_interrupts.is_empty() {
-            out.remove(0);
-            out.splice(0..0, self.platform_interrupts.iter().cloned());
-        }
-        if self.release().is_some_and(|r| r >= (6, 12)) {
+        let mut out = self.interrupt_loads();
+        out.push(load(
+            "the middleware's threads",
+            &self.terms.middleware_threads,
+            "CPU time of the middleware's own threads, which have their node's priority: \
+             `terms.middleware_threads`",
+        ));
+        if self.has_fair_server() {
             let (cost, period) = FAIR_SERVER;
             out.push(Load {
                 name: FAIR_SERVER_NAME.into(),
