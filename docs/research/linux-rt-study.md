@@ -24,6 +24,7 @@ raw output. Every "longest" below is the largest value seen, never a proven limi
 | Can that be guaranteed? | Not yet. One fact is missing: how long the middleware can hold a lock | 6, 9 |
 | `SCHED_FIFO` or `SCHED_DEADLINE`? | `SCHED_FIFO`. Reservations gave up most of the benefit on stock `rclcpp` | 8 |
 | Does play_launch disturb the nodes it watches? | It did, three times. All three were found by these measurements and fixed | 7 |
+| What makes a large launch heavy on a small computer? | The number of processes, not how fast they are started | 8 |
 | Do the built-in priority rules find a schedule that works? | Not always: each fails a small system that the other schedules | 8 |
 
 ## 2. The laptop
@@ -263,6 +264,12 @@ The longest holds seen, one full run per DDS, in us
 
 With a cold cache, ordinary threads: 162 ns and 116 ns.
 
+On another host the same change cost more (Threadripper 7960X, 6.8, not real-time, warm
+cache, [source](../design/linux-guarantee-chain.md)): 77 ns for ordinary threads and
+142 ns for unplanned real-time ones on the watched CPU, 30 ns and 96 ns with another CPU
+watched. That run did not have the 1 s pause described in section 10, so its baseline may
+read slow and the added cost low.
+
 **The CPU watch counts a node's first 5 s as unplanned**, since it learns the plan at its
 second reading. That explained 1.9 s of unnamed real-time work in one partition run,
 which looked like a leak in the partition and was very likely the nodes themselves: 8
@@ -317,6 +324,26 @@ periodic task, and an `rclcpp` executor is an event loop. One run per arm.
 
 Each rule breaks a system that the other schedules, and nothing repairs the plan. The
 answer is [linux-rt-mapper.md](../design/linux-rt-mapper.md).
+
+### How many processes start at once
+
+Autoware on an AGX Orin (12 cores, 64 GiB), 84 composables, 2026-08-16
+([phase 61](../roadmap/phase-61-edge-startup-storm.md),
+[guide](../guide/edge-machines.md)):
+
+| | `isolated`: a process per composable | `observable`: a process per container |
+|---|---|---|
+| Processes | 144 | 60 |
+| Startup | 10.7 s | 8.4 s |
+| Most tasks ready to run | 506 | 128 |
+| Highest load average (1 min) | 190 | 45 |
+| Memory taken | 3.5 GiB | 1.4 GiB |
+
+The launch that was first reproduced reached 484 ready tasks and a load of 203, and used
+85% of all 12 cores for 49 s. Starting the processes 12 at a time did not help: it took
+23.8 s instead of 10.6 s for 10% fewer ready tasks. The number of processes is what costs.
+`isolated` buys fault containment for that price: a crash takes down one composable and not
+its whole container. No real-time latency was measured here.
 
 ## 9. What stands between this and a guarantee
 
