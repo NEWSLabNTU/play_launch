@@ -270,10 +270,36 @@ only the building of that is Linux's.
    30 nodes on three CPUs took 2.5 s. Larger systems and more CPUs were not compared.
 3. **Never worse.** A system whose starting order meets its limits keeps it exactly.
    The existing plan snapshots pin this.
-4. **On the laptop.** Systems A and B as real nodes with known costs, `chain_aware`
-   against `response_time`, 20 minutes each. In A the controller must miss its
-   10 ms with the first and not with the second. The baseline must miss, or the
-   run is inconclusive.
+4. **On the laptop** (S8, done). Two systems as real nodes with known costs, 20 minutes a run
+   (`just mapper` in `examples/rt_av_demo`). The rule that breaks a system must miss a
+   limit there, or the run is inconclusive; `response_time` must miss none.
+   - System A: `chain_aware`, which must miss the controller's 10 ms, and
+     `response_time`.
+   - System B with other numbers: the other node at 33 Hz with 60 ms allowed, and 45 ms
+     for the chain. `deadline_monotonic`, which must miss the chain's 45 ms,
+     `chain_aware`, which keeps both limits, and `response_time`. The last two give
+     the same plan, which the script checks and then runs once.
+
+   Section 1's B cannot miss on a machine. Its chain and its other node both run at
+   10 Hz, so that node delays the chain at most once a period: in an exact simulation
+   over every phase the chain takes at most 37 ms of its 70 under `deadline_monotonic`.
+   The 84 ms of section 1 is an upper bound that never occurs. At 33 Hz every phase
+   between the two occurs each second, and the chain takes 49 ms. B stays as it is in
+   the unit tests, which compare bounds.
+
+   **Result** (2026-12-25, [output](../reports/rt-laptop/data/mapper-on-nodes.txt)).
+   Longest response in ms, and how many jobs missed their limit:
+
+   | | Other node: longest, limit | Chain: longest, limit | Missed |
+   |---|---|---|---|
+   | A, `chain_aware` | **32.8**, 10 | 35.3, 200 | 47,540 of 118,850 |
+   | A, `response_time` | 2.1, 10 | 45.6, 200 | 0 |
+   | B, `deadline_monotonic` | 14.3, 60 | **49.6**, 45 | 4,753 of 11,882 |
+   | B, `chain_aware` and `response_time` | 39.4, 60 | 25.3, 45 | 0 |
+
+   The missed jobs of A are 11,885 that ended late and 35,655 releases that never ran,
+   since the job before them was still waiting. The first 10 s and the last 1 s of every
+   run are left out alike. No job took longer than `check --explain` says it can.
 5. **Certificates.** Each new form is run through `rta-check` with a case that must
    be refused beside each that must pass.
 
@@ -299,17 +325,18 @@ only the building of that is Linux's.
 | S5 (done) | Placement (steps 2 and 6), `isolated_cpus` read | S1 |
 | S6 (done) | Host terms from the platform file, in `check` and in the search | nothing |
 | S7 | Certificates for message-released callbacks (done), tails (rlm v0.3.69), a lock whose takers share a level (rlm v0.3.70), and locks with a protocol once a user states one | S4, section 6 |
-| S8 | The laptop comparison | S1 |
+| S8 (done) | The laptop comparison: section 5, item 4 | S1 |
 
 S1 and S8 answer the main question early: does a searched order beat the rules on a
-real machine?
+real machine? It does, on the two systems of section 5.
 
 ## 8. Decisions
 
 Taken in the review of 2026-12-25 (PR #230):
 
 1. **Opt in.** `chain_aware` stays the recommended rule until S8 shows on real nodes
-   that the searched order wins.
+   that the searched order wins. **S8 has shown it** on two small systems, each on one
+   CPU of one laptop. Whether `response_time` becomes the recommended rule is open.
 2. **`priority_assignment: response_time`**, handled before the registry lookup, as
    section 4 says.
 3. **It replaces #46's W3 and W5.** Of W3's `deadline_decomposition` mapper, the split
