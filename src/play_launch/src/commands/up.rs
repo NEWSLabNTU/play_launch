@@ -991,6 +991,17 @@ pub(crate) async fn play(
         }
         warn!("{RULE}: {}", found.message());
     }
+    // #265: a warning also under strict. Every priority is as planned, and a
+    // contract may accept the wait (`deviations:`), which a model does not say.
+    for found in model_plan.iter().flat_map(|plan| {
+        plan.servers_below_clients(
+            &system_model,
+            container_mode == crate::cli::options::ContainerMode::Isolated,
+        )
+    }) {
+        use ros_launch_resolve::ros::server_below_client::RULE;
+        warn!("{RULE}: {}", found.message());
+    }
     let mut pure_node_contexts = prepare_node_contexts_from_model(
         &system_model,
         &node_log_dir,

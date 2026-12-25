@@ -115,7 +115,11 @@ fn may_share_memory(env: &impl Fn(&str) -> Option<String>) -> bool {
 }
 
 /// The process a node runs in, by the name of its container or its own.
-fn process_of<'m>(model: &'m SystemModel, node: &'m str, per_composable: bool) -> &'m str {
+pub(super) fn process_of<'m>(
+    model: &'m SystemModel,
+    node: &'m str,
+    per_composable: bool,
+) -> &'m str {
     match model
         .structure
         .nodes
