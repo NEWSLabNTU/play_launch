@@ -1635,6 +1635,21 @@ container each of its callbacks has a time of its own
 ([2.11](#211-the-most-urgent-callback-first)); a node with its own `main()` has
 one for all of them, since rclcpp may pick any first.
 
+**A measured budget is not the whole cost.** After a callback an executor, rclcpp's or
+play_launch's, rebuilds its wait set, waits, and picks the next one. A bound, a proved
+one too, holds only if the `budget` covers that work. One from `play_launch measure` does
+not cover all of it:
+
+- For a path that a message triggers it holds the time from the take to the publish. What
+  the callback does after its publish, and all of the executor's work, is left out.
+- For a timer's path it holds the callback and the rebuilding, up to the next wait. The
+  wait's own CPU time and the picking are left out.
+
+How much that is has not been measured yet (#280). Until it is charged, give a `budget`
+some room above the measured maximum. With interception on, a run compares each
+callback's CPU time up to the next wait with the budget (`rt_budget_exceeded`), so that a
+budget that is too low by more than the last part shows.
+
 Taken as given, and printed below the table: callbacks do not block, a node has
 one executor thread, publishes once per run, and has no callback the contract
 does not state. The last is never quite true: every rclcpp node also answers its
@@ -1656,8 +1671,9 @@ held a callback for 692 ms.
   certificate (`--certificates <file>`, rlm's `rta-check` format) and has
   rlm's Lean checker judge it: give it with `--lean <rlm's proofs/
   directory>` after `lake build rta-check` there, or `check` uses the one
-  built in the pinned rlm checkout. A bound it accepts reads `proved (R1):
-  rlm's Lean checker accepted its certificate`. With no checker, the table
+  built in the pinned rlm checkout. A bound it accepts reads `proved (R1), given
+  that the stated costs include the executor's work between callbacks: rlm's Lean
+  checker accepted its certificate`. With no checker, the table
   says the plan's certificates were not checked, and the bound reads `not
   yet proved (R1)`: the word "proved" never stands alone for a bound Lean
   did not judge. A claim the checker does not accept is an error,
