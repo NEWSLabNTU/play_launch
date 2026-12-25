@@ -1,0 +1,81 @@
+rt_av_demo, chain on CPU 4, 20 minutes per run, play_launch 96a5cb72 (same source tree as 0690374e on main)
+
+arm isolcpus isolated 4-9 | nouveau False | commit 96a5cb72 | demo-isolcpus-20261225-010541
+lidar: group 00.slice/session-2.scope threads (class, priority, cpus): {('FIFO', '30', '4'): 15}
+detect: group 00.slice/session-2.scope threads (class, priority, cpus): {('FIFO', '20', '4'): 15}
+brake: group 00.slice/session-2.scope threads (class, priority, cpus): {('FIFO', '25', '4'): 15}
+load exit 0 | interrupts on CPU 4 per s: 880
+ms, the first 5 s left out; scans without a brake_cmd: 1
+  data age at brake_cmd (scan published to it)   n  59716 p50  11.128 p99  11.374 p99.9  11.438 max  11.486
+  detect response (scan to obstacles published)  n  59716 p50   8.081 p99   8.294 p99.9   8.348 max   8.396
+  brake response (obstacles to brake_cmd)        n  59716 p50   3.047 p99   3.083 p99.9   3.102 max   3.202
+  /safety/brake callback 5915d5099a30 start to e n 119432 p50   0.004 p99   0.010 p99.9   0.016 max   0.039
+  /safety/brake callback 5915d5099a30 late start n 119432 p50   0.025 p99   0.054 p99.9   0.056 max   0.092
+  /safety/lidar callback 5b627ced2780 start to e n  59717 p50   2.027 p99   2.050 p99.9   2.071 max   2.145
+  /safety/lidar callback 5b627ced2780 late start n  59717 p50   0.048 p99   0.061 p99.9   0.067 max   0.132
+  play_launch's own age: /safety/brake_cmd samples 59952 p99 11.658 max (start-up included) 11.658
+  play_launch's own age: /safety/obstacles samples 59952 p99 8.498 max (start-up included) 8.498
+premises: held
+health: ['monitor_late', 'param_unchecked', 'premise_failed', 'rt_foreign_thread', 'rt_host', 'self_cost', 'silent', 'swapping']
+kernel log lines: 0
+finished
+
+arm isolcpus isolated 4-9 | nouveau False | commit 96a5cb72 | demo-isolcpus-20261225-012629
+lidar: group 00.slice/session-2.scope threads (class, priority, cpus): {('FIFO', '30', '4'): 15}
+detect: group 00.slice/session-2.scope threads (class, priority, cpus): {('FIFO', '20', '4'): 15}
+brake: group 00.slice/session-2.scope threads (class, priority, cpus): {('FIFO', '25', '4'): 15}
+load exit 0 | interrupts on CPU 4 per s: 833
+ms, the first 5 s left out; scans without a brake_cmd: 1
+  data age at brake_cmd (scan published to it)   n  59717 p50  11.123 p99  11.324 p99.9  11.425 max  11.890
+  detect response (scan to obstacles published)  n  59718 p50   8.076 p99   8.257 p99.9   8.329 max   9.129
+  brake response (obstacles to brake_cmd)        n  59717 p50   3.047 p99   3.084 p99.9   3.109 max   3.152
+  /safety/brake callback 59f757fd7a30 start to e n 119435 p50   0.003 p99   0.004 p99.9   0.006 max   0.012
+  /safety/brake callback 59f757fd7a30 late start n 119435 p50   0.882 p99   1.854 p99.9   2.069 max   2.520
+  /safety/lidar callback 5dd6c0ab7780 start to e n  59718 p50   2.027 p99   2.051 p99.9   2.065 max   2.174
+  /safety/lidar callback 5dd6c0ab7780 late start n  59718 p50   0.049 p99   0.060 p99.9   0.065 max   0.084
+  play_launch's own age: /safety/brake_cmd samples 59954 p99 11.89 max (start-up included) 11.89
+  play_launch's own age: /safety/obstacles samples 59955 p99 9.129 max (start-up included) 9.129
+premises: held
+health: ['monitor_late', 'param_unchecked', 'premise_failed', 'rt_host', 'self_cost', 'silent', 'swapping']
+kernel log lines: 0
+finished
+
+arm partition isolated  | nouveau False | commit 96a5cb72 | demo-partition-20261225-085655
+lidar: group 0::/play_launch-1000-0 threads (class, priority, cpus): {('FIFO', '30', '4'): 15}
+detect: group 0::/play_launch-1000-0 threads (class, priority, cpus): {('FIFO', '20', '4'): 15}
+brake: group 0::/play_launch-1000-0 threads (class, priority, cpus): {('FIFO', '25', '4'): 15}
+load exit 0 | interrupts on CPU 4 per s: 1050
+ms, the first 5 s left out; scans without a brake_cmd: 0
+  data age at brake_cmd (scan published to it)   n  59723 p50  11.124 p99  11.248 p99.9  11.402 max  11.949
+  detect response (scan to obstacles published)  n  59723 p50   8.076 p99   8.164 p99.9   8.304 max   8.610
+  brake response (obstacles to brake_cmd)        n  59723 p50   3.048 p99   3.084 p99.9   3.111 max   3.339
+  /safety/brake callback 6218d2319940 start to e n 119446 p50   0.003 p99   0.005 p99.9   0.008 max   0.013
+  /safety/brake callback 6218d2319940 late start n 119446 p50   1.143 p99   1.277 p99.9   1.467 max   2.121
+  /safety/lidar callback 5bce88eb9780 start to e n  59723 p50   2.026 p99   2.052 p99.9   2.062 max   2.086
+  /safety/lidar callback 5bce88eb9780 late start n  59723 p50   0.016 p99   0.051 p99.9   0.058 max   0.066
+  play_launch's own age: /safety/brake_cmd samples 59958 p99 11.949 max (start-up included) 11.949
+  play_launch's own age: /safety/obstacles samples 59958 p99 8.809 max (start-up included) 8.809
+premises: held
+health: ['monitor_late', 'param_unchecked', 'premise_failed', 'rt_host', 'self_cost', 'silent', 'swapping']
+kernel log lines: 6
+finished
+
+arm partition isolated  | nouveau False | commit 96a5cb72 | demo-partition-20261225-091743
+lidar: group 0::/play_launch-1000-0 threads (class, priority, cpus): {('FIFO', '30', '4'): 15}
+detect: group 0::/play_launch-1000-0 threads (class, priority, cpus): {('FIFO', '20', '4'): 15}
+brake: group 0::/play_launch-1000-0 threads (class, priority, cpus): {('FIFO', '25', '4'): 15}
+load exit 0 | interrupts on CPU 4 per s: 1092
+ms, the first 5 s left out; scans without a brake_cmd: 0
+  data age at brake_cmd (scan published to it)   n  59712 p50  11.132 p99  11.370 p99.9  11.418 max  11.591
+  detect response (scan to obstacles published)  n  59712 p50   8.084 p99   8.294 p99.9   8.329 max   8.360
+  brake response (obstacles to brake_cmd)        n  59712 p50   3.048 p99   3.077 p99.9   3.096 max   3.510
+  /safety/brake callback 5b1f5c232a30 start to e n 119423 p50   0.004 p99   0.006 p99.9   0.011 max   0.019
+  /safety/brake callback 5b1f5c232a30 late start n 119423 p50   0.013 p99   0.023 p99.9   0.052 max   0.058
+  /safety/lidar callback 6155df00b780 start to e n  59712 p50   2.026 p99   2.049 p99.9   2.057 max   2.079
+  /safety/lidar callback 6155df00b780 late start n  59712 p50   0.015 p99   0.049 p99.9   0.055 max   0.066
+  play_launch's own age: /safety/brake_cmd samples 59947 p99 12.496 max (start-up included) 12.936
+  play_launch's own age: /safety/obstacles samples 59947 p99 9.717 max (start-up included) 9.717
+premises: held
+health: ['monitor_late', 'param_unchecked', 'premise_failed', 'rt_host', 'self_cost', 'silent', 'swapping']
+kernel log lines: 2
+finished
