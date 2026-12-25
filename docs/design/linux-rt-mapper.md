@@ -138,7 +138,9 @@ since each gets one priority and one CPU.
 2. **Place.** CPUs come from `resources.isolated_cpus`. An override's `core` is
    fixed, and a unit is always given exactly one CPU. Units are placed one after
    another, the one with the least slack first, each where the analysis of the plan so
-   far keeps the most room. (The first design kept the units of a chain together by a
+   far keeps the most room: the most for the limit with the least, then for the next,
+   and so on. (By the least alone, a unit that does not touch that limit went to a full
+   CPU beside an empty one, #294.) (The first design kept the units of a chain together by a
    rule. The analysis already charges a hop to another CPU its jitter, so it decides.)
    A CPU with its SMT sibling online, or of another core type, is not avoided here: the
    search does not read which cores a host has. `check --host` reports it.
