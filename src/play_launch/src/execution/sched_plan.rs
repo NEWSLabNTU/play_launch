@@ -299,6 +299,30 @@ impl SchedPlan {
         })
     }
 
+    /// Real-time nodes that wait for a service of a less urgent one, or of one
+    /// no contract names (`server-below-client`, #265).
+    pub fn servers_below_clients(
+        &self,
+        model: &ros_launch_manifest_model::SystemModel,
+        process_per_composable: bool,
+    ) -> Vec<ros_launch_resolve::ros::server_below_client::Found> {
+        use ros_launch_resolve::ros::server_below_client::{Level, find};
+        let levels = self.real_time_nodes().map(|(node, t)| {
+            let reserved = t.reservation.is_some();
+            let level = Level {
+                priority: (!reserved).then_some(t.priority.into()),
+                cpu: match t.cpus.as_ref().map(|c| c.cpus()) {
+                    Some([cpu]) if !reserved => Some(*cpu),
+                    _ => None,
+                },
+            };
+            (node, level)
+        });
+        let mut found = find(model, &levels.collect(), process_per_composable);
+        found.retain(|f| f.blocking);
+        found
+    }
+
     /// The CPUs the real-time nodes are confined to; `None` when one is not.
     pub fn real_time_cpus(&self) -> Option<BTreeSet<u32>> {
         let mut out = BTreeSet::new();

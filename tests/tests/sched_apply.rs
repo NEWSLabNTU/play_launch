@@ -2288,6 +2288,79 @@ fn nodes_that_can_invert_over_shared_memory_are_named_before_a_run() {
     }
 }
 
+/// #265: a real-time node waits for a service of a less urgent one. `check`
+/// and `launch` name both before the run; with the priorities the other way
+/// round neither does.
+#[test]
+fn a_real_time_client_of_a_less_urgent_server_is_named_before_a_run() {
+    let env = fixtures::install_env();
+    let work = tempfile::TempDir::new().unwrap();
+    let file = |name: &str, text: &str| {
+        let path = work.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let launch = file(
+        "pair.launch.xml",
+        "<launch><node pkg=\"demo_nodes_cpp\" exec=\"talker\" name=\"client\"/>\
+         <node pkg=\"demo_nodes_cpp\" exec=\"listener\" name=\"server\"/></launch>",
+    );
+    file(
+        "pair.contract.yaml",
+        "nodes:\n  /client: { cli: { ask: { call: blocking, timeout: 50ms, \
+         on_timeout: { retry: { attempts: 1 } } } } }\n  \
+         /server: { srv: { ask: {} } }\nservices:\n  \
+         /ask: { type: std_srvs/srv/Trigger, server: [/server/ask], client: [/client/ask] }\n",
+    );
+    let plan = |client: i32, server: i32| {
+        file(
+            "pair.system.posix.yaml",
+            &format!(
+                "target: posix\npriority_assignment: manual\noverrides:\n  \
+                 client: {{ sched_class: SCHED_FIFO, priority: {client}, core: 0 }}\n  \
+                 server: {{ sched_class: SCHED_FIFO, priority: {server}, core: 0 }}\n"
+            ),
+        )
+    };
+    let command = |verb: &str, sched: &std::path::Path| {
+        let mut cmd = fixtures::play_launch_cmd(&env);
+        cmd.current_dir(work.path())
+            .arg(verb)
+            .arg("--sched")
+            .arg(sched)
+            .arg(&launch);
+        cmd
+    };
+    let named = |text: &str| {
+        text.lines().any(|l| {
+            l.contains("server-below-client")
+                && l.contains("/client (priority 30) waits for /ask of /server")
+                && l.contains("only priority 20")
+        })
+    };
+    let checked = |sched: &std::path::Path| {
+        let out = command("check", sched).output().expect("run check");
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+    };
+    let text = checked(&plan(20, 30));
+    assert!(!text.contains("server-below-client"), "{text}");
+    let sched = plan(30, 20);
+    let text = checked(&sched);
+    assert!(named(&text), "{text}");
+
+    let log = work.path().join("play_log/latest/play_launch.log");
+    let mut cmd = command("launch", &sched);
+    cmd.args(["--disable-all", "--sched-apply", "warn"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let _proc = ManagedProcess::spawn(&mut cmd).expect("spawn play_launch");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !std::fs::read_to_string(&log).is_ok_and(|t| named(&t)) {
+        assert!(std::time::Instant::now() < deadline, "launch did not warn");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 /// #46: `response_time` gives each real-time node a CPU of `isolated_cpus`,
 /// and never puts two on one that may share Fast DDS's memory. With a CPU
 /// too few `strict` refuses before anything starts.

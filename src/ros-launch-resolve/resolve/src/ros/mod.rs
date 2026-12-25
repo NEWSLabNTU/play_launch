@@ -38,6 +38,7 @@ pub mod sched_loader;
 pub mod sched_place;
 pub mod sched_rta;
 pub mod sched_search;
+pub mod server_below_client;
 pub mod shm_inversion;
 pub mod silence_margins;
 pub mod supervision;

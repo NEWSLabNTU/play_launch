@@ -452,13 +452,12 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
         }
         index.merge_diagnostics.extend(responses.diagnostics());
         if matches!(derived.target.as_str(), "posix" | "native") {
-            index
-                .merge_diagnostics
-                .extend(crate::ros::shm_inversion::check(
-                    &crate::ros::sched_derive::pre_sched_model(&dump, Some(&index)),
-                    &derived.plan,
-                    inputs.process_per_composable,
-                ));
+            use crate::ros::{server_below_client, shm_inversion};
+            let model = crate::ros::sched_derive::pre_sched_model(&dump, Some(&index));
+            let (plan, own) = (&derived.plan, inputs.process_per_composable);
+            let found = &mut index.merge_diagnostics;
+            found.extend(shm_inversion::check(&model, plan, own));
+            found.extend(server_below_client::check(&model, plan, own));
         }
         index
             .merge_diagnostics

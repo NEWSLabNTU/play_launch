@@ -1487,6 +1487,16 @@ preempted by any other, so its wait has no bound. Both, and a lock with no
 `longest` was charged once whatever the lock, which is sound only for the
 first two.)
 
+**Do not let a real-time node wait for a less urgent one.** While a callback waits for
+a service, everything that runs before the server delays the client too, and the
+client's own priority does not help. `check` and `launch` warn
+(`server-below-client`) where a real-time client with `call: blocking` has a server
+that is less urgent, is not real-time, or is in no contract. Give the server a priority
+above its client's, or send the request and take the answer in another callback
+(`call: async`). A client whose contract does not state `call` gets an info that asks
+for it. It stays a warning under `--sched-apply strict`. A client that no contract
+names is not found.
+
 **With Fast DDS, turn its shared memory off for a real-time system.** Fast DDS
 passes messages between nodes on one machine through shared memory. The locks in
 it are shared between the nodes, with no priority inheritance: a node that is
@@ -1592,6 +1602,11 @@ that a message releases has none either: the thread that receives the message is
 reserved, and nothing bounds yet how long it waits below the reservations (#263). Each
 reservation delays the fixed-priority threads by its runtime in every period.
 
+**A callback that waits for a service has no bound.** Where a contract says `call:
+blocking` on a client, its node, the nodes its messages release and the less urgent
+nodes on its CPU are NOT BOUNDED: the wait is no execution time, so no `budget` holds
+it. (Until 2026-12-25 the wait was left out and a bound was given, which was too low.)
+
 **Without a PREEMPT_RT kernel nothing is bounded**, whatever you measured: such a
 kernel can hold a CPU for as long as it likes. The time the known facts give is
 still worth reading there.
@@ -1610,8 +1625,8 @@ client's response callback runs on its node's thread, released by each run of
 a server of its service and the client's link's `max_transport` after it, so
 a server outside the launch tree or a client with no link leaves it without a
 bound. With several clients of one server each client counts every answer,
-which makes its bound loose but never wrong; a callback that waits for a
-response on its own executor blocks, and that wait is not counted. A composable is analysed on its container's
+which makes its bound loose but never wrong. A callback that waits for the
+response (`call: blocking`) has no bound. A composable is analysed on its container's
 thread, or on one of its own with `--container-mode isolated`. In play_launch's
 container each of its callbacks has a time of its own
 ([2.11](#211-the-most-urgent-callback-first)); a node with its own `main()` has

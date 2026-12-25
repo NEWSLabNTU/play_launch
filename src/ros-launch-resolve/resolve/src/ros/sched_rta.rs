@@ -31,7 +31,7 @@ use super::{
 use ros_launch_manifest_check::{Diagnostic, Severity};
 use ros_launch_manifest_sched::{ResolvedTask, ResolvedTaskTable, posix::PosixAffinity};
 use ros_launch_manifest_types::{
-    ChainRoute, EffectiveTrigger, bound::spelled, field_table::Context,
+    CallMode, ChainRoute, EffectiveTrigger, bound::spelled, field_table::Context,
 };
 use ros_launch_rt_engine::{
     Arrival, Callback, Core, Dispatch, Fact, Load, Ns, Outcome, Release, Share, Thread, Verdict,
@@ -136,8 +136,8 @@ pub const CLIENT_RESPONSE_PREMISE: &str = "a client's response callback is relea
     with several clients of one server its bound counts responses meant for the others";
 
 /// What a client's response callback does not cover (GitHub #35).
-pub const CLIENT_BLOCKING_PREMISE: &str = "a callback that calls a service and waits for the \
-    response on its own executor blocks, and that wait is not counted";
+pub const CLIENT_BLOCKING_PREMISE: &str = "a callback waits for a service's response only \
+    where its contract says `call: blocking`, which gets no bound";
 
 fn up(ms: f64) -> Ns {
     (ms * MS).ceil() as Ns
@@ -865,6 +865,33 @@ impl<'a> Builder<'a> {
         self.ranks.get(node, &at)
     }
 
+    /// The services and actions whose answer a callback of `node` waits for
+    /// (`call: blocking`), each as what is missing for a bound (#265). The wait
+    /// is no execution time, so no budget holds it, and a thread that sleeps
+    /// partway through a callback can delay the threads below it by more than
+    /// its execution time says.
+    fn waits(&self, node: &str) -> Vec<String> {
+        let what = |ep: &str| {
+            format!(
+                "how long {node} waits for the answer of `cli.{ep}`: its contract says \
+                 `call: blocking`, and a wait inside a callback is not analysed"
+            )
+        };
+        let clients = self.graph.nodes.get(node).map(|n| &n.clients);
+        let services = clients
+            .into_iter()
+            .flatten()
+            .filter(|(_, p)| p.call == Some(CallMode::Blocking))
+            .map(|(ep, _)| what(ep));
+        let actions = self.index.actions.values().flat_map(|a| &a.client_calls);
+        let actions = actions
+            .filter(|(_, c)| **c == CallMode::Blocking)
+            .filter_map(|(r, _)| r.rsplit_once('/'))
+            .filter(|(n, _)| *n == node)
+            .map(|(_, ep)| what(ep));
+        services.chain(actions).collect()
+    }
+
     /// The process whose executor runs `node`.
     fn executor(&self, node: &str) -> String {
         match self.index.executor_of.get(node) {
@@ -1063,6 +1090,7 @@ impl<'a> Builder<'a> {
                      several is not analysed"
                 ));
             }
+            missing.extend(self.waits(node));
             if callbacks.is_empty() && !is_container {
                 missing.insert(format!(
                     "the callbacks of {node}: no contract states a path of it"
@@ -1308,7 +1336,7 @@ impl<'a> Builder<'a> {
                 .iter()
                 .map(|c| format!("{node}/{}", c.name))
                 .collect();
-            let mut missing = Vec::new();
+            let mut missing = self.waits(node);
             if callbacks.len() != 1 {
                 missing.push(format!(
                     "one callback per reservation: {node} runs {} under one, so their runs \
@@ -2973,7 +3001,10 @@ overrides:
         assert_eq!(ms(&r, "/brake"), Some(16.0));
         let t = r.render();
         assert!(t.contains("responses meant for the others"), "{t}");
-        assert!(t.contains("that wait is not counted"), "{t}");
+        assert!(
+            t.contains("only where its contract says `call: blocking`"),
+            "{t}"
+        );
         assert!(!t.contains("a client's callbacks are not analysed"), "{t}");
 
         // No link: the response leg is unstated.
@@ -2999,6 +3030,67 @@ overrides:
             "{:?}",
             missing(&r, "/brake")
         );
+    }
+
+    /// #265: a callback that waits for a service holds its thread meanwhile, so
+    /// neither its node, nor one its messages release, nor a less urgent one on
+    /// the CPU has a bound. A more urgent one keeps its own, and so does every
+    /// node where the call is `async` or not stated.
+    #[test]
+    fn a_blocking_call_leaves_its_node_and_those_below_without_a_bound() {
+        let with = |call: &str| {
+            CONTRACT.replace(
+                "    sub: { scan: { link: local } }",
+                &format!(
+                    "    sub: {{ scan: {{ link: local }} }}\n    cli: {{ ask: {{ {call} link: local }} }}"
+                ),
+            ) + "services:\n  /ask: { type: std_srvs/srv/Trigger, server: [lidar/ask], \
+                 client: [detect/ask] }\n"
+        };
+        let with = |call: &str| {
+            with(call).replace(
+                "  lidar:\n    pub: { scan: {} }",
+                "  lidar:\n    pub: { scan: {} }\n    srv: { ask: { arrival_curve: { min_interarrival: 100ms } } }",
+            )
+        };
+        let r = on_quiet(&with("call: blocking, timeout: 1ms,"), PLAN);
+        assert!(ms(&r, "/lidar").is_some());
+        for node in ["/detect", "/brake"] {
+            assert!(
+                missing(&r, node).iter().any(|m| m.contains("cli.ask")),
+                "{node}: {:?}",
+                r.paths
+                    .iter()
+                    .map(|p| (&p.node, &p.outcome))
+                    .collect::<Vec<_>>()
+            );
+        }
+        // /tick is only below detect: no message connects them.
+        let tick = |call: &str| {
+            let launch = LAUNCH.replace(
+                "</launch>",
+                r#"<node pkg="p" exec="tick" name="tick"/></launch>"#,
+            );
+            let contract = with(call).replace(
+                "event_chains:",
+                "  tick:\n    pub: { t: {} }\n    paths:\n      \
+                 t: { trigger: { timer: { rate: 10Hz } }, output: [t] }\nevent_chains:",
+            );
+            let plan = format!(
+                "{PLAN}  tick: {{ sched_class: SCHED_FIFO, priority: 15, core: 2, budget: 1ms }}\n"
+            );
+            let host = [hosts::model("6.8.0-rt", true, -1), QUIET.to_string()];
+            let host: Vec<&str> = host.iter().map(String::as_str).collect();
+            ms(&run(&launch, &contract, &plan, &host, false), "/tick")
+        };
+        assert_eq!(tick("call: blocking,"), None);
+        for call in ["call: async,", ""] {
+            assert!(
+                ms(&on_quiet(&with(call), PLAN), "/brake").is_some(),
+                "{call}"
+            );
+            assert!(tick(call).is_some(), "{call}");
+        }
     }
 
     /// #98: nodes whose plan gives several CPUs are a cluster, analysed by
