@@ -208,7 +208,13 @@ pub struct PathStats {
     /// take to the publish alone, which `cost` was before. `None` for a timer
     /// path, and for an input path whose `cost` is still that.
     pub until_publish: Option<Dist>,
+    /// The one callback the path runs in, when the run shows exactly one: its
+    /// process, what starts it, and its timer or subscription. `None` when it
+    /// shows several or none.
+    pub callback: Option<Box<Callback>>,
 }
+
+pub type Callback = (String, u8, u64);
 
 /// Why a declared path produced no number — each of these is reported rather
 /// than omitted, because an omission reads as "costs nothing".
@@ -465,6 +471,7 @@ fn measure_one(run: &Run, spec: &PathSpec, by_name: &HashMap<&str, u64>) -> Outc
     let until_publish = dist(&costs);
     let callbacks = message_callbacks(run, spec, &in_hashes);
     let between = between(callbacks.iter().copied());
+    let callback = only_callback(callbacks.iter().copied());
     let mut whole: Vec<u64> = callbacks
         .into_iter()
         .filter(|j| j.c <= j.e + CLOCK_SKEW_TOLERANCE_NS)
@@ -487,7 +494,16 @@ fn measure_one(run: &Run, spec: &PathSpec, by_name: &HashMap<&str, u64>) -> Outc
         timer_published: None,
         until_publish: recorded.then_some(until_publish),
         between,
+        callback,
     })
+}
+
+fn only_callback<'a>(jobs: impl Iterator<Item = &'a JobRecord>) -> Option<Box<Callback>> {
+    let all: std::collections::BTreeSet<_> = jobs.map(|j| (&j.n, j.k, j.id)).collect();
+    match Vec::from_iter(all)[..] {
+        [(n, k, id)] => Some(Box::new((n.clone(), k, id))),
+        _ => None,
+    }
 }
 
 fn between<'a>(jobs: impl Iterator<Item = &'a JobRecord>) -> Option<Dist> {
@@ -753,6 +769,7 @@ fn measure_timer(run: &Run, spec: &PathSpec, by_name: &HashMap<&str, u64>) -> Ou
         timer_published: Some(published),
         until_publish: None,
         between: between(callbacks.iter().map(|(j, _)| *j)),
+        callback: only_callback(callbacks.iter().map(|(j, _)| *j)),
     })
 }
 
@@ -776,22 +793,40 @@ fn dist(sorted: &[u64]) -> Dist {
     }
 }
 
-/// Sum of per-path maxima for one node, in microseconds: each path's callback,
-/// and the executor's work before it. The two maxima need not have come
-/// together; they could.
+/// The measured paths of a node, those that run in one callback together
+/// (#291): `detect` and `declare_lost`, both released by `/scan`, are two
+/// outcomes of one function. A path whose callback is not known stands alone.
+pub fn by_callback<'a>(results: &[&'a PathResult]) -> Vec<Vec<(&'a PathResult, &'a PathStats)>> {
+    let mut out: Vec<Vec<(&PathResult, &PathStats)>> = Vec::new();
+    for r in results {
+        let Outcome::Measured(s) = &r.outcome else {
+            continue;
+        };
+        let same = |g: &&mut Vec<(&PathResult, &PathStats)>| {
+            s.callback.is_some() && g[0].1.callback == s.callback
+        };
+        match out.iter_mut().find(same) {
+            Some(g) => g.push((r, s)),
+            None => out.push(vec![(r, s)]),
+        }
+    }
+    out
+}
+
+/// One node's budget in microseconds: the longest of each callback with the
+/// executor's work before it, summed over the node's callbacks. The two maxima
+/// need not have come together; they could.
 ///
-/// `overrides` in a platform file is keyed by node, but cost is per path. A
-/// node with two measurable paths has no single correct budget — whether both
-/// fire within one period is not knowable from a trace — so this sums them.
-/// Conservative, and the caller prints the breakdown so the assumption is
-/// visible rather than buried.
+/// `overrides` in a platform file is keyed by node, but cost is per callback. A
+/// node with two has no single correct budget — whether both run within one
+/// period is not knowable from a trace — so this sums them. Conservative, and
+/// the caller prints the breakdown so the assumption is visible rather than
+/// buried.
 pub fn node_budget_us(results: &[&PathResult]) -> Option<u64> {
-    let total: u64 = results
+    let cost = |s: &PathStats| s.cost.max + s.between.as_ref().map_or(0, |b| b.max);
+    let total: u64 = by_callback(results)
         .iter()
-        .filter_map(|r| match &r.outcome {
-            Outcome::Measured(s) => Some(s.cost.max + s.between.as_ref().map_or(0, |b| b.max)),
-            Outcome::NotMeasured(_) => None,
-        })
+        .filter_map(|g| g.iter().map(|(_, s)| cost(s)).max())
         .sum();
     (total > 0).then_some(total.div_ceil(1_000))
 }
@@ -1424,6 +1459,7 @@ mod tests {
                 timer_published: None,
                 until_publish: None,
                 between: None,
+                callback: None,
             }),
         };
         let a = mk("a", 3_000_000);
@@ -1468,6 +1504,7 @@ mod tests {
                 timer_published: None,
                 until_publish: None,
                 between: None,
+                callback: None,
             }),
         };
         assert_eq!(node_budget_us(&[&r]), Some(8_001));
@@ -1705,5 +1742,54 @@ mod tests {
         );
         assert_eq!(node_budget_us(&[r]), Some(2_060));
         assert_eq!(callbacks_of(&run, "/n"), 2);
+    }
+
+    /// #291: two paths that one subscription releases run in one callback, and
+    /// count once. With a callback each they are summed, and a run that does
+    /// not show which callback a path runs in is summed too.
+    #[test]
+    fn paths_of_one_callback_count_once() {
+        let spec = |name: &str, input: &str, output: &str| PathSpec {
+            key: format!("/n/{name}"),
+            node: "/n".into(),
+            name: name.into(),
+            inputs: vec![input.into()],
+            outputs: vec![output.into()],
+        };
+        let hear = |h: u32, s: u32, t: u32, id: u32, out: u32| {
+            format!(
+                r#"{{"r":"e","n":"/n","d":"take","h":{h},"s":{s},"ns":0,"t":{t},"c":1000,"tid":7}}
+{{"r":"e","n":"/n","d":"pub","h":{out},"s":{s},"ns":0,"t":{p},"c":2001000,"tid":7}}
+{{"r":"j","n":"/n","id":{id},"k":1,"t":{e},"e":3000000,"c":2500000,"tid":7,"w":60000}}
+"#,
+                p = t + 2_000_000,
+                e = t + 3_000_000
+            )
+        };
+        let names = "{\"r\":\"t\",\"h\":1,\"n\":\"/a\"}\n{\"r\":\"t\",\"h\":2,\"n\":\"/b\"}\n\
+                     {\"r\":\"t\",\"h\":3,\"n\":\"/out\"}\n";
+        let budget = |text: &str, specs: &[PathSpec]| {
+            let results = measure(&parse_run(text), specs);
+            let all: Vec<&PathResult> = results.iter().collect();
+            (by_callback(&all).len(), node_budget_us(&all))
+        };
+        let one = names.to_string() + &hear(1, 5, 1_000_000, 4, 3);
+        let both = [spec("p", "/a", "/out"), spec("q", "/a", "/out")];
+        assert_eq!(budget(&one, &both), (1, Some(2_560)));
+
+        let two = one.clone() + &hear(2, 6, 9_000_000, 5, 3);
+        let apart = [spec("p", "/a", "/out"), spec("q", "/b", "/out")];
+        assert_eq!(budget(&two, &apart), (2, Some(5_120)));
+
+        // Two subscriptions of one topic: which path is whose is not shown.
+        let twice = one.clone() + &hear(1, 7, 9_000_000, 5, 3);
+        assert_eq!(budget(&twice, &both), (2, Some(5_120)));
+
+        let old: String = one
+            .lines()
+            .filter(|l| !l.contains(r#""r":"j""#))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert_eq!(budget(&old, &both), (2, Some(4_000)));
     }
 }
