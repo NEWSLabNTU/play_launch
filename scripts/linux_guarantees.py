@@ -60,8 +60,14 @@ REPO_SLUG = "nano-ros-project/play_launch"
 
 
 def open_issues() -> set[int] | None:
-    """Open GitHub issues, or None where `gh` cannot say (offline, no login)."""
+    """Open GitHub issues, or None where nothing can say (offline, no login).
+
+    `gh` where it is signed in; else GitHub's REST API with `GH_TOKEN` or
+    `GITHUB_TOKEN`, which is how CI's `check` job reads them (its image has
+    no `gh`, and the workflow token with `issues: read` is enough, #286).
+    """
     import json
+    import os
     import subprocess
 
     try:
@@ -70,9 +76,36 @@ def open_issues() -> set[int] | None:
              "--json", "number"],
             capture_output=True, text=True, timeout=60, check=True,
         ).stdout
+        return {i["number"] for i in json.loads(out)}
     except (OSError, subprocess.SubprocessError):
+        pass
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if not token:
         return None
-    return {i["number"] for i in json.loads(out)}
+    import urllib.error
+    import urllib.request
+
+    found: set[int] = set()
+    for page in range(1, 21):
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{REPO_SLUG}/issues"
+            f"?state=open&per_page=100&page={page}",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "linux-guarantees-check",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                items = json.load(r)
+        except (OSError, urllib.error.URLError, ValueError):
+            return None
+        # The issues endpoint lists pull requests too.
+        found |= {i["number"] for i in items if "pull_request" not in i}
+        if len(items) < 100:
+            return found
+    return None
 
 
 def resolve(entry: dict, files: dict[Path, str], tests: set[str]) -> str | None:
@@ -333,7 +366,8 @@ def main() -> int:
     rlm = cg.tomllib.loads(source.read_text())
     issues = open_issues()
     if issues is None:
-        print("linux_guarantees: NOT CHECKED that each cell's issues are open (`gh` could not list them)")
+        print("linux_guarantees: NOT CHECKED that each cell's issues are open (neither `gh` nor a "
+              "GH_TOKEN/GITHUB_TOKEN could list them)")
     errs = check(ledger, rlm, files, tests, issues)
     if errs:
         print(f"linux_guarantees: {len(errs)} problem(s) in {LEDGER.relative_to(REPO)}, read against {source}:")
