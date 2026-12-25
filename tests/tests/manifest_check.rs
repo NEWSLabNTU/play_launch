@@ -2348,8 +2348,8 @@ fn a_reaction_chain_budget_is_judged_on_its_walked_route() {
     assert!(
         chain[0].contains(
             "event chain 'sys.estop_tight' (scope 0) max_latency_ms (180) is less than critical \
-             path: /handler -> /estop_op = 182.33ms (149.00ms event-segment + 33.33ms \
-             sampling_cost)"
+             path: /handler/call_mrm -> /estop_op/on_timer (+33.33ms sampling) = 182.33ms (149.00ms \
+             event-segment + 33.33ms sampling_cost)"
         ),
         "{chain:?}"
     );
@@ -2558,8 +2558,8 @@ fn a_timers_release_jitter_is_charged_in_detection_and_the_critical_path() {
         "detection 126.00ms (/gate/availability reports every 100.00ms + 6.00ms jitter + 20.00ms)",
         "odd_exit  takeover     dwell    126.00",
         "warning[chain-latency]: event chain 'sys.notice' (scope 0) max_latency_ms (330) is less \
-         than critical path: /gate",
-        "/handler = 332.00ms (226.00ms event-segment + 106.00ms sampling_cost)",
+         than critical path: /gate/on_timer (+106.00ms sampling)",
+        "/handler/call_mrm = 332.00ms (226.00ms event-segment + 106.00ms sampling_cost)",
     ] {
         assert!(out.contains(needle), "expected `{needle}`:\n{out}");
     }
@@ -6384,7 +6384,7 @@ fn a_chain_is_routed_beside_a_cycle_elsewhere_in_its_scope() {
     assert!(
         out.contains(
             "event chain 's.e2e' (scope 0) max_latency_ms (25) is less than critical path: \
-             /s/sensor -> /s/filter -> /s/ctrl = 30.00ms"
+             /s/sensor/sample -> /s/filter/filter -> /s/ctrl/control = 30.00ms"
         ),
         "{out}"
     );
@@ -6583,9 +6583,9 @@ fn a_chain_takes_the_route_with_the_fewest_sampled_reads() {
     let (_, out) = check_fixture_out("contract_chain_sampled_route");
     for want in [
         "event chain 's.plan' (scope 0) max_latency_ms (110) is less than critical path: \
-         /s/sensor -> /s/planner -> /s/ctrl = 115.00ms",
+         /s/sensor/sample -> /s/planner/plan -> /s/ctrl/control (+100.00ms sampling) = 115.00ms",
         "event chain 's.stop' (scope 0) max_latency_ms (5) is less than critical path: \
-         /s/sensor -> /s/handler -> /s/operator = 10.00ms",
+         /s/sensor/sample -> /s/handler/decide -> /s/operator/operate = 10.00ms",
     ] {
         assert!(out.contains(want), "expected `{want}`:\n{out}");
     }
@@ -6664,12 +6664,12 @@ fn a_chain_starts_at_the_publication_of_its_input() {
     assert_eq!(code, 0, "{out}");
     for want in [
         "warning[chain-latency]: event chain 's.tight' (scope 0) max_latency_ms (4) is less \
-         than critical path: /s/src -> /s/dst = 5.00ms",
+         than critical path: /s/src/tick -> /s/dst/fwd = 5.00ms",
         "warning[chain-sampling-feasibility]: event chain 's.relay' (scope 0) is structurally \
          infeasible: sampling cost alone (100.00ms",
         "warning[chain-latency]: event chain 's.relay' (scope 0) max_latency_ms (50) is less \
-         than critical path: /s/src -> /s/dst -> /s/relay = 106.00ms (6.00ms event-segment + 100.00ms \
-         sampling_cost)",
+         than critical path: /s/src/tick -> /s/dst/fwd -> /s/relay/tick (+100.00ms sampling) = \
+         106.00ms (6.00ms event-segment + 100.00ms sampling_cost)",
     ] {
         assert!(out.contains(want), "expected `{want}`:\n{out}");
     }
@@ -6688,10 +6688,11 @@ fn a_sampled_read_waits_for_its_readers_next_release() {
     assert_eq!(code, 0, "{out}");
     for want in [
         "warning[chain-latency]: event chain 's.kin' (scope 0) max_latency_ms (20) is less than \
-         critical path: /s/gate = 22.00ms (2.00ms event-segment + 20.00ms sampling_cost)",
+         critical path: /s/gate/fwd (+20.00ms sampling) = 22.00ms (2.00ms event-segment + \
+         20.00ms sampling_cost)",
         "warning[chain-latency]: event chain 's.cloud' (scope 0) max_latency_ms (100) is less \
-         than critical path: /s/planner = 160.00ms (10.00ms event-segment + 150.00ms \
-         sampling_cost)",
+         than critical path: /s/planner/plan (+150.00ms sampling) = 160.00ms (10.00ms \
+         event-segment + 150.00ms sampling_cost)",
         "warning[read-wait-unknown]: event chain 's.blind' (scope 0): /s/planner2/plan reads a \
          sampled input",
         // #0134: 10ms is what the known steps cost, not a bound.
@@ -6811,8 +6812,8 @@ fn a_feedback_loop_is_routed_once_around_and_judged() {
     let (_, out) = check_launch(&tmp.path().join("bringup.launch.xml"), &[]);
     assert!(
         out.contains(
-            "max_latency_ms (100) is less than critical path: /l/ekf -> /l/ndt -> /l/ekf = \
-             152.00ms (32.00ms event-segment + 120.00ms sampling_cost)"
+            "max_latency_ms (100) is less than critical path: /l/ekf/predict -> /l/ndt/align \
+             (+100.00ms sampling) -> /l/ekf/predict (+20.00ms sampling) = 152.00ms (32.00ms event-segment + 120.00ms sampling_cost)"
         ),
         "{out}"
     );
