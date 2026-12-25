@@ -153,6 +153,10 @@ pub struct DiagnosticRegistry {
     changes: broadcast::Sender<()>,
     /// Per-diagnostic level transitions, bounded (phase 62 W3).
     history: Arc<DashMap<String, LevelHistory>>,
+    /// Names seen under a real hardware id (#273). A status with an empty
+    /// hardware id and one of these names is `diagnostic_updater`'s
+    /// placeholder from before `setHardwareID`, superseded and not stored.
+    named: Arc<DashMap<String, ()>>,
 }
 
 impl DiagnosticRegistry {
@@ -163,6 +167,7 @@ impl DiagnosticRegistry {
             stale_after,
             changes,
             history: Arc::new(DashMap::new()),
+            named: Arc::new(DashMap::new()),
         }
     }
 
@@ -175,7 +180,27 @@ impl DiagnosticRegistry {
     ///
     /// Returns whether this changed the diagnostic's level, which the caller
     /// uses to decide whether the update may bypass rate limiting.
+    ///
+    /// A status under a real hardware id retires the entry of the same name
+    /// with an EMPTY hardware id (#273): `diagnostic_updater` publishes with
+    /// `""` until the node calls `setHardwareID` (ros2_control's
+    /// controller_manager, Nav2's lifecycle managers), and then only under
+    /// the real id. The placeholder would otherwise get no more updates and
+    /// read STALE for the rest of the run beside its live twin. Its history
+    /// goes with it; `diagnostics.csv` keeps every status it published. A
+    /// placeholder that arrives after the real id was seen is not stored.
     pub fn update(&self, status: DiagnosticStatus) -> bool {
+        if status.hardware_id.is_empty() {
+            if self.named.contains_key(&status.name) {
+                return false;
+            }
+        } else if self.named.insert(status.name.clone(), ()).is_none() {
+            let placeholder = format!("/{}", status.name);
+            if self.diagnostics.remove(&placeholder).is_some() {
+                self.history.remove(&placeholder);
+                let _ = self.changes.send(());
+            }
+        }
         let key = status.key();
         let key_for_history = key.clone();
         let level = status.level;
@@ -482,6 +507,53 @@ mod tests {
             values: HashMap::new(),
             timestamp,
         }
+    }
+
+    /// #273: `diagnostic_updater` publishes with an empty hardware id until
+    /// the node calls `setHardwareID`, then only under the real one
+    /// (ros2_control's controller_manager, Nav2's lifecycle managers). The
+    /// placeholder entry is superseded, not a device that went silent: it
+    /// must leave the registry, so it never ages into a STALE beside its
+    /// live twin, and a late placeholder publish must not bring it back.
+    #[test]
+    fn a_status_under_a_real_hardware_id_retires_its_placeholder() {
+        let registry = DiagnosticRegistry::new(Some(Duration::from_secs(30)));
+        let name = "controller_manager: Controllers Activity";
+        let at = |secs_ago: u64, hw: &str| DiagnosticStatus {
+            hardware_id: hw.to_string(),
+            ..status(
+                name,
+                DiagnosticLevel::Ok,
+                SystemTime::now() - Duration::from_secs(secs_ago),
+            )
+        };
+        registry.update(at(45, ""));
+        registry.update(at(0, "ros2_control"));
+
+        let listed = registry.list_all();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].hardware_id, "ros2_control");
+        let counts = registry.get_counts();
+        assert_eq!((counts.total, counts.ok, counts.stale), (1, 1, 0));
+        assert!(registry.history_for(&format!("/{name}")).is_none());
+
+        // A placeholder that arrives late (another publisher thread, a
+        // reordered message) is not a new device either.
+        registry.update(at(0, ""));
+        assert_eq!(registry.list_all().len(), 1);
+
+        // A status that only ever has an empty hardware id is kept and ages
+        // as any other.
+        let other = "lonely: status";
+        registry.update(DiagnosticStatus {
+            hardware_id: String::new(),
+            ..status(
+                other,
+                DiagnosticLevel::Ok,
+                SystemTime::now() - Duration::from_secs(45),
+            )
+        });
+        assert_eq!(registry.get_counts().stale, 1);
     }
 
     /// A publisher that stops publishing must stop reading OK.
