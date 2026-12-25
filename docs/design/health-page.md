@@ -316,6 +316,19 @@ As built (W6), and where it departs from the above:
   node a process of ours creates (`EntitySnapshot.nodes`). Hidden nodes
   (`_`-prefixed segments), rclcpp's `transform_listener_impl_*` and
   play_launch's own are never foreign.
+- **Declared nodes (#271).** A node a launched process creates itself (Nav2's
+  costmaps and bt_navigator helpers, ros2_control's controllers) has no name
+  the run knows without interception. `health.known_nodes` in `--config`
+  lists glob patterns over node FQNs (`*` also matches `/`) that excuse
+  `foreign_node`, and nothing else: `duplicate_node` and `missing_node` are
+  judged as before. A `foreign_node` that still fires in a namespace names
+  the nodes the globs excused there, so a pattern that hides a real stranger
+  is visible. Grouping nodes by DDS participant (endpoint GID prefix) would
+  attribute most of these without a declaration and is planned; the key
+  stays for rmw_zenoh, whose GIDs carry no participant, and for a process
+  with no node the launch names (`gz sim`'s `gz_ros_control`).
+- **Unknown `--config` keys** are named in a warning at load; before, a
+  mistyped section (`health:` before it existed) was ignored silently.
 - **DuplicateNode** was added: one FQN listed twice. Cheap from the same read,
   and two launches on one domain produce exactly this.
 - **NearMissTopic is narrower.** The first Autoware run reported 53, every one

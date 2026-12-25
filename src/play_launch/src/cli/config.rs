@@ -49,6 +49,29 @@ pub struct RuntimeConfig {
     /// Host settings for real-time nodes
     #[serde(default)]
     pub realtime: crate::execution::memory_lock::RealtimeSettings,
+
+    /// The Health page's graph comparison (#271)
+    #[serde(default)]
+    pub health: HealthSettings,
+
+    /// Top-level keys no setting reads, kept only to be named in a warning:
+    /// a mistyped section is otherwise ignored without a word (#271).
+    #[serde(flatten)]
+    pub unknown: std::collections::BTreeMap<String, serde_yaml_ng::Value>,
+}
+
+/// The Health page's graph comparison (#271).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HealthSettings {
+    /// Node FQNs this run accounts for though it cannot name them: nodes a
+    /// launched process creates itself where nothing else attributes them
+    /// to the run (an rmw whose endpoint ids carry no participant, such as
+    /// rmw_zenoh; a process with no node the launch names, such as
+    /// `gz sim`'s `gz_ros_control`). Glob patterns over the whole FQN; `*`
+    /// also matches `/`. A match excuses `foreign_node` only:
+    /// `duplicate_node` and `missing_node` are judged as before.
+    pub known_nodes: Vec<String>,
 }
 
 /// Retention of earlier runs under `play_log/`. Off by default: nothing a
@@ -998,6 +1021,8 @@ pub struct ResolvedRuntimeConfig {
     pub e2e: Option<crate::execution::e2e::E2eInjection>,
     /// Host settings for real-time nodes.
     pub realtime: crate::execution::memory_lock::RealtimeSettings,
+    /// `health.known_nodes`, each a valid glob.
+    pub known_nodes: Vec<Pattern>,
 }
 
 /// Resolved monitoring configuration
@@ -1068,6 +1093,23 @@ pub fn load_runtime_config(
         RuntimeConfig::default()
     };
 
+    for key in config.unknown.keys() {
+        tracing::warn!(
+            "config: `{key}` is not a play_launch setting and is ignored{}",
+            config_path
+                .map(|p| format!(" ({})", p.display()))
+                .unwrap_or_default()
+        );
+    }
+    let known_nodes = config
+        .health
+        .known_nodes
+        .iter()
+        .map(|g| {
+            Pattern::new(g).map_err(|e| eyre::eyre!("health.known_nodes: `{g}` is not a glob: {e}"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+
     // Enable monitoring by default (enabled unless explicitly disabled via CLI)
     // If config file doesn't specify, use CLI decision
     if config_path.is_none() || !config.monitoring.enabled {
@@ -1128,6 +1170,7 @@ pub fn load_runtime_config(
         cgroups: config.cgroups,
         play_log: config.play_log,
         realtime: config.realtime,
+        known_nodes,
         e2e: crate::execution::e2e::resolve(config.e2e.as_ref(), config_path)?,
     })
 }
@@ -1135,6 +1178,42 @@ pub fn load_runtime_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #271: `health.known_nodes` is read and each entry must be a glob; a
+    /// top-level key no setting reads is kept to be named in a warning; a
+    /// mistyped key inside `health:` is refused.
+    #[test]
+    fn health_known_nodes_and_unknown_keys() {
+        let dir = std::env::temp_dir().join(format!("pl_cfg_271_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let load = |text: &str| {
+            let path = dir.join("c.yaml");
+            std::fs::write(&path, text).unwrap();
+            load_runtime_config(Some(&path), false, None, false)
+        };
+
+        let c = load("health:\n  known_nodes: ['*/global_costmap/global_costmap', '/vehicle/*_controller']\n")
+            .unwrap();
+        let globs: Vec<&str> = c.known_nodes.iter().map(|p| p.as_str()).collect();
+        assert_eq!(
+            globs,
+            ["*/global_costmap/global_costmap", "/vehicle/*_controller"]
+        );
+        assert!(c.known_nodes[0].matches("/planning/global_costmap/global_costmap"));
+
+        let raw: RuntimeConfig =
+            serde_yaml_ng::from_str("helth:\n  known_nodes: []\nmonitoring:\n  enabled: true\n")
+                .unwrap();
+        assert_eq!(raw.unknown.keys().collect::<Vec<_>>(), ["helth"]);
+        assert!(raw.monitoring.enabled, "known sections still read");
+
+        let err = load("health:\n  known_node: ['/a']\n").unwrap_err();
+        assert!(format!("{err:#}").contains("known_node"), "{err:#}");
+
+        let err = load("health:\n  known_nodes: ['/a/[b']\n").unwrap_err();
+        assert!(format!("{err:#}").contains("is not a glob"), "{err:#}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Issue #0031: `--enforce-rules warn` is the default, interception is
     /// its only event source, and interception used to be off unless a
