@@ -241,6 +241,15 @@ jobs:
     - name: Trust the checkout for git
       run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
+    # check-bpf-loops disassembles the BPF object with llvm-objdump. The
+    # builder image installs llvm from docker/builder.Dockerfile; an image
+    # built before that line lacks it, so install it here until it is rebuilt.
+    - name: Install llvm-objdump if the image lacks it
+      run: |
+        command -v llvm-objdump >/dev/null || {
+          apt-get update -q && apt-get install -y -q --no-install-recommends llvm
+        }
+
     - name: Run checks
       env:
         PLAY_LAUNCH_FIELD_CENSUS_NANO_ROS: external/nano-ros

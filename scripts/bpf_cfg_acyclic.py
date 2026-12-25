@@ -13,13 +13,42 @@ pointer ORed, say) are caught by CI's bpf-load job, which loads the program.
 
 usage: bpf_cfg_acyclic.py <object.o> [<section>]
 """
+import glob
+import os
 import re
+import shutil
 import subprocess
 import sys
 
+
+def find_objdump():
+    """llvm-objdump under any of the names distributions give it.
+
+    Ubuntu's llvm-N package ships only llvm-objdump-N on PATH (and the plain
+    name in /usr/lib/llvm-N/bin); the unversioned llvm package adds
+    /usr/bin/llvm-objdump. Ask the clang that builds the object first, so the
+    disassembler matches it when several LLVMs are installed.
+    """
+    try:
+        named = subprocess.run(["clang", "-print-prog-name=llvm-objdump"],
+                               capture_output=True, text=True).stdout.strip()
+        if os.path.isabs(named) and os.access(named, os.X_OK):
+            return named
+    except OSError:
+        pass
+    found = shutil.which("llvm-objdump")
+    if found:
+        return found
+    versioned = sorted(glob.glob("/usr/bin/llvm-objdump-*") +
+                       glob.glob("/usr/lib/llvm-*/bin/llvm-objdump"))
+    if versioned:
+        return versioned[-1]
+    sys.exit("llvm-objdump not found: install llvm (or llvm-<N>) beside clang")
+
+
 obj = sys.argv[1]
 section = sys.argv[2] if len(sys.argv) > 2 else None
-args = ["llvm-objdump", "-d", "--no-show-raw-insn", obj]
+args = [find_objdump(), "-d", "--no-show-raw-insn", obj]
 if section:
     args[2:2] = ["-j", section]
 text = subprocess.run(args, check=True, capture_output=True, text=True).stdout
