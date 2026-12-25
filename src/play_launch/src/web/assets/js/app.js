@@ -44,16 +44,35 @@ window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', e =
 let graphView = null;
 function LazyGraphView() {
     const [View, setView] = useState(() => graphView);
+    // The failure, when the import did not complete (a slow or dropped link
+    // is the likely case), and how many tries so far: a retry bumps it.
+    const [failed, setFailed] = useState(null);
+    const [attempt, setAttempt] = useState(0);
     useEffect(() => {
         if (View) return undefined;
         let live = true;
-        import('./components/GraphView.js').then((m) => {
+        setFailed(null);
+        // A retry asks for the module again under another URL: a failed
+        // dynamic import is cached by the browser for that URL.
+        const url = attempt === 0 ? './components/GraphView.js' : `./components/GraphView.js?retry=${attempt}`;
+        import(url).then((m) => {
             graphView = m.GraphView;
             if (live) setView(() => m.GraphView);
-        }).catch((err) => console.error('[graph] the graph view did not load:', err));
+        }).catch((err) => {
+            console.error('[graph] the graph view did not load:', err);
+            if (live) setFailed(String((err && err.message) || err));
+        });
         return () => { live = false; };
-    }, []);
-    return View ? html`<${View} />` : html`<div class="graph-loading">Loading the graph…</div>`;
+    }, [attempt]);
+    if (View) return html`<${View} />`;
+    if (failed) {
+        return html`
+            <div class="graph-loading graph-load-failed">
+                <div>The graph did not load: ${failed}</div>
+                <button class="graph-btn" onClick=${() => setAttempt((n) => n + 1)}>Try again</button>
+            </div>`;
+    }
+    return html`<div class="graph-loading">Loading the graph…</div>`;
 }
 
 /** Blocking overlay shown when SSE connection is lost (not on initial load). */
