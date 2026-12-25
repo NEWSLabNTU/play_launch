@@ -6982,6 +6982,61 @@ fn check_names_each_host_premise_the_host_does_not_meet() {
     assert!(out.contains("host-premise-unchecked"), "{out}");
 }
 
+/// #235 part 4 (ledger H2 before the run): `check` names a CPU partition
+/// the run would refuse, from the plan and, with `--host`, the host's online
+/// CPUs.
+#[test]
+fn check_names_a_cpu_partition_the_run_could_not_make() {
+    let run = |overrides: &str, online: Option<&str>| {
+        let dir = tempfile::tempdir().unwrap();
+        let src = fixtures::repo_root().join("tests/fixtures/contract_derived_chain/launch");
+        for f in ["bringup.launch.xml", "bringup.contract.yaml"] {
+            std::fs::copy(src.join(f), dir.path().join(f)).unwrap();
+        }
+        let platform = std::fs::read_to_string(src.join("bringup.system.posix.yaml")).unwrap();
+        let platform = platform.replace("  control_node: { priority: 20, core: 0 }", overrides);
+        std::fs::write(dir.path().join("bringup.system.posix.yaml"), platform).unwrap();
+        let mut cmd = play_launch_cmd();
+        cmd.arg("check")
+            .arg(dir.path().join("bringup.launch.xml"))
+            .arg("--explain");
+        if let Some(list) = online {
+            let file = dir.path().join("host_model.json");
+            std::fs::write(
+                &file,
+                format!("{{\"host\":{{\"facts\":{{\"cpus_online\":{{\"value\":\"{list}\"}}}}}}}}"),
+            )
+            .unwrap();
+            cmd.arg("--host").arg(&file);
+        }
+        let out = cmd.output().expect("play_launch check runs");
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+    let placed = "  control_node: { priority: 20, core: 0 }\n  \
+                  filter_component: { cpus: [1] }\n  sensor_node: { cpus: [1] }";
+
+    // The fixture as it is: two real-time nodes with no CPU list.
+    let out = run("  control_node: { priority: 20, core: 0 }", None);
+    assert!(
+        out.contains("info[partition-unplaced]: no CPU partition can be made for this plan: /perception/filter_component, /perception/sensor_node are real-time"),
+        "{out}"
+    );
+
+    // Negative control: every real-time node placed, CPU 2 left over.
+    let out = run(placed, Some("0-2"));
+    assert!(!out.contains("partition-"), "{out}");
+
+    // The same plan on a host with only CPUs 0 and 1 online.
+    let out = run(placed, Some("0-1"));
+    assert!(out.contains("warning[partition-no-room]"), "{out}");
+    let out = run(placed, Some("0"));
+    assert!(out.contains("warning[partition-cpu-offline]"), "{out}");
+}
+
 /// W5 (#0130): `check --explain` prints the response times of the plan's
 /// real-time callbacks, names what keeps each from being a bound, and `--host`
 /// adds the target's terms. The arithmetic is tested in the resolver.

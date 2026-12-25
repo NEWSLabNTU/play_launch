@@ -67,7 +67,7 @@ These are Linux mechanisms with no counterpart on a microcontroller.
 
 | | Property | Proved | Checked before it runs | Enforced while it runs | Monitored while it runs |
 |---|---|---|---|---|---|
-| [H2](#h2) | No other work runs on the CPUs the real-time nodes use | n/a | not yet | partly | partly |
+| [H2](#h2) | No other work runs on the CPUs the real-time nodes use | n/a | partly | partly | partly |
 | [H4](#h4) | A node group stays within its stated memory and task limits | n/a | not yet | partly | partly |
 | [H5](#h5) | A crash takes down no node outside its own process | n/a | partly | partly | partly |
 
@@ -392,6 +392,8 @@ Monitor coverage: a monitor sees every event it judges, or reports that it did n
 
 No other work runs on the CPUs the real-time nodes use.
 
+- **Checked before it runs: partly.** `check` names a CPU partition the run would refuse: real-time nodes with no CPU list (`partition-unplaced`), a node planned on real-time CPUs and others (`partition-straddles`, the run's own rule), and, with `--host`, real-time CPUs not online or covering every online CPU. Whether the helper has its capability, `isolcpus`, `cgroups.limits` and a container are read only at launch, and a partition is not required: a plan without one is not refused.
+  Evidence: `partition-unplaced` (check), `partition-straddles` (check), `partition-cpu-offline` (check), `partition-no-room` (check), `check_names_a_cpu_partition_the_run_could_not_make` (test).
 - **Enforced while it runs: partly.** The kernel keeps other programs off the real-time CPUs when `play_launch setcap --partition-cpus` was run and the machine was not booted with `isolcpus`: play_launch then makes a CPU partition for the run. Without it, pinning a node to a CPU does not keep other processes off. The kernel's own threads and interrupts stay possible.
   Evidence: `a_launch_keeps_its_real_time_cpu_to_itself` (test), `cpuset::reservation_readiness` (code), `a_reservation_outside_a_partition_names_the_partition` (test).
 - **Monitored while it runs: partly.** Real-time threads the plan does not have, and planned ones the kernel kept off their CPU, are counted at every context switch and reported by name. A thread the watch has no room to name (64 per CPU, a place given back once its process joins the plan or its thread has not run for 10 s) is reported by CPU, without a name, at the same limits. A granted watch the kernel refuses is reported as such, never as a run that found nothing. It needs `play_launch setcap --watch-cpus`, a kernel with BTF, and a CPU list for every real-time node. Interrupts are not counted.
