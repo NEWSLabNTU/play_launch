@@ -213,6 +213,9 @@ pub struct PathLatencyWatch {
 pub struct ContractView {
     /// Topic FQN → view.
     pub topics: BTreeMap<String, TopicView>,
+    /// Topic FQN -> the topic its samples need first (`depends_on`, rlm
+    /// v0.3.48).
+    pub depends_on: BTreeMap<String, String>,
     /// Externally-provided topic FQNs (side irrelevant to runtime checks).
     pub externals: BTreeSet<String>,
     /// `"<node FQN>/<endpoint>"` → declared publisher `min_rate_hz`.
@@ -629,6 +632,11 @@ impl ContractView {
                 },
             );
         }
+        view.depends_on = index
+            .topics
+            .iter()
+            .filter_map(|(fqn, t)| Some((fqn.clone(), t.depends_on.clone()?)))
+            .collect();
         view.externals = index.externals.keys().cloned().collect();
         view.discovery_allowance_ms = index.discovery_allowance_ms;
         for resolved in index.manifests.values() {
@@ -1119,6 +1127,12 @@ impl ContractView {
                 },
             );
         }
+        view.depends_on = m
+            .contracts
+            .topics
+            .iter()
+            .filter_map(|(fqn, t)| Some((fqn.clone(), t.depends_on.clone()?)))
+            .collect();
         view.externals = m.contracts.externals.keys().cloned().collect();
         for (fqn, tc) in &m.contracts.topics {
             if let Some(ms) = tc.source_latency_ms

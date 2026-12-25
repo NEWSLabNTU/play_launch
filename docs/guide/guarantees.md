@@ -42,7 +42,7 @@ These are shared with nano-ros, whose own status on a microcontroller can differ
 | [P5a](#p5a) | max_outage along a chain | not yet | partly | not yet | partly |
 | [P5b](#p5b) | Availability over sliding windows | not yet | not yet | not yet | partly |
 | [P5c](#p5c) | Lossless delivery | not yet | partly | not yet | partly |
-| [P5d](#p5d) | depends_on is well-founded and respected | not yet | partly | not yet | not yet |
+| [P5d](#p5d) | depends_on is well-founded and respected | not yet | partly | not yet | partly |
 | [P6](#p6) | Safety outside the fault hypothesis: detection plus reaction within the fault-tolerant time interval | not yet | partly | not yet | partly |
 | [P7](#p7) | Overload and budget enforcement: temporal isolation between criticalities | not yet | partly | partly | partly |
 | [P8](#p8) | Clock drift, timer jitter and tick granularity | not yet | partly | not yet | partly |
@@ -226,8 +226,12 @@ Lossless delivery.
 
 depends_on is well-founded and respected.
 
-- **Checked before it runs: partly.** Cycles and unknown targets are refused. That a run respects the order is not checked.
-  Evidence: `depends-on-cycle` (check), `depends-on-unknown` (check).
+- **Checked before it runs: partly.** Cycles and unknown targets are refused on the merged tree, so a target or a cycle in another contract counts. A node that subscribes the topic and not the one it depends on is `depends-on-unread`. That the application puts the stream back together is not checked.
+  Evidence: `depends-on-cycle` (check), `depends-on-unknown` (check), `depends-on-unread` (check), `depends_on_is_judged_on_the_merged_tree` (test), `depends_on_cycles_and_unread_dependencies_are_judged_across_contracts` (test).
+  Open: [#259](https://github.com/nano-ros-project/play_launch/issues/259).
+- **Enforced while it runs: not yet.** play_launch delivers what the middleware takes; holding back a sample that cannot be used yet is the node's.
+- **Monitored while it runs: partly.** With interception on, a subscriber that takes a sample before its node took any of the topic it depends on, once a sample of that topic was published after the node's own subscription to it was created and the discovery allowance passed, is `depends-on-runtime`; before that, or with the node unknown, `depends-on-unverified`. Which sample of the other topic each one needs is not in any event, so only the first is judged.
+  Evidence: `depends-on-runtime` (monitor), `a_dependent_sample_taken_before_any_of_its_topic_is_reported` (test).
 
 ### P6
 

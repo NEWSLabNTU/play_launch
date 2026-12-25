@@ -1349,7 +1349,9 @@ fn fold_realization(
 /// declares, and following `depends_on` must not lead back to the topic.
 /// rlm's per-manifest rules of the same ids see one manifest, so a topic
 /// declared in another contract read as unknown; `load_manifests` drops
-/// theirs and this is the authoritative copy.
+/// theirs and this is the authoritative copy. `depends-on-unread` (#259) is
+/// this repository's: a subscriber of the topic that does not subscribe the
+/// one it depends on.
 fn check_depends_on(index: &mut ManifestIndex) {
     let mut out = Vec::new();
     for (fqn, t) in &index.topics {
@@ -1368,6 +1370,37 @@ fn check_depends_on(index: &mut ManifestIndex) {
                 span: None,
             });
             continue;
+        }
+        // A node that takes this topic and not the one it depends on can
+        // never hold that one's latest sample (#259).
+        let node_of = |r: &str| {
+            r.rsplit_once('/')
+                .map_or(r.to_string(), |(n, _)| n.to_string())
+        };
+        let reads_dep: std::collections::BTreeSet<String> = index.topics[dep]
+            .subscribers
+            .iter()
+            .map(|r| node_of(r))
+            .collect();
+        let mut unread: Vec<String> = t
+            .subscribers
+            .iter()
+            .map(|r| node_of(r))
+            .filter(|n| !reads_dep.contains(n))
+            .collect();
+        unread.dedup();
+        for node in unread {
+            out.push(Diagnostic {
+                rule_id: "depends-on-unread".to_string(),
+                severity: Severity::Warning,
+                message: format!(
+                    "node '{node}' subscribes '{fqn}', whose samples are usable only after the \
+                     latest sample of '{dep}' (depends_on), and does not subscribe '{dep}': it \
+                     can never use what it takes"
+                ),
+                path: format!("topics.{fqn}.depends_on"),
+                span: None,
+            });
         }
         let mut seen = std::collections::BTreeSet::from([fqn.as_str()]);
         let mut at = dep.as_str();

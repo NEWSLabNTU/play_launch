@@ -288,11 +288,23 @@ issues = [33]
 id = "P5d"
 [property.static]
 status = "partial"
-note = "Cycles and unknown targets are refused. That a run respects the order is not checked."
+note = "Cycles and unknown targets are refused on the merged tree, so a target or a cycle in another contract counts. A node that subscribes the topic and not the one it depends on is `depends-on-unread`. That the application puts the stream back together is not checked."
+evidence = [
+  { kind = "rule", ref = "depends-on-unread" },
+  { kind = "test", ref = "depends_on_is_judged_on_the_merged_tree" },
+  { kind = "test", ref = "depends_on_cycles_and_unread_dependencies_are_judged_across_contracts" },
+]
+issues = [259]
 [property.runtime]
 status = "planned"
+note = "play_launch delivers what the middleware takes; holding back a sample that cannot be used yet is the node's."
 [property.monitor]
-status = "planned"
+status = "partial"
+note = "With interception on, a subscriber that takes a sample before its node took any of the topic it depends on, once a sample of that topic was published after the node's own subscription to it was created and the discovery allowance passed, is `depends-on-runtime`; before that, or with the node unknown, `depends-on-unverified`. Which sample of the other topic each one needs is not in any event, so only the first is judged."
+evidence = [
+  { kind = "monitor-key", ref = "depends-on-runtime" },
+  { kind = "test", ref = "a_dependent_sample_taken_before_any_of_its_topic_is_reported" },
+]
 
 [[property]]
 id = "P6"
