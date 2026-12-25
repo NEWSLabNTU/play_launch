@@ -241,6 +241,15 @@ jobs:
     - name: Trust the checkout for git
       run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
+    # check-bpf-loops disassembles the BPF object with llvm-objdump. The
+    # builder image installs llvm from docker/builder.Dockerfile; an image
+    # built before that line lacks it, so install it here until it is rebuilt.
+    - name: Install llvm-objdump if the image lacks it
+      run: |
+        command -v llvm-objdump >/dev/null || {
+          apt-get update -q && apt-get install -y -q --no-install-recommends llvm
+        }
+
     - name: Run checks
       env:
         PLAY_LAUNCH_FIELD_CENSUS_NANO_ROS: external/nano-ros
@@ -388,9 +397,39 @@ jobs:
   # when a needed job failed or was skipped, and fails then, so a PR never
   # waits on a check that has no verdict. No path filters on this workflow:
   # a required check that does not run blocks a PR forever.
+  # The CPU watch's BPF program loads in a real kernel (#229). `just check`
+  # already refuses a loop in its control flow (check-bpf-loops), which a
+  # 5.15 kernel refuses whatever newer ones accept; this loads the program
+  # through the helper, with the capabilities it is shipped with, so any
+  # other refusal fails here rather than reading as an unwatched run. On the
+  # runner, not in the builder container: loading BPF there needs privileges
+  # a container job does not have. No ROS: the helper links none.
+  bpf-load:
+    runs-on: ubuntu-22.04
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v5
+
+    - name: Kernel
+      run: uname -r && ls -l /sys/kernel/btf/vmlinux
+
+    - name: Build the helper
+      run: |
+        sudo apt-get update -q && sudo apt-get install -y -q clang libcap2-bin
+        cd src/play_launch_bpf_helper && cargo build --release
+
+    - name: The program loads
+      run: |
+        helper=src/play_launch_bpf_helper/target/release/play_launch_bpf_helper
+        sudo setcap cap_bpf,cap_perfmon+ep "$helper"
+        getcap "$helper"
+        answer=$(echo '{"Start":{"cpus":[0,1]}}' | "$helper")
+        echo "$answer"
+        test "$answer" = '"Ready"'
+
   gate:
     if: always()
-    needs: [layer2-isolation, unit, integration, check, jazzy, lean-rta]
+    needs: [layer2-isolation, unit, integration, check, jazzy, lean-rta, bpf-load]
     runs-on: ubuntu-latest
     steps:
     - name: Every needed job passed
@@ -402,3 +441,4 @@ jobs:
         test "${{ needs.check.result }}" = success
         test "${{ needs.jazzy.result }}" = success
         test "${{ needs.lean-rta.result }}" = success
+        test "${{ needs.bpf-load.result }}" = success

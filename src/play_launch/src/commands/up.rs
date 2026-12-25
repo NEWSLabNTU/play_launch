@@ -1480,9 +1480,17 @@ pub(crate) async fn play(
             {
                 match cpu_watch::start(&cpus, log_dir.clone()).await {
                     Ok(()) => debug!("watching CPUs {cpus:?} for unplanned threads"),
-                    Err(why) => info!(
-                        "The real-time CPUs are not watched for unplanned threads: {why}. \
-                         `play_launch setcap --watch-cpus` allows it"
+                    // The helper holds its capabilities, so watching was
+                    // meant: a refusal is a warning and a Health issue, never
+                    // a run that looks watched (#229).
+                    Err(e) if e.asked => warn!(
+                        "The real-time CPUs are not watched for unplanned threads: {}",
+                        e.why
+                    ),
+                    Err(e) => info!(
+                        "The real-time CPUs are not watched for unplanned threads: {}. \
+                         `play_launch setcap --watch-cpus` allows it",
+                        e.why
                     ),
                 }
             }

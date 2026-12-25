@@ -1128,6 +1128,9 @@ has a CPU list. The Health page then reports:
   to name. It keeps 64 per CPU and gives a place back once its process joins
   the plan or its thread has not run for 10 s, so this is rare; it can also be
   a node that ran before its schedule was set;
+- `rt_cpus_not_watched`: the watch was granted (`--watch-cpus`) but does not
+  run, because the kernel refused the program or the helper stopped. No other
+  issue in this list can be raised then, so their absence says nothing;
 - `rt_displaced`: a planned node was ready and the kernel ran ordinary work
   instead, because real-time threads had used up the share of a CPU that
   `kernel.sched_rt_runtime_us` allows (95% by default).

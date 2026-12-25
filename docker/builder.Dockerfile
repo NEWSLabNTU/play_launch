@@ -73,6 +73,7 @@ RUN apt-get update && \
       ros-${ROS_DISTRO}-ament-cpplint \
       ros-${ROS_DISTRO}-ament-clang-format \
       clang \
+      llvm \
       libclang-dev \
       libz3-dev && \
     rm -rf /var/lib/apt/lists/*
