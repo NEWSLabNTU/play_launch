@@ -50,6 +50,9 @@ pub struct LaunchSource {
     pub sched: Option<PathBuf>,
     pub target: String,
     pub isolated: bool,
+    /// `--sched-apply`, which decides whether a plan that cannot be made as
+    /// asked is refused.
+    pub sched_apply: crate::execution::sched_apply::SchedApplyMode,
     /// play_launch #104: `--accept-errors`, so a reload accepts what the
     /// launch did.
     pub accept_errors: Vec<String>,
@@ -88,6 +91,7 @@ impl LaunchSource {
                 target: self.target.as_str(),
                 explain: false,
                 process_per_composable: self.isolated,
+                sched_apply: self.sched_apply,
                 accept_errors: &self.accept_errors,
             },
         )?;

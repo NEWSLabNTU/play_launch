@@ -96,6 +96,7 @@ pub fn run(inputs: ResolveInputs) -> Result<()> {
         // scheduling plan's.
         explain: inputs.explain && inputs.selection.as_ref().is_none_or(|s| s.is_whole()),
         process_per_composable: inputs.process_per_composable,
+        sched_apply: crate::config::SchedApplyMode::Warn,
         accept_errors: &inputs.accept_errors,
     })?;
     for a in &accepted {

@@ -79,6 +79,7 @@ pub fn handle_launch(cmd_args: &LaunchCommandArgs) -> Result<()> {
                 explain: false,
                 process_per_composable: args.common.containers.container_mode
                     == crate::cli::options::ContainerMode::Isolated,
+                sched_apply: args.common.sched_opts.sched_apply,
                 accept_errors: &args.common.contract_opts.accept_errors,
             },
         )?;
@@ -130,6 +131,7 @@ pub fn handle_launch(cmd_args: &LaunchCommandArgs) -> Result<()> {
             no_provider_contracts: args.common.contract_opts.no_provider_contracts,
             sched: args.common.sched_opts.sched.clone(),
             target: args.common.sched_opts.target.clone(),
+            sched_apply: args.common.sched_opts.sched_apply,
             isolated: args.common.containers.container_mode
                 == crate::cli::options::ContainerMode::Isolated,
             accept_errors: args.common.contract_opts.accept_errors.clone(),

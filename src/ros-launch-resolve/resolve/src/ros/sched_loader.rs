@@ -25,7 +25,7 @@ use crate::{
         launch_dump::LaunchDump,
         manifest_loader::{ManifestIndex, contract_stem},
         sched_derive::mapper_input_via_model,
-        sched_search,
+        sched_place, sched_search,
     },
 };
 
@@ -1076,6 +1076,7 @@ pub fn derive_sched_plan(
                 Some(index),
                 PlatformResources::Posix(ros_launch_manifest_sched::PosixResources {
                     rt_priority_band: Some(band),
+                    isolated_cpus,
                     ..
                 }),
             ) => {
@@ -1090,20 +1091,33 @@ pub fn derive_sched_plan(
                     })
                     .map(|(node, _)| node.clone())
                     .collect();
-                let found = sched_search::search(
+                let model = super::sched_derive::pre_sched_model(dump, Some(index));
+                let (found, placement) = sched_place::search(
                     &mut plan,
                     &sched_search::Facts {
                         index,
                         target: &file.target,
                         budgets: &budgets,
                         containers: &Containers::of(dump, false),
-                        ranks: &super::callback_ranks::CallbackRanks::of_model(
-                            &super::sched_derive::pre_sched_model(dump, Some(index)),
-                        ),
+                        ranks: &super::callback_ranks::CallbackRanks::of_model(&model),
                         band: *band,
                         pinned: &pinned,
                     },
+                    &sched_place::Cpus {
+                        usable: isolated_cpus,
+                        sharing: &super::shm_inversion::domains(
+                            &model,
+                            index.process_per_composable,
+                            |k| std::env::var(k).ok(),
+                        ),
+                    },
                 );
+                let (facts, wrong) = placement.describe();
+                if let (SchedApplyMode::Strict, [first, ..]) = (mode, wrong.as_slice()) {
+                    eyre::bail!("{first}");
+                }
+                notes.extend(facts);
+                warnings.extend(wrong);
                 let (facts, wrong) = found.describe();
                 notes.extend(facts);
                 warnings.extend(wrong);

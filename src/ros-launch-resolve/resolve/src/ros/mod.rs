@@ -33,6 +33,7 @@ pub mod rlm_lock;
 pub(crate) mod safety_function;
 pub mod sched_derive;
 pub mod sched_loader;
+pub mod sched_place;
 pub mod sched_rta;
 pub mod sched_search;
 pub mod shm_inversion;

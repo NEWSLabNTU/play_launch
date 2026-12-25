@@ -38,6 +38,9 @@ pub struct ModelBuildInputs<'a> {
     /// Every composable runs in its own process (`--container-mode
     /// isolated`); see `ContractSources::process_per_composable`.
     pub process_per_composable: bool,
+    /// `--sched-apply`: under `strict` a plan that cannot be made as asked is
+    /// an error, not a warning.
+    pub sched_apply: crate::config::SchedApplyMode,
     /// play_launch #104: the rules whose contract errors the caller accepts
     /// (`--accept-errors`). An error of a rule named here does not refuse the
     /// model; it is embedded in `meta.diagnostics` as an accepted error and
@@ -94,6 +97,7 @@ pub fn build_checked_model_accepting(
         target,
         explain,
         process_per_composable,
+        sched_apply,
         accept_errors,
     } = inputs;
 
@@ -271,7 +275,7 @@ pub fn build_checked_model_accepting(
                 Some(&index),
                 &resolved.path,
                 target,
-                crate::config::SchedApplyMode::Warn,
+                sched_apply,
             )?;
             // Single authoritative surfacing point for `resolve` (45.1a) —
             // `derive_sched_plan` only collects now (no internal
@@ -550,6 +554,7 @@ mod tests {
             target: "posix",
             explain: false,
             process_per_composable: false,
+            sched_apply: crate::config::SchedApplyMode::Warn,
             accept_errors: &[],
         })
         .expect("model builds");
@@ -607,6 +612,7 @@ topics:
             target: "posix",
             explain: false,
             process_per_composable: false,
+            sched_apply: crate::config::SchedApplyMode::Warn,
             accept_errors: accept,
         })
     }
@@ -676,6 +682,7 @@ topics:
             target: "posix",
             explain: false,
             process_per_composable: false,
+            sched_apply: crate::config::SchedApplyMode::Warn,
             accept_errors: accept,
         })
     }

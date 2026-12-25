@@ -127,17 +127,13 @@ fn process_of<'m>(model: &'m SystemModel, node: &'m str, per_composable: bool) -
     }
 }
 
-/// `inherited` reads the environment the launch starts from.
-/// `process_per_composable`: each composable is a process of its own
-/// (`--container-mode isolated`).
-pub fn find<'a>(
-    model: &'a SystemModel,
-    placed: impl IntoIterator<Item = Placed<'a>>,
+/// The processes that may use shared memory.
+fn sharing(
+    model: &SystemModel,
     process_per_composable: bool,
     inherited: impl Fn(&str) -> Option<String>,
-) -> Vec<Inversion> {
+) -> BTreeMap<&str, Process> {
     let nodes = &model.structure.nodes;
-    let process = |node: &'a str| process_of(model, node, process_per_composable);
     let mut sharing: BTreeMap<&str, Process> = BTreeMap::new();
     for (name, node) in nodes {
         // A composable has its container's environment.
@@ -148,12 +144,41 @@ pub fn find<'a>(
         };
         let set = |var: &str| env(var).filter(|v| !v.is_empty());
         if may_share_memory(&env) {
-            sharing.entry(process(name)).or_insert_with(|| Process {
-                domain: set("ROS_DOMAIN_ID").unwrap_or_else(|| "0".into()),
-                profile_file: PROFILE_FILES.iter().any(|v| set(v).is_some()),
-            });
+            sharing
+                .entry(process_of(model, name, process_per_composable))
+                .or_insert_with(|| Process {
+                    domain: set("ROS_DOMAIN_ID").unwrap_or_else(|| "0".into()),
+                    profile_file: PROFILE_FILES.iter().any(|v| set(v).is_some()),
+                });
         }
     }
+    sharing
+}
+
+/// Each process that may use shared memory and its ROS domain, for a
+/// placement that keeps them apart.
+pub fn domains(
+    model: &SystemModel,
+    process_per_composable: bool,
+    inherited: impl Fn(&str) -> Option<String>,
+) -> BTreeMap<String, String> {
+    sharing(model, process_per_composable, inherited)
+        .into_iter()
+        .map(|(name, p)| (name.to_string(), p.domain))
+        .collect()
+}
+
+/// `inherited` reads the environment the launch starts from.
+/// `process_per_composable`: each composable is a process of its own
+/// (`--container-mode isolated`).
+pub fn find<'a>(
+    model: &'a SystemModel,
+    placed: impl IntoIterator<Item = Placed<'a>>,
+    process_per_composable: bool,
+    inherited: impl Fn(&str) -> Option<String>,
+) -> Vec<Inversion> {
+    let process = |node: &'a str| process_of(model, node, process_per_composable);
+    let sharing = sharing(model, process_per_composable, inherited);
     let mut real_time: BTreeSet<&str> = BTreeSet::new();
     // Per CPU and domain, each process with its most urgent priority.
     let mut on_cpu: BTreeMap<(u32, &str), BTreeMap<&str, i64>> = BTreeMap::new();

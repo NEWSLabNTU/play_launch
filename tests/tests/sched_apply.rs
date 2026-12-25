@@ -2153,3 +2153,67 @@ fn nodes_that_can_invert_over_shared_memory_are_named_before_a_run() {
         std::thread::sleep(Duration::from_millis(200));
     }
 }
+
+/// #46: `response_time` gives each real-time node a CPU of `isolated_cpus`,
+/// and never puts two on one that may share Fast DDS's memory. With a CPU
+/// too few `strict` refuses before anything starts.
+#[test]
+fn strict_refuses_a_plan_that_cannot_keep_shared_memory_apart() {
+    let env = fixtures::install_env();
+    let work = tempfile::TempDir::new().unwrap();
+    let file = |name: &str, text: &str| {
+        let path = work.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let launch = file(
+        "pair.launch.xml",
+        "<launch><node pkg=\"demo_nodes_cpp\" exec=\"talker\" name=\"a\"/>\
+         <node pkg=\"demo_nodes_cpp\" exec=\"talker\" name=\"b\"/></launch>",
+    );
+    let node = |n: &str| {
+        format!(
+            "  /{n}: {{ pub: {{ o: {{}} }}, paths: {{ p: {{ trigger: {{ timer: {{ rate: 10Hz }} \
+             }}, output: [o], max_latency: 50ms }} }} }}\n"
+        )
+    };
+    let topic = |n: &str| format!("  /{n}/o: {{ type: std_msgs/msg/String, pub: [/{n}/o] }}\n");
+    file(
+        "pair.contract.yaml",
+        &format!(
+            "nodes:\n{}{}topics:\n{}{}",
+            node("a"),
+            node("b"),
+            topic("a"),
+            topic("b")
+        ),
+    );
+    let run = |cpus: &str, transports: &str| {
+        let sched = file(
+            "p.yaml",
+            &format!(
+                "target: posix\npriority_assignment: response_time\nresources: {{ \
+                 rt_priority_band: {{ min: 10, max: 40 }}, isolated_cpus: {cpus} }}\n\
+                 overrides:\n  /a: {{ budget: 1ms }}\n  /b: {{ budget: 1ms }}\n"
+            ),
+        );
+        let out = fixtures::play_launch_cmd(&env)
+            .current_dir(work.path())
+            .env("RMW_IMPLEMENTATION", "rmw_fastrtps_cpp")
+            .env("FASTDDS_BUILTIN_TRANSPORTS", transports)
+            .args(["launch", "--check", "--sched-apply", "strict", "--sched"])
+            .arg(&sched)
+            .arg(&launch)
+            .output()
+            .expect("run launch --check");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success(), text)
+    };
+    let (ok, text) = run("[0]", "DEFAULT");
+    assert!(!ok && text.contains("no CPU is left for"), "{text}");
+    let (ok, text) = run("[0]", "UDPv4");
+    assert!(ok, "{text}");
+    let (ok, text) = run("[0, 1]", "DEFAULT");
+    assert!(ok && text.contains("placed on CPU 1"), "{text}");
+}

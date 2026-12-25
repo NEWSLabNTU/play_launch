@@ -1,7 +1,7 @@
 # Choosing CPUs and priorities by analysis: the Linux real-time mapper
 
-**Status:** decided, 2026-12-25 (section 8). S1 and S2 are
-implemented (`ros/sched_search.rs`); the rest is not.
+**Status:** decided, 2026-12-25 (section 8). S1, S2 and S5
+are implemented (`ros/sched_search.rs`, `ros/sched_place.rs`); the rest is not.
 **Read at:** play_launch 7ca5524e; ros-contract (rlm) main 1d27bf4, which has the
 proofs of rlm #124 and #129 that v0.3.68 does not.
 **Builds on:** `linux-guarantee-chain.md` (the process), `linux-realization-map.md`
@@ -131,14 +131,16 @@ since each gets one priority and one CPU.
 
 1. **Rank.** `chain_aware_rank` from rlm, unchanged: the starting order.
 2. **Place.** CPUs come from `resources.isolated_cpus`. An override's `core` is
-   fixed, and a unit is always given exactly one CPU. Units of one chain stay together where they fit, since a hop on the same
-   CPU adds no jitter that the analysis has to carry across. Otherwise the unit
-   with the most work goes to the CPU with the most room. A CPU with its SMT
-   sibling online, or of another core type than the one the costs were measured
-   on, is used last and reported.
+   fixed, and a unit is always given exactly one CPU. Units are placed one after
+   another, the one with the least slack first, each where the analysis of the plan so
+   far keeps the most room. (The first design kept the units of a chain together by a
+   rule. The analysis already charges a hop to another CPU its jitter, so it decides.)
+   A CPU with its SMT sibling online, or of another core type, is not avoided here: the
+   search reads no host. `check --host` reports it.
    **Units of different priorities that may exchange messages over Fast DDS's shared
    memory are never put on one CPU** (#245, S4): the more urgent one would wait for the
-   less urgent. They get a CPU each, or the plan is refused with that reason, unless
+   less urgent. They get a CPU each. A unit that finds no such CPU gets none, with that
+   reason in a warning, which `strict` makes an error, unless
    `FASTDDS_BUILTIN_TRANSPORTS` or the middleware rules shared memory out
    (`ros/shm_inversion.rs`, the rule `check` warns by). An override that puts them
    together stays, with the warning.
@@ -160,8 +162,9 @@ since each gets one priority and one CPU.
    If a limit is still missed, then for each failing CPU: with six units or fewer, try
    every order and take the one with the most room; with more, move one unit at a time to
    where it helps most, for as long as it helps.
-6. **Move.** If a CPU still fails, move its least constrained unit to another CPU
-   and repeat, a fixed number of times.
+6. **Move.** If a limit is still missed, move one unit to or from a CPU that fails, or
+   exchange two, search the order again, and keep the best, for as long as it helps and
+   up to a fixed number of plans.
 
 Then the band, ties and overrides are applied as today, and if the band is too
 narrow and levels are merged, the merged plan is analysed again.
@@ -249,6 +252,16 @@ only the building of that is Linux's.
    chosen, and no split is right for every order. It never called a plan right that the
    analysis rejects, and never chose one worse than `chain_aware`'s. For more than six
    nodes nothing says how often the search misses.
+   **Against every placement too** (S5, done): the same generator with 1.8 times the
+   load on two CPUs, against every placement with every order.
+
+   | Nodes | Systems | Some placement and order works | Found |
+   |---|---|---|---|
+   | 3 | 400 | 192 | 192 |
+   | 4 | 400 | 198 | 197 |
+   | 5 | 80 | 31 | 31 |
+
+   30 nodes on three CPUs took 2.5 s. Larger systems and more CPUs were not compared.
 3. **Never worse.** A system whose starting order meets its limits keeps it exactly.
    The existing plan snapshots pin this.
 4. **On the laptop.** Systems A and B as real nodes with known costs, `chain_aware`
@@ -277,7 +290,7 @@ only the building of that is Linux's.
 | S2 (done) | The comparison with every order | S1 |
 | S3 | Certificates for ranked callbacks in one thread | nothing |
 | S4 (done) | Which middleware locks cross processes, and which holders sleep | a run on the laptop |
-| S5 | Placement (steps 2 and 6), `isolated_cpus` read | S1 |
+| S5 (done) | Placement (steps 2 and 6), `isolated_cpus` read | S1 |
 | S6 | Host terms from the platform file | nothing |
 | S7 | Certificates for locks, tails and message-released callbacks | S4, section 6 |
 | S8 | The laptop comparison | S1 |
