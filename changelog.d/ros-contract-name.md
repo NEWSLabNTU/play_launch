@@ -1,0 +1,1 @@
+- **Changed:** messages and documentation call the contract specification by its new name, ros-contract (formerly rlm). File names, rule ids and the `rlm.lock` format are unchanged.

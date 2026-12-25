@@ -1,11 +1,11 @@
 # Each run-time check defined once, with its detection time
 
 Status: **proposal**, reviewed by the play 142 manager (play_launch's
-positions in section 6), sent to nros 241 as an rlm design proposal. Issue: play_launch #32. Blocks #33. No code yet.
+positions in section 6), sent to nros 241 as an ros-contract design proposal. Issue: play_launch #32. Blocks #33. No code yet.
 
 ## 1. The problem
 
-rlm gives each timing key one meaning over a timed trace (`contract-semantics.md`
+ros-contract gives each timing key one meaning over a timed trace (`contract-semantics.md`
 4.3, written as MTL in `dynamic.md`). Its conformance cases pin a **verdict**:
 holds, violated, or unverified. They do not pin **when** a violation is known,
 and two realizers judge the same keys:
@@ -26,7 +26,7 @@ and no test notices.
 
 ### 2.1 Which keys each realizer monitors
 
-| Key | play_launch rule | nano-ros rule | rlm trace kind |
+| Key | play_launch rule | nano-ros rule | ros-contract trace kind |
 |---|---|---|---|
 | `sub.max_outage` | `outage-runtime` | `silence-runtime` | `Outage` |
 | `sub.max_latency` (a late take) | folded into outage (a late take is lost) | `late-take-runtime` | none of its own |
@@ -45,16 +45,16 @@ and no test notices.
 | feedback loop `max_latency` | `loop-latency-runtime` (end of run only) | none | none |
 | `sub.max_publish_age` | `publish-age-runtime` (each take, by its sample's publish instant minus its stamp; a take read before its publish is held up to 1 s) | none | none |
 | `srv.max_response` | `max-response-runtime` (server take to its response, by sequence number and writer; unanswered when the bound passes) | none | none |
-| `cli.timeout` | `call-timeout` (observation, not counted); `on_timeout` not judged yet (#139, rlm register pending) | none | none |
-| `source_latency` | `source-latency-runtime` | none (recorded, not judged) | `SourceLatencyExternal` (rlm #109, for external topics) |
+| `cli.timeout` | `call-timeout` (observation, not counted); `on_timeout` not judged yet (#139, ros-contract register pending) | none | none |
+| `source_latency` | `source-latency-runtime` | none (recorded, not judged) | `SourceLatencyExternal` (ros-contract #109, for external topics) |
 | `fault_reaction.within` | `reaction-within-runtime` | `route-deadline-runtime` | none |
 | `hazards` (detect, react, recover), levels, `safe_state` | `hazard-*`, `level-within`, `mode-availability`, `safe-state-violated`, `final-element-silent` | `hazard-*`, `check_rung` | none |
-| `count`, `created` | `endpoint-count-runtime` (PR #68) | none | `Creations` (rlm #106) |
+| `count`, `created` | `endpoint-count-runtime` (PR #68) | none | `Creations` (ros-contract #106) |
 | timer overrun, alive supervision, stack, mode switch | none | `timer-overrun-runtime`, `alive-supervision-runtime`, `stack-headroom-runtime`, `mode-switch-runtime` | none |
 
 Two things stand out. The same key has different rule ids (`outage-runtime` /
 `silence-runtime`), so a report cannot be compared by id. And of the 17
-nano-ros rules, one runs rlm traces; play_launch runs seven trace kinds, all
+nano-ros rules, one runs ros-contract traces; play_launch runs seven trace kinds, all
 verdict-only.
 
 ### 2.2 How long each takes to notice, as implemented
@@ -81,15 +81,15 @@ caught only when it completes.
 
 ### 2.3 Defects the inventory found in play_launch
 
-These are bugs against rlm's definitions today, independent of this proposal,
+These are bugs against ros-contract's definitions today, independent of this proposal,
 filed as issues (1 and 3 P1, the rest P2):
 
 1. **Nothing is judged at the end of the run.** (#81) After stop, the monitor drains
    the rings with `observe` only, never `tick` (`monitor.rs:337-347`). Silence
    at the end of a run, the last second of lossless publishes, and pending
-   chain activations are never judged. rlm's traces judge up to `end_ms`.
+   chain activations are never judged. ros-contract's traces judge up to `end_ms`.
 2. **An event chain's missing output is never a violation.** (#83) `max-latency-runtime`
-   judges only when an output arrives. rlm's formula `□ (pub_in → ◇_[0,max] pub_out)`
+   judges only when an output arrives. ros-contract's formula `□ (pub_in → ◇_[0,max] pub_out)`
    is broken at `t_in + max` with no output at all.
 3. **Ring order decides some verdicts.** (#82) When the output's ring is read before
    the input's in one sweep, `check_max_latency` skips the instance silently
@@ -105,12 +105,12 @@ filed as issues (1 and 3 P1, the rest P2):
 Split each check into the part that is the contract's and the part that is the
 realizer's.
 
-### 3.1 rlm states the breach instant
+### 3.1 ros-contract states the breach instant
 
-For each key, next to its predicate, rlm states the **breach instant** `t_b`:
+For each key, next to its predicate, ros-contract states the **breach instant** `t_b`:
 the earliest instant at which the trace up to then decides the violation. It
 depends only on the trace and the contract, so it is the same for every
-realizer, and rlm's reference judge can compute it.
+realizer, and ros-contract's reference judge can compute it.
 
 | Key | `t_b` |
 |---|---|
@@ -127,15 +127,15 @@ realizer, and rlm's reference judge can compute it.
 | `count` / `created` | the creation past `count`; for `init`, the first spin (under-count) or the late creation |
 
 Across a link with a stated clock offset ε, a take within ε of `max_latency`
-is undecided (rlm #108). `t_b` counts it on time, so the instant is one the
+is undecided (ros-contract #108). `t_b` counts it on time, so the instant is one the
 trace decides whatever it was. play_launch judges `max_outage`, `availability`
-and `outages` twice, as rlm's `undecided` does: with the undecided takes on
+and `outages` twice, as ros-contract's `undecided` does: with the undecided takes on
 time (what it reports) and with them late. A bound only the second breaks is
 reported at the end of the run as `outage-unverified`,
 `availability-unverified` or `outages-unverified`, never as a violation (#99).
 
 `t_b` is a consequence, in the sense of `contract-primitives.md`: computed from
-facts and requirements, never written. It belongs in rlm beside `judge_trace`,
+facts and requirements, never written. It belongs in ros-contract beside `judge_trace`,
 which already holds the predicates as code.
 
 ### 3.2 Each realizer states its detection delay
@@ -187,14 +187,14 @@ judged the record.
 
 ### 3.4 One rule id per key
 
-rlm names the rule id of each key's monitor (`outage-runtime`, not
+ros-contract names the rule id of each key's monitor (`outage-runtime`, not
 `silence-runtime`), next to the key in `dynamic.md`, so two realizers'
 reports compare by id. A realizer-only rule (stack headroom) keeps its own.
 
 ## 4. The shared trace table
 
-rlm's run-time cases (`conformance/*/case.json`) gain an optional
-`breach_ms`: the expected `t_b`, which rlm's own judge must reproduce
+ros-contract's run-time cases (`conformance/*/case.json`) gain an optional
+`breach_ms`: the expected `t_b`, which ros-contract's own judge must reproduce
 (`judge_trace` returns the verdict and the breach). A realizer's adapter then
 checks three things on each case:
 
@@ -220,21 +220,21 @@ To start, the cases for the keys both realizers monitor: `max_outage`
 
 The shared timing note (section 12.3, Q12, signed off 2026-12-19) puts the
 meaning of each run-time check and its detection-time formula in
-play_launch's library. Since then, rlm's conformance suite has grown a
+play_launch's library. Since then, ros-contract's conformance suite has grown a
 reference judge (`check::conformance::judge_trace`) that holds the predicates
 as code, and both realizers already link it. This proposal puts `t_b` there,
-in rlm, as a consequence of the contract, and keeps in play_launch's library
+in ros-contract, as a consequence of the contract, and keeps in play_launch's library
 only what is analysis: how the stated delays enter an FDTI. Each realizer
 states its own `D` formula in its own code (3.2). That amends Q12;
 play_launch's position is in 6.1, and the amendment needs nros 241's sign-off
-for rlm.
+for ros-contract.
 
 ## 6. Open questions, with play_launch's position
 
-play_launch's answers (play 142 manager, 2026-12-23). nros 241 decides for rlm.
+play_launch's answers (play 142 manager, 2026-12-23). nros 241 decides for ros-contract.
 
-1. **Where `t_b` lives.** In rlm's `judge_trace`. The meaning of a key is
-   rlm's: rlm specifies, the realizers follow. play_launch's library keeps
+1. **Where `t_b` lives.** In ros-contract's `judge_trace`. The meaning of a key is
+   ros-contract's: ros-contract specifies, the realizers follow. play_launch's library keeps
    what is analysis. This amends shared-timing Q12, and **asks nros 241 to
    sign off that amendment**.
 2. **The report deferral.** A separate term `R`, not part of `D`: `D` is the
@@ -243,7 +243,7 @@ play_launch's answers (play 142 manager, 2026-12-23). nros 241 decides for rlm.
 3. **Unbounded cases.** A realizer may state "no bound" for a trigger class,
    and the FDTI is then NOT BOUNDED, naming it (missing is never zero).
    play_launch intends a bound for every class; #85 is the flood case.
-4. **The late take.** As rlm's `max_latency` row says: a late take counts as
+4. **The late take.** As ros-contract's `max_latency` row says: a late take counts as
    lost and is judged through `max_outage` and `lossless`, not by itself. A
    realizer may log it as info. **Question for nros 241**: should nano-ros's
    `late-take-runtime` become info?
@@ -253,7 +253,7 @@ play_launch's answers (play 142 manager, 2026-12-23). nros 241 decides for rlm.
 
 ## 7. Work, once agreed
 
-- rlm: `breach_ms` in the case format; `judge_trace` returns it; `t_b` per key
+- ros-contract: `breach_ms` in the case format; `judge_trace` returns it; `t_b` per key
   in `dynamic.md`; rule ids per key; cases for the four shared keys first.
 - play_launch: fix defects 1-5 (issues first); `reported_ns`; adapter checks
   breach and delay; state `D` per rule id beside its charged ids, with host

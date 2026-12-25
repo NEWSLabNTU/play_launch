@@ -1,7 +1,7 @@
 # Topic visibility and locality on Linux
 
 Status: **draft** (2026-11-09); work item 1 **implemented** (2026-12-24,
-#190, against rlm K55). Implements, for the Linux realizer, the contract
+#190, against ros-contract K55). Implements, for the Linux realizer, the contract
 grammar in ros-launch-manifest `docs/design/visibility-and-exports.md`.
 The board realizer's companion is nano-ros RFC-0125.
 
@@ -20,15 +20,15 @@ This document says what play_launch does with each class.
 ## Scopes on the merged tree (#190)
 
 play_launch judges no K55 rule and derives no closure itself. It builds
-rlm's `types::visibility::MergedView` of the merged launch tree and calls
-rlm's `findings_merged` (the diagnostics) and `wiring_facts` (the model's
-`visibility` and `closed`, through `model::Closure`), rlm #133. The view's
+ros-contract's `types::visibility::MergedView` of the merged launch tree and calls
+ros-contract's `findings_merged` (the diagnostics) and `wiring_facts` (the model's
+`visibility` and `closed`, through `model::Closure`), ros-contract #133. The view's
 scopes are the launch tree's file scopes, named by their model scope keys
 along the include chain; a contract's root `exports:` closes its file
 scope. Uses are every endpoint of the merged wiring, remap-derived ones
 included. A scope's `unstated_endpoints` are its launch nodes no contract
 fully states: no contract, no endpoint stated, or a launch remap to a name
-its contract never wires. rlm's per-file rules still run on each contract
+its contract never wires. ros-contract's per-file rules still run on each contract
 and remain the only judgment of inline `includes:` scopes.
 
 **Unknown closure is never closed.** Every consumer of the model's
@@ -120,8 +120,8 @@ into `open` shows up as a diff of this report in review.
 ## Work
 
 1. Read `visibility`/`closed` from the model; call the shared `locality()`.
-   Done (#190): `ros::visibility` builds rlm's `MergedView` of the merged
-   tree and fills both fields from rlm's `wiring_facts` (findings from
+   Done (#190): `ros::visibility` builds ros-contract's `MergedView` of the merged
+   tree and fills both fields from ros-contract's `wiring_facts` (findings from
    `findings_merged`), and `linux_localities`
    calls `model::locality` with containers as the grouping and one host as
    the placement. No consumer reads the classes yet (items 2 to 5).
@@ -146,5 +146,5 @@ into `open` shows up as a diff of this report in review.
    matter. The gap is recorded here, not hidden.
 3. **Runtime suggestions stay here.** The monitor's "never had an outside
    consumer" report is play_launch's own; the contract checker
-   (`export-unused`) stays static (rlm decision 2), and play_launch never
+   (`export-unused`) stays static (ros-contract decision 2), and play_launch never
    writes the contract.

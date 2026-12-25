@@ -9,7 +9,7 @@ I2-I5, I7, I8.)
 
 ```
 $ play_launch --version
-play_launch 0.13.0 (v0.13.0-9-gabc1234, rlm v0.1.47)
+play_launch 0.13.0 (v0.13.0-9-gabc1234, ros-contract v0.1.47)
 ```
 
 The crate version, then `git describe --tags --always --dirty` of the tree
@@ -36,7 +36,7 @@ A refusal keeps its message and ends with one line naming the checker:
 error[manifest-parse]: could not parse contract .../bringup.contract.yaml:12: at
 'nodes.sensor_node.pub.points_raw.max_rate': unknown key in `pub/sub/cli.<endpoint>` ...
 Every contract in this file is now UNCHECKED -- the file is dropped, not partially read
-  this checker: play_launch 0.13.0 (v0.13.0-9-gabc1234, rlm v0.1.47); the contract's grammar may be newer than this binary
+  this checker: play_launch 0.13.0 (v0.13.0-9-gabc1234, ros-contract v0.1.47); the contract's grammar may be newer than this binary
 ```
 
 An unknown key may be the author's typo, or a key a newer grammar knows. The
@@ -110,7 +110,7 @@ because its guard is outside the system) makes every CI run say the same
 thing, and a new warning then reads like the old ones. Record it in the
 contract, once, with why. The list is `deviations:`, MISRA Compliance:2020's
 word for a recorded, justified departure from a rule (it was `acknowledged:` <!-- terms: allow -->
-before rlm v0.3.32; that spelling is refused since play_launch 0.44, and
+before ros-contract v0.3.32; that spelling is refused since play_launch 0.44, and
 `play_launch migrate` rewrites it):
 
 ```yaml
@@ -236,10 +236,10 @@ end is unknown.
 
 ## Supervised budgets
 
-A budget with `supervise: { reaction | enters }` (rlm v0.1.61) is a claim
+A budget with `supervise: { reaction | enters }` (ros-contract v0.1.61) is a claim
 that the runtime catches its miss and starts a fallback (phase 93). Which
 mechanism catches it, and how a response check and a resume are tuned, is
-the target's, so it is stated in the target's platform file (rlm v0.3.34;
+the target's, so it is stated in the target's platform file (ros-contract v0.3.34;
 a contract stating it is refused since play_launch 0.44).
 `play_launch migrate <contract> --write` deletes such a key from the
 contract and writes it into each platform file you name with
@@ -278,7 +278,7 @@ The rules that read it:
   (the route deadline: due = the take + the budget), and a node path's
   supervised settle (the standstill deadline, below). A settle's `response`
   supervised on its own does not: it is one term of the settle.
-- A supervised settle (rlm v0.1.62): `safe_state.settle: { decel, jerk,
+- A supervised settle (ros-contract v0.1.62): `safe_state.settle: { decel, jerk,
   response, supervise: { enters | reaction, mechanism, observes } }` (the
   braking profile is the `vehicle.braking` extension's, below)
   supervises the WHOLE settle, from the safe state's command to standstill
@@ -313,9 +313,9 @@ The rules that read it:
   error and the overrun row says so as `info`, not a second error. The
   model carries the lowering on the safe state (`safe_state.supervise:
   { response_ms, observe_ms, observes, reached, reaction, mechanism }`).
-- A settle's response check (rlm v0.3.1, play_launch 0.22.0):
+- A settle's response check (ros-contract v0.3.1, play_launch 0.22.0):
   `early: { within, decrease }` on a supervised settle's realization
-  entry (`supervise: { ..., early }` in the contract before rlm v0.3.34). The settle's own due cannot tell a command that never took
+  entry (`supervise: { ..., early }` in the contract before ros-contract v0.3.34). The settle's own due cannot tell a command that never took
   effect until the whole settle has passed; the response check asks the
   weaker question earlier: at command + `within` + the observation the
   observed field must have decreased by at least `decrease` (a quantity
@@ -348,10 +348,10 @@ The rules that read it:
   is unchecked (a warning). The model carries it on the lowering:
   `safe_state.supervise.early: { within_ms, decrease }`, `decrease` in SI
   units.
-- A reaction that hands its output back and resumes it (rlm v0.3.2,
+- A reaction that hands its output back and resumes it (ros-contract v0.3.2,
   play_launch 0.23.0): `resume: { after }` on any supervision's
   realization entry (`supervise: { ..., resume }` in the contract before
-  rlm v0.3.34). Once the reaction has run, the path that normally publishes
+  ros-contract v0.3.34). Once the reaction has run, the path that normally publishes
   its output takes it over again when it next runs; if that path then
   stays silent for `after`, the reaction resumes the output, once and for
   good. Every overrun row whose fallback is this reaction is charged the
@@ -397,7 +397,7 @@ can be lost to a missing server, a server that dies holding the request, a
 lost request or response, a slow or refusing server, or a deadlock;
 services report none of these, and rclcpp's client waits forever unless
 the code gives up. So a client states the wait and what it does after it
-(rlm v0.2.5):
+(ros-contract v0.2.5):
 
 ```yaml
 nodes:

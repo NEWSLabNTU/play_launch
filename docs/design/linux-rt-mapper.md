@@ -2,10 +2,10 @@
 
 **Status:** decided, 2026-12-25 (section 8). S1, S2 and S5
 are implemented (`ros/sched_search.rs`, `ros/sched_place.rs`); the rest is not.
-**Read at:** play_launch 7ca5524e; ros-contract (rlm) main 1d27bf4, which has the
-proofs of rlm #124 and #129 that v0.3.68 does not.
+**Read at:** play_launch 7ca5524e; ros-contract main 1d27bf4, which has the
+proofs of ros-contract #124 and #129 that v0.3.68 does not.
 **Builds on:** `linux-guarantee-chain.md` (the process), `linux-realization-map.md`
-(which plans are proved), `host-model-and-rta.md` (the analysis), rlm's
+(which plans are proved), `host-model-and-rta.md` (the analysis), ros-contract's
 `docs/scheduling.md` (the mappers) and `docs/design/shared-timing-analysis.md`
 (who owns what).
 **Tracks:** #46 (W3 and W5), #59, #124.
@@ -45,7 +45,7 @@ defect of its rule: each is a good first guess.
 
 ## 2. What the proofs change
 
-rlm's checker takes a claimed response time and tests it; `answer_sound` says a
+ros-contract's checker takes a claimed response time and tests it; `answer_sound` says a
 claim that passes holds in every run that meets the premises. Two things follow
 for a mapper.
 
@@ -73,11 +73,11 @@ Two rows need care:
   keep the source's period, with a jitter of the upstream spread (worst less best
   response, plus the transit's spread). Stating that is standard. But the
   upstream response is itself a claim, and on one CPU it can depend on the
-  consumer. rlm's `Check/Arrivals.lean` proves the propagation's fixed point and
+  consumer. ros-contract's `Check/Arrivals.lean` proves the propagation's fixed point and
   says that a run's arrivals satisfying it is **not proved there**. Until it is,
   such a certificate shows the numbers follow from the stated jitter, and the
   verdict stays *bounded*, with that reason. That holds for every callback on the CPU,
-  a more urgent timer too: `Obeys.releases` in rlm's `Rta/Levels.lean` is a premise about
+  a more urgent timer too: `Obeys.releases` in ros-contract's `Rta/Levels.lean` is a premise about
   every task. Where a callback and what sends its message run in one busy period, the
   analysis counts the message with its cause, and its bound can be lower than the
   stated jitter gives. The certificate leaves such a claim out: 2,884 of 11,681 on
@@ -96,7 +96,7 @@ Take a mutex that only that process uses. Under `SCHED_FIFO` its holder can be
 preempted only by a higher priority, which belongs to another process and never
 takes the mutex. A preempted holder returns to the head of its priority's list, so
 it runs again before its equals. So no thread of the process ever finds the mutex
-held, **if no holder gives up the CPU while it holds it**. In rlm's model this is
+held, **if no holder gives up the CPU while it holds it**. In ros-contract's model this is
 the `hold` rule: a started job runs to completion against its own level.
 
 The argument has four premises, and each can be watched:
@@ -125,16 +125,16 @@ watched. It does not cover:
 - a container under `isolated`, whose composables are separate processes: each is
   its own case.
 
-So it is a proposal for rlm (section 6). The measurement it needed is made (S4).
+So it is a proposal for ros-contract (section 6). The measurement it needed is made (S4).
 
 ## 3. The method
 
-    rank (rlm)  ->  place  ->  order  ->  analyse  ->  repair  ->  realize  ->  certify
+    rank (ros-contract)  ->  place  ->  order  ->  analyse  ->  repair  ->  realize  ->  certify
 
 Work is done in **units**: one process, or one container with everything in it,
 since each gets one priority and one CPU.
 
-1. **Rank.** `chain_aware_rank` from rlm, unchanged: the starting order.
+1. **Rank.** `chain_aware_rank` from ros-contract, unchanged: the starting order.
 2. **Place.** CPUs come from `resources.isolated_cpus`. An override's `core` is
    fixed, and a unit is always given exactly one CPU. Units are placed one after
    another, the one with the least slack first, each where the analysis of the plan so
@@ -199,7 +199,7 @@ and step 5 is what makes the answer right.
   search compares those windows, and every verdict stays NOT BOUNDED. The plan
   improves; the claim does not. A unit with no `budget` is not moved: it keeps
   its place in the starting order, and the report names it.
-- **An exact tie stays a tie** (rlm design issue 53): two units with equal facts are
+- **An exact tie stays a tie** (ros-contract design issue 53): two units with equal facts are
   one level. Equal means limit, cost and rate. The rule ties on fewer facts (two 10 Hz
   timers with different limits), and there the search may separate them. If that level fails, the report says so. Splitting it by name would let
   renaming a node decide who preempts whom.
@@ -218,14 +218,14 @@ failure, the largest shares of the bound that breaks it, which is what to change
 
 | Piece | Owner | Why |
 |---|---|---|
-| `chain_aware_rank`, ties, the `SchedMapper` registry | rlm | unchanged, and shared with nano-ros |
+| `chain_aware_rank`, ties, the `SchedMapper` registry | ros-contract | unchanged, and shared with nano-ros |
 | Arithmetic | `ros-launch-rt-engine` | exists |
-| The search | `ros-launch-resolve`, a new `ros/sched_search.rs` | it needs the engine, which rlm must not depend on; layer 2 has no ROS |
+| The search | `ros-launch-resolve`, a new `ros/sched_search.rs` | it needs the engine, which ros-contract must not depend on; layer 2 has no ROS |
 | Building the CPU's task set from a plan | `ros/sched_rta.rs` | exists; it must be callable on a candidate plan |
 | Certificates | `rt-engine/src/certificate.rs` | grows to formats 3 and 4 |
 
 It is named by the platform file, `priority_assignment: response_time`, which
-play_launch handles before it looks a name up in rlm's registry. A `SchedMapper`
+play_launch handles before it looks a name up in ros-contract's registry. A `SchedMapper`
 sees only `MapperInput`, which has no host terms and no release structure, so the
 search is a step after `chain_aware` and not one more entry in the registry. It
 needs no new grammar.
@@ -303,7 +303,7 @@ only the building of that is Linux's.
 5. **Certificates.** Each new form is run through `rta-check` with a case that must
    be refused beside each that must pass.
 
-## 6. Requests to rlm
+## 6. Requests to ros-contract
 
 1. **A lock whose takers are all on one level blocks nobody**, plain mutexes
    included, on one core, where no section suspends. It should follow from `hold`.
@@ -324,7 +324,7 @@ only the building of that is Linux's.
 | S4 (done) | Which middleware locks cross processes, and which holders sleep | a run on the laptop |
 | S5 (done) | Placement (steps 2 and 6), `isolated_cpus` read | S1 |
 | S6 (done) | Host terms from the platform file, in `check` and in the search | nothing |
-| S7 | Certificates for message-released callbacks (done), tails (rlm v0.3.69), a lock whose takers share a level (rlm v0.3.70), and locks with a protocol once a user states one | S4, section 6 |
+| S7 | Certificates for message-released callbacks (done), tails (ros-contract v0.3.69), a lock whose takers share a level (ros-contract v0.3.70), and locks with a protocol once a user states one | S4, section 6 |
 | S8 (done) | The laptop comparison: section 5, item 4 | S1 |
 
 S1 and S8 answer the main question early: does a searched order beat the rules on a

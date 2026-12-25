@@ -5846,7 +5846,7 @@ fn external_unverified(
         "the subscriber states no max_latency, the hop's share of the age".to_string()
     } else {
         "nothing bounds the offset between the producer's clock and the subscriber's, and \
-         the check at the take is not defined in the rlm play_launch pins \
+         the check at the take is not defined in the ros-contract play_launch pins \
          (ros-launch-manifest#108)"
             .to_string()
     }

@@ -223,7 +223,7 @@ def main() -> int:
         return 0
     path = Path(args[args.index("--ledger") + 1]) if "--ledger" in args else pinned_ledger()
     if not path.is_file():
-        print(f"check_guarantees: the pinned rlm has no ledger ({path}); nothing to check")
+        print(f"check_guarantees: the pinned ros-contract has no ledger ({path}); nothing to check")
         return 0
     ledger = tomllib.loads(path.read_text())
     problems = check(ledger, files)

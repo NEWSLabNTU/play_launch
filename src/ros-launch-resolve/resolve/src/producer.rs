@@ -59,7 +59,7 @@ pub fn checker() -> String {
     CHECKER
         .get()
         .cloned()
-        .unwrap_or_else(|| format!("{DEFAULT_TOOL} {DEFAULT_VERSION} (rlm {RLM_TAG})"))
+        .unwrap_or_else(|| format!("{DEFAULT_TOOL} {DEFAULT_VERSION} (ros-contract {RLM_TAG})"))
 }
 
 pub fn get() -> (String, String) {
@@ -84,7 +84,10 @@ mod tests {
     #[test]
     fn the_default_checker_names_the_rlm_tag() {
         let c = super::checker();
-        assert!(c.contains(&format!("rlm {}", super::RLM_TAG)), "{c}");
+        assert!(
+            c.contains(&format!("ros-contract {}", super::RLM_TAG)),
+            "{c}"
+        );
         assert!(super::RLM_TAG.starts_with('v'), "{}", super::RLM_TAG);
     }
 }

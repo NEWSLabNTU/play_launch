@@ -137,7 +137,7 @@ The checker has now proved the stop goes out within 407 ms of the report.
 Whether the robot then stops before it hits anything depends on the
 protective field, the speed and the brakes, which is physics, not timing.
 That belongs in an extension. `mobile.protective_stop` is a reference
-extension (rlm `types/extensions/reference/protective_stop.rlx`; copy it
+extension (ros-contract `types/extensions/reference/protective_stop.rlx`; copy it
 into your package's `rlm/` directory). It checks
 
 ```text
@@ -247,5 +247,5 @@ it.
 - `docs/roadmap/phase-100-safety-functions.md` and
   `docs/roadmap/phase-102-safety-model-build-and-evaluation.md` — how this
   was built and evaluated.
-- rlm `docs/design/safety-functions.md` — the design, and why Safe-ROS's
+- ros-contract `docs/design/safety-functions.md` — the design, and why Safe-ROS's
   shape was the starting point.

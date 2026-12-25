@@ -2,10 +2,10 @@
 
 **Status:** proposed, 2026-11-21; built since, see below.
 **Follows:** `docs/research/linux-realization-survey.md` §9, items D1 and D2.
-**Pins read:** play_launch `main` at b575d951, rlm v0.3.29 (9e3f2c4).
+**Pins read:** play_launch `main` at b575d951, ros-contract v0.3.29 (9e3f2c4).
 
 > **D2 was built 2026-12-21**, with the arithmetic in this repository and not in
-> rlm (§5.7): see `linux-guarantee-chain.md` section 11 for what it computes.
+> ros-contract (§5.7): see `linux-guarantee-chain.md` section 11 for what it computes.
 
 ## 1. Problem
 
@@ -27,7 +27,7 @@ but no step shows that the priorities keep the promise:
   same plan has different worst cases on each, and the model cannot tell
   them apart.
 
-rlm already has the vocabulary for the answer. `SourceKind::Analysed`
+ros-contract already has the vocabulary for the answer. `SourceKind::Analysed`
 means "an upper bound from an analysis (WCET, response time, link
 schedule)", and `BudgetLevel::Bound` is what it earns
 (`types/src/types.rs:359`). Nothing produces an analysed latency.
@@ -46,7 +46,7 @@ Goals:
 - The analysis is the textbook one, applied soundly. Where the system
   falls outside its assumptions, the result is a lower class with the
   reason, never a number that looks proved.
-- The arithmetic is runtime-agnostic and lives in rlm. The Linux terms
+- The arithmetic is runtime-agnostic and lives in ros-contract. The Linux terms
   live in play_launch. nano-ros can supply Zephyr terms to the same
   arithmetic.
 
@@ -112,7 +112,7 @@ premises. It never assumes a default kernel.
 
 ### 3.3 Where the types live
 
-- The record type goes in rlm's `sched` crate as `PosixHost`, a field of
+- The record type goes in ros-contract's `sched` crate as `PosixHost`, a field of
   `PosixResources`. It is a platform fact for `target: posix`, and nano-ros
   never reads it.
 - The probe goes in play_launch (`execution/host_model.rs`). It reads
@@ -282,7 +282,7 @@ new problem; it is one the current plan ignores on every kernel.
 
 ### 5.5 Chains
 
-rlm's composition rules stay as they are: series sum, fork-join max, and
+ros-contract's composition rules stay as they are: series sum, fork-join max, and
 the sampling period at each timer boundary. What changes is the per-hop
 number. Where an analysed R exists for the path, the critical path charges
 the sampling period plus R. Elsewhere it charges the declared
@@ -306,18 +306,18 @@ treatment.
 - `check --sched --explain` gains an R column beside the priority, and
   `chain-latency` names each hop's class.
 - The model carries R per path as a derived bound with a `Derivation`
-  record (rlm phase 91 E1), so `measure` and the runtime observer can
+  record (ros-contract phase 91 E1), so `measure` and the runtime observer can
   compare a run with the analysed bound, and nano-ros can read it.
 
 ### 5.7 Where the code lives
 
-**Superseded 2026-12-19** (rlm PR #21, shared timing note section 12,
-signed off for play_launch): the arithmetic does not go into rlm. It lives
+**Superseded 2026-12-19** (ros-contract PR #21, shared timing note section 12,
+signed off for play_launch): the arithmetic does not go into ros-contract. It lives
 in one play_launch library in the ROS-free layer-2 workspace, which
 nano-ros calls too (issue #0124); the Linux task-set builder below stays
 as written (#0130). The original text:
 
-- rlm, new module `sched::rta`: job streams, interferer list, blocking
+- ros-contract, new module `sched::rta`: job streams, interferer list, blocking
   terms, the fixed point and the holistic loop. Pure arithmetic over a
   task set; no Linux in it. A Zephyr task set uses the same code with its
   own platform terms.
@@ -351,7 +351,7 @@ class is honest. Both are tested against a running system.
 
 ## 7. Open questions
 
-1. **Placement of `PosixHost`.** rlm's `sched` crate (proposed) or a
+1. **Placement of `PosixHost`.** ros-contract's `sched` crate (proposed) or a
    play_launch-only type. The first is needed for the model to carry it.
 2. **Equal priorities.** The safe reading counts equals as interferers.
    With `rate_monotonic` ties are common, so results will be pessimistic
@@ -363,7 +363,7 @@ class is honest. Both are tested against a running system.
    Worth a second wave, or leave multi-CPU entities at best effort until
    HCBS?
 5. **Tie to phase 93.** "proved, measured premises" has no `BudgetLevel`.
-   Add one to rlm, or carry the premises beside `Bound`?
+   Add one to ros-contract, or carry the premises beside `Bound`?
 
 ## 8. Order of work
 
@@ -371,7 +371,7 @@ class is honest. Both are tested against a running system.
    bundle. **Done 2026-12-21** (`execution/host_model.rs`), without
    `--host-model`, which waits for step 2's format.
 2. Assumed copy in the platform file; the comparison at run start.
-3. rlm `sched::rta` with unit tests.
+3. ros-contract `sched::rta` with unit tests.
 4. play_launch task-set builder and Linux terms; diagnostics.
 5. Chain seam (`traversal_latency_ms`), `--explain` columns, model
    carriage.

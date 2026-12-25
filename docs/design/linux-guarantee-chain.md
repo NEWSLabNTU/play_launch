@@ -6,7 +6,7 @@ a Lean proof of the algorithm, static analysis of the build, and run-time
 enforcement or monitoring of what the first two assume.
 **Builds on:** [linux-realization-survey.md](../research/linux-realization-survey.md)
 (kernel mechanisms and theory, 2026-11-20),
-[host-model-and-rta.md](host-model-and-rta.md) (D1, D2), rlm's
+[host-model-and-rta.md](host-model-and-rta.md) (D1, D2), ros-contract's
 `docs/design/proof-plan.md`, and the ledger
 [linux-guarantees.toml](linux-guarantees.toml).
 **Kernel facts:** read from the v7.2 source and documentation unless a
@@ -14,7 +14,7 @@ version is named. Current stable is 7.3.10; mainline is 7.4-rc7.
 
 ## 1. The rule
 
-rlm's main theorem reads: if the checker certifies a build, then every trace
+ros-contract's main theorem reads: if the checker certifies a build, then every trace
 **on which the facts hold** satisfies the contract. On Linux the hard part is
 the facts. So the process has one rule:
 
@@ -34,7 +34,7 @@ verdict, and the facts it assumes.
 ## 2. Review of the properties
 
 The 34 shared properties and H2, H4, H5 mix three kinds of statement.
-(H1, H3, H6 and H7 became rlm's P19 to P22 in v0.3.64.) Sorting
+(H1, H3, H6 and H7 became ros-contract's P19 to P22 in v0.3.64.) Sorting
 them shows what is missing.
 
 | Kind | Properties | Backed by |
@@ -70,7 +70,7 @@ Changes to existing rows:
 - **Memory and cache interference** gets a name. Today C silently assumes the
   co-runners it was measured with. Class: assumed, unless resctrl applies.
 
-N1, N2, N3, N5 and N6 mean the same on an RTOS and belong in rlm. N4 is
+N1, N2, N3, N5 and N6 mean the same on an RTOS and belong in ros-contract. N4 is
 Linux's.
 
 ## 3. What each kernel feature is worth
@@ -284,9 +284,9 @@ requirement that needs one belongs on nano-ros.
 | N5 dispatch order | executor model | which executor the node uses | our executor by construction |
 | N6 monitor on time | the monitor is a task in P1 | its cost and priority in the task set | a heartbeat the reaction side checks |
 | P2 blocking | inheritance bound | longest section per lock, stated or measured | RV `sleep` |
-| P4b chains | rlm theorems 1-3 | sum over analysed R, not over declared bounds | interceptor, as today |
-| P5 outages | rlm milestone M9 | as today | interceptor, as today |
-| P6 fault reaction | rlm milestone M6, needs N6 | detection + reaction + settling | hazard monitors |
+| P4b chains | ros-contract theorems 1-3 | sum over analysed R, not over declared bounds | interceptor, as today |
+| P5 outages | ros-contract milestone M9 | as today | interceptor, as today |
+| P6 fault reaction | ros-contract milestone M6, needs N6 | detection + reaction + settling | hazard monitors |
 | P7 isolation | CBS theorem | admission test | `SCHED_DEADLINE`; RV `nomiss` |
 | P19 scheduling holds | premise | plan can be applied | apply, **read back every thread**, BPF on later changes |
 
@@ -295,7 +295,7 @@ requirement that needs one belongs on nano-ros.
 This decides whether P1 can be proved for a ROS node at all. Stock rclcpp
 takes a snapshot of ready callbacks and works through it by type and
 registration order. nano-ros picks the most urgent ready callback after each
-one. rlm's plan proves the second.
+one. ros-contract's plan proves the second.
 
 | Option | Proof | Cost |
 |---|---|---|
@@ -320,7 +320,7 @@ available. Linux's extra terms fit that shape:
 Each subtracted term is a curve from the host model. The kernel's longest
 non-preemptible section is a blocking term.
 
-Requests to rlm:
+Requests to ros-contract:
 
 1. State M4 and M5 over a general supply curve, not over nano-ros's levels.
 2. Carry each premise's class (section 1) in the certificate, so the Lean
@@ -386,13 +386,13 @@ reaction, and it withdraws the certified verdict for the paths that rest on it.
 | | Work | Result | Needs |
 |---|---|---|---|
 | W0 | **Done 2026-12-21.** Helper fix (0135); scheduling read back, and compared each 5 s. It found issue 0137 on its first run | P19 enforced and checked | nothing |
-| W1 | **Done 2026-12-21**, except comparing the host with the plan's facts, which needs a place for them in rlm's platform file. Host model probe; `mlockall` for real-time nodes; premise list in `check` | N4, P20; every premise has a class | nothing |
+| W1 | **Done 2026-12-21**, except comparing the host with the plan's facts, which needs a place for them in ros-contract's platform file. Host model probe; `mlockall` for real-time nodes; premise list in `check` | N4, P20; every premise has a class | nothing |
 | W2 | **Done 2026-12-21.** The BPF helper watches unplanned threads and displaced ones; execution time and blocking per callback come from the interceptor, without privilege. Interrupt time is not counted | N1, N2, N3 monitored | W0 |
 | W3 | **Built, measured on one laptop 2026-12-25.** `play_launch_partition_helper` makes a top-level partition for the run. No difference from `isolcpus` in the worst case in two runs per method (`docs/research/linux-rt-study.md`, section 4). Open: reservations | N3 enforced without starting everything as root | a host booted without `isolcpus` |
 | W4 | **Done 2026-12-21**, for the monitor. The rules are judged on a thread above every real-time node, at most 2 ms of CPU time each 10 ms, and the longest wait is recorded (0136). A reaction is carried out by the nodes, so `check --explain` names those the plan leaves ordinary | N6 enforced by priority, monitored by its own delay | W0 |
 | W5 | **Done 2026-12-21**, for stock rclcpp. Response times of every callback and chain, with each host term stated or named as missing (`check --explain --host`; section 11). nano-ros's dispatch rule joins the same crate when its engine moves here (0124) | P1, P4b *analysed* | W1, W2 |
 | W6 | Container executor that runs the most urgent ready callback first | N5 | done, section 12 |
-| W7 | Certificate accepted by rlm's checker | P1, P4b *certified* | W5, W6, rlm M3-M5 |
+| W7 | Certificate accepted by ros-contract's checker | P1, P4b *certified* | W5, W6, ros-contract M3-M5 |
 
 W0 to W2 are useful on today's kernels: they turn silent assumptions into
 reported ones. W5 names what is missing there; a bound needs a 6.12+ PREEMPT_RT

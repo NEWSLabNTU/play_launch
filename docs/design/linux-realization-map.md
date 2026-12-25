@@ -10,7 +10,7 @@ stay the authority.
 A bound can be sound without being proved. On 2026-12-23 play_launch nearly
 shipped certificates for threads of equal priority in an encoding where each
 thread counts the other as more urgent. That arithmetic is the textbook,
-pessimistic way to handle ties, so the numbers were safe. But rlm's
+pessimistic way to handle ties, so the numbers were safe. But ros-contract's
 `answer_sound` proves bounds for a model of the scheduler, and no Linux run
 behaves like that encoding. Lean would have accepted each certificate, and none
 of them would have said anything about the run. play 118 caught it by reading
@@ -79,11 +79,11 @@ it, with its premises. "Standard" means sound by standard analysis only.
    every tie runs under `SCHED_FIFO` (R2, proved with encoding (a)) and is
    reported as an unmitigated priority tie (ros-contract draft PR #114, for the
    tag after the cut). Ties are NOT broken into distinct priorities: that would
-   reverse rlm design issue #53, since an exact tie has no order but the node
+   reverse ros-contract design issue #53, since an exact tie has no order but the node
    name, which would make renaming a node change who preempts whom. A tie is
    not unsound under FIFO, so nothing needs breaking. Breaking ties by a real
    ordering fact (criticality, deadline, chain position) would be a new design
-   issue in rlm. An explicit `SCHED_RR` override is still honoured, and shown
+   issue in ros-contract. An explicit `SCHED_RR` override is still honoured, and shown
    as bounded.
 3. **Premise checks.** The three "no" or "partly" rows of section 3 become
    comparisons: distinct priorities in the read-back, throttling from the host

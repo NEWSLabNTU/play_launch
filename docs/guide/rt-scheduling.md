@@ -48,8 +48,8 @@ scheduling apply-layer this guide describes.
 
 A **task** is one named set of scheduling parameters (policy, priority,
 core, budget) and the nodes bound to it; on Linux play_launch applies a
-node's task to every thread of its process. Before 0.27 (rlm v0.3.10) it
-was called a *tier*. Since 0.28 (rlm v0.3.11) the model stores the tasks <!-- terms: allow -->
+node's task to every thread of its process. Before 0.27 (ros-contract v0.3.10) it
+was called a *tier*. Since 0.28 (ros-contract v0.3.11) the model stores the tasks <!-- terms: allow -->
 under `execution.tasks` (schema 5; an older model's `execution.tiers` is <!-- terms: allow -->
 read for good), and a nano-ros `system.toml` that writes `[tiers.*]` or <!-- terms: allow -->
 `group_tiers` is refused, naming the new key;
@@ -569,7 +569,7 @@ play_launch measure <run-dir> --model <model.yaml>              # observed cost 
 
 A single node's declared rate or deadline (§1.1) only tells the mapper
 about that node in isolation. An **end-to-end requirement** is stated as a
-**event chain**: a top-level `event_chains:` entry (`paths:` before rlm v0.3.20) (root contract or overlay)
+**event chain**: a top-level `event_chains:` entry (`paths:` before ros-contract v0.3.20) (root contract or overlay)
 naming where the requirement starts, where it ends, and a budget. The
 route between those two ends — which nodes, in which order, through which
 topics — is **derived** from the `trigger:`/`output:` facts the nodes
@@ -655,7 +655,7 @@ mapper design](../superpowers/specs/2026-07-17-chain-aware-mapper-design.md).
            max_latency: 10ms
    ```
 
-   The legacy `input:` list is refused (since rlm v0.3.15); write
+   The legacy `input:` list is refused (since ros-contract v0.3.15); write
    `trigger: { input: [...] }`, which `play_launch migrate <contract>
    --write` does for you.
 
@@ -848,7 +848,7 @@ chain: the first `via:` topic becomes `trigger: { input: [...] }`, the last
 segment's output topic becomes `output:`, `max_latency:` stays. Drop
 `segments:` entirely (the graph knows the route) and drop `semantics:` with
 it — nothing ever branched on `reaction` versus `age`; a subscriber's
-`max_latency:` and `max_outage:` state staleness (one `max_age:` before rlm
+`max_latency:` and `max_outage:` state staleness (one `max_age:` before ros-contract
 v0.3.48). A per-publisher `jitter:` is gone for
 the same reason: put `max_jitter:` on the path whose end-to-end variation
 you actually care about.
@@ -1390,7 +1390,7 @@ measured:
       - name: nic
         handler:          { max: 12us, source: measured, n: 10000, run: osnoise }
         min_interarrival: { min: 1ms,  source: measured, n: 10000, run: osnoise }
-    middleware_threads:         # sporadic; rlm's rate-limited form is a cost per window
+    middleware_threads:         # sporadic; ros-contract's rate-limited form is a cost per window
       cost:             { max: 200us, source: measured, n: 900, run: "trace-cmd 15 min" }
       min_interarrival: { min: 10ms,  source: measured, n: 900, run: "trace-cmd 15 min" }
       jitter:           { max: 9800us, source: measured, n: 900, run: "trace-cmd 15 min" }
@@ -1689,17 +1689,17 @@ held a callback for 692 ms.
 
 **Proved or bounded.** Under each bound the table says what backs it:
 
-- *proved*: the configuration is one rlm's response-time theorem covers
+- *proved*: the configuration is one ros-contract's response-time theorem covers
   (`SCHED_FIFO`, one CPU per node, one periodic callback per node, or
   several periodic ones that play_launch's container runs by rank at a priority
   no other thread has, and nothing on the CPU the theorem leaves out), with tied priorities run first-come. It is
   proved once the theorem's checker accepts the bound's certificate and a
   run keeps the premises the plan cannot show. `check` writes each CPU's
-  certificate (`--certificates <file>`, rlm's `rta-check` format) and has
-  rlm's Lean checker judge it: give it with `--lean <rlm's proofs/
+  certificate (`--certificates <file>`, ros-contract's `rta-check` format) and has
+  ros-contract's Lean checker judge it: give it with `--lean <ros-contract's proofs/
   directory>` after `lake build rta-check` there, or `check` uses the one
-  built in the pinned rlm checkout. A bound it accepts reads `proved (R1), given
-  that the stated costs include the executor's work between callbacks: rlm's Lean
+  built in the pinned ros-contract checkout. A bound it accepts reads `proved (R1), given
+  that the stated costs include the executor's work between callbacks: ros-contract's Lean
   checker accepted its certificate`. With no checker, the table
   says the plan's certificates were not checked, and the bound reads `not
   yet proved (R1)`: the word "proved" never stands alone for a bound Lean
@@ -1715,7 +1715,7 @@ held a callback for 692 ms.
   CPU from being proved, those of timers included: the theorem takes the releases of
   everything there as given, and no proof shows yet that a run keeps the period and
   jitter a message gives. The CPU still has a certificate, and where Lean accepts it
-  the line ends `rlm's Lean checker accepted the arithmetic`: the bound follows from
+  the line ends `ros-contract's Lean checker accepted the arithmetic`: the bound follows from
   that period and jitter. A bound that counts a message together with what sends it is
   left out of the certificate, and the line says so.
 - `NOT BOUNDED`: a fact is missing, as above.

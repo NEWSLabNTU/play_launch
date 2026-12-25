@@ -833,7 +833,7 @@ test-all:
     echo "=== Parser IR suite (--features ir) ==="
     just test-ir
     echo ""
-    echo "=== Engine verdicts against rlm's Lean checker ==="
+    echo "=== Engine verdicts against ros-contract's Lean checker ==="
     just test-lean-rta
     echo ""
     just build-test-fixtures
@@ -984,10 +984,10 @@ test-ir:
     cd src/ros-launch-resolve/parser
     cargo nextest run -p play_launch_parser --features ir --no-fail-fast --failure-output final
 
-# The response-time engine's bounded verdicts, checked by rlm's Lean checker
+# The response-time engine's bounded verdicts, checked by ros-contract's Lean checker
 # (#34): every claim on the bounded-check domain must be `bounded` by
 # `lake exe rta-check`, whose answer `answer_sound` proves. Needs the
-# executable built in rlm's `proofs/` (`lake build rta-check`); name it with
+# executable built in ros-contract's `proofs/` (`lake build rta-check`); name it with
 # RTA_CHECK, or set RLM_PROOFS to that `proofs/` directory. Without it the
 # cases are written to tmp/rta_check_cases.jsonl and the check says SKIP.
 test-lean-rta:
@@ -1541,7 +1541,7 @@ check:
     step "phase 78: a promise is not a period (issue #0056)" just check-sched-rates
 
     step "phase 98: no retired word in user-facing text" just check-terms
-    step "guarantees ledgers: rlm's pointers here, and the Linux ledger and page" just check-guarantees
+    step "guarantees ledgers: ros-contract's pointers here, and the Linux ledger and page" just check-guarantees
     step "changelog: entries go in changelog.d/, not CHANGELOG.md" just check-changelog
 
     echo ""
@@ -1605,14 +1605,14 @@ check:
 check-sched-rates:
     python3 scripts/check_sched_rates.py
 
-# rlm's guarantees ledger (docs/design/guarantees.toml at the PINNED tag)
+# ros-contract's guarantees ledger (docs/design/guarantees.toml at the PINNED tag)
 # names rules, monitor keys and symbols in this tree as evidence. Each
 # consumer resolves its own pointers; this fails when one of play_launch's
 # no longer names anything here. Its self-test makes each kind fail first.
 #
 # play_launch's own ledger, docs/design/linux-guarantees.toml, gives the
-# Linux verdict for each of rlm's properties plus the host ones; the second
-# script checks it against the pinned rlm and that docs/guide/guarantees.md
+# Linux verdict for each of ros-contract's properties plus the host ones; the second
+# script checks it against the pinned ros-contract and that docs/guide/guarantees.md
 # is what it generates.
 # Fold changelog.d/ fragments into CHANGELOG.md's Unreleased section and
 # delete them. Run when a release is cut (changelog.d/README.md).
