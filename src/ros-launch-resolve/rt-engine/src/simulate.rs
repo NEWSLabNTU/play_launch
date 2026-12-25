@@ -24,6 +24,8 @@ impl Random {
 #[derive(Clone)]
 struct Job {
     released: Ns,
+    /// What its response is timed from.
+    since: Ns,
     left: Ns,
     thread: usize,
     callback: usize,
@@ -76,11 +78,33 @@ pub fn longest_responses(
     length: Ns,
     random: &mut Random,
 ) -> Seen {
+    longest_from_arrival(core, &[], picks, dense, length, random)
+}
+
+/// The same, where the callbacks named in `receivers` are the middleware's
+/// receiving threads: what follows one is timed from when the message reached
+/// that thread, not from when the thread handed it on (#263). Of equal
+/// priority a receiver goes before a [`Dispatch::Ranked`] thread that has ended
+/// a callback: play_launch's executor yields before it looks for the next.
+pub fn longest_from_arrival(
+    core: &Core,
+    receivers: &[String],
+    picks: Picks,
+    dense: bool,
+    length: Ns,
+    random: &mut Random,
+) -> Seen {
     let known = |f: &Fact<Ns>| match f {
         Fact::Known(v) => *v,
         Fact::Missing(what) => panic!("the simulator needs {what}"),
     };
     let n = core.threads.len();
+    let receives: Vec<bool> = core
+        .threads
+        .iter()
+        .map(|t| t.callbacks.iter().any(|c| receivers.contains(&c.name)))
+        .collect();
+    let yields = core.threads.iter().any(|t| t.dispatch == Dispatch::Ranked);
     let mut pending: BTreeMap<(Ns, usize), Job> = BTreeMap::new();
     let mut follows: Vec<(&str, usize, usize, Ns)> = Vec::new();
     let mut stream = |thread, callback, cost: Ns, a: &crate::Arrival, r: &mut Random| {
@@ -98,6 +122,7 @@ pub fn longest_responses(
             last = last.max(nominal + late);
             let job = Job {
                 released: last,
+                since: last,
                 left: cost,
                 thread,
                 callback,
@@ -177,7 +202,10 @@ pub fn longest_responses(
         // running goes on, else the longest waiting.
         let thread = ready
             .iter()
-            .max_by_key(|j| (priorities[j.thread], j.started, Reverse(j.released)))
+            .max_by_key(|j| {
+                let first = yields && j.thread < n && receives[j.thread];
+                (priorities[j.thread], j.started, first, Reverse(j.released))
+            })
             .map(|j| j.thread)
             .expect("not empty");
         let running = ready.iter().position(|j| j.thread == thread && j.started);
@@ -225,9 +253,9 @@ pub fn longest_responses(
                 continue;
             }
             let seen = &mut longest[done.thread][done.callback];
-            *seen = (*seen).max(now - done.released);
+            *seen = (*seen).max(now - done.since);
             let least = &mut shortest[done.thread][done.callback];
-            *least = (*least).min(now - done.released);
+            *least = (*least).min(now - done.since);
             let name = &core.threads[done.thread].callbacks[done.callback].name;
             for &(_, thread, callback, transit) in follows.iter().filter(|f| f.0 == name) {
                 // Mostly the extremes: one late and the next prompt is what
@@ -239,6 +267,11 @@ pub fn longest_responses(
                 };
                 let job = Job {
                     released: now + way,
+                    since: if receivers.contains(name) {
+                        done.since
+                    } else {
+                        now + way
+                    },
                     left: known(&core.threads[thread].callbacks[callback].cost),
                     thread,
                     callback,

@@ -1431,7 +1431,16 @@ name before, are read the same way. (Charged once as blocking, as it was until
 
 `middleware_threads` is the CPU time of the nodes' own middleware threads (DDS
 receiving, events, logging) on a real-time CPU. They run at their node's
-priority, and no callback budget covers them. To measure it on the target:
+priority, and no callback budget covers them.
+
+These threads run at their own node's priority and on its CPUs, so a message waits for
+the more urgent nodes there before its receiving thread runs. That wait is not in a link's
+`max_transport`, and it need not be: a response time starts when the message reaches the
+CPU, and holds the wait as long as `middleware_threads` holds what these threads cost
+(checked against a simulator, #263). A `max_transport` measured under load holds the wait
+as well, and then it is counted twice, which is safe.
+
+To measure `middleware_threads` on the target:
 
 1. Run the system under its worst load, with `--interception on
    --record-events`. After startup, list the threads of every planned node on
@@ -1578,7 +1587,9 @@ most `m - (m - 1) x` the largest, on `m` CPUs), a run fits the runtime, and
 the callback comes at most once a period. So the analysis needs the partition's
 CPUs (the host model of a run started inside it, or the term above), and a
 subscription's stream as an `arrival_curve`; a node with several callbacks under
-one reservation has no bound, since their runs share its runtime. Each
+one reservation has no bound, since their runs share its runtime. A callback
+that a message releases has none either: the thread that receives the message is not
+reserved, and nothing bounds yet how long it waits below the reservations (#263). Each
 reservation delays the fixed-priority threads by its runtime in every period.
 
 **Without a PREEMPT_RT kernel nothing is bounded**, whatever you measured: such a

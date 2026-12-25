@@ -1351,6 +1351,15 @@ impl<'a> Builder<'a> {
                 Some(By::Unknown(why)) => Fact::Missing(why.clone()),
                 None => Fact::Missing(format!("the callbacks of {node}")),
             };
+            // Only the node's first thread is reserved. The thread that
+            // receives its messages has a fixed priority, below every
+            // reservation, so its wait is in no reservation's response (#263).
+            if let Some(By::Topic(e)) = callbacks.first().map(|c| &c.by) {
+                missing.push(format!(
+                    "how long the middleware's receiving thread of {node} waits for the \
+                     reservations above it before it hands over {e}"
+                ));
+            }
             let (runtime, deadline, period) = r.unwrap_or((0, 0, 0));
             if r.is_none() {
                 missing.push(format!("the runtime and period of {node}'s reservation"));
@@ -2771,7 +2780,9 @@ overrides:
     /// densities are 2/5 + 8/12 + 3/15 = 1.27: on one CPU no bound, on two
     /// (below 2 - 0.67) each path ends within its reservation's deadline,
     /// which is its declared max_latency. A subscription's stream must be
-    /// stated, since a reservation is analysed for what it is told.
+    /// stated, since a reservation is analysed for what it is told. For a
+    /// message that is no bound yet: the thread that receives it is not
+    /// reserved, and waits below every reservation (#263).
     #[test]
     fn reserved_nodes_end_by_their_deadline_when_the_partition_serves_them() {
         const RESERVED: &str = "target: posix
@@ -2801,8 +2812,17 @@ overrides:
         };
         let r = on(&stated, 2);
         assert_eq!(ms(&r, "/lidar"), Some(5.0));
-        assert_eq!(ms(&r, "/detect"), Some(12.0));
-        assert_eq!(ms(&r, "/brake"), Some(15.0));
+        for (node, known) in [("/detect", 12_000_000), ("/brake", 15_000_000)] {
+            let p = r.paths.iter().find(|p| p.node == node).unwrap();
+            let Outcome::Unbounded { missing, known: k } = &p.outcome else {
+                panic!("{p:?}");
+            };
+            assert_eq!(*k, Some(known), "{node}");
+            assert!(
+                missing.len() == 1 && missing[0].contains("receiving thread"),
+                "{missing:?}"
+            );
+        }
         assert!(r.premises.iter().any(|p| p.contains("earliest deadline")));
         assert!(
             r.render()
