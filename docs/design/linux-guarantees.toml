@@ -505,9 +505,10 @@ evidence = [
 id = "P20"
 [property.static]
 status = "partial"
-note = "`check --explain` names each assumption and whether anything backs it. The host terms a bound charges come from the platform file's `measured.posix` as well as `--host`, which wins term by term; a term the two state differently is printed with both values. The host's facts are not yet compared with the premises the plan was made for (`requires.posix`); designed in `docs/design/host-model-and-rta.md`."
+note = "`check --explain` names each assumption and whether anything backs it. The host terms a bound charges come from the platform file's `measured.posix` as well as `--host`, which wins term by term; a term the two state differently is printed with both values. Each premise the platform file's `requires.posix` states (the real-time throttle first, PREEMPT_RT, the kernel range, interrupts on the real-time cores, the governor, locked memory, swap, cores, the tick) is compared with the host model a run recorded (`--host`): one not met is `host-premise-unmet`, one the model cannot answer (the fair server on 6.12 and later, the preemption mode of a kernel that is not PREEMPT_RT, CONFIG_HZ) is `host-premise-unchecked`, never met."
 evidence = [
   { kind = "test", ref = "check_takes_host_terms_from_the_platform_file_and_shows_a_different_one" },
+  { kind = "test", ref = "check_names_each_host_premise_the_host_does_not_meet" },
 ]
 issues = [35]
 [property.runtime]

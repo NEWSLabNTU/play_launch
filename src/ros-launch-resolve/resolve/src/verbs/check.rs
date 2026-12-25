@@ -405,6 +405,21 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
                 crate::say_raw!("{sources}");
             }
         }
+        // #235: the premises `requires.<target>` states, against the host.
+        if let Ok(platform) = ros_launch_manifest_sched::parse_platform_file(&resolved.path)
+            && let Some(r) = platform.requires.get(&platform.target)
+        {
+            let judged = crate::ros::host_premises::judge(&platform.target, r, &host);
+            if inputs.explain {
+                let table = crate::ros::host_premises::render(&platform.target, &judged);
+                if !table.is_empty() {
+                    crate::say_raw!("{table}");
+                }
+            }
+            index
+                .merge_diagnostics
+                .extend(crate::ros::host_premises::diagnostics(&judged));
+        }
         let mut responses = crate::ros::sched_rta::responses(
             &index,
             &derived,

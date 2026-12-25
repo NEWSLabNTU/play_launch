@@ -6910,6 +6910,69 @@ fn check_takes_host_terms_from_the_platform_file_and_shows_a_different_one() {
     assert!(!out.contains("Host terms, where each was read"), "{out}");
 }
 
+/// #235: `check` compares the premises the platform file's `requires.posix`
+/// states with the host a run recorded (`--host host_model.json`) and names
+/// each one not met, the real-time throttle first. The negative control is a
+/// host that meets them; without a host model every premise is unchecked,
+/// never met.
+#[test]
+fn check_names_each_host_premise_the_host_does_not_meet() {
+    let run = |host: Option<String>| {
+        let dir = tempfile::tempdir().unwrap();
+        let src = fixtures::repo_root().join("tests/fixtures/contract_derived_chain/launch");
+        for f in ["bringup.launch.xml", "bringup.contract.yaml"] {
+            std::fs::copy(src.join(f), dir.path().join(f)).unwrap();
+        }
+        let mut platform = std::fs::read_to_string(src.join("bringup.system.posix.yaml")).unwrap();
+        platform
+            .push_str("\nrequires:\n  posix:\n    linux: { preempt_rt: true, rt_throttle: off }\n");
+        std::fs::write(dir.path().join("bringup.system.posix.yaml"), platform).unwrap();
+        let mut cmd = play_launch_cmd();
+        cmd.arg("check")
+            .arg(dir.path().join("bringup.launch.xml"))
+            .arg("--explain");
+        let file = dir.path().join("host_model.json");
+        if let Some(h) = host {
+            std::fs::write(&file, h).unwrap();
+            cmd.arg("--host").arg(&file);
+        }
+        let out = cmd.output().expect("play_launch check runs");
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+    let model = |runtime: i64| {
+        format!(
+            "{{\"host\":{{\"facts\":{{\"kernel_release\":{{\"value\":\"5.15.0\"}},\
+             \"preempt_rt\":{{\"value\":\"1\"}},\"rt_runtime_us\":{{\"value\":\"{runtime}\"}},\
+             \"rt_period_us\":{{\"value\":\"1000000\"}}}}}}}}"
+        )
+    };
+
+    let out = run(Some(model(950_000)));
+    assert!(
+        out.contains("warning[host-premise-unmet]: requires.posix.linux.rt_throttle (R.linux.rt_throttle): the host does not meet it: the host throttles real-time work to 950000 us of each 1000000 us"),
+        "{out}"
+    );
+    let table = out
+        .find("Host premises (requires.posix):")
+        .expect("premise table");
+    let throttle = out[table..].find("R.linux.rt_throttle").unwrap();
+    let rt = out[table..].find("R.linux.preempt_rt").unwrap();
+    assert!(throttle < rt, "the throttle is listed first:\n{out}");
+
+    // Negative control: a host that meets both.
+    let out = run(Some(model(-1)));
+    assert!(!out.contains("host-premise-unmet"), "{out}");
+
+    // No host model: unchecked, never met.
+    let out = run(None);
+    assert!(!out.contains("host-premise-unmet"), "{out}");
+    assert!(out.contains("host-premise-unchecked"), "{out}");
+}
+
 /// W5 (#0130): `check --explain` prints the response times of the plan's
 /// real-time callbacks, names what keeps each from being a bound, and `--host`
 /// adds the target's terms. The arithmetic is tested in the resolver.
