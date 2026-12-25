@@ -336,7 +336,10 @@ Taken in the review of 2026-12-25 (PR #230):
 
 1. **Opt in.** `chain_aware` stays the recommended rule until S8 shows on real nodes
    that the searched order wins. **S8 has shown it** on two small systems, each on one
-   CPU of one laptop. Whether `response_time` becomes the recommended rule is open.
+   CPU of one laptop. So the guide recommends `response_time` where every real-time node
+   has a budget, and `chain_aware` where budgets are missing, since the analysis then has
+   nothing to work with. It stays opt in. Not tested with real nodes: several CPUs, larger
+   systems, the Orin.
 2. **`priority_assignment: response_time`**, handled before the registry lookup, as
    section 4 says.
 3. **It replaces #46's W3 and W5.** Of W3's `deadline_decomposition` mapper, the split
