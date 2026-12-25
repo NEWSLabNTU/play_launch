@@ -30,7 +30,7 @@ fn text(out: &Output) -> String {
     )
 }
 
-/// T4 (I2): `--version` is `play_launch X.Y.Z (<describe>, rlm vA.B.C)`.
+/// T4 (I2): `--version` is `play_launch X.Y.Z (<describe>, ros-contract vA.B.C)`.
 /// A bare semver let two binaries that both said `0.12.0` disagree on the
 /// island contract.
 #[test]
@@ -51,9 +51,9 @@ fn version_names_the_commit_and_the_rlm_tag() {
     let rlm = inner.rsplit(", ").next().unwrap();
     // A release pins a tag; between releases the pin may be a commit, which
     // build.rs prints as its short hash.
-    let pin = rlm.strip_prefix("rlm ").unwrap_or("");
+    let pin = rlm.strip_prefix("ros-contract ").unwrap_or("");
     let is_commit = pin.len() == 7 && pin.chars().all(|c| c.is_ascii_hexdigit());
-    assert!(pin.starts_with('v') || is_commit, "no rlm pin last: {v}");
+    assert!(pin.starts_with('v') || is_commit, "no ros-contract pin last: {v}");
     // Built from this checkout: when git can read it here, the describe
     // must be there too. (Without git, build.rs omits it rather than
     // inventing one, and the version is still well-formed.)
@@ -340,13 +340,13 @@ fn a_contract_needing_a_newer_grammar_names_both_releases() {
     .trim()
     .to_string();
     let tag = version
-        .rsplit("rlm ")
+        .rsplit("ros-contract ")
         .next()
         .and_then(|t| t.strip_suffix(')'))
-        .unwrap_or_else(|| panic!("no rlm tag: {version}"));
+        .unwrap_or_else(|| panic!("no ros-contract tag: {version}"));
     assert!(
         tag.starts_with('v'),
-        "--version names an rlm tag: {version}"
+        "--version names a ros-contract tag: {version}"
     );
     let grammar = ros_launch_manifest_types::GRAMMAR_VERSION;
     assert!(
