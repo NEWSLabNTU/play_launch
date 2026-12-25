@@ -1216,6 +1216,12 @@ when:
   another partition;
 - it runs in a container.
 
+`check` names the first and the sixth of these before a run:
+`partition-unplaced` (info) for real-time nodes with no CPU list,
+`partition-straddles` for a node planned on real-time CPUs and others, and,
+with `--host play_log/<run>/host_model.json`, `partition-cpu-offline` and
+`partition-no-room` against that host's online CPUs.
+
 The Health page reports `rt_partition_lost` when the kernel gives the partition
 up during the run. The kernel's own threads and interrupts can still run on
 these CPUs. Reservations (`SCHED_DEADLINE`) do not use this partition yet.

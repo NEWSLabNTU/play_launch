@@ -605,7 +605,15 @@ title = "No other work runs on the CPUs the real-time nodes use"
 [property.lean]
 status = "n/a"
 [property.static]
-status = "planned"
+status = "partial"
+note = "`check` names a CPU partition the run would refuse: real-time nodes with no CPU list (`partition-unplaced`), a node planned on real-time CPUs and others (`partition-straddles`, the run's own rule), and, with `--host`, real-time CPUs not online or covering every online CPU. Whether the helper has its capability, `isolcpus`, `cgroups.limits` and a container are read only at launch, and a partition is not required: a plan without one is not refused."
+evidence = [
+  { kind = "rule", ref = "partition-unplaced" },
+  { kind = "rule", ref = "partition-straddles" },
+  { kind = "rule", ref = "partition-cpu-offline" },
+  { kind = "rule", ref = "partition-no-room" },
+  { kind = "test", ref = "check_names_a_cpu_partition_the_run_could_not_make" },
+]
 [property.runtime]
 status = "partial"
 note = "The kernel keeps other programs off the real-time CPUs when `play_launch setcap --partition-cpus` was run and the machine was not booted with `isolcpus`: play_launch then makes a CPU partition for the run. Without it, pinning a node to a CPU does not keep other processes off. The kernel's own threads and interrupts stay possible."
