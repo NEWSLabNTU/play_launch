@@ -251,8 +251,8 @@ Safety outside the fault hypothesis: detection plus reaction within the fault-to
 
 Overload and budget enforcement: temporal isolation between criticalities.
 
-- **Checked before it runs: partly.** With `reservations: required`, a node in the real-time band with no stated budget is refused. The partition's reservations are checked by a density test (Goossens, Funk and Baruah), and each one's interference on fixed-priority threads is charged as its runtime per period.
-  Evidence: `sched_loader::derive_reservations` (code), `reservations_that_fit_end_by_their_deadline` (test).
+- **Checked before it runs: partly.** With `reservations: required`, a node in the real-time band with no stated budget is refused. The partition's reservations are checked by a density test (Goossens, Funk and Baruah) with the stated interrupts taken out of what its CPUs serve; until 2026-12-26 they were left out, which could give a bound too low (#314). No bound is given where the interrupts or the kernel's release latency are not stated, on a kernel without PREEMPT_RT, or on 6.12 and later, whose server for ordinary work the test does not count. Each reservation's interference on fixed-priority threads is charged as its runtime per period.
+  Evidence: `sched_loader::derive_reservations` (code), `reservations_that_fit_end_by_their_deadline` (test), `no_simulated_reservation_ends_after_its_bound_under_interrupts` (test), `the_attack_on_reservations_notices_interrupts_left_out` (test).
   Open: [#35](https://github.com/nano-ros-project/play_launch/issues/35).
 - **Enforced while it runs: partly.** `SCHED_DEADLINE` throttles a node at its budget, only with `reservations: required` (off by default) and a cpuset partition. It covers one thread per process, so a multi-threaded executor is not contained.
   Evidence: `sched::apply_reservation` (code).
@@ -324,7 +324,7 @@ Composition across images: assume-guarantee over links.
 
 Partitioned multi-core.
 
-- **Checked before it runs: partly.** Each CPU is analysed with the work placed on it, and a message from another CPU releases a callback no sooner than its producer's response time allows. Reservations in a partition are analysed by earliest deadline. Threads free on one set of several CPUs are analysed together by global fixed priority, under its push-and-pull premise, when each runs one periodic callback. A cluster with an event-released callback, host work above it, a non-preemptible section, a pinned thread on one of its CPUs or a set that overlaps another is named and gets no bound.
+- **Checked before it runs: partly.** Each CPU is analysed with the work placed on it, and a message from another CPU releases a callback no sooner than its producer's response time allows. Reservations in a partition are analysed by earliest deadline, with the interrupts of its CPUs counted (P7 says what is withheld). Threads free on one set of several CPUs are analysed together by global fixed priority, under its push-and-pull premise, when each runs one periodic callback. A cluster with an event-released callback, host work above it, a non-preemptible section, a pinned thread on one of its CPUs or a set that overlaps another is named and gets no bound.
   Evidence: `no_simulated_global_response_exceeds_its_bound` (test), `the_global_attack_notices_a_term_left_out` (test), `a_thread_free_on_several_cpus_is_bounded_by_global_fixed_priority` (test).
   Open: [#134](https://github.com/nano-ros-project/play_launch/issues/134).
 - **Enforced while it runs: not yet.** A node is pinned to the CPUs its plan names (P19); that the partition is schedulable is not shown.

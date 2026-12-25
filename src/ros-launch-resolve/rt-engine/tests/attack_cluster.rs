@@ -1,10 +1,11 @@
 //! Attack the global fixed-priority analysis (#0129) with a simulation of
 //! global scheduling: at each instant the most urgent threads with work run,
-//! one per CPU. No response the simulation produces may pass its bound.
+//! one per CPU. No response the simulation produces may pass its bound. The
+//! same for reservations by earliest deadline, with interrupts (#314).
 
 use ros_launch_rt_engine::{
-    Arrival, Fact, Ns, Outcome,
-    cluster::{Task, global_fp},
+    Arrival, Fact, Load, Ns, Outcome,
+    cluster::{Reservation, Task, global_edf, global_fp},
     simulate::Random,
 };
 use std::collections::VecDeque;
@@ -159,4 +160,206 @@ fn the_global_attack_notices_a_term_left_out() {
             .collect()
     });
     assert!(over > 0, "leaving out release jitter went unnoticed");
+}
+
+/// A partition of 1 to 3 CPUs, its reservations, each run taking the whole
+/// runtime, and the interrupts of each CPU.
+fn random_partition(r: &mut Random) -> (u32, Vec<Reservation>, Load) {
+    let cpus = 1 + r.below(3) as u32;
+    let set = (0..1 + r.below(5))
+        .map(|i| {
+            let period = 20 + r.below(60);
+            let deadline = if r.below(2) == 0 {
+                period
+            } else {
+                period / 2 + r.below(period / 2)
+            };
+            let runtime = 1 + r.below(deadline * 3 / 4);
+            Reservation {
+                name: format!("r{i}"),
+                runtime,
+                deadline,
+                period,
+                cost: Fact::Known(runtime),
+                arrival: Fact::Known(Arrival { period, jitter: 0 }),
+            }
+        })
+        .collect();
+    let period = 15 + r.below(100);
+    let cost = 1 + r.below(8);
+    let interrupts = Load {
+        name: "interrupts".into(),
+        above: None,
+        work: Fact::Known((
+            cost,
+            Arrival {
+                period,
+                jitter: if r.below(2) == 0 { 0 } else { period - cost },
+            },
+        )),
+        also: vec![],
+    };
+    (cpus, set, interrupts)
+}
+
+/// The longest response of each reservation over `length`, by earliest
+/// deadline on `cpus` CPUs, with interrupts above it on each. A run keeps its
+/// CPU while it is among the chosen, so one that an interrupt stops waits
+/// there though another CPU is idle; a run that starts takes an interrupted
+/// CPU first. `dense`: everything first comes at once, the interrupts as late
+/// as their jitter allows and the next ones on time.
+fn simulate_reservations(
+    cpus: u32,
+    set: &[Reservation],
+    interrupts: &Load,
+    dense: bool,
+    length: Ns,
+    r: &mut Random,
+) -> Vec<Ns> {
+    let cpus = cpus as usize;
+    let Fact::Known((cost, a)) = interrupts.work else {
+        unreachable!()
+    };
+    let start = a.period;
+    let mut comes: Vec<VecDeque<Ns>> = (0..cpus)
+        .map(|_| {
+            let mut nominal = if dense {
+                start - a.jitter
+            } else {
+                r.below(a.period)
+            };
+            let mut out: Vec<Ns> = Vec::new();
+            while nominal < length {
+                let late = if dense {
+                    (start).saturating_sub(nominal)
+                } else {
+                    r.below(a.jitter + 1)
+                };
+                out.push(nominal + late);
+                nominal += a.period;
+            }
+            out.sort_unstable();
+            out.into()
+        })
+        .collect();
+    let mut next: Vec<Ns> = set
+        .iter()
+        .map(|s| if dense { start } else { r.below(s.period) })
+        .collect();
+    // Of each CPU: interrupt time left, and which run it holds.
+    let mut busy = vec![0; cpus];
+    let mut holds: Vec<Option<usize>> = vec![None; cpus];
+    // (release, left) of each reservation's runs; one that is late queues.
+    let mut jobs: Vec<VecDeque<(Ns, Ns)>> = vec![VecDeque::new(); set.len()];
+    let mut longest = vec![0; set.len()];
+    for now in 0..length {
+        for (c, comes) in comes.iter_mut().enumerate() {
+            while comes.front().is_some_and(|&at| at <= now) {
+                comes.pop_front();
+                busy[c] += cost;
+            }
+        }
+        for (i, s) in set.iter().enumerate() {
+            if next[i] <= now {
+                jobs[i].push_back((now, s.runtime));
+                next[i] = now + s.period;
+                if !dense && r.below(3) == 0 {
+                    next[i] += r.below(s.period);
+                }
+            }
+        }
+        let mut chosen: Vec<usize> = (0..set.len()).filter(|&i| !jobs[i].is_empty()).collect();
+        chosen.sort_by_key(|&i| jobs[i][0].0 + set[i].deadline);
+        chosen.truncate(cpus);
+        for h in &mut holds {
+            if h.is_some_and(|i| !chosen.contains(&i)) {
+                *h = None;
+            }
+        }
+        for i in chosen {
+            if !holds.contains(&Some(i)) {
+                let free = (0..cpus)
+                    .filter(|&c| holds[c].is_none())
+                    .max_by_key(|&c| busy[c])
+                    .unwrap();
+                holds[free] = Some(i);
+            }
+        }
+        for c in 0..cpus {
+            if busy[c] > 0 {
+                busy[c] -= 1;
+            } else if let Some(i) = holds[c] {
+                let job = jobs[i].front_mut().unwrap();
+                job.1 -= 1;
+                if job.1 == 0 {
+                    let (at, _) = jobs[i].pop_front().unwrap();
+                    longest[i] = longest[i].max(now + 1 - at);
+                    holds[c] = None;
+                }
+            }
+        }
+    }
+    // One that never ended counts for as long as it has waited.
+    for (i, j) in jobs.iter().enumerate() {
+        if let Some((at, _)) = j.front() {
+            longest[i] = longest[i].max(length - at);
+        }
+    }
+    longest
+}
+
+/// Bounds checked for each number of CPUs, and the largest overshoot.
+/// `charged` is what the analysis is told of the interrupts.
+fn attack_reservations(
+    seeds: std::ops::Range<u64>,
+    charged: impl Fn(&Load) -> Vec<Load>,
+) -> ([usize; 4], Ns) {
+    let (mut checked, mut over) = ([0; 4], 0);
+    for seed in seeds {
+        let mut r = Random::new(seed);
+        let (cpus, set, interrupts) = random_partition(&mut r);
+        let verdicts = global_edf(cpus, &set, &charged(&interrupts));
+        if !matches!(verdicts[0].outcome, Outcome::Bounded(_)) {
+            continue;
+        }
+        for dense in [true, false, false] {
+            let seen = simulate_reservations(cpus, &set, &interrupts, dense, 4_000, &mut r);
+            for (v, s) in verdicts.iter().zip(seen) {
+                let Outcome::Bounded(b) = v.outcome else {
+                    panic!("{v:?}")
+                };
+                checked[cpus as usize] += 1;
+                over = over.max(s.saturating_sub(b));
+            }
+        }
+    }
+    (checked, over)
+}
+
+/// #314: reservations with interrupts above them on every CPU.
+#[test]
+fn no_simulated_reservation_ends_after_its_bound_under_interrupts() {
+    let (checked, over) = attack_reservations(1..6_000, |l| vec![l.clone()]);
+    assert_eq!(over, 0, "a response exceeded its bound by {over}");
+    assert!(
+        checked[1..].iter().all(|&n| n > 300),
+        "bounds checked on 1, 2 and 3 CPUs: {:?}",
+        &checked[1..]
+    );
+}
+
+/// The attack must have power: interrupts left out, as they were before #314,
+/// or charged without their jitter, must be noticed.
+#[test]
+fn the_attack_on_reservations_notices_interrupts_left_out() {
+    let (_, over) = attack_reservations(1..6_000, |_| vec![]);
+    assert!(over > 0, "leaving out the interrupts went unnoticed");
+    let (_, over) = attack_reservations(1..6_000, |l| {
+        let mut l = l.clone();
+        if let Fact::Known((_, a)) = &mut l.work {
+            a.jitter = 0;
+        }
+        vec![l]
+    });
+    assert!(over > 0, "leaving out their jitter went unnoticed");
 }

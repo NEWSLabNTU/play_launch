@@ -1333,6 +1333,17 @@ impl<'a> Builder<'a> {
         // Per server: its callbacks, and what keeps it from a bound beside the
         // partition's verdict.
         let mut of: Vec<(Vec<String>, Vec<String>)> = Vec::new();
+        let mut host = Vec::new();
+        if let Fact::Missing(what) = self.host.release_latency() {
+            host.push(what);
+        }
+        if self.host.has_fair_server() {
+            host.push(format!(
+                "what {} takes from the reservations: it is one more reservation on each CPU, \
+                 on 6.12 and later, and the partition's test does not count it",
+                FAIR_SERVER_NAME
+            ));
+        }
         for (node, r) in &reserved {
             let callbacks = &self.callbacks[node];
             let names: Vec<String> = callbacks
@@ -1340,6 +1351,7 @@ impl<'a> Builder<'a> {
                 .map(|c| format!("{node}/{}", c.name))
                 .collect();
             let mut missing = self.waits(node);
+            missing.extend(host.iter().cloned());
             if callbacks.len() != 1 {
                 missing.push(format!(
                     "one callback per reservation: {node} runs {} under one, so their runs \
@@ -1411,7 +1423,7 @@ impl<'a> Builder<'a> {
             of.push((names, missing));
         }
         let verdicts = match self.host.reservation_cpus() {
-            Fact::Known((m, _)) => cluster::global_edf(m, &servers),
+            Fact::Known((m, _)) => cluster::global_edf(m, &servers, &self.host.interrupt_loads()),
             Fact::Missing(what) => servers
                 .iter()
                 .map(|s| cluster::Verdict {
@@ -2944,6 +2956,41 @@ overrides:
             "{:?}",
             missing(&r, "/detect")
         );
+        // #314: what the test does not count, or was not told, is named.
+        let with = |release: &str, preempt: bool, quiet: String| {
+            let partition =
+                format!("{quiet}  reservation_partition: {{ cpus: 2, source: test }}\n");
+            let host = [hosts::model(release, preempt, -1), partition];
+            let host: Vec<&str> = host.iter().map(String::as_str).collect();
+            run(LAUNCH, CONTRACT, RESERVED, &host, false)
+        };
+        let line = "  interrupts: { cost: 0us, period: 10ms, source: test }\n";
+        let busy = "  interrupts: { cost: 9ms, period: 10ms, source: test }\n";
+        let light = "  interrupts: { cost: 20us, period: 10ms, source: test }\n";
+        assert!(QUIET.contains(line));
+        let r = with("6.8.0-rt", true, QUIET.replace(line, light));
+        assert_eq!(ms(&r, "/lidar"), Some(5.0));
+        for (release, preempt, quiet, what) in [
+            (
+                "6.8.0-rt",
+                true,
+                QUIET.replace(line, busy),
+                "interrupts take up to",
+            ),
+            (
+                "6.8.0-rt",
+                true,
+                QUIET.replace(line, ""),
+                "interrupt time on the CPU",
+            ),
+            ("6.8.0", false, QUIET.to_string(), "is not PREEMPT_RT"),
+            ("6.12.0-rt", true, QUIET.to_string(), FAIR_SERVER_NAME),
+        ] {
+            let r = with(release, preempt, quiet);
+            assert_eq!(ms(&r, "/lidar"), None, "{what}");
+            let m = missing(&r, "/lidar");
+            assert!(m.iter().any(|m| m.contains(what)), "{what}: {m:?}");
+        }
         // Released by another node's message, with no stream stated.
         let r = on(CONTRACT, 2);
         assert_eq!(ms(&r, "/lidar"), Some(5.0));
