@@ -204,8 +204,15 @@ What to know about these runs:
   kernel's `rcuc/4` ran for 0.8 to 0.9 s against 0.14 s, never longer than 30 us at
   a stretch.
 - In partition 1, real-time threads that `rt_cpus.json` had no room to name ran on
-  CPU 4 for 1.9 s in all, against 0.02 to 0.04 s in the other runs. Which threads
-  is not known.
+  CPU 4 for 1.9 s in all, against 0.02 to 0.04 s in the other runs. They were very
+  likely the demo's own nodes. The CPU watch learns the plan at its second reading,
+  5 s after the start, and until then counts the nodes' threads as unplanned; its
+  table was full. Eight short launches under the same load, with the same watch,
+  gave 1894 ms once, 773 ms once and 7 to 15 ms in the others. In four launches
+  read for 20 s, without the load, the time did not grow after that reading. With
+  #219, which enlarges the table, a 20-minute partition run (96e54459) left no time
+  unnamed: beside the nodes, only the kernel's own threads ran on CPU 4 at a
+  real-time priority. Its longest data age was 11.545 ms.
 - The partition held CPU 4 only. `isolcpus` held CPUs 4 to 9.
 - It is one laptop, and these are the largest values seen, not limits.
 

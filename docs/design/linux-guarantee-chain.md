@@ -171,8 +171,31 @@ range of 40 to 220 ns). An unplanned real-time thread's switch costs about
 65 ns more than an ordinary one's in both, its slot being found and updated.
 On this host the cold runs (35 us a switch with the 4 MiB touched) spread by
 0.8 to 6 us, more than any difference, so they give no figure; the table
-above is warm only. The search through a full table (64 places, a planned
-check for each) runs only for a thread that has none, and was not timed.
+above is warm only.
+
+Measured on PREEMPT_RT 2026-12-25: Intel i9-13900H, performance core, 6.8.1
+PREEMPT_RT, turbo, SMT and the deep idle states off, 15 alternating rounds.
+"Full table" is the worst case of the search: 100 real-time threads that had just
+ended held every place, so each switch looked at all of them and found none (64
+with a planned check for each since #217; 8 before). The helper's totals confirm
+that it found none. Added per switch, median:
+
+| | ordinary, warm | ordinary, cold | unplanned real-time, warm |
+|---|---|---|---|
+| CPU watched, before #217 | 36 ns | 166 ns | 52 ns |
+| CPU watched, #217 | 41 ns | 162 ns | 55 ns |
+| CPU watched, full table, before #217 | - | - | 63 ns |
+| CPU watched, full table, #217 | - | - | 316 ns |
+| another CPU watched, before #217 | 15 ns | 119 ns | 21 ns |
+| another CPU watched, #217 | 18 ns | 116 ns | 19 ns |
+
+A switch took about 1.9 to 2.2 us without a program, and the interquartile range
+of the runs was at most 27 ns warm and 57 ns cold. So #217 costs
+nothing measurable with a nearly empty table, and with a full one the program adds
+316 ns, under the 1 us limit. A table in between was not timed. It
+takes more than 64 unplanned real-time threads on one CPU within 10 s to get
+there. The cold runs of the real-time threads fell into two groups 7 us apart, with
+and without the program, so they give no figure. These are medians, not a bound.
 
 A trace-based timing model for ROS 2 built this way exists (arXiv
 2311.13333): eBPF probes on ROS 2 functions plus `sched_switch` give each
