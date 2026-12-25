@@ -1,0 +1,247 @@
+A best-effort sender that shares Fast DDS's shared memory with real-time nodes, and what
+turning shared memory off costs. 2026-12-25, the laptop of docs/research/linux-rt-study.md,
+6.8.1-1069-realtime, tuned. Jazzy, Fast DDS 2.14.8. The program is shm-best-effort.cpp.
+
+recv  SCHED_FIFO 22, CPU 8, subscribes to /rt (reliable) and /be (best effort)
+send  SCHED_FIFO 21, CPU 4, publishes /rt at 100 Hz, in the runs "k-" at 1000 Hz
+busy  SCHED_OTHER, CPU 12, burns 300 us, publishes /be, repeats without sleeping
+
+alone  no busy node, 8 stress-ng programs on CPU 12
+hog    busy node and 8 stress-ng programs on CPU 12        nohog  busy node, no stress-ng
+udp    FASTDDS_BUILTIN_TRANSPORTS=UDPv4                    shm    Fast DDS's default
+cost   send and recv only, no load
+locks  every lock call recorded (lock-kinds.patch), which slows both nodes
+
+1024-byte messages unless named. Figures in us, from 10 s after the start. *_publish is
+the time inside publish(), *_latency from before publish() to the callback.
+"threads.txt" lines: threads, policy, priority, CPU per process.
+
+== alone-1 exit 0
+     15  FF     21   4;     15  FF     22   8;
+RESULT rt_latency n=2971 p50=64.9 p99=79.1 p99.9=88.9 max=109.4 over_1ms=0
+RESULT be_latency n=0 p50=0.0 p99=0.0 p99.9=0.0 max=0.0 over_1ms=0
+RESULT recv_cpu_s 0.31
+RESULT send_publish n=2979 p50=17.7 p99=28.6 p99.9=35.2 max=55.9 over_1ms=0
+RESULT send_cpu_s 0.31
+== shm-hog-1 exit 0
+     15  TS      -  12;     15  FF     22   8;     15  FF     21   4;
+RESULT busy_publish n=11126 p50=12.0 p99=33.7 p99.9=5152.7 max=34032.1 over_1ms=18
+RESULT busy_cpu_s 4.08
+RESULT rt_latency n=2980 p50=64.7 p99=82.9 p99.9=127.8 max=17726.9 over_1ms=1
+RESULT be_latency n=11285 p50=23.0 p99=87.5 p99.9=5127.2 max=34076.9 over_1ms=17
+RESULT recv_cpu_s 0.81
+RESULT send_publish n=2964 p50=17.8 p99=31.4 p99.9=69.8 max=17710.1 over_1ms=1
+RESULT send_cpu_s 0.31
+== udp-hog-1 exit 0
+     12  FF     21   4;     12  TS      -  12;     12  FF     22   8;
+RESULT busy_publish n=11109 p50=20.0 p99=13033.2 p99.9=22032.6 max=24723.9 over_1ms=199
+RESULT busy_cpu_s 4.07
+RESULT rt_latency n=2971 p50=65.3 p99=82.0 p99.9=88.5 max=90.5 over_1ms=0
+RESULT be_latency n=11223 p50=38.6 p99=103.0 p99.9=17088.7 max=22109.4 over_1ms=56
+RESULT recv_cpu_s 0.80
+RESULT send_publish n=2978 p50=19.5 p99=32.0 p99.9=38.7 max=39.1 over_1ms=0
+RESULT send_cpu_s 0.29
+== alone-2 exit 0
+     15  FF     22   8;     15  FF     21   4;
+RESULT rt_latency n=2978 p50=64.1 p99=80.0 p99.9=85.9 max=106.8 over_1ms=0
+RESULT be_latency n=0 p50=0.0 p99=0.0 p99.9=0.0 max=0.0 over_1ms=0
+RESULT recv_cpu_s 0.31
+RESULT send_publish n=2971 p50=17.0 p99=29.0 p99.9=33.1 max=61.6 over_1ms=0
+RESULT send_cpu_s 0.30
+== shm-hog-2 exit 0
+     15  TS      -  12;     15  FF     22   8;     15  FF     21   4;
+RESULT busy_publish n=11111 p50=11.9 p99=34.4 p99.9=77.5 max=25189.4 over_1ms=10
+RESULT busy_cpu_s 4.09
+RESULT rt_latency n=2979 p50=65.9 p99=80.3 p99.9=1652.4 max=15650.4 over_1ms=3
+RESULT be_latency n=11274 p50=22.9 p99=86.5 p99.9=134.4 max=25252.0 over_1ms=10
+RESULT recv_cpu_s 0.80
+RESULT send_publish n=2962 p50=18.5 p99=28.6 p99.9=1628.4 max=15625.5 over_1ms=3
+RESULT send_cpu_s 0.31
+== udp-hog-2 exit 0
+     12  TS      -  12;     12  FF     21   4;     12  FF     22   8;
+RESULT busy_publish n=11133 p50=20.3 p99=6032.5 p99.9=21034.5 max=26054.4 over_1ms=161
+RESULT busy_cpu_s 4.09
+RESULT rt_latency n=2973 p50=67.8 p99=84.1 p99.9=91.0 max=97.0 over_1ms=0
+RESULT be_latency n=11212 p50=37.5 p99=100.2 p99.9=6085.6 max=26103.0 over_1ms=39
+RESULT recv_cpu_s 0.80
+RESULT send_publish n=2980 p50=20.8 p99=33.7 p99.9=40.8 max=43.6 over_1ms=0
+RESULT send_cpu_s 0.30
+== shm-nohog exit 0
+     15  FF     21   4;     15  TS      -  12;     15  FF     22   8;
+RESULT busy_publish n=95385 p50=12.0 p99=17.5 p99.9=32.2 max=360.7 over_1ms=0
+RESULT busy_cpu_s 36.74
+RESULT rt_latency n=2975 p50=23.2 p99=60.8 p99.9=70.1 max=80.9 over_1ms=0
+RESULT be_latency n=94986 p50=23.1 p99=74.3 p99.9=86.4 max=166.4 over_1ms=0
+RESULT recv_cpu_s 4.24
+RESULT send_publish n=2983 p50=11.2 p99=29.2 p99.9=32.8 max=45.6 over_1ms=0
+RESULT send_cpu_s 0.29
+== shm-locks exit 0
+     16  FF     21   4;     15  TS      -  12;     16  FF     22   8;
+RESULT busy_publish n=10493 p50=14.2 p99=25172.4 p99.9=26191.7 max=27709.9 over_1ms=1127
+RESULT busy_cpu_s 4.09
+RESULT rt_latency n=2959 p50=251.5 p99=462.3 p99.9=499.1 max=727.2 over_1ms=0
+RESULT be_latency n=10575 p50=262.0 p99=25395.2 p99.9=26431.4 max=27928.5 over_1ms=1133
+RESULT recv_cpu_s 5.76
+RESULT send_publish n=2975 p50=37.0 p99=43.7 p99.9=48.6 max=210.7 over_1ms=0
+RESULT send_cpu_s 1.39
+== cost-shm-1024 exit 0
+     15  FF     21   4;     15  FF     22   8;
+RESULT rt_latency n=2469 p50=71.4 p99=89.4 p99.9=96.4 max=101.6 over_1ms=0
+RESULT be_latency n=0 p50=0.0 p99=0.0 p99.9=0.0 max=0.0 over_1ms=0
+RESULT recv_cpu_s 0.29
+RESULT send_publish n=2478 p50=21.2 p99=34.0 p99.9=36.3 max=40.1 over_1ms=0
+RESULT send_cpu_s 0.29
+== cost-udp-1024 exit 0
+     12  FF     21   4;     12  FF     22   8;
+RESULT rt_latency n=2471 p50=74.2 p99=95.1 p99.9=104.9 max=105.4 over_1ms=0
+RESULT be_latency n=0 p50=0.0 p99=0.0 p99.9=0.0 max=0.0 over_1ms=0
+RESULT recv_cpu_s 0.27
+RESULT send_publish n=2479 p50=26.3 p99=46.4 p99.9=53.4 max=55.7 over_1ms=0
+RESULT send_cpu_s 0.29
+== cost-shm-1000000 exit 0
+     15  FF     21   4;     15  FF     22   8;
+RESULT rt_latency n=2469 p50=404.5 p99=445.4 p99.9=455.8 max=10497.0 over_1ms=1
+RESULT be_latency n=0 p50=0.0 p99=0.0 p99.9=0.0 max=0.0 over_1ms=0
+RESULT recv_cpu_s 1.22
+RESULT send_publish n=2478 p50=286.5 p99=325.7 p99.9=334.4 max=340.7 over_1ms=0
+RESULT send_cpu_s 1.32
+== cost-udp-1000000 exit 0
+     12  FF     22   8;     12  FF     21   4;
+RESULT rt_latency n=2479 p50=485.7 p99=529.7 p99.9=545.5 max=10594.3 over_1ms=1
+RESULT be_latency n=0 p50=0.0 p99=0.0 p99.9=0.0 max=0.0 over_1ms=0
+RESULT recv_cpu_s 1.49
+RESULT send_publish n=2472 p50=373.6 p99=414.5 p99.9=428.9 max=432.9 over_1ms=0
+RESULT send_cpu_s 1.49
+===== shm-locks processes 2
+phase kind: holds slept preempted contended | longest us, longest that slept us, longest wait us
+startup   mutex SHARED         25879      0      0      2 |      31.4       0.0      27.4
+startup   mutex plain private   1037305     12      2      0 |    8185.9     412.6       0.0
+steady    mutex SHARED         90647      0      0      0 |      34.2       0.0       0.0
+steady    mutex plain private   3626112      5      8      0 |     214.7     214.7       0.0
+churn     mutex SHARED          3228      0      0      0 |      22.2       0.0       0.0
+churn     mutex plain private    129221      0      0      0 |     112.6       0.0       0.0
+shutdown  mutex SHARED          2609      0      0      3 |      22.0       0.0    1062.0
+shutdown  mutex plain private    100006     38      1      7 |   16209.6   16209.6    1271.6
+-- steady slept 5 sites
+       1 of       9      211.0 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+50862a ?
+       1 of     289      156.5 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+2e87f9 ?
+       1 of       9      199.0 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+2be364 ?
+       1 of       9      158.5 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+4c749a eprosima::fastrtps::rtps::PDPStatelessWriter::send_to_fixed_locators(eprosima::fastrtps::r
+       1 of       9      214.7 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+4c7f16 eprosima::fastrtps::rtps::PDPStatelessWriter::reschedule_all_samples()
+-- steady contended 0 sites
+-- churn slept 0 sites
+-- churn contended 0 sites
+-- startup slept 10 sites
+       2 of      59      191.1 us  dds.udp.26912 mutex plain private | libfastrtps.so.2.14+2e87f9 ?
+       2 of     337      412.6 us  dds.udp.26912 mutex plain private | libfastrtps.so.2.14+320ef0 eprosima::fastrtps::rtps::ReceiverResource::OnDataReceived(unsigned char const*, unsigned 
+       1 of      19       43.9 us  dds.udp.26914 mutex plain private | libfastrtps.so.2.14+2be364 ?
+       1 of      19       42.4 us  dds.asyn.0.0 mutex plain private | libfastrtps.so.2.14+2cf2c8 eprosima::fastrtps::rtps::RTPSWriter::send_nts(eprosima::fastrtps::rtps::CDRMessage_t*, ep
+       1 of       4      167.7 us  dds.asyn.0.0 mutex plain private | libfastrtps.so.2.14+50f386 void* eprosima::thread::ThreadProxy<eprosima::create_thread<eprosima::fastdds::rtps::FlowC
+       1 of    1143       31.3 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+2da972 eprosima::fastrtps::rtps::StatefulWriter::process_acknack(eprosima::fastrtps::rtps::GUID_t
+       1 of      16      227.5 us  node mutex plain private | libfastrtps.so.2.14+2d8a2c eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(eprosima::fastrtps::rtps::Rea
+       1 of      16      226.1 us  dds.udp.26912 mutex plain private | libfastrtps.so.2.14+2d8a7e eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(eprosima::fastrtps::rtps::Rea
+       1 of      16      224.6 us  dds.udp.26912 mutex plain private | libfastrtps.so.2.14+2d8ac2 eprosima::fastrtps::rtps::StatefulWriter::matched_reader_add(eprosima::fastrtps::rtps::Rea
+       1 of      34      364.9 us  dds.udp.26912 mutex plain private | libfastrtps.so.2.14+4dd43d eprosima::fastrtps::rtps::EDPSimpleSUBListener::onNewCacheChangeAdded(eprosima::fastrtps::
+
+[exited with code 0]
+
+######## 1000 Hz
+== k-shm exit 0
+     15  TS      -  12;     15  FF     21   4;     15  FF     22   8;
+RESULT busy_publish n=18784 p50=12.3 p99=35.9 p99.9=685.6 max=27047.2 over_1ms=18
+RESULT busy_cpu_s 6.30
+RESULT rt_latency n=49584 p50=56.9 p99=77.9 p99.9=84.5 max=27055.0 over_1ms=7
+RESULT be_latency n=18868 p50=22.9 p99=88.5 p99.9=106.4 max=27106.2 over_1ms=16
+RESULT recv_cpu_s 3.24
+RESULT send_publish n=49668 p50=11.6 p99=26.2 p99.9=31.7 max=27035.8 over_1ms=7
+RESULT send_cpu_s 2.63
+== k-udp exit 0
+     12  FF     21   4;     12  TS      -  12;     12  FF     22   8;
+RESULT busy_publish n=18660 p50=19.8 p99=12029.3 p99.9=24147.4 max=34137.1 over_1ms=303
+RESULT busy_cpu_s 6.29
+RESULT rt_latency n=49728 p50=68.7 p99=85.3 p99.9=92.8 max=146.7 over_1ms=0
+RESULT be_latency n=18777 p50=31.9 p99=88.3 p99.9=15066.1 max=23062.1 over_1ms=68
+RESULT recv_cpu_s 3.70
+RESULT send_publish n=49801 p50=22.9 p99=35.6 p99.9=41.6 max=48.6 over_1ms=0
+RESULT send_cpu_s 3.12
+== k-alone exit 0
+     15  FF     22   8;     15  FF     21   4;
+RESULT rt_latency n=29794 p50=66.9 p99=81.8 p99.9=91.2 max=156.9 over_1ms=0
+RESULT be_latency n=0 p50=0.0 p99=0.0 p99.9=0.0 max=0.0 over_1ms=0
+RESULT recv_cpu_s 2.19
+RESULT send_publish n=29713 p50=20.1 p99=31.4 p99.9=34.5 max=38.7 over_1ms=0
+RESULT send_cpu_s 2.12
+== k-locks-1 exit 0
+     15  TS      -  12;     16  FF     21   4;     16  FF     22   8;
+RESULT busy_publish n=17667 p50=14.4 p99=25174.2 p99.9=26189.8 max=27515.2 over_1ms=1901
+RESULT busy_cpu_s 6.30
+RESULT rt_latency n=49608 p50=155.9 p99=250.2 p99.9=268.9 max=9021.9 over_1ms=7
+RESULT be_latency n=17734 p50=115.0 p99=25272.7 p99.9=26288.3 max=27614.0 over_1ms=1907
+RESULT recv_cpu_s 15.74
+RESULT send_publish n=49737 p50=23.3 p99=30.6 p99.9=35.3 max=8941.0 over_1ms=2
+RESULT send_cpu_s 10.91
+== k-locks-2 exit 0
+     16  FF     21   4;     16  FF     22   8;     15  TS      -  12;
+RESULT busy_publish n=17654 p50=13.8 p99=25181.1 p99.9=26196.8 max=29863.0 over_1ms=1898
+RESULT busy_cpu_s 6.30
+RESULT rt_latency n=49587 p50=154.8 p99=253.4 p99.9=268.1 max=12523.4 over_1ms=8
+RESULT be_latency n=17734 p50=117.1 p99=25308.4 p99.9=26333.7 max=29970.7 over_1ms=1906
+RESULT recv_cpu_s 15.69
+RESULT send_publish n=49723 p50=23.3 p99=32.4 p99.9=35.3 max=12426.3 over_1ms=2
+RESULT send_cpu_s 9.20
+===== k-locks-1 processes 2
+phase kind: holds slept preempted contended | longest us, longest that slept us, longest wait us
+startup   mutex SHARED        118198      3      0     47 |      18.0      16.5     148.4
+startup   mutex plain private   4937025     69      1     10 |    8037.1     385.4      82.1
+steady    mutex SHARED        604937     22      0    288 |    9540.3    9540.3    9529.8
+steady    mutex plain private  25045021    510      7     85 |    8938.5    8938.5    8990.5
+churn     mutex SHARED         12608      0      0      6 |      11.5       0.0       2.3
+churn     mutex plain private    522054      0      0      0 |      63.1       0.0       0.0
+shutdown  mutex SHARED          9220      0      0      3 |      17.8       0.0     143.4
+shutdown  mutex plain private    377287      8      0      0 |   15296.1   15296.1       0.0
+-- steady slept 7 sites
+      85 of   48018     8900.2 us  node mutex plain private | libfastrtps.so.2.14+2cf2c8 eprosima::fastrtps::rtps::RTPSWriter::send_nts(eprosima::fastrtps::rtps::CDRMessa
+      85 of   47986     8926.1 us  node mutex plain private | libfastrtps.so.2.14+50839e ?
+      85 of   47986     8938.5 us  node mutex plain private | libfastrtps.so.2.14+36516f eprosima::fastdds::dds::DataWriterImpl::perform_create_new_change(eprosima::fastr
+      85 of   47986     8935.8 us  node mutex plain private | libfastrtps.so.2.14+36586a eprosima::fastdds::dds::DataWriterImpl::perform_create_new_change(eprosima::fastr
+      85 of   48018     8905.9 us  node mutex plain private | libfastrtps.so.2.14+2be364 ?
+      85 of   47986     8934.8 us  node mutex plain private | libfastrtps.so.2.14+2d6a73 eprosima::fastrtps::rtps::StatefulWriter::unsent_change_added_to_history(eprosima
+      22 of  395195     9540.3 us  dds.shm.26915 mutex SHARED | libfastrtps.so.2.14+2c3fc9 ?
+-- steady contended 2 sites
+     288 of  604937     9529.8 us  dds.shm.26915/dds.shm.7001 mutex SHARED | libfastrtps.so.2.14+2c3fc9 ?
+      85 of   47986     8990.5 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+2d2ba8 eprosima::fastrtps::rtps::StatefulWriter::perform_nack_supression(eprosima::f
+-- churn slept 0 sites
+-- churn contended 1 sites
+       6 of   12608        2.3 us  dds.shm.7001/dds.shm.7002 mutex SHARED | libfastrtps.so.2.14+2c3fc9 ?
+===== k-locks-2 processes 2
+phase kind: holds slept preempted contended | longest us, longest that slept us, longest wait us
+startup   mutex SHARED        118227      1      0     27 |      18.2       7.4      11.3
+startup   mutex plain private   4927527     72      0     10 |    8100.7     341.3      79.1
+steady    mutex SHARED        605522     15      0    222 |   12762.4   12762.4   12754.4
+steady    mutex plain private  25003133    438      0     73 |   12423.7   12423.7   12475.9
+churn     mutex SHARED         12631      0      0      5 |      17.7       0.0       6.1
+churn     mutex plain private    521705     18      0      3 |      62.5      33.3      77.9
+shutdown  mutex SHARED          9110      0      0      3 |      17.5       0.0       1.3
+shutdown  mutex plain private    371803      8      0      0 |   15468.8   15468.8       0.0
+-- steady slept 7 sites
+      73 of   47984    12418.4 us  node mutex plain private | libfastrtps.so.2.14+50839e ?
+      73 of   47984    12423.7 us  node mutex plain private | libfastrtps.so.2.14+36516f eprosima::fastdds::dds::DataWriterImpl::perform_create_new_change(eprosima::fastr
+      73 of   47984    12421.1 us  node mutex plain private | libfastrtps.so.2.14+36586a eprosima::fastdds::dds::DataWriterImpl::perform_create_new_change(eprosima::fastr
+      73 of   48016    12398.8 us  node mutex plain private | libfastrtps.so.2.14+2be364 ?
+      73 of   47984    12420.1 us  node mutex plain private | libfastrtps.so.2.14+2d6a73 eprosima::fastrtps::rtps::StatefulWriter::unsent_change_added_to_history(eprosima
+      73 of   48016    12392.5 us  node mutex plain private | libfastrtps.so.2.14+2cf2c8 eprosima::fastrtps::rtps::RTPSWriter::send_nts(eprosima::fastrtps::rtps::CDRMessa
+      15 of  605522    12762.4 us  dds.shm.26915/dds.shm.7001 mutex SHARED | libfastrtps.so.2.14+2c3fc9 ?
+-- steady contended 2 sites
+     222 of  605522    12754.4 us  dds.shm.26915/dds.shm.7001 mutex SHARED | libfastrtps.so.2.14+2c3fc9 ?
+      73 of   47984    12475.9 us  dds.ev.0 mutex plain private | libfastrtps.so.2.14+2d2ba8 eprosima::fastrtps::rtps::StatefulWriter::perform_nack_supression(eprosima::f
+-- churn slept 6 sites
+       3 of    1000       23.2 us  node mutex plain private | libfastrtps.so.2.14+50839e ?
+       3 of    1000       33.3 us  node mutex plain private | libfastrtps.so.2.14+36516f eprosima::fastdds::dds::DataWriterImpl::perform_create_new_change(eprosima::fastr
+
+[exited with code 0]
+
+######## who asked for a shared lock while it was held, steady state (1000 Hz)
+k-locks-1 ['send'] holds 209742 asked while held 157 longest wait us 8887.267
+k-locks-1 ['recv'] holds 395195 asked while held 131 longest wait us 9529.84
+k-locks-2 ['send'] holds 211148 asked while held 118 longest wait us 12379.995
+k-locks-2 ['recv'] holds 394374 asked while held 104 longest wait us 12754.426

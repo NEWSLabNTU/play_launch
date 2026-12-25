@@ -142,6 +142,9 @@ since each gets one priority and one CPU.
    `FASTDDS_BUILTIN_TRANSPORTS` or the middleware rules shared memory out
    (`ros/shm_inversion.rs`, the rule `check` warns by). An override that puts them
    together stays, with the warning.
+   **No placement helps against a best-effort peer.** One that is preempted while it
+   holds such a lock stops a real-time node on any CPU (27 ms measured). So with shared
+   memory possible and such a peer, no plan can be proved, and the warning stays.
 3. **Order and analyse.** Analyse the starting order. **If every limit is met, it is
    the plan.** A system that works today keeps its order.
 4. **Repair.** Otherwise, for each CPU that fails, fill the priorities from the
