@@ -297,9 +297,7 @@ play_launch measure play_log/latest --model system_model.yaml
 ```yaml
 overrides:
   /safety/obstacle_detector:
-    # detect: cost p50 8.00 p99 8.02 max 8.08 ms   n=1202
-    #   response p50 8.01 p99 8.02 max 8.08 ms (cost + preemption + wakeup)
-    budget: 8081us
+    # DETECT
 
 # Not measured — these carry real cost, it just wasn't observable:
 #   /safety/lidar_driver/sample: timer-triggered — no input take to measure from.
@@ -308,9 +306,9 @@ overrides:
 It prints to stdout and never edits your platform file. Three things to know
 before pasting:
 
-- **It reports two numbers.** `cost` is CPU time — what `budget` takes.
-  `response` is wall clock over the same interval, so the gap between them is
-  preemption and DDS wakeup. Seeing 3 ms of cost against 40 ms of response is
+- **It reports two numbers.** `cost` is CPU time, what `budget` takes: the whole
+  callback, up to the executor's next wait. `response` is wall clock from the take to the
+  publish, so it holds preemption and DDS wakeup, and nothing after the publish. Seeing 3 ms of cost against 40 ms of response is
   normal on a loaded machine, and declaring the 40 would waste eight times the
   bandwidth the node actually needs.
 - **`budget` is the observed MAXIMUM**, not p99. Under CBS an invocation
@@ -1638,12 +1636,10 @@ one for all of them, since rclcpp may pick any first.
 **A measured budget is not the whole cost.** After a callback an executor, rclcpp's or
 play_launch's, rebuilds its wait set, waits, and picks the next one. A bound, a proved
 one too, holds only if the `budget` covers that work. One from `play_launch measure` does
-not cover all of it:
-
-- For a path that a message triggers it holds the time from the take to the publish. What
-  the callback does after its publish, and all of the executor's work, is left out.
-- For a timer's path it holds the callback and the rebuilding, up to the next wait. The
-  wait's own CPU time and the picking are left out.
+not cover all of it. It holds a callback from its take or timer call to the executor's next wait, so the
+rebuilding is in it. The wait's own CPU time and the picking are left out. A budget from a
+run recorded before 2026-12-26 is lower for a path that a message triggers: it ends at
+the publish, and leaves out what the callback does after it. Measure those again.
 
 How much that is has not been measured yet (#280). Until it is charged, give a `budget`
 some room above the measured maximum. With interception on, a run compares each

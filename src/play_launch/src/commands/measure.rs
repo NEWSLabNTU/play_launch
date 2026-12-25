@@ -649,8 +649,7 @@ fn render_measured_paths(results: &[PathResult], events_path: &Path) -> String {
                 r.key,
                 ms(s.response.max),
                 ms(s.response.min),
-                // A timer path's response is over its publishing callbacks.
-                s.timer_published.unwrap_or(s.samples)
+                s.responses
             )),
             Outcome::NotMeasured(_) => None,
         })
@@ -822,10 +821,27 @@ fn render(results: &[PathResult], run: &Run, events_path: &Path, model_path: &Pa
                     // A timer path counts every callback of its timer; say how
                     // many of them published, so a conditional publisher's
                     // quiet ticks are seen to be in the cost.
-                    s.timer_published.map_or(String::new(), |k| format!(
-                        " timer callbacks, {k} published one of its outputs"
-                    )),
+                    match (s.timer_published, &s.until_publish) {
+                        (Some(k), _) =>
+                            format!(" timer callbacks, {k} published one of its outputs"),
+                        (_, Some(_)) => " callbacks".to_string(),
+                        _ => String::new(),
+                    },
                 ));
+                match (s.timer_published, &s.until_publish) {
+                    (_, Some(p)) => body.push_str(&format!(
+                        "    #   of which up to the publish: p50 {} p99 {} max {} ms; the rest is \
+                         what the callback and\n    #   its executor do after it\n",
+                        ms(p.p50),
+                        ms(p.p99),
+                        ms(p.max)
+                    )),
+                    (None, None) => body.push_str(
+                        "    #   only up to the publish: this run recorded no message callbacks, so \
+                         what the callback\n    #   does after it is missing. Record a new run\n",
+                    ),
+                    _ => {}
+                }
                 body.push_str(&format!(
                     "    #   response min {} p50 {} p99 {} max {} ms (cost + preemption + wakeup)\n",
                     ms(s.response.min),
@@ -960,8 +976,9 @@ fn header(run: &Run, events_path: &Path, model_path: &Path) -> String {
     }
     h.push_str(
         "#\n\
-         # budget_us is the observed MAXIMUM thread-CPU time from a path's input take to its\n\
-         # output publish — a SCHED_DEADLINE runtime is CPU time, not elapsed time. p50/p99 are\n\
+         # budget is the observed MAXIMUM thread-CPU time of a path's whole callback, up to the\n\
+         # executor's next wait — a SCHED_DEADLINE runtime is CPU time, not elapsed time. The\n\
+         # wait's own CPU time and picking the next callback are not in it. p50/p99 are\n\
          # shown for judgement, not for pasting: under CBS an invocation that exceeds its runtime\n\
          # is throttled to the next replenishment, so a p99 budget turns the slowest 1% of\n\
          # invocations into a full-period stall.\n\
@@ -1183,6 +1200,7 @@ mod tests {
             name: name.into(),
             outcome: Outcome::Measured(PathStats {
                 samples: 10,
+                responses: 10,
                 cost: Dist {
                     min: 0,
                     p50: max_ns / 2,
@@ -1198,6 +1216,7 @@ mod tests {
                 cross_thread_rejected: 0,
                 impossible_rejected: 0,
                 timer_published: None,
+                until_publish: None,
             }),
         }
     }

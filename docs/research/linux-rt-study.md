@@ -198,6 +198,26 @@ fills, because `rclcpp` may run any ready callback first.
 took 700 ms: a node had waited 692 ms for the disk inside a `printf`. The callback
 monitor had reported it.
 
+### What a callback costs after its publish
+
+`play_launch measure` took the CPU time from a take to the publish as the cost of a
+callback that a message triggers. The callback returns after that and the executor
+rebuilds its wait set, on the same thread. In 40 s of `just measure` (2026-12-25, #280,
+[output](../reports/rt-laptop/data/callback-whole-cost.txt); rclcpp's own executor,
+ordinary scheduling, the interceptor recording):
+
+| CPU time, ms | p50 | p99 | max | n |
+|---|---|---|---|---|
+| brake, up to the publish | 3.00 | 3.03 | 3.04 | 1980 |
+| brake, up to the executor's next wait | 3.03 | 3.08 | 3.17 | 1980 |
+| detect, up to the publish | 7.98 | 8.00 | 8.00 | 1980 |
+| detect, up to the executor's next wait | 8.02 | 8.07 | 8.09 | 1980 |
+
+So these nodes' budgets were 0.09 to 0.13 ms too low. These callbacks do nothing after
+their publish; one that does was low by all of that too. The figures hold the publish
+call itself and the interceptor's own work. The wait's CPU time and the picking of the
+next callback are still in no figure.
+
 ## 6. The middleware
 
 ### Its threads
@@ -475,6 +495,7 @@ Each of these went wrong here once.
 | `UDPv4` with several receivers of large messages | not measured; section 6 |
 | Whether play_launch's own node takes a real-time node's shared-memory locks | not measured; section 6 |
 | Brake's longest response in a partition | section 4 |
+| The CPU time of an executor's wait and of picking the next callback, for rclcpp's and play_launch's executor | not measured; section 5, #280 |
 | The NVIDIA driver, SMT on, 6.12 or later (fair server), several real-time CPUs at once, reservations inside a partition | not measured |
 | Any other machine | everything in sections 3, 4, 6 and 7 is one laptop |
 
@@ -482,7 +503,8 @@ Each of these went wrong here once.
 
 #125 (memory unlocked unless started from the repository root), #132 and #135 (a protected
 node crashed on Jazzy), #143 (`strict` failed a node after one slow attempt), #159, #199
-(a wrong wording), #201, #217, and the test problems #144 and #197. #145 lists what fails
+(a wrong wording), #201, #217, #280 (a measured budget ended at the publish),
+and the test problems #144 and #197. #145 lists what fails
 on Jazzy.
 
 ## 13. To repeat it
