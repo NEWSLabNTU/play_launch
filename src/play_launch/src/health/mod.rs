@@ -41,6 +41,7 @@ pub mod params;
 pub mod premises;
 pub mod sched;
 pub mod startup;
+pub mod starvation;
 pub mod tf;
 
 /// FNV-1a, for stable issue keys built from free text.
@@ -1009,6 +1010,9 @@ pub async fn run_health_task(inputs: HealthInputs) {
     let mut host_facts: Option<host::HostFacts> = None;
     // Scheduling against the plan: what the last sweep found.
     let mut sched_conds: Vec<Condition> = Vec::new();
+    // Best-effort threads kept from running (#257), read each audit.
+    let mut starvation = starvation::Watch::default();
+    let mut starve_conds: Vec<Condition> = Vec::new();
     loop {
         tokio::select! {
             _ = tick.tick() => {}
@@ -1080,6 +1084,27 @@ pub async fn run_health_task(inputs: HealthInputs) {
                 );
             }
             conditions.extend(log_watcher.conditions(unix_ms(now)));
+            if ticks.is_multiple_of(sched_audit::AUDIT_PERIOD.as_secs())
+                && let Some(context) = sched_audit::host_context()
+            {
+                let _cost = self_cost::section(self_cost::Subsystem::Starvation);
+                let real_time = sched_audit::real_time_processes();
+                let read = starvation.sample(
+                    std::path::Path::new("/proc"),
+                    list.iter()
+                        .filter_map(|m| Some((m.name.as_str(), m.pid?)))
+                        .filter(|(_, pid)| !real_time.contains(pid)),
+                    context.cpus.as_ref(),
+                    sched_audit::AUDIT_PERIOD,
+                );
+                starve_conds = starvation::conditions(&read.starved, sched_audit::AUDIT_PERIOD);
+                starve_conds.extend(
+                    read.unwatched
+                        .as_deref()
+                        .map(starvation::unwatched_condition),
+                );
+            }
+            conditions.extend(starve_conds.iter().cloned());
 
             let mono = std::time::Instant::now();
             for m in &list {

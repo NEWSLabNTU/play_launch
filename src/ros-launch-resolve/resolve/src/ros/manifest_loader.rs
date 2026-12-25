@@ -7221,6 +7221,43 @@ fn chain_unrouted(
             unread.join(", ")
         ));
     }
+    // play_launch #251: an input every subscriber of the scope takes only
+    // in a path of another mode starts nothing in the chain's modes.
+    let idle: Vec<&str> = sp
+        .input_topics
+        .iter()
+        .filter(|t| !unread.contains(&t.as_str()))
+        .filter(|t| {
+            let subs: Vec<_> = graph
+                .topic_sub_endpoints
+                .get(*t)
+                .into_iter()
+                .flatten()
+                .filter(|(n, _, _)| sub.contains_node(n))
+                .collect();
+            !subs.is_empty()
+                && subs.iter().all(|(n, ep, _)| {
+                    graph
+                        .nodes
+                        .get(n)
+                        .is_some_and(|node| node.idle_inputs.contains(ep))
+                })
+        })
+        .map(String::as_str)
+        .collect();
+    if !idle.is_empty() {
+        let modes: Vec<String> = sp
+            .path
+            .in_mode
+            .iter()
+            .map(|(k, v)| format!("{k}: {v}"))
+            .collect();
+        why.push(format!(
+            "in its modes ({}) no running path takes its input {}",
+            modes.join(", "),
+            idle.join(", ")
+        ));
+    }
     if why.is_empty() {
         why.push(format!(
             "no declared path leads from {} to {}",
@@ -13344,6 +13381,22 @@ mod chain_route_tests {
             index.merge_diagnostics
         );
         assert_eq!(on("chain-sampling-feasibility", "s.kin_auto"), None);
+        // play_launch #251: a chain whose only input no path running in its
+        // modes takes is unrouted in those modes, and says why.
+        let idle = on("chain-unrouted", "s.ext2_auto").expect("an idle input routes nothing");
+        assert!(
+            idle.contains("in its modes (gate_mode: AUTO) no running path takes its input /s/ext2"),
+            "{idle}"
+        );
+        // autoware-contract #162: in AUTO no running path takes gate2's
+        // external command, so that hop is not a route through gate2's
+        // node-level vertex (its 100 ms status timer).
+        assert_eq!(
+            on("chain-latency", "s.kin2_auto"),
+            None,
+            "{:?}",
+            index.merge_diagnostics
+        );
         assert!(
             on("chain-latency", "s.kin_any")
                 .expect("every mode's routes")

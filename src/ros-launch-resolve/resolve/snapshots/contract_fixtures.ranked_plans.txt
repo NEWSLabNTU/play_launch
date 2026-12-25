@@ -1038,9 +1038,39 @@ RankedPlan {
 RankedPlan {
     items: [
         RankItem {
+            node: "/s/gate2",
+            path: "fwd_external",
+            fine_group: 0,
+            coarse_group: Some(
+                "s.ext2_auto",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.ext2_auto segment drain 1/1)",
+        },
+        RankItem {
+            node: "/s/op",
+            path: "tick",
+            fine_group: 1,
+            coarse_group: Some(
+                "s.ext2_auto",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.ext2_auto boundary RM period=100ms)",
+        },
+        RankItem {
+            node: "/s/gate2",
+            path: "fwd_auto",
+            fine_group: 2,
+            coarse_group: Some(
+                "s.kin2_auto",
+            ),
+            tie_group: None,
+            provenance: "derived(chain_aware: s.kin2_auto segment drain 1/1)",
+        },
+        RankItem {
             node: "/s/gate",
             path: "fwd_auto",
-            fine_group: 0,
+            fine_group: 3,
             coarse_group: Some(
                 "s.kin_any",
             ),
@@ -1050,7 +1080,7 @@ RankedPlan {
         RankItem {
             node: "/s/gate",
             path: "fwd_auto",
-            fine_group: 1,
+            fine_group: 4,
             coarse_group: Some(
                 "s.kin_auto",
             ),
@@ -1060,40 +1090,50 @@ RankedPlan {
         RankItem {
             node: "/s/api",
             path: "on_request",
-            fine_group: 2,
+            fine_group: 5,
             coarse_group: None,
             tie_group: Some(
-                2,
+                5,
             ),
             provenance: "derived(chain_aware: non-chain criticality=None budget_ms=2)",
         },
         RankItem {
             node: "/s/gate",
             path: "fwd_external",
-            fine_group: 2,
+            fine_group: 5,
             coarse_group: None,
             tie_group: Some(
-                2,
+                5,
             ),
             provenance: "derived(chain_aware: non-chain criticality=None budget_ms=2)",
         },
         RankItem {
             node: "/s/ctrl",
             path: "tick",
-            fine_group: 3,
+            fine_group: 6,
             coarse_group: None,
             tie_group: Some(
-                3,
+                6,
             ),
             provenance: "derived(chain_aware: non-chain criticality=None budget_ms=20)",
         },
         RankItem {
             node: "/s/agg",
             path: "tick",
-            fine_group: 4,
+            fine_group: 7,
             coarse_group: None,
             tie_group: Some(
-                4,
+                7,
+            ),
+            provenance: "derived(chain_aware: non-chain criticality=None budget_ms=100)",
+        },
+        RankItem {
+            node: "/s/gate2",
+            path: "status",
+            fine_group: 7,
+            coarse_group: None,
+            tie_group: Some(
+                7,
             ),
             provenance: "derived(chain_aware: non-chain criticality=None budget_ms=100)",
         },

@@ -224,6 +224,7 @@ mod tests {
             clients: Default::default(),
             servers: Default::default(),
             concurrency: None,
+            idle_inputs: Default::default(),
         }
     }
 

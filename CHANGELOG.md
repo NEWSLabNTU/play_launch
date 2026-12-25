@@ -12,6 +12,203 @@ A pull request does not edit this file: it adds its entry as
 
 ## Unreleased
 
+## 0.46.0 - 2026-12-25
+
+- **Fixed:** an event chain judged in a mode (`in_mode`) no longer routes through a node's
+  node-level vertex when the chain's mode removes every path that takes one of the node's
+  inputs. Such a route was charged the node's slowest path; on Autoware it gave
+  `odometry_to_command` a 100 ms critical path at the vehicle command gate (#251). An input
+  that no path running in those modes takes now makes no hop and starts no route. A chain
+  left with no route is reported `chain-unrouted`, naming the mode and the input.
+
+- **Changed:** changelog entries are written as fragments in
+  `changelog.d/` and folded into this file by `just changelog` when a
+  release is cut, so open pull requests no longer conflict on the
+  Unreleased section; `just check` fails a branch that writes there.
+- **Added:** `transport-runtime` judges a subscriber's link bound while the
+  run goes (#141). Each take is matched to its publish by `header.stamp`
+  and timed against the `max_transport` of the link the subscriber names,
+  widened by the target's clock offset for that link (rlm v0.3.67). Within
+  the offset of the bound a take is undecided; across a link whose clocks
+  are neither synchronised nor bounded by an offset, or on an unstamped
+  topic, the bound is `transport-unverified` (log only), never passed. The
+  first take over the bound is the violation, and a subscriber with more is
+  summarised with the count and the worst at the end of the run.
+- **Changed:** `play_launch measure` writes a timer path's `jitter` as its
+  take jitter alone, how late its callbacks started (#185). It wrote the
+  larger of that and the path's publish gap, which also holds the spread of
+  the callback's work; since rlm v0.3.68 a `min_rate` bound adds that spread
+  itself, from `measured.paths`. Measure again a target whose platform file
+  holds an older `jitter`, and copy its `paths:` too.
+- **Added:** `on-timeout-runtime` reports a client's timeout reaction chain
+  violated on a real run (#187). The model carries R, the route the static
+  walk charged the reaction (`OnTimeoutContract::route_ms`, rlm v0.3.68),
+  and no publish on the chain's outputs within R of the last attempt's
+  timeout is a violation. A publish within it stays unverified, since
+  nothing links a client's give-up to a later publish.
+- **Changed:** ros-contract (rlm) v0.3.68 (#189). A rate bound now counts
+  the publishing path's response spread (K53), and a path started by a QoS
+  event lowers as event-triggered (K54). A path's `reads: [{ ep, selects }]`
+  selector read carries none of the input's content, so no route, sampled
+  hop or reaction branch passes through it (K56). Topic and service
+  `visibility` (K55) parses but is not judged across the merged launch tree
+  yet (#190).
+- **Added:** topic visibility on the merged launch tree (rlm K55, #190).
+  `check` and the model builder build rlm's `MergedView` of the merged
+  launch tree (rlm #133) and take its answers: the findings of rlm's
+  `findings_merged` (`export-violated`, `external-not-exported`,
+  `closure-unknown`, `export-unused`; `visibility-and-exports` stays with
+  the per-file rules) and, from `wiring_facts`, the model's `visibility`
+  (the bounding launch file's scope key) and `closed` (`true`, `false` or
+  `{ unknown_endpoints }`) on `TopicWiring` and `ServiceWiring`. A
+  contract's root `exports:` closes its launch file; a launch node no
+  contract fully states (none, no endpoint stated, or remapped to a name
+  its contract never wires) makes the closure of the names around it
+  unknown. Unknown closure is never closed, for any consumer.
+  `ros::visibility::linux_localities` classes every name through rlm's
+  `model::locality`, with nodes grouped by their container.
+- **Changed:** the Health snapshot says how the graph comparison is going
+  (#198): reads completed and failed, the last read's node count and time,
+  how long the read in progress has run, and ticks with no ROS node yet
+  (`/api/health/issues` field `graph`). The graph test waits on completed
+  reads rather than a fixed 90 s, and on failure prints them, so a run whose
+  reads stop is told from one whose reads found nothing.
+- **Fixed:** `lossless-runtime` no longer says a subscriber "never took" a
+  sample it took late (#199). A sample settled while the run goes on is
+  reported as not taken so many milliseconds after its publish, which is
+  all the engine saw; "never took" is kept for a sample still untaken when
+  the run ends and every ring has been drained.
+- **Changed:** `transport-runtime`'s end-of-run summary names the takes it
+  did not judge (#208): those dropped while too many waited for their
+  publish, and those whose publish was never read. A subscriber with any is
+  summarised even with no take over the bound, so silence is not read as
+  coverage.
+- **Fixed:** the real-time CPU watch reports what it cannot name, and gives
+  its places back (#217). Its table of unplanned real-time threads held 32
+  per CPU and never freed one, so threads that had ended, or whose process
+  had joined the plan, kept their places, and a new thread that found none
+  was counted only in `rt_cpus.json`, where nothing judged it. It now holds
+  64 per CPU and gives a place to another thread once its process is planned
+  or its thread has not run for 10 s. `rt_cpus.json` keeps what a reused
+  place counted. Time that still finds no place is the Health issue
+  `rt_foreign_unnamed`, at the limits `rt_foreign_thread` uses for a named
+  thread.
+- **Changed:** the real-time guide gives the cost of the CPU watch as
+  measured on PREEMPT_RT, its worst case included: 20 to 170 ns a context
+  switch, and about 320 ns on a watched CPU with more than 64 unplanned
+  real-time threads (#217).
+- **Changed:** `interception.locks` is enabled on aarch64 (#223). It was
+  refused everywhere but x86_64, although the library already forwards the
+  condition-wait calls at aarch64's one symbol version (GLIBC_2.17, checked
+  against glibc 2.35's and 2.39's aarch64 abilists) and reads no pthread
+  internals. On another architecture the library no longer builds, instead of
+  building with no version to ask for. A run that sets `interception.locks`
+  with no real-time process to measure (no plan, `--sched-apply off`, or
+  interception off) now warns which, where `locks.json` was simply not
+  written. The graph page test skips when no browser it finds starts
+  headless on a temporary profile, such as snap Chromium.
+- **Fixed:** `check`'s chain lines name every step a route charges (#224).
+  `chain-latency`, `chain-latest-route`, `chain-sampling-feasibility` and
+  `jitter-feasibility` printed a route as its node names, which hid the
+  path and where the sampling term was charged: Autoware's
+  `system.emergency_stop` read `/system/mrm_handler -> /control/vehicle_cmd_gate
+  = 165.33ms (… 133.33ms sampling_cost)`. The route now lists each
+  `node/path` in order with the sampling it charged, e.g.
+  `/system/mrm_handler/publish (+100.00ms sampling) ->
+  /control/vehicle_cmd_gate/forward_emergency (+33.33ms sampling)`.
+  Display only: no route or total changes.
+- **Changed:** a subscriber's QoS deadline detects an omission (#228, rlm
+  1d27bf4, to be released in v0.3.69). A deadline bounds the gap between two
+  samples, so `deadline_missed` fires when a topic goes silent. A hazard
+  `on: omission` whose reacting subscribers state only a deadline was
+  refused as `hazard-unguarded`. It is now guarded, with the deadline as its
+  detection time. Omission's interval is the shortest of the effective lease,
+  the effective deadline and an evaluated `max_outage`. The run-time
+  observer judges a guard's silence against the deadline too.
+- **Fixed:** the real-time CPU watch loads on Linux 5.15 again (#229). #219's
+  64-slot scan reached the kernel as a loop, which 5.15 refused ("back-edge
+  from insn 38 to 39"), so the watch was off on aarch64 and on the Orin. The
+  scan still tries all 64 slots, now unrolled by the compiler with index flags
+  and no early exit: 3062 instruction slots with no loop, loaded on 5.15 aarch64. `just check` refuses
+  a loop in the program on any kernel, and CI loads it. A watch that was
+  granted (`--watch-cpus`) and does not run is now a warning and the Health
+  issue `rt_cpus_not_watched`, where it used to be one info line in a run
+  that looked watched.
+- **Changed:** a callback that a message releases no longer costs its CPU the
+  certificate for rlm's Lean checker (#234). `check --explain` states it by a period
+  and a jitter, and says where Lean accepted the arithmetic of a bound. Every bound on
+  such a CPU stays *bounded, not proved*, since no proof shows yet that a run keeps
+  that jitter. A bound the certificate cannot state is left out and named.
+- **Added:** `check` states composables that share a real-time container's thread as a
+  certificate for rlm's Lean checker (#234). Their response times can now be proved, where
+  every callback in the container is periodic and no other thread has its priority. They
+  were only bounded before.
+- **Added:** `check` compares the premises in the platform file's
+  `requires.posix` with the host a run recorded (`--host host_model.json`)
+  (#235, part 2). The premises are the real-time throttle (listed first),
+  PREEMPT_RT, the kernel range, interrupts on the real-time cores, the CPU
+  governor, locked memory, swap, cores and the tick. A premise the host does
+  not meet is `warning[host-premise-unmet]`, naming the fact and where it was
+  read. One the host model cannot answer is reported unchecked, never met.
+  `check --explain` lists each premise with its verdict.
+- **Added:** the host is read again every minute while a real-time run goes
+  (#235, part 3). A premise weaker than at launch (a real-time CPU's
+  governor, real-time throttling, interrupts on the real-time CPUs, idle
+  states, swap under unlocked memory, huge pages) is a `rt_host_changed`
+  warning on the Health page while the change lasts, and a throttle that
+  engaged at any read fails the `throttling` premise in `premises.json` for
+  the whole run.
+- **Added:** `check` reads the host terms a response time charges from the
+  platform file's `measured.posix` section (rlm host facts), so a plan and the
+  host it was measured on travel together (#235, part 1). A term given with
+  `--host` still wins, term by term; one the two state with different values
+  is printed with both (`warning[host-term-differs]`). `check --explain` lists
+  where each term was read and what the platform file states that is not
+  charged yet. Interrupt rows are charged one load each, and the platform
+  file's `kernel_blocking` and `interrupts_off_max` once per job.
+- **Added:** `check` and `launch` warn (`shm-priority-inversion`) when Fast
+  DDS's shared memory can make a real-time node wait for a less urgent one
+  (#245, #124): a best-effort node it exchanges messages with, directly or
+  through a common peer, or a less urgent real-time node on the same CPU. Its
+  locks have no priority inheritance. On a test machine a real-time node
+  alone on its CPU was stopped for up to 27 ms. The warning names the nodes
+  and the ways out.
+- **Changed:** `launch` and `up` with `--sched-apply strict` refuse to start when
+  real-time nodes of different priorities share a CPU and may use Fast DDS's shared
+  memory (`shm-priority-inversion`, #245). They only warned before, `up` also for a
+  model whose CPUs were chosen under other DDS settings. **A start that `strict` let
+  through before can be refused now**; set `FASTDDS_BUILTIN_TRANSPORTS=UDPv4`, use
+  Cyclone DDS, or start with `--sched-apply warn`.
+- **Added:** `priority_assignment: response_time` chooses a CPU from
+  `resources.isolated_cpus` for each real-time node or container without one
+  (#46, #245). The response-time analysis decides, and units are moved while a
+  limit is missed. Nodes that may exchange messages through Fast DDS's shared
+  memory never share a CPU; with too few CPUs the rest get none, with a
+  warning, and `--sched-apply strict` refuses. The other rules choose no CPU,
+  as before.
+- **Fixed:** `launch --sched-apply strict` now refuses a plan that could not be made
+  as asked, such as one whose `rt_priority_band` is too small for its nodes. **A launch
+  that `strict` let through before can be refused now**: `launch` always built its plan
+  in warning mode, so it only warned. Use `--sched-apply warn` to start such a plan
+  anyway.
+- **Added:** `priority_assignment: response_time` in a platform file (#46). play_launch
+  keeps `chain_aware`'s order if the response-time analysis meets every limit with it, and
+  otherwise searches for an order that does. `check` prints which nodes moved, and warns
+  with the limits still missed when no order was found. It moves nodes that have a `budget`
+  and one CPU, and never changes an override. The other rules are unchanged.
+- **Changed:** the real-time guide says what a CPU partition made by
+  play_launch was measured to do: on one laptop, no difference from
+  `isolcpus` in the worst case in two runs per method, for `cyclictest` and
+  for the nodes of `rt_av_demo` (#59).
+- **Added:** a service server's and client's `count` and `created` are
+  judged at run time (#69, rlm K36), as publishers' and subscriptions'
+  already were: each `ServiceServerInit` / `ServiceClientInit` is counted
+  against its node's declaration, keyed by the service, with the same
+  over-count, init under-count and created-after-first-spin rules.
+- **Changed:** an `endpoint-count-runtime` refusal on an rclpy node says
+  that if the node creates a `TransformListener(spin_thread=True)`, that
+  spins it, so endpoints created after the listener come after the node's
+  first spin.
 - **Fixed:** the interception monitor's CPU time grew with the length of a
   run (#201): 2% to 45% of a core over 20 minutes at a constant 650
   events/s, past its 2 ms-per-period limit. Each callback end (`JobEnd`),

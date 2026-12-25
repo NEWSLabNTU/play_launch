@@ -49,8 +49,8 @@ These are shared with nano-ros, whose own status on a microcontroller can differ
 | [P9](#p9) | Monitor soundness: a monitor reports every violation it is meant to | not yet | partly | n/a | n/a |
 | [P10](#p10) | Honest gap reports: a missing number is reported, never assumed | not yet | partly | n/a | n/a |
 | [P11](#p11) | Sound refusals: every refusal has a witness | partly | partly | n/a | n/a |
-| [P12](#p12) | Startup and discovery transients | not yet | partly | not yet | partly |
-| [P13](#p13) | Liveness: best-effort levels are not starved | not yet | not yet | not yet | not yet |
+| [P12](#p12) | Startup and discovery transients | not yet | not yet | not yet | partly |
+| [P13](#p13) | Liveness: best-effort levels are not starved | not yet | partly | not yet | partly |
 | [P14](#p14) | Composition across images: assume-guarantee over links | not yet | partly | not yet | not yet |
 | [P15](#p15) | Partitioned multi-core | not yet | partly | not yet | not yet |
 | [P16](#p16) | Plan conformance: the image realises the plan | not yet | partly | partly | partly |
@@ -289,17 +289,20 @@ Sound refusals: every refusal has a witness.
 
 Startup and discovery transients.
 
-- **Checked before it runs: partly.** `check --against <run>` judges the platform file's discovery allowance against the run: short (`discovery-allowance-short`) only where a lower bound shows a later match, a sample sent after both ends existed that a reliable subscription missed before one it took, its history deep enough that the sample was not overwritten; an upper bound past the allowance alone is `discovery-allowance-unverified`, since a publisher slow to send gives the same bound; with none stated, `discovery-allowance-unstated`. The measured fact is not yet written into `measured.discovery`, which ros-contract v0.3.70 adds.
-  Evidence: `discovery-allowance-short` (check), `only_a_lower_bound_shows_an_allowance_is_short` (test).
-  Open: [#264](https://github.com/nano-ros-project/play_launch/issues/264).
-- **Monitored while it runs: partly.** A first sample that never arrives counts as an outage from the subscription's creation, widened by the stated discovery allowance. Each volatile subscription's discovery is bounded from above, from when both ends existed (the first sample's publisher's init): by its first sample's publish, else its first take less the observed publish period, else unverified (Humble's rcl reports no match); a slow publisher makes the upper bound loose. A reliable subscription that missed a publish of that publisher before one it took, while its history could hold every publish from that one through the taken one (keep_all, or a keep_last depth above their number), is bounded from below too. Only a lower bound past the allowance is `discovery_slow`; an upper bound past it is `discovery_unverified` (info). Both are written to `interception/discovery.json`. A transient_local subscription is not bounded. A member not ready after 60 s is reported; there is no contract bound on startup.
-  Evidence: `outage-runtime` (monitor), `discovery_slow` (Health page), `never_ready` (Health page), `a_missed_publish_before_a_taken_one_is_a_lower_bound` (test), `a_publisher_slow_to_send_is_no_evidence_of_slow_discovery` (test), `a_publish_its_history_could_not_hold_is_no_lower_bound` (test), `a_run_records_an_upper_bound_on_discovery_per_subscription` (test).
+- **Checked before it runs: not yet.** The platform file's discovery allowance is taken as stated.
+- **Monitored while it runs: partly.** A first sample that never arrives counts as an outage from the subscription's creation, widened by the stated discovery allowance. A member not ready after 60 s is reported; there is no contract bound on startup.
+  Evidence: `outage-runtime` (monitor), `never_ready` (Health page).
 
 ### P13
 
 Liveness: best-effort levels are not starved.
 
-- **Enforced while it runs: not yet.** Linux's real-time throttling or fair server protects best-effort work, but play_launch neither reads nor requires either (P20).
+- **Checked before it runs: partly.** With the host's limit on real-time work read (`--host`), `check --explain` takes each CPU's most real-time work in a period from the response-time analysis: with the limit off and no fair server, a CPU it can fill is `best-effort-starved`, and missing costs are `best-effort-share-unbounded`, never 0; with the limit on, a CPU it reaches is `rt-throttle-engages` (P20). On 6.12 and later the kernel's fair server guarantees best-effort threads a share of each CPU, so `best-effort-starved` is not judged there. A CPU is judged as one, not each best-effort thread on it, and with the limit unread nothing is claimed.
+  Evidence: `best-effort-starved` (check), `best-effort-share-unbounded` (check), `rt-throttle-engages` (check), `best_effort_threads_starve_where_real_time_work_fills_a_cpu_with_no_limit` (test).
+  Open: [#257](https://github.com/nano-ros-project/play_launch/issues/257).
+- **Enforced while it runs: not yet.** Linux's real-time throttling or fair server protects best-effort work; play_launch reads the throttle at launch and every minute (P20) but requires neither.
+- **Monitored while it runs: partly.** On a run with a real-time plan, each best-effort member process that may run on a real-time CPU has its threads' schedstat read every 5 s: a thread that waited to run for 90% of the window and ran for 1% or less is `be_starved`. A kernel without the wait time (CONFIG_SCHED_INFO) is `be_starvation_unwatched`, never no starvation. A composable in a process of its own under `isolated` is not a member and is not read.
+  Evidence: `be_starved` (Health page), `be_starvation_unwatched` (Health page), `a_thread_that_waited_and_did_not_run_is_starved` (test), `a_member_off_the_real_time_cpus_is_not_read_and_missing_is_not_zero` (test).
 
 ### P14
 
