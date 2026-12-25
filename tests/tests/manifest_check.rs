@@ -6847,6 +6847,69 @@ fn an_algebraic_loop_is_named_and_its_chain_reported() {
     );
 }
 
+/// #235: the platform file's `measured.<target>` states the host terms for
+/// the target the plan is made for, and `check` charges them. A term `--host`
+/// states wins; where the two give different values both are printed, so a
+/// stale platform file is seen. The negative control has no `measured:`
+/// section and reads nothing from the platform file.
+#[test]
+fn check_takes_host_terms_from_the_platform_file_and_shows_a_different_one() {
+    let run = |measured: Option<&str>, host: Option<&str>| {
+        let dir = tempfile::tempdir().unwrap();
+        let src = fixtures::repo_root().join("tests/fixtures/contract_derived_chain/launch");
+        for f in ["bringup.launch.xml", "bringup.contract.yaml"] {
+            std::fs::copy(src.join(f), dir.path().join(f)).unwrap();
+        }
+        let mut platform = std::fs::read_to_string(src.join("bringup.system.posix.yaml")).unwrap();
+        if let Some(m) = measured {
+            platform.push_str(m);
+        }
+        std::fs::write(dir.path().join("bringup.system.posix.yaml"), platform).unwrap();
+        let mut cmd = play_launch_cmd();
+        cmd.arg("check")
+            .arg(dir.path().join("bringup.launch.xml"))
+            .arg("--explain");
+        let file = dir.path().join("host.yaml");
+        if let Some(h) = host {
+            std::fs::write(&file, h).unwrap();
+            cmd.arg("--host").arg(&file);
+        }
+        let out = cmd.output().expect("play_launch check runs");
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+    const MEASURED: &str = "\nmeasured:\n  posix:\n    kernel_release_latency: \
+        { max: 80us, source: measured, n: 1000, run: timerlat 24h }\n    interrupts:\n      \
+        - name: nic\n        handler: { max: 12us, source: measured, n: 100, run: osnoise }\n        \
+        min_interarrival: { min: 1ms, source: measured, n: 100, run: osnoise }\n";
+
+    let out = run(Some(MEASURED), None);
+    for needle in [
+        "Host terms, where each was read:",
+        "measured.posix.kernel_release_latency",
+        "interrupt nic (measured.posix.interrupts.nic, measured: osnoise)",
+    ] {
+        assert!(out.contains(needle), "`{needle}` not in:\n{out}");
+    }
+    assert!(!out.contains("host-term-differs"), "{out}");
+
+    let host = "terms:\n  kernel_release_latency: { longest: 120us, source: timerlat }\n";
+    let out = run(Some(MEASURED), Some(host));
+    assert!(
+        out.contains("warning[host-term-differs]: `kernel_release_latency`: --host")
+            && out.contains("states 120us; measured.posix.kernel_release_latency states 80us"),
+        "{out}"
+    );
+
+    // Negative control: no `measured:`, nothing from the platform file.
+    let out = run(None, None);
+    assert!(!out.contains("measured.posix"), "{out}");
+    assert!(!out.contains("Host terms, where each was read"), "{out}");
+}
+
 /// W5 (#0130): `check --explain` prints the response times of the plan's
 /// real-time callbacks, names what keeps each from being a bound, and `--host`
 /// adds the target's terms. The arithmetic is tested in the resolver.
