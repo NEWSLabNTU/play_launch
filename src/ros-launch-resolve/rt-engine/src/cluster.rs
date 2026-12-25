@@ -53,7 +53,31 @@
 //! ```
 //!
 //! for every `L` from the shortest deadline on, since a run that misses has a
-//! window at least its own deadline long.
+//! window at least its own deadline long. The argument in full is on
+//! ros-contract #146.
+//!
+//! **Runs closer together than the period** (#263). Let a thread's runs arrive
+//! at `a_n`, at most `ceil((L + J) / T)` in a window with `T >= P`, and be
+//! released up to `w` later. Give run `n` the server period that starts at
+//!
+//! ```text
+//! s_n = max(release_n, s_(n-1) + P)  <=  a_n + w + max(0, J - (T - P))
+//! ```
+//!
+//! By induction the kernel's own period in which run `n` ends starts no later
+//! than `s_n`: a run that finds budget left of an earlier period uses it, and
+//! when that is spent the thread waits for the next period, which starts at
+//! `s_n` at the latest and has budget for a whole run. So the run ends by
+//! `s_n + D`. That wait exists only where two runs can be released less than
+//! `P` apart, and the kernel can end it up to `late` after the period starts:
+//!
+//! ```text
+//! R = D + w + max(0, J - (T - P))  [ + late, where J + w > T - P ]
+//! ```
+//!
+//! A period whose budget comes `late` has less time for the same work. The
+//! test pays for it with `n * largest density * late / L`: that much more work
+//! can be left at the start of the window, for each of the `n` reservations.
 //!
 //! Missing is not zero here either: a fact left out gives
 //! [`Outcome::Unbounded`] naming it.
@@ -89,8 +113,10 @@ pub struct Reservation {
     pub period: Ns,
     /// The most CPU time one run of the thread takes.
     pub cost: Fact<Ns>,
-    /// How often the thread is released.
+    /// How often what releases the thread comes. A response is timed from it.
     pub arrival: Fact<Arrival>,
+    /// How long after that the thread can be released at the latest.
+    pub release_delay: Ns,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -291,8 +317,14 @@ fn largest_share(pairs: &[(Ns, Arrival)], shortest: Ns) -> Option<f64> {
 }
 
 /// Response times of `SCHED_DEADLINE` threads in a partition of `cpus` CPUs,
-/// each of which `interrupts` delay as stated for one CPU.
-pub fn global_edf(cpus: u32, reservations: &[Reservation], interrupts: &[Load]) -> Vec<Verdict> {
+/// each of which `interrupts` delay as stated for one CPU. `late`: how long
+/// after its time the kernel can start a run or give a reservation its budget.
+pub fn global_edf(
+    cpus: u32,
+    reservations: &[Reservation],
+    interrupts: &[Load],
+    late: Ns,
+) -> Vec<Verdict> {
     let m = cpus as f64;
     let density = |r: &Reservation| r.runtime as f64 / r.deadline.min(r.period).max(1) as f64;
     let total: f64 = reservations.iter().map(density).sum();
@@ -316,7 +348,8 @@ pub fn global_edf(cpus: u32, reservations: &[Reservation], interrupts: &[Load]) 
             }
         }
     }
-    let served = m - (m - 1.0) * largest - m * m * interrupted;
+    let delayed = reservations.len() as f64 * largest * late as f64 / shortest.max(1) as f64;
+    let served = m - (m - 1.0) * largest - m * m * interrupted - delayed;
     let schedulable = cpus > 0 && total <= served + 1e-12;
     reservations
         .iter()
@@ -354,21 +387,26 @@ pub fn global_edf(cpus: u32, reservations: &[Reservation], interrupts: &[Load]) 
                 Fact::Known(_) => {}
                 Fact::Missing(m) => missing.push(m.clone()),
             }
+            let mut response = r.deadline.saturating_add(r.release_delay);
             match &r.arrival {
-                Fact::Known(a) if a.period.saturating_sub(a.jitter) < r.period => {
-                    missing.push(format!(
-                        "runs of {} at least a reservation period apart: they come every {} ns \
-                         with {} ns of jitter",
-                        r.name, a.period, a.jitter
-                    ))
+                Fact::Known(a) if a.period < r.period => missing.push(format!(
+                    "a reservation period for {} of at most {} ns, how often it runs: with {} ns \
+                     its runs pile up",
+                    r.name, a.period, r.period
+                )),
+                Fact::Known(a) => {
+                    let spare = a.period - r.period;
+                    response = response.saturating_add(a.jitter.saturating_sub(spare));
+                    if a.jitter.saturating_add(r.release_delay) > spare {
+                        response = response.saturating_add(late);
+                    }
                 }
-                Fact::Known(_) => {}
                 Fact::Missing(m) => missing.push(m.clone()),
             }
             Verdict {
                 name: r.name.clone(),
                 outcome: if missing.is_empty() {
-                    Outcome::Bounded(r.deadline)
+                    Outcome::Bounded(response)
                 } else {
                     Outcome::Unbounded {
                         missing,
@@ -515,6 +553,7 @@ mod tests {
             period,
             cost: Fact::Known(runtime),
             arrival: Fact::Known(Arrival { period, jitter: 0 }),
+            release_delay: 0,
         }
     }
 
@@ -524,13 +563,13 @@ mod tests {
     fn reservations_that_fit_end_by_their_deadline() {
         let set = [res("a", 5, 10, 10), res("b", 4, 8, 20), res("c", 4, 10, 10)];
         assert_eq!(
-            bounds(&global_edf(2, &set, &[])),
+            bounds(&global_edf(2, &set, &[], 0)),
             [Some(10), Some(8), Some(10)]
         );
         let mut more = set.to_vec();
         more.push(res("d", 3, 10, 10));
         assert!(
-            bounds(&global_edf(2, &more, &[]))
+            bounds(&global_edf(2, &more, &[], 0))
                 .iter()
                 .all(Option::is_none)
         );
@@ -542,7 +581,7 @@ mod tests {
     fn the_density_test_weighs_the_largest_by_the_cpus_less_one() {
         let set: Vec<Reservation> = (0..4).map(|i| res(&format!("r{i}"), 9, 20, 20)).collect();
         assert!(
-            bounds(&global_edf(3, &set, &[]))
+            bounds(&global_edf(3, &set, &[], 0))
                 .iter()
                 .all(|b| *b == Some(20))
         );
@@ -550,7 +589,7 @@ mod tests {
         let mut more = set.clone();
         more.push(res("r4", 9, 20, 20));
         assert!(
-            bounds(&global_edf(3, &more, &[]))
+            bounds(&global_edf(3, &more, &[], 0))
                 .iter()
                 .all(Option::is_none)
         );
@@ -559,25 +598,34 @@ mod tests {
     /// A reservation must have runtime <= deadline <= period; equal is one.
     #[test]
     fn a_reservation_out_of_order_has_no_bound() {
-        assert_eq!(bounds(&global_edf(1, &[res("a", 5, 5, 5)], &[])), [Some(5)]);
-        assert_eq!(bounds(&global_edf(4, &[res("a", 2, 11, 10)], &[])), [None]);
+        assert_eq!(
+            bounds(&global_edf(1, &[res("a", 5, 5, 5)], &[], 0)),
+            [Some(5)]
+        );
+        assert_eq!(
+            bounds(&global_edf(4, &[res("a", 2, 11, 10)], &[], 0)),
+            [None]
+        );
         let mut r = res("a", 6, 5, 10);
         r.cost = Fact::Known(5);
-        assert_eq!(bounds(&global_edf(4, &[r], &[])), [None]);
+        assert_eq!(bounds(&global_edf(4, &[r], &[], 0)), [None]);
     }
 
     #[test]
     fn a_run_longer_than_its_runtime_or_too_frequent_has_no_bound() {
         let mut r = res("a", 5, 10, 10);
         r.cost = Fact::Known(6);
-        assert_eq!(bounds(&global_edf(1, &[r], &[])), [None]);
+        assert_eq!(bounds(&global_edf(1, &[r], &[], 0)), [None]);
         let mut r = res("a", 5, 10, 10);
         r.arrival = Fact::Known(Arrival {
-            period: 10,
-            jitter: 1,
+            period: 9,
+            jitter: 0,
         });
-        assert_eq!(bounds(&global_edf(1, &[r], &[])), [None]);
-        assert_eq!(bounds(&global_edf(0, &[res("a", 1, 10, 10)], &[])), [None]);
+        assert_eq!(bounds(&global_edf(1, &[r], &[], 0)), [None]);
+        assert_eq!(
+            bounds(&global_edf(0, &[res("a", 1, 10, 10)], &[], 0)),
+            [None]
+        );
     }
 
     fn interrupts(pairs: &[(Ns, Ns, Ns)]) -> Load {
@@ -598,7 +646,7 @@ mod tests {
     fn interrupts_take_from_what_the_partition_serves() {
         let set = [res("a", 5, 10, 10)];
         let on =
-            |cpus, pairs: &[(Ns, Ns, Ns)]| bounds(&global_edf(cpus, &set, &[interrupts(pairs)]));
+            |cpus, pairs: &[(Ns, Ns, Ns)]| bounds(&global_edf(cpus, &set, &[interrupts(pairs)], 0));
         assert_eq!(on(1, &[(1, 10, 9)]), [Some(10)]);
         assert_eq!(on(1, &[(3, 10, 9)]), [None]);
         assert_eq!(on(2, &[(2, 20, 0)]), [Some(10)]);
@@ -607,7 +655,7 @@ mod tests {
         assert_eq!(on(1, &[(3, 10, 9), (1, 10, 9)]), [Some(10)]);
         // Two loads add up: 0.2 + 0.4 > 0.5.
         let two = [interrupts(&[(1, 10, 9)]), interrupts(&[(2, 10, 9)])];
-        assert_eq!(bounds(&global_edf(1, &set, &two)), [None]);
+        assert_eq!(bounds(&global_edf(1, &set, &two, 0)), [None]);
     }
 
     /// The largest share is not always in the shortest window: 10 holds one
@@ -620,12 +668,13 @@ mod tests {
             bounds(&global_edf(
                 1,
                 &[res("a", 5, 10, 10)],
-                std::slice::from_ref(&l)
+                std::slice::from_ref(&l),
+                0
             )),
             [None]
         );
         assert_eq!(
-            bounds(&global_edf(1, &[res("a", 2, 10, 10)], &[l])),
+            bounds(&global_edf(1, &[res("a", 2, 10, 10)], &[l], 0)),
             [Some(10)]
         );
     }
@@ -634,10 +683,35 @@ mod tests {
     fn interrupts_not_stated_leave_no_bound_and_are_named() {
         let mut l = interrupts(&[(1, 10, 0)]);
         l.work = Fact::Missing("interrupt time".into());
-        let v = global_edf(2, &[res("a", 1, 10, 10)], &[l, interrupts(&[(1, 0, 0)])]);
+        let v = global_edf(2, &[res("a", 1, 10, 10)], &[l, interrupts(&[(1, 0, 0)])], 0);
         let Outcome::Unbounded { missing, .. } = &v[0].outcome else {
             panic!("{v:?}")
         };
         assert_eq!(missing, &["interrupt time", "a period for interrupts"]);
+    }
+
+    /// #263: runs that can come closer together than the period, or late.
+    #[test]
+    fn a_run_that_comes_early_or_late_ends_that_much_after_the_deadline() {
+        let on = |period, jitter, release_delay, late| {
+            let mut r = res("a", 5, 10, 20);
+            r.arrival = Fact::Known(Arrival { period, jitter });
+            r.release_delay = release_delay;
+            bounds(&global_edf(1, &[r], &[], late))[0]
+        };
+        // On time, and room for some of the jitter: the period's 5 more.
+        assert_eq!(on(20, 0, 0, 0), Some(10));
+        assert_eq!(on(25, 5, 0, 1), Some(10));
+        assert_eq!(on(25, 7, 0, 0), Some(12));
+        assert_eq!(on(20, 3, 0, 0), Some(13));
+        // A release 2 late: its own 2. The next can then come 2 early, and
+        // wait for a budget that comes 1 late.
+        assert_eq!(on(25, 0, 2, 1), Some(12));
+        assert_eq!(on(20, 0, 2, 1), Some(13));
+        assert_eq!(on(20, 3, 2, 1), Some(16));
+        // Late by its whole deadline, one density of 0.5 more: 1.0 fits one
+        // CPU, and more does not.
+        assert_eq!(on(20, 0, 0, 10), Some(10));
+        assert_eq!(on(20, 0, 0, 11), None);
     }
 }

@@ -162,10 +162,19 @@ fn the_global_attack_notices_a_term_left_out() {
     assert!(over > 0, "leaving out release jitter went unnoticed");
 }
 
-/// A partition of 1 to 3 CPUs, its reservations, each run taking the whole
-/// runtime, and the interrupts of each CPU.
-fn random_partition(r: &mut Random) -> (u32, Vec<Reservation>, Load) {
+/// A partition of 1 to 3 CPUs, its reservations, the interrupts of each CPU,
+/// and how late the kernel can start a run or give a budget.
+#[derive(Clone)]
+struct Partition {
+    cpus: u32,
+    set: Vec<Reservation>,
+    interrupts: Load,
+    late: Ns,
+}
+
+fn random_partition(r: &mut Random) -> Partition {
     let cpus = 1 + r.below(3) as u32;
+    let late = if r.below(2) == 0 { 0 } else { r.below(4) };
     let set = (0..1 + r.below(5))
         .map(|i| {
             let period = 20 + r.below(60);
@@ -175,13 +184,28 @@ fn random_partition(r: &mut Random) -> (u32, Vec<Reservation>, Load) {
                 period / 2 + r.below(period / 2)
             };
             let runtime = 1 + r.below(deadline * 3 / 4);
+            // Half of them come exactly once a period, some use less than
+            // their runtime, and some come early.
+            let every = period + [0, 0, r.below(20)][r.below(3) as usize];
             Reservation {
                 name: format!("r{i}"),
                 runtime,
                 deadline,
                 period,
-                cost: Fact::Known(runtime),
-                arrival: Fact::Known(Arrival { period, jitter: 0 }),
+                cost: Fact::Known(if r.below(2) == 0 {
+                    runtime
+                } else {
+                    1 + r.below(runtime)
+                }),
+                arrival: Fact::Known(Arrival {
+                    period: every,
+                    jitter: if r.below(2) == 0 {
+                        0
+                    } else {
+                        r.below(every * 2)
+                    },
+                }),
+                release_delay: late + [0, r.below(30)][r.below(2) as usize],
             }
         })
         .collect();
@@ -199,58 +223,99 @@ fn random_partition(r: &mut Random) -> (u32, Vec<Reservation>, Load) {
         )),
         also: vec![],
     };
-    (cpus, set, interrupts)
+    Partition {
+        cpus,
+        set,
+        interrupts,
+        late,
+    }
 }
 
-/// The longest response of each reservation over `length`, by earliest
-/// deadline on `cpus` CPUs, with interrupts above it on each. A run keeps its
-/// CPU while it is among the chosen, so one that an interrupt stops waits
-/// there though another CPU is idle; a run that starts takes an interrupted
-/// CPU first. `dense`: everything first comes at once, the interrupts as late
-/// as their jitter allows and the next ones on time.
-fn simulate_reservations(
-    cpus: u32,
-    set: &[Reservation],
-    interrupts: &Load,
-    dense: bool,
-    length: Ns,
-    r: &mut Random,
-) -> Vec<Ns> {
-    let cpus = cpus as usize;
-    let Fact::Known((cost, a)) = interrupts.work else {
+/// When things of this arrival come, from `start` on. `dense`: the first as
+/// late as its jitter allows, so that the next ones bunch up behind it.
+fn arrivals(a: Arrival, start: Ns, dense: bool, length: Ns, r: &mut Random) -> VecDeque<Ns> {
+    let mut nominal = if dense {
+        start
+    } else {
+        start + r.below(a.period)
+    };
+    let mut out: Vec<Ns> = Vec::new();
+    while nominal < length {
+        out.push(if dense {
+            nominal.max(start + a.jitter)
+        } else {
+            nominal + r.below(a.jitter + 1)
+        });
+        nominal += a.period;
+        if !dense && r.below(4) == 0 {
+            nominal += r.below(a.period);
+        }
+    }
+    out.sort_unstable();
+    out.into()
+}
+
+/// A reservation as the kernel keeps it (`kernel/sched/deadline.c`).
+#[derive(Clone, Default)]
+struct Kernel {
+    /// Budget left, its deadline, and the start of its period.
+    left: Ns,
+    deadline: Ns,
+    start: Ns,
+    /// Started once, so that the fields above mean something.
+    used: bool,
+    /// The thread is runnable, or waits for its next budget.
+    awake: bool,
+    /// When the next budget comes.
+    refill: Option<Ns>,
+}
+
+/// The longest response of each reservation over `length`, timed from what
+/// releases it, by earliest deadline on the partition's CPUs with interrupts
+/// above it on each.
+///
+/// A run keeps its CPU while it is among the chosen, so one that an interrupt
+/// stops waits there though another CPU is idle; a run that starts takes an
+/// interrupted CPU first.
+fn simulate_reservations(p: &Partition, dense: bool, length: Ns, r: &mut Random) -> Vec<Ns> {
+    let (cpus, set) = (p.cpus as usize, &p.set);
+    let known = |s: &Reservation| match (&s.cost, &s.arrival) {
+        (Fact::Known(c), Fact::Known(a)) => (*c, *a),
+        _ => unreachable!(),
+    };
+    let Fact::Known((cost, a)) = p.interrupts.work else {
         unreachable!()
     };
-    let start = a.period;
+    let start = 200;
     let mut comes: Vec<VecDeque<Ns>> = (0..cpus)
-        .map(|_| {
-            let mut nominal = if dense {
-                start - a.jitter
-            } else {
-                r.below(a.period)
-            };
-            let mut out: Vec<Ns> = Vec::new();
-            while nominal < length {
-                let late = if dense {
-                    (start).saturating_sub(nominal)
-                } else {
-                    r.below(a.jitter + 1)
-                };
-                out.push(nominal + late);
-                nominal += a.period;
-            }
-            out.sort_unstable();
-            out.into()
+        .map(|_| arrivals(a, start - a.jitter, dense, length, r))
+        .collect();
+    // (arrival, release) of each reservation's runs to come, in order.
+    let mut runs: Vec<VecDeque<(Ns, Ns)>> = set
+        .iter()
+        .map(|s| {
+            let (_, a) = known(s);
+            let mut last = 0;
+            arrivals(a, start - a.jitter, dense, length, r)
+                .into_iter()
+                .enumerate()
+                .map(|(n, at)| {
+                    let delay = match (dense, n) {
+                        (true, 0) => s.release_delay,
+                        (true, _) => 0,
+                        _ => r.below(s.release_delay + 1),
+                    };
+                    last = Ns::max(last, at + delay);
+                    (at, last)
+                })
+                .collect()
         })
         .collect();
-    let mut next: Vec<Ns> = set
-        .iter()
-        .map(|s| if dense { start } else { r.below(s.period) })
-        .collect();
+    let mut kernel = vec![Kernel::default(); set.len()];
+    let mut todo: Vec<Ns> = vec![0; set.len()];
     // Of each CPU: interrupt time left, and which run it holds.
     let mut busy = vec![0; cpus];
     let mut holds: Vec<Option<usize>> = vec![None; cpus];
-    // (release, left) of each reservation's runs; one that is late queues.
-    let mut jobs: Vec<VecDeque<(Ns, Ns)>> = vec![VecDeque::new(); set.len()];
     let mut longest = vec![0; set.len()];
     for now in 0..length {
         for (c, comes) in comes.iter_mut().enumerate() {
@@ -260,16 +325,71 @@ fn simulate_reservations(
             }
         }
         for (i, s) in set.iter().enumerate() {
-            if next[i] <= now {
-                jobs[i].push_back((now, s.runtime));
-                next[i] = now + s.period;
-                if !dense && r.below(3) == 0 {
-                    next[i] += r.below(s.period);
+            let k = &mut kernel[i];
+            let refill_late = if dense { p.late } else { r.below(p.late + 1) };
+            // The timer of a spent budget. A thread that sleeps gets its new
+            // budget when it wakes.
+            if k.refill.is_some_and(|at| at <= now) {
+                k.refill = None;
+                if k.awake {
+                    k.start += s.period;
+                    k.deadline += s.period;
+                    k.left = s.runtime;
+                    if k.deadline <= now {
+                        k.start = now;
+                        k.deadline = now + s.deadline;
+                    }
+                }
+            }
+            // The thread wakes for its next run.
+            if !k.awake && runs[i].front().is_some_and(|&(_, at)| at <= now) {
+                k.awake = true;
+                todo[i] = match r.below(3) {
+                    0 if !dense => 1 + r.below(known(s).0),
+                    _ => known(s).0,
+                };
+                let next = k.start + s.period;
+                if k.refill.is_some() {
+                    // Still waiting for the budget.
+                } else if !k.used || now >= next {
+                    *k = Kernel {
+                        left: s.runtime,
+                        deadline: now + s.deadline,
+                        start: now,
+                        used: true,
+                        awake: true,
+                        refill: None,
+                    };
+                } else if now >= k.deadline {
+                    // Past a deadline shorter than the period: wait for the
+                    // period to end.
+                    k.left = 0;
+                } else if k.left * s.deadline > s.runtime * (k.deadline - now) {
+                    // What is left is too dense for the time left.
+                    if s.deadline == s.period {
+                        k.left = s.runtime;
+                        k.deadline = now + s.deadline;
+                        k.start = now;
+                    } else {
+                        k.left = s.runtime * (k.deadline - now) / s.deadline;
+                    }
+                }
+            }
+            if k.awake && k.left == 0 && k.refill.is_none() {
+                let next = k.start + s.period;
+                k.refill = Some(next.max(now) + refill_late);
+                if k.refill == Some(now) {
+                    k.refill = None;
+                    k.start += s.period;
+                    k.deadline += s.period;
+                    k.left = s.runtime;
                 }
             }
         }
-        let mut chosen: Vec<usize> = (0..set.len()).filter(|&i| !jobs[i].is_empty()).collect();
-        chosen.sort_by_key(|&i| jobs[i][0].0 + set[i].deadline);
+        let mut chosen: Vec<usize> = (0..set.len())
+            .filter(|&i| kernel[i].awake && kernel[i].left > 0 && kernel[i].refill.is_none())
+            .collect();
+        chosen.sort_by_key(|&i| kernel[i].deadline);
         chosen.truncate(cpus);
         for h in &mut holds {
             if h.is_some_and(|i| !chosen.contains(&i)) {
@@ -289,77 +409,115 @@ fn simulate_reservations(
             if busy[c] > 0 {
                 busy[c] -= 1;
             } else if let Some(i) = holds[c] {
-                let job = jobs[i].front_mut().unwrap();
-                job.1 -= 1;
-                if job.1 == 0 {
-                    let (at, _) = jobs[i].pop_front().unwrap();
+                kernel[i].left -= 1;
+                todo[i] -= 1;
+                if todo[i] == 0 {
+                    let (at, _) = runs[i].pop_front().unwrap();
                     longest[i] = longest[i].max(now + 1 - at);
-                    holds[c] = None;
+                    // The next run may wait already: the thread goes on.
+                    if runs[i].front().is_some_and(|&(_, at)| at <= now + 1) {
+                        todo[i] = known(&set[i]).0;
+                    } else {
+                        kernel[i].awake = false;
+                        holds[c] = None;
+                    }
                 }
             }
         }
     }
     // One that never ended counts for as long as it has waited.
-    for (i, j) in jobs.iter().enumerate() {
-        if let Some((at, _)) = j.front() {
-            longest[i] = longest[i].max(length - at);
+    for (seen, runs) in longest.iter_mut().zip(&runs) {
+        if let Some((at, _)) = runs.front() {
+            *seen = (*seen).max(length.saturating_sub(*at));
         }
     }
     longest
 }
 
-/// Bounds checked for each number of CPUs, and the largest overshoot.
-/// `charged` is what the analysis is told of the interrupts.
+/// Bounds checked for each number of CPUs, the largest overshoot, and how
+/// many responses came within a tenth of their bound. `told` is what the
+/// analysis is told of the partition.
 fn attack_reservations(
     seeds: std::ops::Range<u64>,
-    charged: impl Fn(&Load) -> Vec<Load>,
-) -> ([usize; 4], Ns) {
-    let (mut checked, mut over) = ([0; 4], 0);
+    told: impl Fn(&Partition) -> Partition,
+) -> ([usize; 4], Ns, usize) {
+    let (mut checked, mut over, mut near) = ([0; 4], 0, 0);
     for seed in seeds {
         let mut r = Random::new(seed);
-        let (cpus, set, interrupts) = random_partition(&mut r);
-        let verdicts = global_edf(cpus, &set, &charged(&interrupts));
+        let p = random_partition(&mut r);
+        let t = told(&p);
+        let verdicts = global_edf(t.cpus, &t.set, &[t.interrupts], t.late);
         if !matches!(verdicts[0].outcome, Outcome::Bounded(_)) {
             continue;
         }
         for dense in [true, false, false] {
-            let seen = simulate_reservations(cpus, &set, &interrupts, dense, 4_000, &mut r);
+            let seen = simulate_reservations(&p, dense, 4_000, &mut r);
             for (v, s) in verdicts.iter().zip(seen) {
                 let Outcome::Bounded(b) = v.outcome else {
                     panic!("{v:?}")
                 };
-                checked[cpus as usize] += 1;
+                checked[p.cpus as usize] += 1;
                 over = over.max(s.saturating_sub(b));
+                near += usize::from(s * 10 >= b * 9);
             }
         }
     }
-    (checked, over)
+    (checked, over, near)
 }
 
-/// #314: reservations with interrupts above them on every CPU.
+/// Reservations with interrupts above them on every CPU (#314), whose runs
+/// come early, late and closer together than the period (#263).
 #[test]
-fn no_simulated_reservation_ends_after_its_bound_under_interrupts() {
-    let (checked, over) = attack_reservations(1..6_000, |l| vec![l.clone()]);
+fn no_simulated_reservation_ends_after_its_bound() {
+    let (checked, over, near) = attack_reservations(1..8_000, Partition::clone);
     assert_eq!(over, 0, "a response exceeded its bound by {over}");
     assert!(
         checked[1..].iter().all(|&n| n > 300),
         "bounds checked on 1, 2 and 3 CPUs: {:?}",
         &checked[1..]
     );
+    assert!(near > 20, "only {near} responses came near their bound");
 }
 
-/// The attack must have power: interrupts left out, as they were before #314,
-/// or charged without their jitter, must be noticed.
+/// The attack must have power: each fact, left out, must be noticed.
 #[test]
-fn the_attack_on_reservations_notices_interrupts_left_out() {
-    let (_, over) = attack_reservations(1..6_000, |_| vec![]);
-    assert!(over > 0, "leaving out the interrupts went unnoticed");
-    let (_, over) = attack_reservations(1..6_000, |l| {
-        let mut l = l.clone();
-        if let Fact::Known((_, a)) = &mut l.work {
-            a.jitter = 0;
-        }
-        vec![l]
-    });
-    assert!(over > 0, "leaving out their jitter went unnoticed");
+fn the_attack_on_reservations_notices_every_term_left_out() {
+    type Weaken = fn(&mut Partition);
+    let weaken: [(&str, Weaken); 5] = [
+        ("the interrupts", |p| {
+            if let Fact::Known((c, _)) = &mut p.interrupts.work {
+                *c = 0;
+            }
+        }),
+        ("the interrupts' jitter", |p| {
+            if let Fact::Known((_, a)) = &mut p.interrupts.work {
+                a.jitter = 0;
+            }
+        }),
+        ("the runs' jitter", |p| {
+            for s in &mut p.set {
+                if let Fact::Known(a) = &mut s.arrival {
+                    a.jitter = 0;
+                }
+            }
+        }),
+        ("the delay of a release", |p| {
+            for s in &mut p.set {
+                s.release_delay = 0;
+            }
+        }),
+        ("a late budget", |p| p.late = 0),
+    ];
+    for (what, f) in weaken {
+        // Some take many systems to show: stop at the first that does.
+        let noticed = (0..8_000).step_by(500).any(|from| {
+            let (_, over, _) = attack_reservations(from + 1..from + 501, |p| {
+                let mut p = p.clone();
+                f(&mut p);
+                p
+            });
+            over > 0
+        });
+        assert!(noticed, "leaving out {what} went unnoticed");
+    }
 }
