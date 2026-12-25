@@ -307,17 +307,21 @@ a rule with none is comparing the running system against itself.
 
 **Is the discovery allowance long enough?** With interception and `stats` on,
 each run writes `interception/discovery.json`, an upper bound per volatile
-subscription on how long it took to match its publishers. It is counted from
+subscription on how long it took to match its publisher. It is counted from
 when both ends existed, and it ends at the publish of the first sample the
 subscription took (a volatile sample can only be delivered once matched); without a
 stamp, it ends at the first take less the topic's observed publish period, and with neither it is
 unverified. Humble reports no match event, so this is never the discovery
-time itself. A `transient_local` subscription is left out, since it receives
-samples published before it matched. The Health page reports `discovery_slow`
-when a bound exceeds the platform file's `discovery: { allowance }`, and
-`check --against play_log/<run>` reports `discovery-allowance-short` naming
-the allowance the run needed (`discovery-allowance-unstated` when none is
-stated).
+time itself, and a publisher that is slow to send makes it loose. A
+`transient_local` subscription is left out, since it receives samples
+published before it matched. Only a lower bound shows the allowance is
+short: a reliable subscription that missed a sample its publisher sent after
+both ends existed, and took a later one, matched after that sample. The
+Health page reports `discovery_slow` when a lower bound exceeds the platform
+file's `discovery: { allowance }`, and `discovery_unverified` (info) when
+only the upper bound does. `check --against play_log/<run>` reports
+`discovery-allowance-short` and `discovery-allowance-unverified` the same
+way (`discovery-allowance-unstated` when no allowance is stated).
 
 Three things about the table worth knowing before you read output against it.
 

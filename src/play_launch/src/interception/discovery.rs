@@ -16,7 +16,12 @@
 //! - else nothing: unverified, never a constant.
 //!
 //! A `transient_local` subscription is left out: it is handed samples
-//! published before it matched. None of these is the discovery time.
+//! published before it matched. None of these is the discovery time, and an
+//! upper bound is loose wherever the publisher was slow to send, so it is
+//! never evidence that the allowance is short. That needs a lower bound: a
+//! publish, by the publisher of the first sample taken and after both ends
+//! existed, that a reliable subscription did not take though it took a later
+//! one; the match came after that publish.
 
 use super::endpoint_stats::{Direction, Endpoint, EndpointTracker};
 use serde::Serialize;
@@ -40,7 +45,14 @@ pub struct DiscoveryBound {
     pub node: Option<String>,
     pub topic: String,
     /// From the later init to the bounding event, ms; `None`: unverified.
+    /// An upper bound, and a loose one where the publisher was slow to send
+    /// (an event-driven topic): never evidence the allowance is short.
     pub bound_ms: Option<f64>,
+    /// A lower bound, ms, where one is shown: the latest publish, by the
+    /// publisher of the first sample taken, that this reliable subscription
+    /// did not take although a later one it did. The match came after it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lower_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub how: Option<How>,
     /// The observed publish period taken out, ms.
@@ -84,7 +96,7 @@ pub(crate) fn bounds(
         let Some(&pub_init) = first_pub.get(&s.topic_hash) else {
             continue;
         };
-        let since = s.created_ns.max(pub_init);
+        let mut since = s.created_ns.max(pub_init);
         let topic = topic_names
             .get(&s.topic_hash)
             .cloned()
@@ -95,13 +107,40 @@ pub(crate) fn bounds(
             node,
             topic,
             bound_ms: None,
+            lower_ms: None,
             how: None,
             period_ms: None,
             unverified: None,
         };
         if let Some(p) = s.latency.as_ref().and_then(|l| l.earliest_publish_ns) {
+            let early = t
+                .early_publishes
+                .get(&s.topic_hash)
+                .map_or(&[][..], Vec::as_slice);
+            // The publisher of the first sample taken: counted from its init.
+            let first = early.iter().find(|e| e.ns == p);
+            if let Some(f) = first {
+                since = s.created_ns.max(f.publisher_created_ns);
+            }
             row.bound_ms = Some(p.saturating_sub(since) as f64 / MS);
             row.how = Some(How::FirstSamplePublish);
+            // A publish of that publisher, after both existed, that it did
+            // not take: on a reliable subscription whose every take was
+            // matched by stamp, only an unmatched pair explains it.
+            let all_matched = s
+                .latency
+                .as_ref()
+                .is_some_and(|l| l.matched == l.stamped_takes && l.stamped_takes == s.messages);
+            if let Some(f) = first
+                && all_matched
+                && s.qos.as_ref().is_some_and(|q| q.reliable())
+            {
+                row.lower_ms = early
+                    .iter()
+                    .filter(|e| e.publisher == f.publisher && e.ns > since && e.ns < p)
+                    .map(|e| (e.ns - since) as f64 / MS)
+                    .fold(None, |m: Option<f64>, x| Some(m.map_or(x, |m| m.max(x))));
+            }
         } else if let Some(&p) = period.get(&s.topic_hash) {
             row.bound_ms =
                 Some(s.first_message_ns.saturating_sub(since).saturating_sub(p) as f64 / MS);
@@ -173,17 +212,23 @@ mod tests {
         HashMap::from([(TOPIC, "/t".to_string())])
     }
 
-    /// A publisher from 0 ms, a subscription created at 100 ms.
-    fn tracker(transient_local: bool) -> EndpointTracker {
+    /// A publisher from 0 ms, a subscription created at 100 ms with QoS
+    /// `[reliability, durability, history]` (1 reliable / transient_local,
+    /// 2 best effort / volatile), or none sent.
+    fn tracker_qos(qos: Option<[u8; 3]>) -> EndpointTracker {
         let mut t = EndpointTracker::default();
         t.observe(0, "pub", &ev(EventKind::PublisherInit, 0xA, 0, 0));
-        if transient_local {
+        if let Some(pad) = qos {
             let mut q = ev(EventKind::EndpointQos, 0xB, 100, 0);
-            q._pad = [1, 1, 1];
+            q._pad = pad;
             t.observe(1, "sub", &q);
         }
         t.observe(1, "sub", &ev(EventKind::SubscriptionInit, 0xB, 100, 0));
         t
+    }
+
+    fn tracker(transient_local: bool) -> EndpointTracker {
+        tracker_qos(transient_local.then_some([1, 1, 1]))
     }
 
     #[test]
@@ -197,11 +242,54 @@ mod tests {
         assert_eq!(b[0].how, Some(How::FirstSamplePublish));
         assert_eq!(b[0].bound_ms, Some(200.0));
 
+        // An upper bound past the allowance is no evidence the allowance is
+        // short: unverified, an info, never discovery_slow.
         let slow = crate::health::discovery::discovery_slow_conditions;
-        assert_eq!(slow(&b, Some(150.0))[0].key, "discovery_slow");
-        // Negative controls: an allowance that covers it, and none stated.
+        let keys = |c: Vec<crate::health::Condition>| -> Vec<String> {
+            c.into_iter().map(|c| c.key).collect()
+        };
+        assert_eq!(keys(slow(&b, Some(150.0))), ["discovery_unverified"]);
         assert!(slow(&b, Some(250.0)).is_empty());
         assert!(slow(&b, None).is_empty());
+    }
+
+    /// Review on #267: a publisher that first sends 2 s after both ends
+    /// exist gives a 2 s upper bound and no warning at a 500 ms allowance.
+    #[test]
+    fn a_publisher_slow_to_send_is_no_evidence_of_slow_discovery() {
+        let mut t = tracker_qos(Some([1, 2, 1]));
+        t.observe(0, "pub", &ev(EventKind::Publish, 0xA, 2100, 1));
+        t.observe(1, "sub", &ev(EventKind::Take, 0xB, 2101, 1));
+        let b = bounds(&t, &names());
+        assert_eq!((b[0].bound_ms, b[0].lower_ms), (Some(2000.0), None));
+        let c = crate::health::discovery::discovery_slow_conditions(&b, Some(500.0));
+        assert!(c.iter().all(|c| c.key != "discovery_slow"), "{c:?}");
+        assert!(c.iter().any(|c| c.key == "discovery_unverified"));
+    }
+
+    /// A reliable subscription that missed a publish sent 600 ms after both
+    /// ends existed, and took the next, matched at least 600 ms late.
+    #[test]
+    fn a_missed_publish_before_a_taken_one_is_a_lower_bound() {
+        let run = |qos: [u8; 3]| {
+            let mut t = tracker_qos(Some(qos));
+            t.observe(0, "pub", &ev(EventKind::Publish, 0xA, 700, 1));
+            t.observe(0, "pub", &ev(EventKind::Publish, 0xA, 800, 2));
+            t.observe(1, "sub", &ev(EventKind::Take, 0xB, 801, 2));
+            bounds(&t, &names())
+        };
+        let b = run([1, 2, 1]);
+        assert_eq!((b[0].bound_ms, b[0].lower_ms), (Some(700.0), Some(600.0)));
+        let c = crate::health::discovery::discovery_slow_conditions(&b, Some(500.0));
+        assert_eq!(c[0].key, "discovery_slow");
+        // Negative controls: an allowance past it, and best effort, where
+        // the missed sample may simply have been lost.
+        assert!(
+            crate::health::discovery::discovery_slow_conditions(&b, Some(650.0))
+                .iter()
+                .all(|c| c.key != "discovery_slow")
+        );
+        assert_eq!(run([2, 2, 1])[0].lower_ms, None);
     }
 
     #[test]

@@ -107,6 +107,11 @@ impl Qos {
         self.durability == DURABILITY_TRANSIENT_LOCAL
     }
 
+    /// Reliable delivery: a matched subscription is not handed a gap.
+    pub(crate) fn reliable(&self) -> bool {
+        self.reliability == RELIABILITY_RELIABLE
+    }
+
     pub(crate) fn from_event(e: &InterceptionEvent) -> Self {
         debug_assert_eq!(e.kind, EventKind::EndpointQos);
         Self {

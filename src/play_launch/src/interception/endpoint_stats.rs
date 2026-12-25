@@ -229,7 +229,22 @@ pub(crate) struct EndpointTracker {
     pub(super) jobs: super::jobs::JobBook,
     /// How long locks were held (`locks.rs`, #124).
     pub(super) locks: super::locks::LockBook,
+    /// The first stamped publishes of each topic, with their publisher, for
+    /// discovery's lower bound (`discovery.rs`, #264).
+    pub(super) early_publishes: HashMap<u64, Vec<EarlyPublish>>,
 }
+
+/// A stamped publish early in the run.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct EarlyPublish {
+    pub(super) ns: u64,
+    pub(super) publisher: (usize, u64),
+    pub(super) publisher_created_ns: u64,
+}
+
+/// How many stamped publishes per topic are kept for discovery: discovery
+/// happens at the start, and a topic's first publishes are what bound it.
+const EARLY_PUBLISHES: usize = 256;
 
 /// `/clock` as published: its value (the interceptor reads a
 /// `rosgraph_msgs/Clock`'s `clock` field as the stamp), and whether it ever
@@ -439,6 +454,14 @@ impl EndpointTracker {
                 if let Some(stamp) = stamp {
                     match direction {
                         Direction::Pub => {
+                            let early = self.early_publishes.entry(event.topic_hash).or_default();
+                            if early.len() < EARLY_PUBLISHES && !ep.seen_without_init {
+                                early.push(EarlyPublish {
+                                    ns: event.monotonic_ns,
+                                    publisher: key,
+                                    publisher_created_ns: ep.created_ns,
+                                });
+                            }
                             self.matcher
                                 .publish(event.topic_hash, stamp, event.monotonic_ns);
                         }
