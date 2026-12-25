@@ -1190,7 +1190,8 @@ fn a_full_thread_table_still_names_a_new_unplanned_thread() {
         totals().contains(&format!("\"cpu\": {cpu},"))
     });
 
-    // The other launch, which the first does not plan. Its nodes wait until
+    // The other launch, which the first does not plan. It makes no partition,
+    // which would take the CPU from the first. Its nodes wait until
     // they run under SCHED_FIFO; a thread they start inherits it.
     let other = tempfile::TempDir::new().unwrap();
     let wait_fifo = "import os, time, threading\n\
@@ -1251,7 +1252,7 @@ fn a_full_thread_table_still_names_a_new_unplanned_thread() {
     )
     .unwrap();
     let config = other.path().join("config.yaml");
-    std::fs::write(&config, "realtime: { watch_cpus: off }\n").unwrap();
+    std::fs::write(&config, "realtime: { watch_cpus: off, partition_cpus: off }\n").unwrap();
     let mut cmd = fixtures::play_launch_cmd(&env);
     cmd.current_dir(other.path())
         .args(["launch", "--disable-web-ui", "--sched-apply", "strict"])
@@ -1283,11 +1284,14 @@ fn a_full_thread_table_still_names_a_new_unplanned_thread() {
     until("the late thread named", 40, &|| {
         totals().contains(&format!("\"tid\": {worker},"))
     });
-    let journal = read(&log.join("health.jsonl"));
-    assert!(
-        journal.contains(&format!("rt_foreign_thread:{cpu}:{late}")),
-        "{journal}"
-    );
+    // Health reads the totals after they are written.
+    let journal = || read(&log.join("health.jsonl"));
+    let named = format!("rt_foreign_thread:{cpu}:{late}");
+    let start = std::time::Instant::now();
+    while !journal().contains(&named) {
+        assert!(start.elapsed().as_secs() < 15, "{named}: {}", journal());
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 /// A callback of a real-time node that sleeps, or uses more CPU time than its
