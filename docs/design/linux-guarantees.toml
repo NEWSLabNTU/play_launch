@@ -428,7 +428,6 @@ evidence = [
   { kind = "rule", ref = "rt-throttle-engages" },
   { kind = "test", ref = "best_effort_threads_starve_where_real_time_work_fills_a_cpu_with_no_limit" },
 ]
-issues = [257]
 [property.runtime]
 status = "planned"
 note = "Linux's real-time throttling or fair server protects best-effort work; play_launch reads the throttle at launch and every minute (P20) but requires neither."
