@@ -119,8 +119,9 @@ export function NodeList() {
     const facet = statusFacet.value;
     const setFacet = useCallback((f) => { statusFacet.value = f; }, []);
 
-    // Activity times arrive on the global stream (`activity`); this used to
-    // poll /api/nodes every 3 s, from a hidden list too.
+    // Activity times arrive on `/api/activity/stream`, open while this page
+    // or the Launch page is shown (store.js, #272); this used to poll
+    // /api/nodes every 3 s, from a hidden list too.
 
     const allNodes = nodeList.value;
 

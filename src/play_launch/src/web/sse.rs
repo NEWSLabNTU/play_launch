@@ -326,8 +326,6 @@ struct HeaderFigures {
     issue_counts: Option<String>,
     diagnostic_counts: Option<String>,
     recording: Option<String>,
-    /// Each member's stderr `(modified, size)` as last sent.
-    activity: std::collections::HashMap<String, (Option<u64>, u64)>,
 }
 
 impl HeaderFigures {
@@ -372,15 +370,31 @@ impl HeaderFigures {
             serde_json::to_string(&recording),
         );
 
-        // Only the members whose stderr moved: on connect every one, then
-        // the few that log. Was a 3 s poll of /api/nodes, and only while
-        // the node list was sorted by activity.
-        let activity = state
-            .member_handle
-            .stderr_activity(&mut self.activity)
-            .await;
-        if !activity.is_empty() {
-            let rows: Vec<_> = activity
+        out
+    }
+}
+
+/// Each member's stderr activity, `[{id, stderr_last_modified, stderr_size,
+/// stderr_preview}]` for the members whose stderr changed (all on connect),
+/// re-read every [`HEADER_TICK`]. Only the Nodes and Launch pages show it
+/// (the activity icon, its stderr preview, the "Last Activity" sort), and
+/// they open this stream while they are shown (#272). It was a named event
+/// on the global stream, which sent every logging member's preview to every
+/// page: 29 kB/s with 60 nodes that log once a second. Before that, a 3 s
+/// poll of `/api/nodes` under the activity sort.
+pub async fn stream_activity(State(state): State<Arc<WebState>>) -> Response {
+    let stream = async_stream::stream! {
+        let mut last: std::collections::HashMap<String, (Option<u64>, u64)> =
+            std::collections::HashMap::new();
+        let mut tick = tokio::time::interval(HEADER_TICK);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            let rows = state.member_handle.stderr_activity(&mut last).await;
+            if rows.is_empty() {
+                continue;
+            }
+            let rows: Vec<_> = rows
                 .into_iter()
                 .map(|(id, modified, size, preview)| {
                     serde_json::json!({
@@ -392,12 +406,14 @@ impl HeaderFigures {
                 })
                 .collect();
             match serde_json::to_string(&rows) {
-                Ok(json) => out.push(Event::default().event("activity").data(json)),
-                Err(e) => error!("Failed to serialize the header's activity: {e}"),
+                Ok(json) => yield Ok::<_, Infallible>(Event::default().data(json)),
+                Err(e) => error!("Failed to serialize stderr activity: {e}"),
             }
         }
-        out
-    }
+    };
+    Sse::new(stream)
+        .keep_alive(axum::response::sse::KeepAlive::new().interval(SSE_KEEPALIVE_INTERVAL))
+        .into_response()
 }
 
 /// The web UI's one global stream (phase 105 W3).
@@ -414,9 +430,8 @@ impl HeaderFigures {
 /// - `diagnostic_counts`: was only known while the Diagnostics page was
 ///   open.
 /// - `recording`: the events.jsonl switch. Was a 5 s poll.
-/// - `activity`: `[{id, stderr_last_modified, stderr_size,
-///   stderr_preview}]` for the members whose stderr changed (all on
-///   connect). Was a 3 s poll of `/api/nodes` under the activity sort.
+/// - Not `activity`, which is on [`stream_activity`] since #272: only the
+///   Nodes and Launch pages show it.
 /// - `metrics`: the system metrics, which used to need a second
 ///   EventSource (`/api/metrics/system`, kept for other clients).
 ///
