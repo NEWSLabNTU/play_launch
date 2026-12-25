@@ -8032,30 +8032,66 @@ mod tests {
         assert!(v[0].get("detection_delay_ms").is_none(), "{:?}", v[0]);
         let _ = std::fs::remove_dir_all(&tmp);
 
-        let now = monotonic_now_ns();
+        // Each line is judged against its own `reported_ns`, the instant the
+        // engine stamped: the delay is exactly reported minus judged-to, and
+        // it is bounded exactly when the monitor is real-time and that delay
+        // is within the bound. No wall-clock ceiling: building an engine and
+        // writing its trace can take any time on a loaded host (#299).
         let ms = 1_000_000;
-        for (tag, judged_to, real_time, bounded) in [
-            ("detect_on_time", now, true, true),
-            ("detect_late", now - 500 * ms, true, false),
-            ("detect_ordinary", now, false, false),
+        let bound_ns = 50 * ms;
+        for (tag, back_ns, real_time) in [
+            ("detect_on_time", 0, true),
+            ("detect_late", 500 * ms, true),
+            ("detect_ordinary", 0, false),
         ] {
             let (mut re, tmp) = trace_engine(view.clone(), tag);
+            let judged_to = monotonic_now_ns() - back_ns;
             re.set_sweep(SweepDetection {
                 judged_to_ns: judged_to,
-                bound_ns: 50 * ms,
+                bound_ns,
                 real_time,
             });
             stale(&mut re, 1);
             let v = lines(&mut re, &tmp);
-            assert_eq!(v[0]["detection_bounded"], bounded, "{tag}: {:?}", v[0]);
+            let reported = v[0]["reported_ns"].as_u64().unwrap();
+            assert!(reported >= judged_to, "{tag}: {:?}", v[0]);
+            let delay_ns = reported - judged_to;
             let delay = v[0]["detection_delay_ms"].as_f64().unwrap();
-            if judged_to < now {
+            assert_eq!(delay, delay_ns as f64 / 1e6, "{tag}: {:?}", v[0]);
+            assert_eq!(
+                v[0]["detection_bounded"],
+                real_time && delay_ns <= bound_ns,
+                "{tag}: {:?}",
+                v[0]
+            );
+            // Load only lengthens a delay, so a sweep judged 500 ms back is
+            // at least 500 ms late, and never bounded by 50 ms.
+            if back_ns > 0 {
                 assert!(delay >= 500.0, "{tag}: {delay}");
-            } else {
-                assert!(delay < 50.0, "{tag}: {delay}");
+                assert_eq!(v[0]["detection_bounded"], false, "{tag}: {:?}", v[0]);
             }
             let _ = std::fs::remove_dir_all(&tmp);
         }
+    }
+
+    /// The bound arithmetic of a sweep's detection, with no clock (#299): on
+    /// time on a real-time monitor is bounded, up to and including the bound;
+    /// late is not; a monitor not at its real-time priority never is; a
+    /// report stamped before the sweep's horizon counts as no delay.
+    #[test]
+    fn a_sweeps_detection_is_bounded_only_on_time_and_real_time() {
+        let ms = 1_000_000;
+        let d = |real_time| SweepDetection {
+            judged_to_ns: 1_000 * ms,
+            bound_ns: 50 * ms,
+            real_time,
+        };
+        assert_eq!(d(true).of(1_020 * ms), (20.0, true));
+        assert_eq!(d(true).of(1_050 * ms), (50.0, true));
+        assert_eq!(d(true).of(1_050 * ms + 1), (50.000001, false));
+        assert_eq!(d(true).of(1_500 * ms), (500.0, false));
+        assert_eq!(d(false).of(1_020 * ms), (20.0, false));
+        assert_eq!(d(true).of(999 * ms), (0.0, true));
     }
 
     /// Service `/x`: server `/s/srv` with `max_response` 5 ms, client
