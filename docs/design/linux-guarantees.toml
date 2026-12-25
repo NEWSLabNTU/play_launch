@@ -395,16 +395,24 @@ status = "n/a"
 [[property]]
 id = "P12"
 [property.static]
-status = "planned"
-note = "The platform file's discovery allowance is taken as stated."
+status = "partial"
+note = "`check --against <run>` compares the platform file's discovery allowance with the longest discovery bound the run recorded (`discovery-allowance-short`; with none stated, `discovery-allowance-unstated`). A bound is an upper bound, from a run on one host; the measured fact is not yet written into `measured.<target>`, which needs an rlm key."
+evidence = [
+  { kind = "rule", ref = "discovery-allowance-short" },
+  { kind = "test", ref = "an_allowance_shorter_than_the_run_took_is_named" },
+]
+issues = [264]
 [property.runtime]
 status = "planned"
 [property.monitor]
 status = "partial"
-note = "A first sample that never arrives counts as an outage from the subscription's creation, widened by the stated discovery allowance. A member not ready after 60 s is reported; there is no contract bound on startup."
+note = "A first sample that never arrives counts as an outage from the subscription's creation, widened by the stated discovery allowance. Each volatile subscription's discovery is bounded from above, from when both ends existed: by its first sample's publish, else its first take less the observed publish period, else unverified (Humble's rcl reports no match). A bound past the allowance is `discovery_slow`; the bounds are written to `interception/discovery.json`. A transient_local subscription is not bounded. A member not ready after 60 s is reported; there is no contract bound on startup."
 evidence = [
   { kind = "monitor-key", ref = "outage-runtime" },
+  { kind = "health", ref = "discovery_slow" },
   { kind = "health", ref = "never_ready" },
+  { kind = "test", ref = "a_volatile_subscription_is_bounded_by_its_first_sample_s_publish" },
+  { kind = "test", ref = "a_run_records_an_upper_bound_on_discovery_per_subscription" },
 ]
 
 [[property]]

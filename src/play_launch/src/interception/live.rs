@@ -101,6 +101,12 @@ const DURABILITY_TRANSIENT_LOCAL: u8 = 1;
 const DURABILITY_VOLATILE: u8 = 2;
 
 impl Qos {
+    /// A late-joining subscription is handed samples published before it
+    /// matched.
+    pub(crate) fn transient_local(&self) -> bool {
+        self.durability == DURABILITY_TRANSIENT_LOCAL
+    }
+
     pub(crate) fn from_event(e: &InterceptionEvent) -> Self {
         debug_assert_eq!(e.kind, EventKind::EndpointQos);
         Self {
@@ -327,6 +333,9 @@ pub struct EntitySnapshot {
     /// Service calls (phase 95); read by Health, not sent with Entities.
     #[serde(skip)]
     pub(crate) calls: Option<super::calls::CallSnapshot>,
+    /// Discovery bounds per subscription (#264); read by Health.
+    #[serde(skip)]
+    pub(crate) discovery: Vec<super::discovery::DiscoveryBound>,
 }
 
 /// `/clock` as the Health page judges it.
@@ -372,6 +381,7 @@ impl EntitySnapshot {
             tf: self.tf.clone(),
             chains: self.chains.clone(),
             calls: self.calls.clone(),
+            discovery: Vec::new(),
         }
     }
 }
@@ -687,6 +697,7 @@ impl EndpointTracker {
             chains: (!self.chains.is_empty()).then(|| self.chains_snapshot(now_ns, topic_names)),
             calls: (!self.calls.is_empty())
                 .then(|| self.calls.snapshot(now_ns, topic_names, &self.node_names)),
+            discovery: super::discovery::bounds(self, topic_names),
             clock: (self.clock.messages > 0).then(|| {
                 let c = &self.clock;
                 let secs = |ns: u64| ns as f64 / 1e9;

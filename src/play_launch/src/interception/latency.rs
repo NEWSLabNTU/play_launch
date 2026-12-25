@@ -133,6 +133,9 @@ pub(crate) struct Latency {
     /// Takes that carried a stamp, matched or not.
     pub(crate) stamped_takes: u64,
     pub(crate) matched: u64,
+    /// The earliest publish of a sample this subscription took, matched by
+    /// stamp: on a volatile subscription it was matched by then (#264).
+    pub(crate) earliest_publish_ns: Option<u64>,
 }
 
 impl Latency {
@@ -141,6 +144,11 @@ impl Latency {
         self.current.add(latency_ns);
         self.run.add(latency_ns);
         self.matched += 1;
+        let published = at_ns.saturating_sub(latency_ns);
+        self.earliest_publish_ns = Some(
+            self.earliest_publish_ns
+                .map_or(published, |e| e.min(published)),
+        );
     }
 
     fn rotate(&mut self, at_ns: u64) {

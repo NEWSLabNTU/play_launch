@@ -10,6 +10,7 @@
 
 pub(crate) mod calls;
 pub(crate) mod chains;
+pub(crate) mod discovery;
 pub(crate) mod endpoint_stats;
 pub mod fields;
 pub mod jobs;
@@ -999,6 +1000,13 @@ pub async fn run_interception_task(
             .and_then(|()| endpoint_stats::write(&interception_dir, &rows))
         {
             warn!("Interception: endpoint_stats.json not written: {e:#}");
+        }
+        // Discovery bounds (#264), for `check --against`.
+        let found = discovery::bounds(&endpoints, &names.names);
+        if !found.is_empty()
+            && let Err(e) = discovery::write(&interception_dir, &found)
+        {
+            warn!("Interception: {} not written: {e:#}", discovery::FILE_NAME);
         }
         // Service calls (phase 95), when the run made or served any.
         if !endpoints.calls.is_empty() {

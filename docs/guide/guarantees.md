@@ -49,7 +49,7 @@ These are shared with nano-ros, whose own status on a microcontroller can differ
 | [P9](#p9) | Monitor soundness: a monitor reports every violation it is meant to | not yet | partly | n/a | n/a |
 | [P10](#p10) | Honest gap reports: a missing number is reported, never assumed | not yet | partly | n/a | n/a |
 | [P11](#p11) | Sound refusals: every refusal has a witness | partly | partly | n/a | n/a |
-| [P12](#p12) | Startup and discovery transients | not yet | not yet | not yet | partly |
+| [P12](#p12) | Startup and discovery transients | not yet | partly | not yet | partly |
 | [P13](#p13) | Liveness: best-effort levels are not starved | not yet | not yet | not yet | not yet |
 | [P14](#p14) | Composition across images: assume-guarantee over links | not yet | partly | not yet | not yet |
 | [P15](#p15) | Partitioned multi-core | not yet | partly | not yet | not yet |
@@ -289,9 +289,11 @@ Sound refusals: every refusal has a witness.
 
 Startup and discovery transients.
 
-- **Checked before it runs: not yet.** The platform file's discovery allowance is taken as stated.
-- **Monitored while it runs: partly.** A first sample that never arrives counts as an outage from the subscription's creation, widened by the stated discovery allowance. A member not ready after 60 s is reported; there is no contract bound on startup.
-  Evidence: `outage-runtime` (monitor), `never_ready` (Health page).
+- **Checked before it runs: partly.** `check --against <run>` compares the platform file's discovery allowance with the longest discovery bound the run recorded (`discovery-allowance-short`; with none stated, `discovery-allowance-unstated`). A bound is an upper bound, from a run on one host; the measured fact is not yet written into `measured.<target>`, which needs an rlm key.
+  Evidence: `discovery-allowance-short` (check), `an_allowance_shorter_than_the_run_took_is_named` (test).
+  Open: [#264](https://github.com/nano-ros-project/play_launch/issues/264).
+- **Monitored while it runs: partly.** A first sample that never arrives counts as an outage from the subscription's creation, widened by the stated discovery allowance. Each volatile subscription's discovery is bounded from above, from when both ends existed: by its first sample's publish, else its first take less the observed publish period, else unverified (Humble's rcl reports no match). A bound past the allowance is `discovery_slow`; the bounds are written to `interception/discovery.json`. A transient_local subscription is not bounded. A member not ready after 60 s is reported; there is no contract bound on startup.
+  Evidence: `outage-runtime` (monitor), `discovery_slow` (Health page), `never_ready` (Health page), `a_volatile_subscription_is_bounded_by_its_first_sample_s_publish` (test), `a_run_records_an_upper_bound_on_discovery_per_subscription` (test).
 
 ### P13
 
