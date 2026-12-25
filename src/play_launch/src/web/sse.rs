@@ -694,26 +694,34 @@ pub async fn stream_diagnostics(State(state): State<Arc<WebState>>) -> Response 
     let stream = async_stream::stream! {
         let mut tick = tokio::time::interval(DIAGNOSTICS_TICK);
         // The table as last sent: a tick that finds it unchanged sends
-        // nothing (phase 105 W4). It used to re-send the whole table every
-        // second whether or not anything had moved; the keep-alive covers
-        // a quiet stream.
-        let mut last: Option<String> = None;
+        // nothing (phase 105 W4), and one that finds it changed sends only
+        // what changed, as a `patch` (`delta`, #272). It used to re-send the
+        // whole table every second whether or not anything had moved, then
+        // the whole table on every change; the keep-alive covers a quiet
+        // stream. Rows are in key order, so an index names the same
+        // diagnostic from one event to the next (the registry's own order
+        // moves when one is added).
+        let mut last: Option<serde_json::Value> = None;
 
         loop {
-            let json = {
+            let next = {
                 let _cost = crate::util::self_cost::section(crate::util::self_cost::Subsystem::Web);
+                let mut rows = registry.list_all();
+                rows.sort_by(|a, b| (&a.hardware_id, &a.name).cmp(&(&b.hardware_id, &b.name)));
                 let payload = serde_json::json!({
-                    "diagnostics": registry.list_all(),
+                    "diagnostics": rows,
                     "counts": registry.get_counts(),
                 });
-                serde_json::to_string(&payload)
+                super::delta::next(&mut last, payload)
             };
-            match json {
-                Ok(json) if last.as_deref() != Some(json.as_str()) => {
-                    yield Ok::<_, Infallible>(Event::default().data(&json));
-                    last = Some(json);
+            match next {
+                Ok(Some(super::delta::Next::Full(json))) => {
+                    yield Ok::<_, Infallible>(Event::default().data(json));
                 }
-                Ok(_) => {}
+                Ok(Some(super::delta::Next::Patch(json))) => {
+                    yield Ok::<_, Infallible>(Event::default().event("patch").data(json));
+                }
+                Ok(None) => {}
                 Err(e) => error!("Failed to serialize diagnostics snapshot: {}", e),
             }
 
