@@ -163,6 +163,15 @@ pub fn premises(
             ),
         ),
         p(
+            "the middleware's threads take no more CPU time than is stated for them",
+            Backing::Assumed,
+            "each runs at its own node's priority and on its CPUs: it delays the less urgent \
+             nodes there, and waits for more urgent ones and for its node's running callback. The \
+             analysis charges `terms.middleware_threads` above every node, and that wait is \
+             inside the callback's response time"
+                .into(),
+        ),
+        p(
             "a violation is judged on time while the CPUs are overloaded",
             Backing::Monitored,
             "the monitor runs above every real-time node, for at most 2 ms of each 10 ms, and \

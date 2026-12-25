@@ -24,7 +24,7 @@ use serde::Serialize;
 use tokio::sync::watch;
 
 use crate::{
-    execution::{cpu_watch, partition, sched_audit},
+    execution::{cpu_watch, partition, sched_audit, thread_record},
     interception::{EntitySnapshot, jobs, monitor},
     util::self_cost,
 };
@@ -947,6 +947,7 @@ pub async fn run_health_task(inputs: HealthInputs) {
     run_conds.extend(check_parameters.skipped(real_time_nodes));
     let mut book = HealthBook::with_journal(&log_dir);
     let started_ms = unix_ms(SystemTime::now());
+    let mut thread_record = thread_record::Record::new(&log_dir);
     let dds_env = discovery::dds_env_splits(&model);
     let mut startup_drops = discovery::StartupDrops::default();
     let mut last_report = String::new();
@@ -1042,6 +1043,7 @@ pub async fn run_health_task(inputs: HealthInputs) {
         if ticks.is_multiple_of(sched_audit::AUDIT_PERIOD.as_secs()) {
             let findings = sched_audit::sweep();
             sched_conds = sched::conditions(&findings);
+            thread_record.update(sched_audit::threads());
             // The proof's premises, on a run with a real-time plan (the host
             // is read only then).
             if let Some(host) = sched_audit::host_reads() {

@@ -744,6 +744,21 @@ fn a_schedule_changed_during_the_run_is_reported() {
     // Two sweeps with the plan in force: they must report nothing.
     std::thread::sleep(Duration::from_secs(11));
     assert!(!journal().contains("sched_"), "{}", journal());
+    let record = std::fs::read_to_string(log.join("threads.json")).expect("threads.json");
+    let record: serde_json::Value = serde_json::from_str(&record).unwrap();
+    let (_, talker) = record["processes"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(member, _)| member.contains("talker"))
+        .expect("talker in threads.json");
+    assert_eq!(talker["pid"].to_string(), pid().trim());
+    let threads = talker["threads"].as_array().unwrap();
+    assert!(threads.len() > 1, "{talker:#}");
+    for t in threads {
+        assert_eq!(t["policy"], "SCHED_IDLE", "{t}");
+        assert_eq!(t["cpus"], serde_json::json!([first]), "{t}");
+    }
 
     let changed = std::process::Command::new("taskset")
         .args(["--cpu-list", "--pid", &format!("{first},{second}")])
@@ -763,6 +778,125 @@ fn a_schedule_changed_during_the_run_is_reported() {
             && !line.contains("listener"),
         "{line}"
     );
+}
+
+/// A real middleware thread of a real-time node is taken out of the plan
+/// (#263): the issue names it and says what that does, below the plan and above
+/// it, and `threads.json` holds what the kernel does.
+#[test]
+fn a_middleware_thread_out_of_the_plan_is_named_and_explained() {
+    const NAME: &str = "a_middleware_thread_out_of_the_plan_is_named_and_explained";
+    if !fixtures::host_can_apply_rt_sched() {
+        eprintln!("SKIP: {NAME}: needs `just setcap`");
+        return;
+    }
+    let cpu = *fixtures::usable_cpus().last().unwrap();
+    let env = fixtures::install_env();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let sched = tmp.path().join("bringup.system.posix.yaml");
+    std::fs::write(
+        &sched,
+        format!(
+            "target: posix\npriority_assignment: manual\n\
+             resources: {{ rt_priority_band: {{ min: 10, max: 40 }} }}\noverrides:\n  \
+             talker: {{ sched_class: SCHED_FIFO, priority: 20, core: {cpu} }}\n  \
+             listener: {{ sched_class: SCHED_FIFO, priority: 30, core: {cpu} }}\n"
+        ),
+    )
+    .unwrap();
+    let work = tempfile::TempDir::new().unwrap();
+    let (_proc, stdout, stderr) = spawn_sched_launch(&env, work.path(), &sched, "warn");
+    let log = work.path().join("play_log/latest");
+    let read = |f: &str| std::fs::read_to_string(log.join(f)).unwrap_or_default();
+    let threads = || -> Vec<serde_json::Value> {
+        serde_json::from_str::<serde_json::Value>(&read("threads.json"))
+            .ok()
+            .and_then(|v| {
+                let (_, talker) = v["processes"]
+                    .as_object()?
+                    .iter()
+                    .find(|(member, _)| member.contains("talker"))?;
+                talker["threads"].as_array().cloned()
+            })
+            .unwrap_or_default()
+    };
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        let start = std::time::Instant::now();
+        while !done() {
+            assert!(
+                start.elapsed() < Duration::from_secs(25),
+                "{what}: never happened\n--- health.jsonl ---\n{}\n--- threads.json ---\n{}\n\
+                 --- output ---\n{}\n{}",
+                read("health.jsonl"),
+                read("threads.json"),
+                std::fs::read_to_string(&stdout).unwrap_or_default(),
+                std::fs::read_to_string(&stderr).unwrap_or_default()
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    until("talker's threads recorded in the plan", &|| {
+        let t = threads();
+        t.len() > 1
+            && t.iter()
+                .all(|t| t["policy"] == "SCHED_FIFO" && t["priority"] == 20)
+    });
+    std::thread::sleep(Duration::from_secs(6));
+    assert!(
+        !read("health.jsonl").contains("sched_changed"),
+        "{}",
+        read("health.jsonl")
+    );
+    let Some(moved) = threads().into_iter().find(|t| t["kind"] == "middleware") else {
+        eprintln!("SKIP: {NAME}: this middleware does not name its threads");
+        return;
+    };
+    let tid = moved["tid"].to_string();
+    let name = moved["name"].as_str().unwrap();
+    let chrt = |args: &[&str]| {
+        std::process::Command::new("chrt")
+            .args(args)
+            .arg(&tid)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("chrt")
+            .success()
+    };
+
+    assert!(chrt(&["--other", "--pid", "0"]));
+    until("the lowered thread explained", &|| {
+        read("health.jsonl").lines().any(|l| {
+            l.contains("sched_changed")
+                && l.contains(name)
+                && l.contains("wait for work the plan puts below the node")
+        })
+    });
+    until("the lowered thread recorded", &|| {
+        threads()
+            .iter()
+            .any(|t| t["tid"] == moved["tid"] && t["policy"] == "SCHED_OTHER")
+    });
+
+    // Raising needs a real-time limit of the user's own.
+    // The journal has a line per opened and closed issue, so the thread goes
+    // back to the plan first.
+    if !chrt(&["--fifo", "--pid", "20"]) {
+        eprintln!("SKIP: {NAME}: the raised half needs `ulimit -r` of 35 or more");
+        return;
+    }
+    until("the issue closed", &|| {
+        read("health.jsonl")
+            .lines()
+            .any(|l| l.contains("\"event\":\"close") && l.contains("sched_changed"))
+    });
+    assert!(chrt(&["--fifo", "--pid", "35"]));
+    until("the raised thread explained", &|| {
+        read("health.jsonl").lines().any(|l| {
+            l.contains("interrupts the node's own callbacks and can delay")
+                && l.contains("listener")
+        })
+    });
 }
 
 /// A nice value and a CPU set of two reach the kernel (#0137, GitHub #39,

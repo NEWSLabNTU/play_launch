@@ -4,7 +4,7 @@
 
 use ros_launch_rt_engine::{
     Arrival, Blocking, Callback, Core, Dispatch, Fact, Load, Ns, Outcome, Release, Thread, analyse,
-    simulate::{Picks, Random, longest_responses},
+    simulate::{Picks, Random, longest_from_arrival, longest_responses},
 };
 
 fn random_core(r: &mut Random) -> Core {
@@ -221,4 +221,183 @@ fn the_attack_notices_a_best_case_too_high() {
         c
     });
     assert!(under > 0, "a best case above every run went unnoticed");
+}
+
+/// Threads whose callbacks one timer each releases, or an earlier callback's
+/// message, and what the middleware's receiving thread costs per message.
+fn messages(r: &mut Random) -> (Core, Ns) {
+    let dispatch = [Dispatch::AnyOrder, Dispatch::Ranked][r.below(2) as usize];
+    let mut before: Vec<String> = Vec::new();
+    let mut threads: Vec<Thread> = (0..2 + r.below(3))
+        .map(|t| Thread {
+            name: format!("t{t}"),
+            priority: 1 + r.below(4) as i32,
+            dispatch,
+            callbacks: (0..1 + r.below(2))
+                .map(|c| {
+                    let name = format!("t{t}/c{c}");
+                    let release = if before.is_empty() || r.below(3) == 0 {
+                        let period = [50, 70, 100, 130, 200][r.below(5) as usize] * 100;
+                        Release::Every(Fact::Known(Arrival {
+                            period,
+                            jitter: r.below(2) * r.below(period),
+                        }))
+                    } else {
+                        Release::After {
+                            callback: before[r.below(before.len() as u64) as usize].clone(),
+                            transit: Fact::Known(r.below(3) * r.below(800)),
+                        }
+                    };
+                    before.push(name.clone());
+                    Callback {
+                        name,
+                        cost: Fact::Known(1 + r.below(1200)),
+                        best: None,
+                        rank: r.below(3) as i64,
+                        releases: vec![release],
+                    }
+                })
+                .collect(),
+            missing: vec![],
+        })
+        .collect();
+    if r.below(2) == 0 {
+        threads.reverse();
+    }
+    let core = Core {
+        threads,
+        ..Default::default()
+    };
+    (core, 1 + r.below(400))
+}
+
+/// `core` with a receiving thread at its node's own priority before each
+/// callback that a message releases, and the names of what they run.
+fn with_receivers(core: &Core, cost: Ns) -> (Core, Vec<String>) {
+    let mut out = core.clone();
+    let mut receivers = Vec::new();
+    for t in &core.threads {
+        for (i, c) in t.callbacks.iter().enumerate() {
+            let [Release::After { callback, transit }] = c.releases.as_slice() else {
+                continue;
+            };
+            let name = format!("{}.receive", c.name);
+            let node = out.threads.iter_mut().find(|o| o.name == t.name).unwrap();
+            node.callbacks[i].releases = vec![Release::After {
+                callback: name.clone(),
+                transit: Fact::Known(0),
+            }];
+            out.threads.push(Thread {
+                name: name.clone(),
+                priority: t.priority,
+                dispatch: Dispatch::AnyOrder,
+                callbacks: vec![Callback {
+                    name: name.clone(),
+                    cost: Fact::Known(cost),
+                    best: None,
+                    rank: 0,
+                    releases: vec![Release::After {
+                        callback: callback.clone(),
+                        transit: transit.clone(),
+                    }],
+                }],
+                missing: vec![],
+            });
+            receivers.push(name);
+        }
+    }
+    (out, receivers)
+}
+
+/// `core` with the receiving threads' work charged above every thread, as
+/// `terms.middleware_threads` is, and the bounds that gives. Each message's
+/// jitter rests on the bounds, so both are found together.
+fn charged(core: &Core, cost: Ns) -> Option<Vec<Ns>> {
+    let names: Vec<&Callback> = core.threads.iter().flat_map(|t| &t.callbacks).collect();
+    let mut bounds = vec![0; names.len()];
+    for _ in 0..60 {
+        // A callback's stream: its timer's, later by each hop's response and
+        // way.
+        fn stream(names: &[&Callback], bounds: &[Ns], i: usize) -> Arrival {
+            match &names[i].releases[0] {
+                Release::Every(Fact::Known(a)) => *a,
+                Release::After {
+                    callback,
+                    transit: Fact::Known(way),
+                } => {
+                    let p = names.iter().position(|c| &c.name == callback).unwrap();
+                    let a = stream(names, bounds, p);
+                    Arrival {
+                        period: a.period,
+                        jitter: a.jitter + bounds[p] + way,
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+        let mut loaded = core.clone();
+        loaded.loads = (0..names.len())
+            .filter(|&i| cost > 0 && matches!(names[i].releases[0], Release::After { .. }))
+            .map(|i| Load {
+                name: format!("receive {}", names[i].name),
+                above: None,
+                work: Fact::Known((cost, stream(&names, &bounds, i))),
+                also: vec![],
+            })
+            .collect();
+        let next: Option<Vec<Ns>> = analyse(&[loaded]).verdicts[0]
+            .iter()
+            .map(|v| match v.outcome {
+                Outcome::Bounded(x) => Some(x),
+                _ => None,
+            })
+            .collect();
+        let next = next?;
+        if next == bounds {
+            return Some(bounds);
+        }
+        bounds = next;
+    }
+    None
+}
+
+/// #263: a receiving thread runs at its node's own priority, so more urgent
+/// nodes hold it up before the callback can start. That wait is inside the
+/// callback's bound, timed from when the message reaches the CPU, as long as
+/// what the receiving threads cost is charged. `charge` is what is charged for
+/// one costing `cost`.
+fn attack_receivers(seeds: std::ops::Range<u64>, charge: impl Fn(Ns) -> Ns) -> (usize, Ns, usize) {
+    let (mut checked, mut over, mut close) = (0, 0, 0);
+    for seed in seeds {
+        let mut r = Random::new(seed);
+        let (core, cost) = messages(&mut r);
+        let (real, receivers) = with_receivers(&core, cost);
+        let Some(bounds) = charged(&core, charge(cost)).filter(|_| !receivers.is_empty()) else {
+            continue;
+        };
+        for picks in [Picks::Snapshot, Picks::Random, Picks::Newest] {
+            for dense in [true, false] {
+                let seen = longest_from_arrival(&real, &receivers, picks, dense, 150_000, &mut r);
+                for (seen, bound) in seen.longest.iter().zip(&bounds) {
+                    checked += 1;
+                    over = over.max(seen.saturating_sub(*bound));
+                    close += usize::from(seen * 100 >= bound * 98);
+                }
+            }
+        }
+    }
+    (checked, over, close)
+}
+
+#[test]
+fn the_wait_of_a_receiving_thread_is_inside_the_bound() {
+    let (checked, over, close) = attack_receivers(1..2_000, |cost| cost);
+    eprintln!("receivers: {checked} checked, over by {over} ns, {close} close");
+    assert_eq!(over, 0, "a response exceeded its bound by {over} ns");
+    assert!(checked > 40_000 && close > 500, "{checked} {close}");
+    let (_, over, _) = attack_receivers(1..300, |_| 0);
+    assert!(
+        over > 0,
+        "receiving threads that are not charged went unnoticed"
+    );
 }

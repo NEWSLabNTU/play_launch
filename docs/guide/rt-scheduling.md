@@ -1431,7 +1431,16 @@ name before, are read the same way. (Charged once as blocking, as it was until
 
 `middleware_threads` is the CPU time of the nodes' own middleware threads (DDS
 receiving, events, logging) on a real-time CPU. They run at their node's
-priority, and no callback budget covers them. To measure it on the target:
+priority, and no callback budget covers them.
+
+These threads run at their own node's priority and on its CPUs, so a message waits for
+the more urgent nodes there before its receiving thread runs. That wait is not in a link's
+`max_transport`, and it need not be: a response time starts when the message reaches the
+CPU, and holds the wait as long as `middleware_threads` holds what these threads cost
+(checked against a simulator, #263). A `max_transport` measured under load holds the wait
+as well, and then it is counted twice, which is safe.
+
+To measure `middleware_threads` on the target:
 
 1. Run the system under its worst load, with `--interception on
    --record-events`. After startup, list the threads of every planned node on
@@ -1578,7 +1587,9 @@ most `m - (m - 1) x` the largest, on `m` CPUs), a run fits the runtime, and
 the callback comes at most once a period. So the analysis needs the partition's
 CPUs (the host model of a run started inside it, or the term above), and a
 subscription's stream as an `arrival_curve`; a node with several callbacks under
-one reservation has no bound, since their runs share its runtime. Each
+one reservation has no bound, since their runs share its runtime. A callback
+that a message releases has none either: the thread that receives the message is not
+reserved, and nothing bounds yet how long it waits below the reservations (#263). Each
 reservation delays the fixed-priority threads by its runtime in every period.
 
 **Without a PREEMPT_RT kernel nothing is bounded**, whatever you measured: such a
@@ -1727,9 +1738,21 @@ a launch runs it compares every planned process again each 5 s, and the Health
 page reports `sched_changed` (a node had its schedule and lost it) or
 `sched_not_applied` (it never had it).
 
-`nice`, a `cpus` list of two or more and `uclamp_*` in a platform file's
-`overrides:` are **not applied** today: `check` and `launch` warn, and
-`--sched-apply strict` refuses. A single CPU, as `core: 2` or `cpus: [2]`, is.
+That covers the middleware's own threads (DDS receiving, events). They take their
+node's priority and CPUs. When one leaves the plan, the issue names it and says what
+follows: a raised one interrupts its node's callbacks and can delay the nodes it now
+runs above, and a lowered one makes the node's messages wait for less urgent work.
+
+`play_log/<run>/threads.json` lists every thread of every planned process: name,
+policy, priority, nice value and CPUs as the kernel has them, beside what is planned.
+It is rewritten when a check finds a change, and a process that ended stays as it was
+last seen. `kind` is `main`, `middleware` or `unknown`. It comes from the thread's name,
+so it is a hint: Fast DDS 2.14 and Cyclone DDS name their threads, and another
+middleware or version may not.
+
+`nice`, a `cpus` list and `uclamp_*` in a platform file's `overrides:` are applied to
+every thread as well. `uclamp_min` does nothing on a real-time policy, and `check`
+says so.
 
 Manual, for a live system:
 

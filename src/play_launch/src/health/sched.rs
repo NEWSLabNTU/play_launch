@@ -6,8 +6,10 @@ use crate::{
         cpu_watch::Finding as CpuFinding,
         host_model::Weakness,
         sched_audit::{Finding, MemoryFinding, MemoryProblem, describe},
+        thread_record::Kind,
     },
     interception::{jobs::CallbackUse, monitor},
+    sched::Shift,
 };
 
 /// The memory of real-time processes, and the host they run on.
@@ -310,6 +312,37 @@ pub fn cpu_conditions(findings: &[CpuFinding]) -> Vec<Condition> {
         .collect()
 }
 
+/// What it means that a middleware thread left the plan while its node's first
+/// thread did not (#263); empty when no known one did.
+fn middleware_meaning(f: &Finding) -> String {
+    if f.deviations.iter().any(|d| d.tid == f.pid) {
+        return String::new();
+    }
+    let moved = f
+        .deviations
+        .iter()
+        .filter(|d| Kind::of(&d.comm, false) == Kind::Middleware)
+        .find_map(|d| Some((&d.comm, d.shift?)));
+    match moved {
+        None => String::new(),
+        Some((name, Shift::Raised { .. })) => {
+            let whom = if f.overtakes.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " and can delay {}, which the plan puts above it",
+                    f.overtakes.join(", ")
+                )
+            };
+            format!(". {name} is a middleware thread: it interrupts the node's own callbacks{whom}")
+        }
+        Some((name, Shift::Lowered | Shift::Ordinary)) => format!(
+            ". {name} is a middleware thread: messages and events it handles for this node now \
+             wait for work the plan puts below the node"
+        ),
+    }
+}
+
 /// One issue per process that lost its schedule; one for the run when
 /// schedules were never applied, since that has one cause.
 pub fn conditions(findings: &[Finding]) -> Vec<Condition> {
@@ -332,10 +365,11 @@ pub fn conditions(findings: &[Finding]) -> Vec<Condition> {
                 f.task_name
             ),
             detail: format!(
-                "pid {}: {}. The node changed it, another program did, or a new thread \
+                "pid {}: {}{}. The node changed it, another program did, or a new thread \
                  did not inherit it",
                 f.pid,
-                describe(&f.deviations)
+                describe(&f.deviations),
+                middleware_meaning(f)
             ),
             link: None,
         })
@@ -367,6 +401,47 @@ pub fn conditions(findings: &[Finding]) -> Vec<Condition> {
         });
     }
     out
+}
+
+#[cfg(test)]
+mod middleware_tests {
+    use super::*;
+    use crate::sched::Deviation;
+
+    fn text(comm: &str, tid: u32, shift: Shift, overtakes: &[&str]) -> String {
+        conditions(&[Finding {
+            member: "/n".into(),
+            pid: 10,
+            task_name: "t".into(),
+            was_held: true,
+            deviations: vec![Deviation {
+                tid,
+                comm: comm.into(),
+                held: "SCHED_FIFO 30".into(),
+                planned: "SCHED_FIFO 20".into(),
+                shift: Some(shift),
+            }],
+            overtakes: overtakes.iter().map(|s| s.to_string()).collect(),
+        }])[0]
+            .detail
+            .clone()
+    }
+
+    #[test]
+    fn a_middleware_thread_out_of_the_plan_is_explained() {
+        let up = Shift::Raised { from: 20, to: 30 };
+        let raised = text("dds.udp.7400", 11, up, &["/m"]);
+        assert!(
+            raised.contains("interrupts the node's own callbacks and can delay /m"),
+            "{raised}"
+        );
+        assert!(!text("dds.udp.7400", 11, up, &[]).contains("can delay"));
+        let low = text("recvUC", 11, Shift::Ordinary, &[]);
+        assert!(low.contains("wait for work the plan puts below the node"));
+        // An unknown thread, and a node changed as a whole.
+        assert!(!text("worker", 11, up, &[]).contains("middleware"));
+        assert!(!text("dds.udp.7400", 10, up, &[]).contains("middleware"));
+    }
 }
 
 #[cfg(test)]
