@@ -1118,9 +1118,10 @@ kernel with type information (`/sys/kernel/btf/vmlinux`), which some vendor
 kernels lack, and does not work inside a container.
 
 **Keeping other programs off (experimental).** A launch can also give the
-real-time nodes CPUs that no other program can use. How late a node wakes in
-such a partition has not been measured yet, so `isolcpus` is still the
-recommended way.
+real-time nodes CPUs that no other program can use. On one laptop, such a
+partition and `isolcpus` gave the same worst cases: at most 34 us for a
+`cyclictest` wake-up, and 11.95 ms for the data age of a three-node chain
+([report](../reports/rt-laptop/README.md#5-a-cpu-partition-against-isolcpus)).
 
 ```bash
 play_launch setcap --partition-cpus

@@ -1,6 +1,6 @@
 # Real-time work on a laptop: what the host adds, and what bounds it
 
-Measured on 2026-12-23 and 24. The question: how late can a real-time node be on
+Measured from 2026-12-23 to 25. The question: how late can a real-time node be on
 this machine, and can `play_launch check --explain` give a bound for it?
 
 **In short**
@@ -12,6 +12,8 @@ this machine, and can `play_launch check --explain` give a bound for it?
   saving. CPU isolation did not stop them.
 - The demo's chain is still `NOT BOUNDED`. One fact is missing: how long the
   DDS library holds a lock (#124).
+- A CPU partition made by play_launch and `isolcpus` gave the same worst cases,
+  for `cyclictest` and for real nodes (section 5).
 - play_launch's own parameter check was the largest burst of middleware work on
   the real-time CPU. It no longer runs beside real-time nodes (#159).
 
@@ -154,6 +156,50 @@ has no limit (#124).
 | #159 | The parameter check interfered with real-time nodes. Fixed |
 | #144 | A test that needs contention a quiet host does not give |
 | #145 | Everything about Jazzy |
+
+## 5. A CPU partition against `isolcpus`
+
+Both keep other programs off the real-time CPUs. `isolcpus` is a boot option. The
+partition is made by play_launch for the run (`play_launch setcap
+--partition-cpus`). The boot options were otherwise the same, with nouveau and
+Docker off.
+
+**Wake-up latency.** `cyclictest`, priority 95, two runs of one hour per method,
+3.6 million wake-ups per CPU and run. In us, CPU 4 / 6 / 8:
+
+| Run | p99.99 | Longest |
+|---|---|---|
+| partition 1 | 20 / 20 / 20 | 32 / 28 / 34 |
+| partition 2 | 21 / 21 / 21 | 29 / 26 / 31 |
+| `isolcpus` 1 | 15 / 14 / 14 | 22 / 23 / 17 |
+| `isolcpus` 2 | 21 / 15 / 15 | 34 / 33 / 31 |
+
+**Real nodes.** The chain of `rt_av_demo` (lidar, detect, brake) on CPU 4, two
+runs of 20 minutes per method, about 59,700 scans each
+([output](data/partition-nodes.txt)). In ms, p50 / p99 / p99.9 / longest:
+
+| Run | Data age at `brake_cmd` | Response of detect | Response of brake |
+|---|---|---|---|
+| partition 1 | 11.124 / 11.248 / 11.402 / 11.949 | 8.076 / 8.164 / 8.304 / 8.610 | 3.048 / 3.084 / 3.111 / 3.339 |
+| partition 2 | 11.132 / 11.370 / 11.418 / 11.591 | 8.084 / 8.294 / 8.329 / 8.360 | 3.048 / 3.077 / 3.096 / 3.510 |
+| `isolcpus` 1 | 11.128 / 11.374 / 11.438 / 11.486 | 8.081 / 8.294 / 8.348 / 8.396 | 3.047 / 3.083 / 3.102 / 3.202 |
+| `isolcpus` 2 | 11.123 / 11.324 / 11.425 / 11.890 | 8.076 / 8.257 / 8.329 / 9.129 | 3.047 / 3.084 / 3.109 / 3.152 |
+
+The longest data age differs by 0.06 ms between the methods, and by 0.36 and
+0.40 ms between two runs of the same method. So these runs show no difference in
+the worst case. The longest response of brake was higher in both partition runs,
+by 0.14 to 0.36 ms; two runs per method do not show whether that is the method.
+
+What to know about these runs:
+
+- play_launch was at 96a5cb72, the same source as 0690374e on `main`, in all
+  four node runs. In that build the thread that judges the contract used more CPU
+  time the longer a run lasted (#201, fixed by #203). It ran on other CPUs than
+  the chain.
+- Real-time throttling was on, and Wi-Fi interrupts could reach CPU 4. CPU 4 took
+  about 1070 interrupts a second in the partition runs and 860 in the others.
+- The partition held CPU 4 only. `isolcpus` held CPUs 4 to 9.
+- It is one laptop, and these are the largest values seen, not limits.
 
 ## To repeat it
 
