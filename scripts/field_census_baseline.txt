@@ -118,3 +118,10 @@ duration_ms        # DwellContract (model, a mode's `dwell`). Its one reader
                    # rules read the declaration. The model keeps it for
                    # nano-ros, which can realize a dwell in the image and does
                    # not read it yet.
+
+visibility         # rlm v0.3.68 (register K55): a topic's and a service's
+                   # `visibility` (model TopicDecl/ServiceDecl, contract
+                   # EndpointProps). Its readers are rlm's merged visibility
+                   # rules (findings_merged), which play_launch does not call
+                   # yet; filling it across the merged launch tree is #190.
+                   # Drop this line with #190.
