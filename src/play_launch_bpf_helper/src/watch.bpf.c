@@ -33,8 +33,11 @@ struct task_struct {
 
 /* Below this a priority is real-time or deadline (MAX_RT_PRIO). */
 #define FIRST_ORDINARY_PRIO 100
-#define SLOTS 32
-#define PROBES 8
+#define SLOTS 64
+/* A slot whose thread has not run for this long can be given to another:
+ * the thread has most likely ended. play_launch reads every 5 s and keeps
+ * what a slot counted, so two readings pass before it is reused. */
+#define STALE_NS (10ULL * 1000 * 1000 * 1000)
 
 /* A real-time thread that is not in the plan. */
 struct slot {
@@ -44,6 +47,8 @@ struct slot {
 	u32 runs;
 	u64 ns;
 	u64 max_ns;
+	/* When it last ran. */
+	u64 last;
 };
 
 struct cpu {
@@ -54,8 +59,9 @@ struct cpu {
 	s32 prio;
 	u64 since;
 	u64 ordinary_ns;
-	/* Real-time time of threads that found no slot. */
+	/* Real-time time of threads that found no slot, and their longest run. */
 	u64 lost_ns;
+	u64 lost_max_ns;
 	/* A planned real-time thread was ready, and an ordinary one or idle ran:
 	 * the kernel's real-time throttling. */
 	u64 displaced_since;
@@ -65,8 +71,8 @@ struct cpu {
 };
 
 /* src/watch.rs asserts the same numbers. */
-_Static_assert(sizeof(struct slot) == 32, "struct slot changed");
-_Static_assert(sizeof(struct cpu) == 64 + 32 * SLOTS, "struct cpu changed");
+_Static_assert(sizeof(struct slot) == 40, "struct slot changed");
+_Static_assert(sizeof(struct cpu) == 72 + 40 * SLOTS, "struct cpu changed");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
@@ -93,29 +99,59 @@ static __attribute__((always_inline)) int is_planned(u32 tgid)
 	return bits && (*bits >> (tgid & 63)) & 1;
 }
 
-static __attribute__((always_inline)) void add_run(struct cpu *c, u64 ns)
+/* The thread's slot, else the first free one after it, else the first one
+ * that can be given back: its process has entered the plan (its time there
+ * is judged no longer) or its thread has not run for STALE_NS. Slots are
+ * never emptied, only reused, so no free slot comes before a thread's own
+ * in the order they are tried, and the search ends at the first free one. */
+static __attribute__((always_inline)) struct slot *slot_of(struct cpu *c, u64 now)
 {
+	struct slot *reuse = 0;
 	u32 i;
+
+	for (i = 0; i < SLOTS; i++) {
+		struct slot *s = &c->slots[(c->tid + i) & (SLOTS - 1)];
+
+		if (s->tid == c->tid && s->tgid == c->tgid)
+			return s;
+		if (!s->tid)
+			break;
+		if (!reuse && (now - s->last > STALE_NS || is_planned(s->tgid)))
+			reuse = s;
+	}
+	if (!reuse && i < SLOTS)
+		reuse = &c->slots[(c->tid + i) & (SLOTS - 1)];
+	if (reuse) {
+		reuse->runs = 0;
+		reuse->ns = 0;
+		reuse->max_ns = 0;
+	}
+	return reuse;
+}
+
+static __attribute__((always_inline)) void add_run(struct cpu *c, u64 ns, u64 now)
+{
+	struct slot *s;
 
 	if (c->prio >= FIRST_ORDINARY_PRIO) {
 		c->ordinary_ns += ns;
 		return;
 	}
-	for (i = 0; i < PROBES; i++) {
-		struct slot *s = &c->slots[(c->tid + i) & (SLOTS - 1)];
-
-		if (s->tid && (s->tid != c->tid || s->tgid != c->tgid))
-			continue;
-		s->tgid = c->tgid;
-		s->prio = c->prio;
-		s->runs++;
-		s->ns += ns;
-		if (ns > s->max_ns)
-			s->max_ns = ns;
-		s->tid = c->tid;
+	s = slot_of(c, now);
+	if (!s) {
+		c->lost_ns += ns;
+		if (ns > c->lost_max_ns)
+			c->lost_max_ns = ns;
 		return;
 	}
-	c->lost_ns += ns;
+	s->tgid = c->tgid;
+	s->prio = c->prio;
+	s->runs++;
+	s->ns += ns;
+	if (ns > s->max_ns)
+		s->max_ns = ns;
+	s->last = now;
+	s->tid = c->tid;
 }
 
 SEC("tp_btf/sched_switch")
@@ -136,7 +172,7 @@ int watch(u64 *ctx)
 
 	now = bpf_ktime_get_ns();
 	if (c->tid && c->since)
-		add_run(c, now - c->since);
+		add_run(c, now - c->since, now);
 
 	next_ordinary = next->prio >= FIRST_ORDINARY_PRIO;
 	if (c->displaced_since && !next_ordinary) {

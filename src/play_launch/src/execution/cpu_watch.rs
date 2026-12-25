@@ -62,6 +62,15 @@ pub enum Finding {
         share: f64,
         longest: Duration,
     },
+    /// Real-time time on the CPU from threads the helper had no room to name,
+    /// judged by the same limits as a named one. It may be a node that ran
+    /// before its schedule was set and so entered the plan late, which is
+    /// why it cannot be told from a foreign process.
+    Unnamed {
+        cpu: u32,
+        share: f64,
+        longest: Duration,
+    },
     /// A planned real-time thread was ready and did not get the CPU, though
     /// nothing more urgent ran.
     Displaced {
@@ -212,6 +221,7 @@ struct ReportedCpu {
     planned_displaced: u64,
     planned_displaced_ms: f64,
     unplanned_real_time_unnamed_ms: f64,
+    unplanned_real_time_unnamed_longest_us: f64,
     unplanned_real_time: Vec<ReportedThread>,
 }
 
@@ -238,8 +248,43 @@ struct Judge {
     /// place in the plan, is set.
     before: Option<(Instant, Vec<CpuUsage>)>,
     last: Option<(Instant, Vec<CpuUsage>)>,
-    /// Without a process: the CPU's displaced threads.
-    shown: HashMap<(u32, Option<u32>), (Instant, Finding)>,
+    shown: HashMap<(u32, Shown), (Instant, Finding)>,
+    /// What each unplanned thread took, by CPU, process and thread, added up
+    /// from reading to reading. The helper gives a slot to another thread
+    /// once its process enters the plan or its thread stops running, so its
+    /// own totals forget a thread that this keeps.
+    totals: BTreeMap<(u32, u32, u32), Total>,
+}
+
+/// What a finding on one CPU is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Shown {
+    Process(u32),
+    Unnamed,
+    Displaced,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Total {
+    kernel_priority: i32,
+    runs: u32,
+    ns: u64,
+    longest_ns: u64,
+}
+
+/// What `t` took since `old`. A total below the old one is a slot the helper
+/// gave back and then to this thread again, counting from zero.
+fn since(t: &ThreadUsage, old: Option<&ThreadUsage>) -> (u32, u64) {
+    match old {
+        Some(o) if t.ns >= o.ns => (t.runs.saturating_sub(o.runs), t.ns - o.ns),
+        _ => (t.runs, t.ns),
+    }
+}
+
+fn previous<'a>(old: &'a CpuUsage, t: &ThreadUsage) -> Option<&'a ThreadUsage> {
+    old.real_time
+        .iter()
+        .find(|o| o.tid == t.tid && o.process == t.process)
 }
 
 impl Judge {
@@ -261,6 +306,22 @@ impl Judge {
                 }
             }
         }
+        let empty = CpuUsage::default();
+        for c in &usage {
+            let old = self
+                .last
+                .as_ref()
+                .and_then(|(_, l)| l.iter().find(|o| o.cpu == c.cpu))
+                .unwrap_or(&empty);
+            for t in &c.real_time {
+                let (runs, ns) = since(t, previous(old, t));
+                let total = self.totals.entry((c.cpu, t.process, t.tid)).or_default();
+                total.kernel_priority = t.kernel_priority;
+                total.runs += runs;
+                total.ns += ns;
+                total.longest_ns = total.longest_ns.max(t.longest_ns);
+            }
+        }
         if let Some((end, last)) = &self.last {
             let found = self.compare(*end, last);
             for (key, f) in found {
@@ -272,7 +333,7 @@ impl Judge {
     }
 
     /// `last` against the reading before it.
-    fn compare(&self, end: Instant, last: &[CpuUsage]) -> Vec<((u32, Option<u32>), Finding)> {
+    fn compare(&self, end: Instant, last: &[CpuUsage]) -> Vec<((u32, Shown), Finding)> {
         let empty = CpuUsage::default();
         let mut out = Vec::new();
         for c in last {
@@ -289,15 +350,13 @@ impl Judge {
                 if self.ever_planned.contains(&t.process) {
                     continue;
                 }
-                let o = old
-                    .real_time
-                    .iter()
-                    .find(|o| o.tid == t.tid && o.process == t.process);
-                let (o_ns, o_longest) = o.map_or((0, 0), |o| (o.ns, o.longest_ns));
+                let o = previous(old, t);
+                let (_, ns) = since(t, o);
+                let o_longest = o.filter(|o| t.ns >= o.ns).map_or(0, |o| o.longest_ns);
                 let p = foreign
                     .entry(t.process)
                     .or_insert((0, 0, false, t.kernel_priority));
-                p.0 += t.ns.saturating_sub(o_ns);
+                p.0 += ns;
                 p.1 = p.1.max(t.longest_ns);
                 p.2 |= t.longest_ns > o_longest && t.longest_ns >= LONG_RUN.as_nanos() as u64;
                 p.3 = p.3.min(t.kernel_priority);
@@ -306,7 +365,7 @@ impl Judge {
                 let share = ns as f64 / window;
                 if share >= SHARE || long_run {
                     out.push((
-                        (c.cpu, Some(process)),
+                        (c.cpu, Shown::Process(process)),
                         Finding::Foreign {
                             cpu: c.cpu,
                             process,
@@ -318,9 +377,25 @@ impl Judge {
                     ));
                 }
             }
+            // Time no slot could hold: the same limits, with no process to
+            // name. Its longest run is a maximum since the start, so a run is
+            // new only when that grew.
+            let unnamed = c.unnamed_ns.saturating_sub(old.unnamed_ns) as f64 / window;
+            let long_run = c.unnamed_longest_ns > old.unnamed_longest_ns
+                && c.unnamed_longest_ns >= LONG_RUN.as_nanos() as u64;
+            if unnamed >= SHARE || long_run {
+                out.push((
+                    (c.cpu, Shown::Unnamed),
+                    Finding::Unnamed {
+                        cpu: c.cpu,
+                        share: unnamed,
+                        longest: Duration::from_nanos(c.unnamed_longest_ns),
+                    },
+                ));
+            }
             if c.displaced > old.displaced {
                 out.push((
-                    (c.cpu, None),
+                    (c.cpu, Shown::Displaced),
                     Finding::Displaced {
                         cpu: c.cpu,
                         times: c.displaced,
@@ -346,7 +421,7 @@ impl Judge {
             .retain(|_, (at, _)| now.duration_since(*at) < SHOWN);
         let mut out: Vec<Finding> = self.shown.values().map(|(_, f)| f.clone()).collect();
         let taken = |f: &Finding| match f {
-            Finding::Foreign { longest, .. } => *longest,
+            Finding::Foreign { longest, .. } | Finding::Unnamed { longest, .. } => *longest,
             Finding::Displaced { total, .. } => *total,
         };
         out.sort_by_key(|f| std::cmp::Reverse(taken(f)));
@@ -366,18 +441,15 @@ impl Judge {
                 planned_displaced: c.displaced,
                 planned_displaced_ms: ms(c.displaced_ns),
                 unplanned_real_time_unnamed_ms: ms(c.unnamed_ns),
-                unplanned_real_time: c
-                    .real_time
-                    .iter()
-                    .filter(|t| !self.ever_planned.contains(&t.process))
-                    .map(|t| ReportedThread {
-                        name: self
-                            .names
-                            .get(&(t.process, t.tid))
-                            .cloned()
-                            .unwrap_or_default(),
-                        tid: t.tid,
-                        process: t.process,
+                unplanned_real_time_unnamed_longest_us: c.unnamed_longest_ns as f64 / 1e3,
+                unplanned_real_time: self
+                    .totals
+                    .range((c.cpu, 0, 0)..=(c.cpu, u32::MAX, u32::MAX))
+                    .filter(|((_, process, _), _)| !self.ever_planned.contains(process))
+                    .map(|(&(_, process, tid), t)| ReportedThread {
+                        name: self.names.get(&(process, tid)).cloned().unwrap_or_default(),
+                        tid,
+                        process,
                         priority: priority(t.kernel_priority),
                         runs: t.runs,
                         total_ms: ms(t.ns),
@@ -487,5 +559,66 @@ mod tests {
                 total: Duration::from_millis(50)
             }]
         );
+    }
+
+    #[test]
+    fn time_no_slot_could_name_is_reported_at_the_same_limits() {
+        let t0 = Instant::now();
+        let at = |s| t0 + Duration::from_secs(s);
+        let mut j = Judge::default();
+        let unnamed = |ns, longest_ns| {
+            vec![CpuUsage {
+                cpu: 2,
+                unnamed_ns: ns,
+                unnamed_longest_ns: longest_ns,
+                ..Default::default()
+            }]
+        };
+        // Below both limits: recorded only.
+        j.observe(at(0), &[], unnamed(0, 0), &named);
+        j.observe(at(5), &[], unnamed(10_000, 10_000), &named);
+        j.observe(at(10), &[], unnamed(20_000, 10_000), &named);
+        assert_eq!(j.findings(at(10)), vec![]);
+        // 1.9 s of a 5 s window, as #217 saw: reported, one reading late.
+        j.observe(at(15), &[], unnamed(1_900_020_000, 50_000), &named);
+        j.observe(at(20), &[], unnamed(1_900_020_000, 50_000), &named);
+        let found = j.findings(at(20));
+        assert!(
+            matches!(found[..], [Finding::Unnamed { cpu: 2, share, .. }] if share > 0.3),
+            "{found:?}"
+        );
+        // One long run is enough, as for a named thread.
+        let mut j = Judge::default();
+        j.observe(at(0), &[], unnamed(0, 0), &named);
+        j.observe(at(5), &[], unnamed(300_000, 300_000), &named);
+        j.observe(at(10), &[], unnamed(300_000, 300_000), &named);
+        let found = j.findings(at(10));
+        assert!(
+            matches!(found[..], [Finding::Unnamed { longest, .. }] if longest == Duration::from_micros(300)),
+            "{found:?}"
+        );
+        assert_eq!(j.report()[0].unplanned_real_time_unnamed_longest_us, 300.0);
+    }
+
+    #[test]
+    fn a_slot_given_back_keeps_what_its_thread_took() {
+        let t0 = Instant::now();
+        let at = |s| t0 + Duration::from_secs(s);
+        let mut j = Judge::default();
+        j.observe(at(0), &[], cpu(vec![thread(9, 30_000_000, 1_000)]), &named);
+        // The thread stopped running and its slot went to thread 10.
+        j.observe(at(5), &[], cpu(vec![thread(10, 2_000, 1_000)]), &named);
+        // Thread 9 ran again and was given a slot counting from zero.
+        j.observe(
+            at(10),
+            &[],
+            cpu(vec![thread(10, 2_000, 1_000), thread(9, 1_000_000, 1_000)]),
+            &named,
+        );
+        let threads = &j.report()[0].unplanned_real_time;
+        let total = |tid| threads.iter().find(|t| t.tid == tid).unwrap().total_ms;
+        assert_eq!((threads.len(), total(9), total(10)), (2, 31.0, 0.002));
+        // The restart is 1 ms in 5 s, not a negative or a whole total again.
+        assert_eq!(j.findings(at(10)), vec![]);
     }
 }
