@@ -15,7 +15,7 @@ use crate::{
     sched::{AppliedTask, Deviation, deviations, proc_start_time},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -124,6 +124,43 @@ pub fn set_host_reads(r: HostReads) {
 /// `None` until a run with a real-time plan read the host.
 pub fn host_reads() -> Option<HostReads> {
     HOST_READS.lock().unwrap().clone()
+}
+
+/// A read of the host during the run, kept where it leaves the throttling
+/// premise worse off than every read before it, so a budget that engaged for
+/// a while is not forgotten when it is taken away again.
+pub fn note_host_reads(r: HostReads) {
+    let mut kept = HOST_READS.lock().unwrap();
+    if kept.as_ref().is_none_or(|k| r.worse_than(k)) {
+        *kept = Some(r);
+    }
+}
+
+/// What the host is read against during the run: the real-time CPUs and
+/// whether their memory is locked, as at launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostContext {
+    pub cpus: Option<BTreeSet<u32>>,
+    pub locked: bool,
+    /// The throttling reads at launch, for a change to name.
+    pub reads: Option<HostReads>,
+}
+
+static HOST_CONTEXT: Mutex<Option<HostContext>> = Mutex::new(None);
+
+/// Set at launch, after the first read, on a run with a real-time plan.
+pub fn set_host_context(cpus: Option<BTreeSet<u32>>, locked: bool) {
+    let reads = host_reads();
+    *HOST_CONTEXT.lock().unwrap() = Some(HostContext {
+        cpus,
+        locked,
+        reads,
+    });
+}
+
+/// `None` on a run with no real-time plan, which reads no host.
+pub fn host_context() -> Option<HostContext> {
+    HOST_CONTEXT.lock().unwrap().clone()
 }
 
 /// Every process given a schedule, by pid.

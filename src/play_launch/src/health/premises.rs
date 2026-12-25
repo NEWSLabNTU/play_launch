@@ -31,6 +31,29 @@ pub struct HostReads {
     pub rt_period_us: Option<i64>,
 }
 
+impl HostReads {
+    /// The reads from a host model.
+    pub fn of(host: &crate::execution::host_model::HostModel) -> Self {
+        let read = |name: &str| host.facts.get(name).and_then(|f| f.value.clone());
+        HostReads {
+            kernel_release: read("kernel_release"),
+            rt_runtime_us: read("rt_runtime_us").and_then(|v| v.trim().parse().ok()),
+            rt_period_us: read("rt_period_us").and_then(|v| v.trim().parse().ok()),
+        }
+    }
+
+    /// Whether these reads leave the throttling premise worse off than
+    /// `other`'s: failed is worse than unknown, unknown than held.
+    pub fn worse_than(&self, other: &HostReads) -> bool {
+        let rank = |r: &HostReads| match throttling(Some(r)).status {
+            Status::Held => 0,
+            Status::Unknown => 1,
+            Status::Failed => 2,
+        };
+        rank(self) > rank(other)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {

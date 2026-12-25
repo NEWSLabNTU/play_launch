@@ -524,9 +524,11 @@ evidence = [
 ]
 [property.monitor]
 status = "partial"
-note = "The host is read once, at launch, so a later change is missed. Locked memory and page faults that wait for the disk are checked each 5 s on `launch` and `up`; faults in a node's first minute are not counted."
+note = "The host is read at launch and again every minute: a premise weaker than at launch (governor, throttling, interrupts on the real-time CPUs, idle states, swap under unlocked memory, huge pages) is `rt_host_changed` while it lasts, and a throttle that engaged at any read fails the `throttling` premise for the run. Between two reads a change is not seen. Locked memory and page faults that wait for the disk are checked each 5 s on `launch` and `up`; faults in a node's first minute are not counted."
 evidence = [
   { kind = "health", ref = "rt_host" },
+  { kind = "health", ref = "rt_host_changed" },
+  { kind = "test", ref = "a_host_change_during_the_run_is_reported" },
   { kind = "health", ref = "rt_memory_not_locked" },
   { kind = "health", ref = "rt_disk_fault" },
 ]

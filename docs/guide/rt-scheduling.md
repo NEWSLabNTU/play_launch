@@ -1039,7 +1039,14 @@ any, device interrupts on the real-time CPUs, transparent huge pages, and memory
 that is not locked. The same list is in `play_launch verify` (for all
 CPUs), on the Health page (`rt_host`) and, with every value read, in
 `play_log/<run>/host_model.json`. It does not stop a launch, `strict` included.
-The values are not yet compared with the ones the plan was made for.
+
+The host is read again every minute while the run goes. A premise weaker than
+it was at launch (a real-time CPU's governor set back to `powersave`, real-time
+throttling turned on, an interrupt that starts on a real-time CPU, swap turned
+on while memory is not locked) is a `rt_host_changed` warning on the Health page, open while
+the change lasts and kept in `health.jsonl`. A throttle that engaged at any
+point of the run fails the `throttling` premise in `premises.json`, even if it
+was turned off again. A CPU partition that stops holding is `rt_partition_lost`.
 
 Two of these are judged for each real-time node before a run, when you pass
 `check --host play_log/<run>/host_model.json`:
