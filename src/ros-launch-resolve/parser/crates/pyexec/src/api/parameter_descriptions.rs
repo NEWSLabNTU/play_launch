@@ -56,7 +56,9 @@ impl ParameterFile {
             return Ok(path.clone_ref(py));
         }
         let mut path = crate::api::utils::pyobject_to_string(py, &self.param_file)?;
-        if self.allow_substs {
+        // A missing package's file (#386, collect mode) cannot be opened; its
+        // placeholder path is what the parameter file evaluates to.
+        if self.allow_substs && !crate::api::utils::is_unresolved_placeholder(&path) {
             use play_launch_parser::{
                 bridge::try_with_launch_context,
                 substitution::{parse_substitutions, resolve_substitutions},

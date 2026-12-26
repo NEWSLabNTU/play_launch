@@ -23,6 +23,7 @@ pub fn handle_resolve(args: &ResolveArgs) -> Result<()> {
         parser: args.parser.into(),
         out: args.out.clone(),
         explain: args.explain,
+        missing_packages: args.missing_packages.into(),
         process_per_composable: false,
         accept_errors: Vec::new(),
         selection: None,

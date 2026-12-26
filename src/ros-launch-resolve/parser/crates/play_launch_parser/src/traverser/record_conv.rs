@@ -9,6 +9,19 @@ impl LaunchTraverser {
         if let Some(root) = self.scope_table.get(0).map(|s| s.id) {
             self.scope_table.set_config_span(root, 0, events);
         }
+        // Collect mode (#386): what no include claimed was evaluated in the
+        // root file.
+        let root_scope = self.current_scope_id;
+        let unresolved_packages = crate::missing_packages::dedup(
+            self.context
+                .take_unresolved_packages()
+                .into_iter()
+                .map(|mut r| {
+                    r.scope.get_or_insert(root_scope);
+                    r
+                })
+                .collect(),
+        );
         // Convert captures from context to records
         let captured_count = self.context.captured_nodes().len();
         log::debug!("Processing {} captured nodes from context", captured_count);
@@ -99,6 +112,7 @@ impl LaunchTraverser {
             scopes: self.scope_table.into_entries(),
             dropped_actions: self.dropped_actions,
             config_log,
+            unresolved_packages,
         })
     }
 }

@@ -385,7 +385,12 @@ impl CommandGenerator {
                             node_param_sources
                                 .push(crate::record::types::ParamSource::Inline { name, value });
                         }
-                    } else if !Path::new(&path).is_file() && *allow_substs == Some(true) {
+                    } else if !Path::new(&path).is_file()
+                        && *allow_substs == Some(true)
+                        // A missing package's file (#386) is left out like
+                        // any file that is not there; the package is recorded.
+                        && context.placeholder_package(&path).is_none()
+                    {
                         return Err(GenerationError::ParamFileNotFound {
                             file: path,
                             node: node

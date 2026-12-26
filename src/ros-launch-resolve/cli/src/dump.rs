@@ -22,5 +22,6 @@ pub fn handle_dump(args: &DumpArgs) -> Result<()> {
         parser: launch_args.parser.into(),
         block_commands: launch_args.block_commands,
         output: args.output.clone(),
+        missing_packages: args.missing_packages.into(),
     })
 }

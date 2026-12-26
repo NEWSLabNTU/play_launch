@@ -59,3 +59,22 @@ class Upper(Substitution):
 def parse_upper(data):
     """A parse function exposed by itself, which launch accepts too."""
     return Upper, {'text': data[0]}
+
+
+@expose_substitution('fixture-pkg-config')
+class PkgConfig(Substitution):
+    """$(fixture-pkg-config PKG): PKG's config/params.yaml, located with
+    FindPackageShare (play_launch #386: a lookup inside an extension)."""
+
+    def __init__(self, package):
+        super().__init__()
+        self.package = normalize_to_list_of_substitutions(package)
+
+    @classmethod
+    def parse(cls, data):
+        return cls, {'package': data[0]}
+
+    def perform(self, context):
+        from launch_ros.substitutions import FindPackageShare
+        share = FindPackageShare(perform_substitutions(context, self.package)).perform(context)
+        return share + '/config/params.yaml'

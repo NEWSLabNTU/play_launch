@@ -10,7 +10,7 @@
 
 use play_launch_parser::{
     bridge::LaunchContextGuard,
-    exchange::{ContextState, ListSync},
+    exchange::{ContextState, ListSync, Performed},
     substitution::context::LaunchContext,
 };
 use pyo3::prelude::*;
@@ -23,19 +23,28 @@ pub(crate) fn perform_substitution_pyo3(
     name: &str,
     args: &[String],
     state: &ContextState,
-) -> Result<String, String> {
+) -> Result<Performed, String> {
     // A context of this half's own, seeded with the caller's state, as
     // `exec_file` does: a `perform(context)` that reads
     // `context.launch_configurations` reads the caller's.
     let mut ctx = LaunchContext::new();
     let _ = ctx.import_state(state, &ListSync::default());
-    let _guard = LaunchContextGuard::new(&mut ctx);
-    Python::attach(|py| {
-        let performed = perform(py, name, args).map_err(|e| format!("$({name}): {e}"))?;
-        match performed {
-            Some(value) => Ok(value),
-            None => Err(unknown(py, name)),
-        }
+    let value = {
+        let _guard = LaunchContextGuard::new(&mut ctx);
+        Python::attach(|py| {
+            let performed = perform(py, name, args).map_err(|e| format!("$({name}): {e}"))?;
+            match performed {
+                Some(value) => Ok(value),
+                None => Err(unknown(py, name)),
+            }
+        })?
+    };
+    // `--missing-packages collect` (#386): a package the extension located
+    // and did not find was recorded on THIS context, which is dropped here;
+    // the records go back with the value, to the walk's collector.
+    Ok(Performed {
+        value,
+        unresolved_packages: ctx.take_unresolved_packages(),
     })
 }
 

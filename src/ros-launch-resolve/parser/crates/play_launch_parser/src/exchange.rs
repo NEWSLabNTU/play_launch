@@ -61,6 +61,11 @@ pub struct ContextState {
     /// The file being run, for `ThisLaunchFileDir()` / `$(dirname)`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_file: Option<String>,
+    /// `--missing-packages collect` (C ABI 18, play_launch #386): a package
+    /// a substitution cannot find is recorded and replaced by a placeholder
+    /// instead of failing (`crate::missing_packages`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub collect_missing_packages: bool,
 }
 
 /// Which list was current at the last exchange, on THIS side — what
@@ -86,6 +91,9 @@ pub struct Produced {
     /// The changes to the launch configurations, in order (phase 94, C ABI
     /// 11). A capture's `config_seq` counts into this batch.
     pub config_events: Vec<crate::record::ConfigEvent>,
+    /// The missing packages recorded in collect mode (C ABI 18, #386).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unresolved_packages: Vec<crate::missing_packages::UnresolvedPackageRef>,
 }
 
 impl Produced {
@@ -96,6 +104,7 @@ impl Produced {
             && self.declared_arguments.is_empty()
             && self.unsupported.is_empty()
             && self.config_events.is_empty()
+            && self.unresolved_packages.is_empty()
     }
 }
 
@@ -115,6 +124,17 @@ pub struct IncludeRequest {
     /// The start delay of the timers the include sits under, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delay_secs: Option<f64>,
+}
+
+/// A launch extension's substitution, performed (ABI 15): its value, and
+/// the missing packages it located in `--missing-packages collect` mode
+/// (ABI 18, #386) — recorded on the Python half's own context, so they
+/// travel back to join the walk's.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Performed {
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unresolved_packages: Vec<crate::missing_packages::UnresolvedPackageRef>,
 }
 
 /// How a `.launch.py` finished.

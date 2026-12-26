@@ -15,6 +15,27 @@ use std::collections::HashMap;
 
 impl LaunchTraverser {
     pub(crate) fn traverse_entity(&mut self, entity: &XmlEntity) -> Result<()> {
+        if !self.context.collecting_missing_packages() {
+            return self.traverse_entity_inner(entity);
+        }
+        // Collect mode (#386): a missing package recorded while this element
+        // ran, in this file, with no line yet, was located by this element.
+        // The innermost element returns first, so it claims its own.
+        let mark = self.context.unresolved_packages_len();
+        let result = self.traverse_entity_inner(entity);
+        let file = self.context.current_file().map(|p| p.display().to_string());
+        let line = u32::try_from(entity.line_number()).ok();
+        self.context.with_unresolved_packages(|refs| {
+            for r in refs.iter_mut().skip(mark) {
+                if r.line.is_none() && r.file == file {
+                    r.line = line;
+                }
+            }
+        });
+        result
+    }
+
+    fn traverse_entity_inner(&mut self, entity: &XmlEntity) -> Result<()> {
         // Reject attributes ROS 2 would reject; warn on ROS 2 attributes we
         // do not implement. Runs BEFORE the condition check because ROS 2
         // validates regardless of if/unless — it evaluates conditions at
