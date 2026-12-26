@@ -145,36 +145,57 @@ fn run(container_mode: &str, source: Source) -> fixtures::WorkDir {
         .to_owned();
     let mut proc = ManagedProcess::spawn(&mut cmd).expect("spawn play_launch");
 
+    // The verifiers run together (#310): one after another, a topic with no
+    // publisher waited its whole deadline before the next began, and three
+    // deadlines plus the shutdown passed nextest's 180 s, which kills the
+    // test with no message instead of failing it.
+    let verifiers: Vec<(String, std::process::Child)> = TOPICS
+        .iter()
+        .map(|(topic, ty, id)| {
+            let companion = format!("/si/e2e{topic}");
+            let mut v = std::process::Command::new("python3");
+            fixtures::apply_test_env(&mut v, &env);
+            v.env("ROS_DOMAIN_ID", &domain);
+            // Each verifier starts with the launch, so its deadline also
+            // covers the nodes coming up, which under a full suite's load
+            // took longer than the script's own 30 s (0/5 frames). A
+            // verifier ends as soon as its frames pass, so a longer deadline
+            // costs nothing when the launch is quick.
+            v.args([
+                verify.to_str().unwrap(),
+                &companion,
+                ty,
+                id,
+                "5",
+                VERIFY_DEADLINE_S,
+            ]);
+            v.stdout(std::process::Stdio::piped());
+            (companion, v.spawn().expect("run e2e_verify.py"))
+        })
+        .collect();
     let mut failures = Vec::new();
-    for (topic, ty, id) in TOPICS {
-        let companion = format!("/si/e2e{topic}");
-        let mut v = std::process::Command::new("python3");
-        fixtures::apply_test_env(&mut v, &env);
-        v.env("ROS_DOMAIN_ID", &domain);
-        // The first verifier starts with the launch, so its deadline also
-        // covers the nodes coming up, which under a full suite's load took
-        // longer than the script's own 30 s (0/5 frames). A verifier ends as
-        // soon as its frames pass, so a longer deadline costs nothing when
-        // the launch is quick.
-        v.args([
-            verify.to_str().unwrap(),
-            &companion,
-            ty,
-            id,
-            "5",
-            VERIFY_DEADLINE_S,
-        ]);
-        let out = v.output().expect("run e2e_verify.py");
+    for (companion, child) in verifiers {
+        let out = child.wait_with_output().expect("wait for e2e_verify.py");
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         if !out.status.success() {
             failures.push(format!("{companion}: {}", text.trim()));
         }
     }
     proc.terminate(Duration::from_secs(30));
+    // What the launch said about its own startup: a composable that never
+    // loaded leaves its companion without frames (#310).
+    let startup: Vec<String> =
+        std::fs::read_to_string(work.path().join("play_log/latest/play_launch.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("Startup shortfall") || l.contains("Failed member"))
+            .map(str::to_owned)
+            .collect();
     assert!(
         failures.is_empty(),
-        "{container_mode}: companions failed the independent check:\n  {}",
-        failures.join("\n  ")
+        "{container_mode}: companions failed the independent check:\n  {}\nstartup:\n  {}",
+        failures.join("\n  "),
+        startup.join("\n  ")
     );
     work
 }
