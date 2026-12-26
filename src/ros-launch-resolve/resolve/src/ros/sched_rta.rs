@@ -35,7 +35,7 @@ use ros_launch_manifest_types::{
 };
 use ros_launch_rt_engine::{
     Arrival, Callback, Core, Dispatch, Fact, Load, Ns, Outcome, Release, Share, Thread, Verdict,
-    analyse,
+    analyse_timers,
     certificate::{self, Case, Premises, Producer},
     cluster,
 };
@@ -594,8 +594,9 @@ impl<'a> Builder<'a> {
     /// certificate states a CPU whole, so what one thread lacks keeps every
     /// thread there from being proved; `throttled` says the kernel's limit on
     /// real-time work was found to reach this CPU, and `message` the callback
-    /// that a message releases and `core` states by a period and a jitter.
-    fn note_rows(&self, core: &Core, throttled: bool, message: Option<&str>) {
+    /// that a message releases and `core` states by a period and a jitter, and
+    /// `late` one whose timer can be set late (#336).
+    fn note_rows(&self, core: &Core, throttled: bool, message: Option<&str>, late: Option<&str>) {
         // What the certificate can state (`certificate::case`): callbacks
         // released periodically, of a known cost, one per thread or ordered
         // by rank on a priority of the thread's own.
@@ -638,6 +639,12 @@ impl<'a> Builder<'a> {
             format!(
                 "{name} is released by a message, and no proof shows yet that a run keeps the \
                  period and jitter this gives it"
+            )
+        });
+        let by_timer = late.map(|name| {
+            format!(
+                "the timer of {name} can be set late (`terms.timer_sleep`), and no proof shows \
+                 yet that it is no later than calculated"
             )
         });
         let server = core.loads.iter().any(|l| l.name == FAIR_SERVER_NAME);
@@ -693,7 +700,7 @@ impl<'a> Builder<'a> {
                     )),
                 )
             } else {
-                if unfit.is_none() && by_message.is_some() {
+                if unfit.is_none() && by_timer.is_none() && by_message.is_some() {
                     let mut messages = self.messages.borrow_mut();
                     messages.extend(
                         t.callbacks
@@ -701,7 +708,10 @@ impl<'a> Builder<'a> {
                             .map(|c| (c.name.clone(), Message::Claimed)),
                     );
                 }
-                (row, unfit.clone().or(by_message.clone()))
+                (
+                    row,
+                    unfit.clone().or(by_timer.clone()).or(by_message.clone()),
+                )
             };
             let mut rows = self.rows.borrow_mut();
             for c in &t.callbacks {
@@ -736,6 +746,7 @@ impl<'a> Builder<'a> {
         sets.sort();
         sets.dedup();
         let mut out = Vec::new();
+        let timers = self.timers();
         for set in sets {
             let threads: Vec<&Thread> = clustered
                 .iter()
@@ -820,6 +831,10 @@ impl<'a> Builder<'a> {
                     priority: t.priority,
                     cost,
                     arrival,
+                    section: match t.callbacks.as_slice() {
+                        [cb] if timers.contains(&cb.name) => Some(self.host.timer_section()),
+                        _ => None,
+                    },
                 });
             }
             let verdicts = cluster::global_fp(m, &tasks);
@@ -1243,6 +1258,18 @@ impl<'a> Builder<'a> {
             .filter(|&b| b != Ns::MAX)
     }
 
+    /// The callbacks a timer releases, on threads with a fixed priority.
+    fn timers(&self) -> BTreeSet<String> {
+        self.callbacks
+            .iter()
+            .flat_map(|(node, cs)| {
+                cs.iter()
+                    .filter(|c| matches!(c.by, By::Timer(_)))
+                    .map(move |c| format!("{node}/{}", c.name))
+            })
+            .collect()
+    }
+
     /// The kernel's release latency, where it is known.
     fn latency(&self) -> Option<Ns> {
         match self.host.release_latency() {
@@ -1333,9 +1360,9 @@ impl<'a> Builder<'a> {
             return vec![];
         }
         let mut servers = Vec::new();
-        // Per server: its callbacks, and what keeps it from a bound beside the
-        // partition's verdict.
-        let mut of: Vec<(Vec<String>, Vec<String>)> = Vec::new();
+        // Per server: its callbacks, what keeps it from a bound beside the
+        // partition's verdict, and how late it can set its timer.
+        let mut of: Vec<(Vec<String>, Vec<String>, Ns)> = Vec::new();
         let mut host = Vec::new();
         // How late the kernel wakes a thread, or gives a reservation its
         // next budget: each is a timer or an interrupt it serves.
@@ -1423,7 +1450,7 @@ impl<'a> Builder<'a> {
             if r.is_none() {
                 missing.push(format!("the runtime and period of {node}'s reservation"));
             }
-            servers.push(cluster::Reservation {
+            let mut server = cluster::Reservation {
                 name: node.to_string(),
                 runtime,
                 deadline,
@@ -1436,8 +1463,28 @@ impl<'a> Builder<'a> {
                 },
                 arrival,
                 release_delay,
-            });
-            of.push((names, missing));
+            };
+            let mut set_late = 0;
+            // Its executor sets the next timer inside the reservation (#336).
+            let section = match self.host.timer_section() {
+                Fact::Known(s) => Some(s),
+                // Part of a run, which has to fit the runtime.
+                Fact::Missing(_) => None,
+            };
+            if matches!(callbacks.first().map(|c| &c.by), Some(By::Timer(_))) && section != Some(0)
+            {
+                if let Some(l) = server.set_late(section, late) {
+                    server.release_delay = server.release_delay.saturating_add(l);
+                    set_late = l;
+                } else if let Some(s) = section.filter(|s| r.is_some() && *s > runtime) {
+                    missing.push(format!(
+                        "a runtime for {node} of at least `terms.timer_sleep`, {s} ns: going to \
+                         sleep is part of a run, and one longer than its budget has no end"
+                    ));
+                }
+            }
+            servers.push(server);
+            of.push((names, missing, set_late));
         }
         let verdicts = match self.host.reservation_cpus() {
             Fact::Known((m, _)) => {
@@ -1456,7 +1503,7 @@ impl<'a> Builder<'a> {
                 .collect(),
         };
         let mut out = Vec::new();
-        for (v, (names, extra)) in verdicts.into_iter().zip(of) {
+        for (v, (names, extra, set_late)) in verdicts.into_iter().zip(of) {
             let outcome = match (v.outcome, extra.is_empty()) {
                 (o, true) => o,
                 (Outcome::Unbounded { mut missing, known }, false) => {
@@ -1486,6 +1533,11 @@ impl<'a> Builder<'a> {
                                 total: l,
                             })
                             .into_iter()
+                            .chain((set_late > 0).then(|| Share {
+                                name: "a timer set late inside the reservation".into(),
+                                times: 1,
+                                total: set_late,
+                            }))
                             .collect(),
                     },
                 ));
@@ -1593,17 +1645,20 @@ impl<'a> Builder<'a> {
     fn solve(&self) -> BTreeMap<String, (Option<u32>, Verdict)> {
         let (cpus, mut cores): (Vec<_>, Vec<_>) = self.cores().into_iter().unzip();
         let mut limited = BTreeSet::new();
-        let found = loop {
-            let found = analyse(&cores);
+        let timers = self.timers();
+        let section = self.host.timer_section();
+        let timed = loop {
+            let timed = analyse_timers(&cores, &timers, &section);
+            let found = &timed.analysis;
             let Some((runtime, period)) = self.host.throttle() else {
-                break found;
+                break timed;
             };
             let reaches: Vec<usize> = (0..cores.len())
                 .filter(|c| !limited.contains(c))
                 .filter(|&c| found.most_work(c, period).is_none_or(|w| w >= runtime))
                 .collect();
             if reaches.is_empty() {
-                break found;
+                break timed;
             }
             for c in reaches {
                 limited.insert(c);
@@ -1615,8 +1670,16 @@ impl<'a> Builder<'a> {
                 });
             }
         };
+        // From here on with each timer as late as its executor can set it.
+        let (cores, found) = (&timed.cores, &timed.analysis);
         for (c, core) in cores.iter().enumerate() {
             let stated = found.stated(core);
+            let late = core
+                .threads
+                .iter()
+                .flat_map(|t| &t.callbacks)
+                .find(|cb| timed.late.contains_key(&cb.name))
+                .map(|cb| cb.name.as_str());
             let changed = stated
                 .threads
                 .iter()
@@ -1624,7 +1687,7 @@ impl<'a> Builder<'a> {
                 .flat_map(|(s, t)| s.callbacks.iter().zip(&t.callbacks))
                 .find(|(s, c)| s.releases != c.releases)
                 .map(|(_, c)| c.name.as_str());
-            self.note_rows(&stated, limited.contains(&c), changed);
+            self.note_rows(&stated, limited.contains(&c), changed, late);
             let core = &stated;
             // A host term of several windows (#161) is charged the least of
             // its pairs. One pair is what the proof's task states, so a core
@@ -1667,6 +1730,10 @@ impl<'a> Builder<'a> {
                 budgeted: false,
                 suspends: false,
             };
+            if late.is_some() {
+                // Its releases are calculated, and no proof covers that yet.
+                continue;
+            }
             if let Ok(mut case) = certificate::case(
                 core,
                 &found.verdicts[c],
@@ -1702,12 +1769,36 @@ impl<'a> Builder<'a> {
                 });
             }
         }
-        *self.shares.borrow_mut() = self.shares_of(&cpus, &cores, &found, &limited);
+        *self.shares.borrow_mut() = self.shares_of(&cpus, cores, found, &limited);
         let mut out: BTreeMap<String, (Option<u32>, Verdict)> = cpus
             .iter()
-            .zip(found.verdicts)
-            .flat_map(|(cpu, v)| v.into_iter().map(|v| (v.callback.clone(), (*cpu, v))))
+            .zip(&found.verdicts)
+            .flat_map(|(cpu, v)| v.iter().map(|v| (v.callback.clone(), (*cpu, v.clone()))))
             .collect();
+        // A timer's callback is timed from the timer's own time.
+        for (name, (_, v)) in &mut out {
+            let Some(late) = timed.late.get(name) else {
+                continue;
+            };
+            let known = match &v.outcome {
+                Outcome::Bounded(x) => Some(*x),
+                Outcome::Unbounded { known, .. } => *known,
+                Outcome::Overloaded => None,
+            };
+            let Some(x) = known else { continue };
+            let (x, shares) = timed.from_timer(v, x);
+            v.shares = shares;
+            match &mut v.outcome {
+                Outcome::Bounded(b) => *b = x,
+                Outcome::Unbounded { known, .. } => *known = Some(x),
+                Outcome::Overloaded => {}
+            }
+            v.shares.push(Share {
+                name: self.host.timer_section_name(),
+                times: 1,
+                total: *late,
+            });
+        }
         let pinned: BTreeSet<u32> = cpus.iter().flatten().copied().collect();
         out.extend(
             self.solve_clusters(&pinned)
@@ -2823,6 +2914,7 @@ overrides:
     /// A PREEMPT_RT host with nothing else to charge.
     const QUIET: &str = "terms:\n  \
          kernel_blocking: { longest: 0us, source: test }\n  \
+         timer_sleep: { longest: 0us, source: test }\n  \
          interrupts: { cost: 0us, period: 10ms, source: test }\n  \
          middleware_threads: { cost: 0us, period: 10ms, source: test }\n  \
          middleware_locks: { longest: 0us, source: test, protocol: ceiling }\n";
@@ -3151,6 +3243,26 @@ overrides:
             let m = missing(&r, "/lidar");
             assert!(m.iter().any(|m| m.contains(what)), "{what}: {m:?}");
         }
+        // #336: the executor sets lidar's timer inside the reservation, up to
+        // its period and deadline too late, whatever that takes.
+        let zero = "  timer_sleep: { longest: 0us, source: test }\n";
+        assert!(QUIET.contains(zero));
+        for term in ["", "  timer_sleep: { longest: 20us, source: test }\n"] {
+            let r = with("6.8.0-rt", true, QUIET.replace(zero, term), CONTRACT);
+            assert_eq!(ms(&r, "/lidar"), Some(5.0 + 20.0 + 5.0));
+            assert!(
+                r.render()
+                    .contains("a timer set late inside the reservation 25.00 ms")
+            );
+        }
+        // Longer than the budget of 2 ms.
+        let term = "  timer_sleep: { longest: 3ms, source: test }\n";
+        let r = with("6.8.0-rt", true, QUIET.replace(zero, term), CONTRACT);
+        let m = missing(&r, "/lidar");
+        assert!(
+            m.iter().any(|m| m.contains("at least `terms.timer_sleep`")),
+            "{m:?}"
+        );
         // Released by another node's message, with no stream stated.
         let r = on(CONTRACT, 2);
         assert_eq!(ms(&r, "/lidar"), Some(5.0));
@@ -3161,6 +3273,91 @@ overrides:
             "{:?}",
             missing(&r, "/brake")
         );
+    }
+
+    /// #336: `brake` and `steer` as measured in #294, where `steer` can run
+    /// while `brake`'s executor sets its timer.
+    #[test]
+    fn a_timer_can_be_set_late() {
+        let launch = r#"<launch>
+  <node pkg="p" exec="steer" name="steer"/>
+  <node pkg="p" exec="brake" name="brake"/>
+</launch>"#;
+        let contract = r#"
+nodes:
+  steer:
+    pub: { steer: {} }
+    paths: { work: { trigger: { timer: { rate: 90Hz } }, output: [steer], max_latency: 11ms } }
+  brake:
+    pub: { brake: {} }
+    paths: { work: { trigger: { timer: { rate: 77Hz } }, output: [brake], max_latency: 12ms } }
+topics:
+  steer: { type: std_msgs/msg/Header, pub: [steer/steer] }
+  brake: { type: std_msgs/msg/Header, pub: [brake/brake] }
+"#;
+        let plan = |place: &str| {
+            format!(
+                "target: posix\npriority_assignment: manual\n\
+                 resources: {{ rt_priority_band: {{ min: 10, max: 40 }} }}\noverrides:\n  \
+                 steer: {{ sched_class: SCHED_FIFO, priority: 40, {place}, budget: 4.8ms }}\n  \
+                 brake: {{ sched_class: SCHED_FIFO, priority: 39, {place}, budget: 4.8ms }}\n"
+            )
+        };
+        let zero = "  timer_sleep: { longest: 0us, source: test }\n";
+        let with = |term: &str, place: &str| {
+            assert!(QUIET.contains(zero));
+            let host = [
+                hosts::model("6.8.0-rt", true, -1),
+                QUIET.replace(zero, term),
+            ];
+            let host: Vec<&str> = host.iter().map(String::as_str).collect();
+            run(launch, contract, &plan(place), &host, false)
+        };
+        let stated = "  timer_sleep: { longest: 20us, source: measured }\n";
+        let near = |r: &Responses, n: &str, want: f64| {
+            let got = ms(r, n).unwrap();
+            assert!((got - want).abs() < 1e-6, "{n}: {got}, not {want}");
+        };
+
+        // Until 2026-12-26: 9.6 ms, which 36 measured runs passed.
+        let before = with(zero, "core: 2");
+        near(&before, "/brake", 9.6);
+        let late = |r: &Responses| {
+            let mut d = r.diagnostics().into_iter();
+            d.any(|d| d.rule_id == "response-time" && d.path.contains("brake"))
+        };
+        assert!(!late(&before));
+        assert!(!before.cases.is_empty());
+
+        let r = with(stated, "core: 2");
+        near(&r, "/steer", 4.82);
+        near(&r, "/brake", 14.42);
+        let text = r.render();
+        assert!(
+            text.contains("a timer set late by more urgent work (measured) 4.82 ms"),
+            "{text}"
+        );
+        assert!(
+            text.contains("the timer of /brake/work can be set late"),
+            "{text}"
+        );
+        assert!(r.cases.is_empty(), "no proof covers it yet");
+        assert!(late(&r), "14.42 ms is past the limit of 12 ms");
+
+        // Not stated: named, for the node below it too, and left out of what
+        // is known.
+        let r = with("", "core: 2");
+        for n in ["/steer", "/brake"] {
+            let m = missing(&r, n);
+            assert!(m.iter().any(|m| m.contains("terms.timer_sleep")), "{m:?}");
+        }
+
+        // On a set of CPUs of their own: `steer` alone never fills both.
+        near(&with(zero, "cpus: [1, 2]"), "/brake", 4.8);
+        near(&with(stated, "cpus: [1, 2]"), "/brake", 4.82);
+        let unstated = with("", "cpus: [1, 2]");
+        let m = missing(&unstated, "/brake");
+        assert!(m.iter().any(|m| m.contains("terms.timer_sleep")), "{m:?}");
     }
 
     /// The kernel's release latency (timerlat) is release jitter, not blocking:

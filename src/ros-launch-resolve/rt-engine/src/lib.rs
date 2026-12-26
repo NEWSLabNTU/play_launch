@@ -42,6 +42,41 @@
 //! busy, and one more round of blocking with it, since the CPU may go idle.
 //! Both ways of counting are right, and each verdict takes the shorter window.
 //!
+//! **A timer set late** ([`analyse_timers`], #336). An executor sleeps until its
+//! next timer by reading the clock, taking the time that is left, and waiting for
+//! that long. More urgent work between the reading and the wait makes the thread
+//! wait that much past the timer's time. The thread is running as it reads the
+//! clock, so no more urgent work is left then, and with `s` the CPU time from the
+//! reading to the wait, the two are apart by at most the least `w` with
+//!
+//! ```text
+//! w = s + blocking + sum over the other threads' callbacks and loads
+//!                    at this priority or above of eta(w) * C
+//! ```
+//!
+//! A more urgent callback that the thread's own messages release is counted
+//! apart. The thread sends nothing on its way to the wait, so what comes then was
+//! sent before the clock was read and still on its way: with `J` its release
+//! jitter, which holds the sender's response and the way, at most `eta(1)`
+//! releases, however long `w` is.
+//!
+//! That is release jitter of the thread's timers: it delays their own callbacks
+//! and brings two of their releases closer together for every thread below. A
+//! section of 0 is an executor that waits until a point in time, which is never
+//! late this way.
+//!
+//! With that much jitter a thread's next timer can fall into the window of the
+//! last, and the window is then far longer than any one response. So where a
+//! thread has one callback, its runs are counted one by one: with `w_q` the
+//! window that holds `q + 1` of its own runs, `J` its other jitter and `l` how
+//! late it sets its timer, run `q` ends within
+//!
+//! ```text
+//! w_q + l - max(0, q * T - J)
+//! ```
+//!
+//! of its timer's time, for every `q` until a window ends before the next run.
+//!
 //! **Missing is not zero.** A result that lacks a fact is [`Outcome::Unbounded`]
 //! and names every one. The window that the known facts alone give is carried
 //! beside it for a reader; it bounds nothing.
@@ -74,6 +109,12 @@ pub const STREAMS: usize = 64;
 
 /// Steps of one window search before it is taken as one that never closes.
 const STEPS: u32 = 1_000_000;
+
+/// Runs of one callback counted one by one before only the window is used.
+const RUNS: u64 = 1_000;
+
+/// Periods a timer can be set late before that is taken as never settling.
+const LATEST: Ns = 4;
 
 /// Rounds in which response times may still raise each other.
 const ROUNDS: usize = 200;
@@ -314,6 +355,27 @@ fn window(sources: &[Source]) -> Option<Ns> {
     None
 }
 
+/// What each source adds to a window of this length, largest first.
+fn shares_in(sources: Vec<Source>, window: Ns) -> Vec<Share> {
+    let mut shares: BTreeMap<String, Share> = BTreeMap::new();
+    for s in sources {
+        let (work, times) = match s.arrival {
+            Some(_) => s.released(window).unwrap_or((s.cost, 1)),
+            None => (0, 1),
+        };
+        let share = shares.entry(s.name.clone()).or_insert(Share {
+            name: s.name,
+            times: 0,
+            total: 0,
+        });
+        share.times += times;
+        share.total += s.once + work;
+    }
+    let mut shares: Vec<Share> = shares.into_values().filter(|s| s.total > 0).collect();
+    shares.sort_by_key(|s| std::cmp::Reverse(s.total));
+    shares
+}
+
 /// Whose window it is: a callback of a ranked thread, or a whole thread.
 #[derive(Clone, Copy)]
 struct Level {
@@ -366,7 +428,7 @@ struct Known {
 
 /// How a callback's releases look from outside its CPU's busy window, and the
 /// facts its producers lack.
-#[derive(Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 struct Seen {
     arrivals: Vec<Fact<Arrival>>,
     missing: BTreeSet<String>,
@@ -376,6 +438,19 @@ struct System<'a> {
     cores: &'a [Core],
     /// Core, thread and callback of a name.
     at: HashMap<&'a str, (usize, usize, usize)>,
+}
+
+/// Core, thread and callback of each name.
+fn places(cores: &[Core]) -> HashMap<&str, (usize, usize, usize)> {
+    let mut at = HashMap::new();
+    for (c, core) in cores.iter().enumerate() {
+        for (t, thread) in core.threads.iter().enumerate() {
+            for (i, cb) in thread.callbacks.iter().enumerate() {
+                at.insert(cb.name.as_str(), (c, t, i));
+            }
+        }
+    }
+    at
 }
 
 fn known_blocking(core: &Core) -> Ns {
@@ -639,6 +714,141 @@ impl<'a> System<'a> {
         (known, missing)
     }
 
+    /// The longest that `times` pieces of `cost` CPU time of a thread take when nothing at its priority
+    /// or above is left as it starts, as far as the facts are known. `None` where
+    /// that work never leaves the CPU free. `sends`: the thread's own messages
+    /// can be sent meanwhile.
+    fn takes(
+        &self,
+        core: usize,
+        thread: usize,
+        (name, times, cost): (&str, u64, Ns),
+        sends: bool,
+        outside: &HashMap<&'a str, Seen>,
+    ) -> Option<(Ns, Vec<Source>)> {
+        let here = &self.cores[core];
+        let me = &here.threads[thread];
+        let source = |name: &str, once, cost, arrival, also| Source {
+            name: name.to_string(),
+            once,
+            cost,
+            arrival,
+            also,
+        };
+        // Its own runs are no arrival: that many, whatever the window.
+        let own = Source {
+            arrival: Some(Arrival {
+                period: Ns::MAX,
+                jitter: 0,
+            }),
+            ..source(name, 0, cost.checked_mul(times)?, None, vec![])
+        };
+        let mut sources = vec![own];
+        for b in &here.blocking {
+            if let Fact::Known(once) = b.longest {
+                sources.push(source(&b.name, once, 0, None, vec![]));
+            }
+        }
+        for l in &here.loads {
+            if let (true, Fact::Known((cost, a))) =
+                (l.above.is_none_or(|p| p >= me.priority), &l.work)
+            {
+                sources.push(source(&l.name, 0, *cost, Some(*a), l.also.clone()));
+            }
+        }
+        for (_, t) in here
+            .threads
+            .iter()
+            .enumerate()
+            .filter(|(i, t)| *i != thread && t.priority >= me.priority)
+        {
+            for c in &t.callbacks {
+                let Fact::Known(cost) = c.cost else { continue };
+                for (a, _) in late(outside, &c.name) {
+                    let Fact::Known(a) = a else { continue };
+                    if !sends && self.follows(c, (core, thread)) {
+                        let once = a.eta(1)?.checked_mul(cost)?;
+                        sources.push(source(&c.name, once, 0, None, vec![]));
+                    } else {
+                        sources.push(source(&c.name, 0, cost, Some(a), vec![]));
+                    }
+                }
+            }
+        }
+        Some((window(&sources)?, sources))
+    }
+
+    /// Whether every release of `c` comes from a run of `thread`, by one message
+    /// or through other callbacks.
+    fn follows(&self, c: &'a Callback, thread: (usize, usize)) -> bool {
+        let mut c = c;
+        // No longer than there are callbacks, or it is a cycle.
+        for _ in 0..self.at.len() {
+            let [Release::After { callback, .. }] = c.releases.as_slice() else {
+                return false;
+            };
+            let Some(&(core, t, _)) = self.at.get(callback.as_str()) else {
+                return false;
+            };
+            if (core, t) == thread {
+                return true;
+            }
+            let Some(before) = self.callback(callback) else {
+                return false;
+            };
+            c = before;
+        }
+        false
+    }
+
+    /// The longest from its timer's time to the end of a run of the thread's one
+    /// callback, whose timer it can set `late` too late: run by run. A response
+    /// counts from the instant the timer was due, not from when the thread was
+    /// released, and the first run is released as the window starts. So it was
+    /// due at most `late` before that, and run `q` no earlier than `q` periods
+    /// less the other jitter after the first. The textbook form counts from the
+    /// nominal release and takes `q * T - J` off with no floor. `None` where the thread has more, or a run does not end in its `window`.
+    fn run_by_run(
+        &self,
+        core: usize,
+        thread: usize,
+        window: Ns,
+        late: Ns,
+        outside: &HashMap<&'a str, Seen>,
+    ) -> Option<(Ns, Vec<Share>)> {
+        let [c] = self.cores[core].threads[thread].callbacks.as_slice() else {
+            return None;
+        };
+        let (Fact::Known(cost), [Release::Every(Fact::Known(a))]) = (&c.cost, &c.releases[..])
+        else {
+            return None;
+        };
+        let other = a.jitter.saturating_sub(late);
+        let mut longest: Option<(Ns, Vec<Share>)> = None;
+        for q in 0..RUNS {
+            let (w, sources) =
+                self.takes(core, thread, (c.name.as_str(), q + 1, *cost), true, outside)?;
+            if w > window {
+                return None;
+            }
+            let after = q.checked_mul(a.period)?;
+            let end = w
+                .saturating_add(late)
+                .saturating_sub(after.saturating_sub(other));
+            if longest.as_ref().is_none_or(|(l, _)| end > *l) {
+                let mut shares = shares_in(sources, w);
+                for s in shares.iter_mut().filter(|s| s.name == c.name) {
+                    s.times = q + 1;
+                }
+                longest = Some((end, shares));
+            }
+            if w <= after.checked_add(a.period)?.saturating_sub(a.jitter) {
+                return longest;
+            }
+        }
+        None
+    }
+
     fn verdict(&self, level: Level, outside: &HashMap<&'a str, Seen>) -> (Outcome, Vec<Share>) {
         let (found, (sources, missing)) = [true, false]
             .map(|by_source| self.sources(level, outside, by_source))
@@ -646,22 +856,7 @@ impl<'a> System<'a> {
             .into_iter()
             .min_by_key(|(found, (_, missing))| (!missing.is_empty(), found.is_none(), *found))
             .expect("two");
-        let mut shares: BTreeMap<String, Share> = BTreeMap::new();
-        for s in sources {
-            let (work, times) = match s.arrival {
-                Some(_) => s.released(found.unwrap_or(1)).unwrap_or((s.cost, 1)),
-                None => (0, 1),
-            };
-            let share = shares.entry(s.name.clone()).or_insert(Share {
-                name: s.name,
-                times: 0,
-                total: 0,
-            });
-            share.times += times;
-            share.total += s.once + work;
-        }
-        let mut shares: Vec<Share> = shares.into_values().filter(|s| s.total > 0).collect();
-        shares.sort_by_key(|s| std::cmp::Reverse(s.total));
+        let shares = shares_in(sources, found.unwrap_or(1));
         (
             match (found, missing.is_empty()) {
                 (None, _) => Outcome::Overloaded,
@@ -686,6 +881,184 @@ pub struct Analysis {
     /// The period and jitter of each callback that one stream releases by a
     /// message, where nothing about it is missing.
     messages: HashMap<String, Arrival>,
+    /// Every callback's releases as seen from outside its CPU's window.
+    outside: HashMap<String, Seen>,
+}
+
+/// What [`analyse_timers`] found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Timed {
+    /// The cores with how late each timer can be set in its release jitter:
+    /// what the verdicts are about.
+    pub cores: Vec<Core>,
+    /// Each response is timed from when the thread is released: see
+    /// [`Timed::from_timer`].
+    pub analysis: Analysis,
+    /// How late each timer's thread can set it, by callback, where it can.
+    pub late: BTreeMap<String, Ns>,
+    /// The longest from a timer's time to the end of its run, by callback,
+    /// where its runs were counted one by one.
+    ends: BTreeMap<String, (Ns, Vec<Share>)>,
+}
+
+impl Timed {
+    /// `verdict`'s response `x` and what makes it, timed from the callback's
+    /// timer instead of its release. How late the timer is set is not in the
+    /// shares. The same for a callback that no timer set late releases.
+    pub fn from_timer(&self, verdict: &Verdict, x: Ns) -> (Ns, Vec<Share>) {
+        let shares = || verdict.shares.clone();
+        let Some(late) = self.late.get(&verdict.callback) else {
+            return (x, shares());
+        };
+        let whole = x.saturating_add(*late);
+        match self.ends.get(&verdict.callback) {
+            Some((end, run)) if *end < whole => (*end, run.clone()),
+            _ => (whole, shares()),
+        }
+    }
+}
+
+/// [`analyse`], where the callbacks named in `timers` are released by a timer
+/// their executor sleeps for (#336). `section`: the most CPU time an executor
+/// takes from reading the clock to the start of its wait, or 0 where it waits
+/// until a point in time. Without it no thread at or below one with a timer has
+/// a bound.
+pub fn analyse_timers(cores: &[Core], timers: &BTreeSet<String>, section: &Fact<Ns>) -> Timed {
+    let mut stated = cores.to_vec();
+    let mut threads = Vec::new();
+    for (c, core) in stated.iter_mut().enumerate() {
+        for (t, thread) in core.threads.iter_mut().enumerate() {
+            if thread.callbacks.iter().any(|cb| timers.contains(&cb.name)) {
+                threads.push((c, t));
+                if let Fact::Missing(what) = section {
+                    thread.missing.push(what.clone());
+                }
+            }
+        }
+    }
+    let s = match section {
+        Fact::Known(s) => *s,
+        // Left out of what is known, like every fact that is missing.
+        Fact::Missing(_) => 0,
+    };
+    // The shortest period of each thread's timers.
+    let shortest: Vec<Ns> = threads
+        .iter()
+        .map(|&(c, t)| {
+            let mine = stated[c].threads[t].callbacks.iter();
+            mine.filter(|cb| timers.contains(&cb.name))
+                .flat_map(|cb| &cb.releases)
+                .filter_map(|r| match r {
+                    Release::Every(Fact::Known(a)) => Some(a.period),
+                    _ => None,
+                })
+                .min()
+                .unwrap_or(Ns::MAX)
+        })
+        .collect();
+    let none = BTreeSet::new();
+    let mut late = vec![0; threads.len()];
+    let mut settling = vec![true; threads.len()];
+    let mut round = 0;
+    loop {
+        let mut timed = stated.clone();
+        for (&(c, t), late) in threads.iter().zip(&late) {
+            for cb in &mut timed[c].threads[t].callbacks {
+                if !timers.contains(&cb.name) {
+                    continue;
+                }
+                for r in &mut cb.releases {
+                    if let Release::Every(Fact::Known(a)) = r {
+                        a.jitter = a.jitter.saturating_add(*late);
+                    }
+                }
+            }
+        }
+        let analysis = analyse_with(&timed, if s == 0 { &none } else { timers });
+        let system = System {
+            cores: &timed,
+            at: places(&timed),
+        };
+        let outside: HashMap<&str, Seen> = analysis
+            .outside
+            .iter()
+            .map(|(n, s)| (n.as_str(), s.clone()))
+            .collect();
+        // Never less than the round before, so the search ends. A thread below
+        // work that never leaves the CPU free has no bound anyway.
+        let next: Vec<Ns> = threads
+            .iter()
+            .zip(&late)
+            .enumerate()
+            .map(|(i, (&(c, t), before))| {
+                if s == 0 || !settling[i] {
+                    return 0;
+                }
+                let w = system.takes(c, t, ("", 1, s), false, &outside);
+                w.map_or(*before, |(w, _)| w.max(*before))
+            })
+            .collect();
+        if next == late {
+            let ends = threads
+                .iter()
+                .zip(&late)
+                .filter_map(|(&(c, t), late)| {
+                    let name = &timed[c].threads[t].callbacks[0].name;
+                    let window = match &analysis.verdicts[c]
+                        .iter()
+                        .find(|v| v.callback == *name)?
+                        .outcome
+                    {
+                        Outcome::Bounded(x) => *x,
+                        Outcome::Unbounded { known, .. } => (*known)?,
+                        Outcome::Overloaded => return None,
+                    };
+                    let end = system.run_by_run(c, t, window, *late, &outside)?;
+                    Some((name.clone(), end))
+                })
+                .collect();
+            let late = threads
+                .iter()
+                .zip(&late)
+                .filter(|(_, late)| **late > 0)
+                .flat_map(|(&(c, t), late)| {
+                    let mine = timed[c].threads[t].callbacks.iter();
+                    mine.filter(|cb| timers.contains(&cb.name))
+                        .map(|cb| (cb.name.clone(), *late))
+                })
+                .collect();
+            return Timed {
+                cores: timed,
+                analysis,
+                late,
+                ends,
+            };
+        }
+        // A timer set periods late never settles, or not at a bound worth
+        // having. Its thread has none then, and what it delays is told so.
+        let lost: Vec<usize> = (0..threads.len())
+            .filter(|&i| {
+                next[i] > shortest[i].saturating_mul(LATEST)
+                    || (round > ROUNDS && next[i] != late[i])
+            })
+            .collect();
+        round += 1;
+        late = next;
+        if !lost.is_empty() {
+            for i in lost {
+                let (c, t) = threads[i];
+                let thread = &mut stated[c].threads[t];
+                thread.missing.push(format!(
+                    "how late {}'s timer can be set: by more than {LATEST} of its periods, or never \
+                     settled",
+                    thread.name
+                ));
+                settling[i] = false;
+            }
+            late.fill(0);
+            round = 0;
+        }
+    }
 }
 
 impl Analysis {
@@ -743,14 +1116,14 @@ impl Analysis {
 /// Analyse the CPUs of one system together, since a message released on one
 /// can release a callback on another.
 pub fn analyse(cores: &[Core]) -> Analysis {
-    let mut at = HashMap::new();
-    for (c, core) in cores.iter().enumerate() {
-        for (t, thread) in core.threads.iter().enumerate() {
-            for (i, cb) in thread.callbacks.iter().enumerate() {
-                at.insert(cb.name.as_str(), (c, t, i));
-            }
-        }
-    }
+    analyse_with(cores, &BTreeSet::new())
+}
+
+/// [`analyse`], where how late the messages of the callbacks in `timers` are
+/// comes from their runs one by one: their own release jitter makes the window
+/// longer than any one of them.
+fn analyse_with(cores: &[Core], timers: &BTreeSet<String>) -> Analysis {
+    let at = places(cores);
     let system = System { cores, at };
     let mut known: HashMap<&str, Known> = HashMap::new();
     let mut outside: HashMap<&str, Seen> = HashMap::new();
@@ -792,7 +1165,18 @@ pub fn analyse(cores: &[Core]) -> Analysis {
         let next: HashMap<&str, Known> = names
             .flatten()
             .zip(verdicts.iter().flatten())
-            .map(|(c, v)| (c.name.as_str(), Known::of(&v.outcome)))
+            .map(|(c, v)| {
+                let mut known = Known::of(&v.outcome);
+                let &(core, thread, _) = &system.at[c.name.as_str()];
+                if timers.contains(&c.name)
+                    && !known.overloaded
+                    && let Some((run, _)) =
+                        system.run_by_run(core, thread, known.window, 0, &next_outside)
+                {
+                    known.window = known.window.min(run);
+                }
+                (c.name.as_str(), known)
+            })
             .collect();
         if next == known && next_outside == outside {
             if settled || outside.values().all(|s| !s.arrivals.is_empty()) {
@@ -865,10 +1249,15 @@ pub fn analyse(cores: &[Core]) -> Analysis {
             _ => None,
         })
         .collect();
+    let outside = outside
+        .into_iter()
+        .map(|(name, seen)| (name.to_string(), seen))
+        .collect();
     Analysis {
         verdicts,
         work,
         messages,
+        outside,
     }
 }
 

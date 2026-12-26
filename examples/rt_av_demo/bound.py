@@ -75,6 +75,7 @@ topics:
     (where / "t.system.posix.yaml").write_text("\n".join(plan) + "\n")
     (where / "terms.yaml").write_text("""terms:
   kernel_blocking: { longest: 500us, source: assumed }
+  timer_sleep: { longest: 100us, source: assumed }
   interrupts: { cost: 100us, period: 10ms, source: assumed }
   middleware_threads: { cost: 300us, period: 10ms, source: assumed }
   middleware_locks: { longest: 50us, source: assumed }

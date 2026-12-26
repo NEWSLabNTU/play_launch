@@ -28,6 +28,7 @@ fn random_set(r: &mut Random) -> (u32, Vec<Task>) {
                         r.below(period / 3)
                     },
                 }),
+                section: None,
             }
         })
         .collect();
@@ -173,6 +174,9 @@ struct Partition {
     /// What the middleware's thread spends on a message of each reservation
     /// that one releases, and that thread's priority.
     receive: Vec<Option<(Ns, u64)>>,
+    /// Timers release the runs, and each executor ends a run with this much
+    /// CPU time from reading the clock to its wait (#336). 0: none does.
+    section: Ns,
 }
 
 fn random_partition(r: &mut Random) -> Partition {
@@ -229,6 +233,7 @@ fn random_partition(r: &mut Random) -> Partition {
     Partition {
         cpus,
         receive: vec![None; set.len()],
+        section: 0,
         set,
         interrupts,
         late,
@@ -412,6 +417,8 @@ fn simulate_reservations(p: &Partition, dense: bool, length: Ns, r: &mut Random)
             }
         }
     }
+    // When each thread read the clock for its next timer.
+    let mut read: Vec<Option<Ns>> = vec![None; set.len()];
     let mut kernel = vec![Kernel::default(); set.len()];
     let mut todo: Vec<Ns> = vec![0; set.len()];
     // Of each CPU: interrupt time left, and which run it holds.
@@ -531,11 +538,21 @@ fn simulate_reservations(p: &Partition, dense: bool, length: Ns, r: &mut Random)
             if busy[c] > 0 {
                 busy[c] -= 1;
             } else if let Some(i) = holds[c] {
+                if p.section > 0 && todo[i] <= p.section && read[i].is_none() {
+                    read[i] = Some(now);
+                }
                 kernel[i].left -= 1;
                 todo[i] -= 1;
                 if todo[i] == 0 {
                     let (at, _) = runs[i].pop_front().unwrap();
                     longest[i] = longest[i].max(now + 1 - at);
+                    // A timer not due as the clock was read is waited for by
+                    // the time left then.
+                    if let (Some(read), Some(next)) = (read[i].take(), runs[i].front_mut())
+                        && next.1 > read
+                    {
+                        next.1 += now + 1 - read;
+                    }
                     // The next run may wait already: the thread goes on.
                     if runs[i].front().is_some_and(|&(_, at)| at <= now + 1) {
                         todo[i] = known(&set[i]).0;
@@ -699,4 +716,51 @@ fn the_attack_on_messages_notices_every_part_of_the_wait_left_out() {
         });
         assert!(noticed, "leaving out {what} went unnoticed");
     }
+}
+
+/// Timers release the runs (#336): the executor reads the clock near the end of
+/// one and sets the next late by what stops it before it waits, a spent budget
+/// included.
+fn with_timers(r: &mut Random) -> Partition {
+    let mut p = random_partition(r);
+    p.section = 1 + r.below(3);
+    for s in &mut p.set {
+        s.release_delay = p.late;
+        // Some timers leave more than a reservation's deadline between runs.
+        if let (Fact::Known(a), 0) = (&mut s.arrival, r.below(2)) {
+            a.period += s.deadline + 2 * p.late + a.jitter;
+        }
+        // The section is part of a run.
+        s.runtime = s.runtime.max(p.section);
+        s.cost = Fact::Known(s.runtime);
+    }
+    p
+}
+
+#[test]
+fn no_reservation_that_sets_its_timer_late_ends_after_its_bound() {
+    let told = |p: &Partition| {
+        let mut p = p.clone();
+        for s in &mut p.set {
+            s.release_delay += s.set_late(Some(p.section), p.late).unwrap();
+        }
+        Some(p)
+    };
+    let (checked, over, near) = attack_reservations(1..8_000, with_timers, told);
+    eprintln!("{checked:?} checked, over by {over}, {near} near");
+    assert_eq!(over, 0, "a response exceeded its bound by {over}");
+    assert!(checked[1..].iter().all(|&n| n > 300), "{checked:?}");
+    // The timer taken as always set on time.
+    let (_, over, _) = attack_reservations(1..8_000, with_timers, |p| Some(p.clone()));
+    assert!(over > 0, "leaving it out went unnoticed");
+    // A spent budget inside the section left out.
+    let own = |p: &Partition| {
+        let mut p = p.clone();
+        for s in &mut p.set {
+            s.release_delay += s.deadline + p.late;
+        }
+        Some(p)
+    };
+    let (_, over, _) = attack_reservations(1..8_000, with_timers, own);
+    eprintln!("a deadline alone: over by {over}");
 }

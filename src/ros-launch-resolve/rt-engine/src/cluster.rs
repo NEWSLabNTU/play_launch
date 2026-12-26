@@ -26,6 +26,17 @@
 //! approximates global scheduling: every bound carries that premise
 //! ([`GLOBAL_FP_PREMISE`]).
 //!
+//! A thread released by a timer can set it late (#336, the crate's
+//! documentation). From the clock's reading to the wait it is one more run of
+//! `s` CPU time, delayed as above:
+//!
+//! ```text
+//! w = s + floor( (1/m) * sum over more urgent i of min(W_i(w), w - s + 1) )
+//! ```
+//!
+//! `w` is added to the thread's release jitter, and to its response time, which
+//! counts from the timer's own time.
+//!
 //! **Global EDF reservations** ([`global_edf`]): `SCHED_DEADLINE` threads in a
 //! root-domain partition of `m` CPUs. Each reservation (runtime `Q`, deadline
 //! `D`, period `P`) is a server that the kernel schedules by earliest deadline
@@ -79,6 +90,25 @@
 //! test pays for it with `n * largest density * late / L`: that much more work
 //! can be left at the start of the window, for each of the `n` reservations.
 //!
+//! **A timer of a reserved thread** ([`Reservation::set_late`], #336). The time
+//! from the clock's reading to the wait is part of a run, so it is spent in the
+//! reservation. Where no two runs can be released less than `P` apart, each run
+//! has a server period of its own and ends within `D` of its release, and so
+//! does that section: the timer is at most `D` late. This holds with that
+//! delay itself counted, by induction from the first run, where
+//!
+//! ```text
+//! J + late + (D + late) <= T - P
+//! ```
+//!
+//! Else the budget can run out inside the section. The clock was read in a
+//! server period, the next one starts within `P + late` of it with budget for
+//! what is left, and that ends by its deadline: at most `P + D + 2 * late`. One
+//! more budget is enough where the section fits the runtime. It does as a part of
+//! a run, whose cost has to, and [`Reservation::set_late`] refuses one stated
+//! longer. Nothing else of the thread spends that budget: its next run waits for
+//! the timer that is still being set.
+//!
 //! **A message for a reserved thread** ([`hand_over`], #263). Only a node's
 //! first thread is reserved. The middleware's thread that receives its messages
 //! has a fixed priority, below every reservation, so the message waits first.
@@ -121,6 +151,10 @@ pub struct Task {
     /// The most CPU time one run takes.
     pub cost: Fact<Ns>,
     pub arrival: Fact<Arrival>,
+    /// Where a timer releases it: the most CPU time from the executor's reading
+    /// of the clock to its wait (#336), or 0 where it waits until a point in
+    /// time.
+    pub section: Option<Fact<Ns>>,
 }
 
 /// A `SCHED_DEADLINE` reservation and the thread it serves.
@@ -136,6 +170,30 @@ pub struct Reservation {
     pub arrival: Fact<Arrival>,
     /// How long after that the thread can be released at the latest.
     pub release_delay: Ns,
+}
+
+impl Reservation {
+    /// How late the thread can set the timer that releases it, where the kernel
+    /// starts a run or gives a budget up to `late` after its time (#336).
+    /// `section` is the CPU time from reading the clock to the wait, where it is
+    /// stated. `None` where that is longer than the runtime, which could take
+    /// budgets without end, or where how often the thread runs is missing.
+    pub fn set_late(&self, section: Option<Ns>, late: Ns) -> Option<Ns> {
+        if section.is_some_and(|s| s > self.runtime) {
+            return None;
+        }
+        let Fact::Known(a) = self.arrival else {
+            return None;
+        };
+        let own = self.deadline.saturating_add(late);
+        let apart = a.jitter.saturating_add(late).saturating_add(own)
+            <= a.period.saturating_sub(self.period);
+        Some(if apart {
+            own
+        } else {
+            self.period.saturating_add(own).saturating_add(late)
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -167,8 +225,11 @@ fn facts(task: &Task) -> Result<(Ns, Arrival), Vec<String>> {
             None
         }
     };
+    if let Some(Fact::Missing(m)) = &task.section {
+        missing.push(m.clone());
+    }
     match (cost, arrival) {
-        (Some(c), Some(a)) => Ok((c, a)),
+        (Some(c), Some(a)) if missing.is_empty() => Ok((c, a)),
         _ => Err(missing),
     }
 }
@@ -211,6 +272,8 @@ pub fn global_fp(cpus: u32, tasks: &[Task]) -> Vec<Verdict> {
     let mut order: Vec<usize> = (0..tasks.len()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(tasks[i].priority));
     let mut response: Vec<Option<Result<Ns, Outcome>>> = vec![None; tasks.len()];
+    // How late each thread can set its timer.
+    let mut set_late: Vec<Ns> = vec![0; tasks.len()];
     for &k in &order {
         let t = &tasks[k];
         let mut missing = Vec::new();
@@ -227,11 +290,15 @@ pub fn global_fp(cpus: u32, tasks: &[Task]) -> Vec<Verdict> {
             }
             match facts(other) {
                 Err(m) => missing.extend(m),
-                Ok((c, a)) => match &response[i] {
-                    Some(Ok(r)) => above.push((c, a, *r)),
+                Ok((c, mut a)) => match &response[i] {
+                    Some(Ok(r)) => {
+                        a.jitter = a.jitter.saturating_add(set_late[i]);
+                        above.push((c, a, *r));
+                    }
                     // Equal priority: not yet analysed; its run is no longer
                     // than its deadline, which is its period, else nothing is
-                    // bounded.
+                    // bounded. The jitter counts in full either way, how late
+                    // it sets its timer included.
                     None => above.push((c, a, a.period.saturating_sub(a.jitter))),
                     Some(Err(_)) => unbounded_above = true,
                 },
@@ -253,7 +320,32 @@ pub fn global_fp(cpus: u32, tasks: &[Task]) -> Vec<Verdict> {
                 missing: dedup(missing),
                 known: None,
             },
-            Ok((c, a)) => solve(m, c, a, &above),
+            Ok((c, mut a)) => {
+                let late = match &t.section {
+                    // `facts` named a missing one.
+                    None | Some(Fact::Missing(_)) => Ok(0),
+                    Some(Fact::Known(0)) => Ok(0),
+                    Some(Fact::Known(s)) => {
+                        // One run of the section alone, however long it takes.
+                        let once = Arrival {
+                            period: HORIZON,
+                            jitter: 0,
+                        };
+                        match solve(m, *s, once, &above) {
+                            Outcome::Bounded(w) => Ok(w),
+                            o => Err(o),
+                        }
+                    }
+                };
+                match late {
+                    Ok(w) => {
+                        set_late[k] = w;
+                        a.jitter = a.jitter.saturating_add(w);
+                        solve(m, c, a, &above)
+                    }
+                    Err(o) => o,
+                }
+            }
         };
         response[k] = Some(match &outcome {
             Outcome::Bounded(r) => Ok(*r),
@@ -266,11 +358,12 @@ pub fn global_fp(cpus: u32, tasks: &[Task]) -> Vec<Verdict> {
     tasks
         .iter()
         .zip(response)
-        .map(|(t, r)| {
+        .zip(set_late)
+        .map(|((t, r), late)| {
             verdict(
                 t,
                 match r {
-                    Some(Ok(r)) => Outcome::Bounded(r),
+                    Some(Ok(r)) => Outcome::Bounded(r.saturating_add(late)),
                     Some(Err(o)) => o,
                     None => unreachable!("every task is analysed"),
                 },
@@ -515,6 +608,7 @@ mod tests {
             priority,
             cost: Fact::Known(cost),
             arrival: Fact::Known(Arrival { period, jitter: 0 }),
+            section: None,
         }
     }
 

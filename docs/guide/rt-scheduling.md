@@ -1371,6 +1371,7 @@ work (6.12 and later). The second holds what has to be measured there:
 ```yaml
 terms:
   kernel_release_latency: { longest: 80us, source: "rtla timerlat, 24 h" }
+  timer_sleep:        { longest: 90us, source: "measured on the target" }
   interrupts:         { cost: 60us, period: 10ms, source: "rtla osnoise" }
   middleware_threads: { cost: 200us, period: 10ms, source: "measured on the target" }
   # Charged once per job only under `protocol: ceiling` or `stack`:
@@ -1453,6 +1454,31 @@ callback waits that long for its own thread, and every callback above it may
 come that much closer together. Files that state it as `kernel_blocking`, its
 name before, are read the same way. (Charged once as blocking, as it was until
 2026-12-23, it missed the second part, so a bound could come out too low.)
+
+`timer_sleep` is about how a node waits for its next timer (#336). Its executor reads the
+clock, works out how much time is left, and then sleeps for that long. When a more urgent
+node runs between the reading and the sleep, the timer fires late by as long as that took.
+This holds for every executor that waits through `rcl_wait`: rclcpp's, rclpy's and
+play_launch's own. State the most CPU time the executor needs from the reading to the
+sleep. The delay itself is calculated from that and from the more urgent work on the CPU.
+It is added to the response time of the timer's callback, and counts for the less urgent
+nodes as release jitter.
+
+- On a laptop, a timer of 77 Hz below one of 90 Hz, both with 4.8 ms of work, has 14.42 ms
+  where it had 9.60 ms before. Real runs had passed the old number.
+- The executor's whole work between two callbacks is a safe value, since it holds the
+  reading and the sleep. The [study](../research/linux-rt-study.md#what-an-executor-costs-between-two-callbacks)
+  has figures for one laptop: 88 us with one node in the process, more with more nodes.
+- `0us` says that the executor sleeps until a point in time and not for a length of time.
+  Then there is no such delay. None of the three executors above does that.
+- A node that its own message can interrupt is late the same way: in a chain on one CPU, the
+  node that the message releases often is the more urgent one, and it runs before the first
+  one sleeps.
+- A timer that could be set more than four of its periods late has no bound.
+- Not stated, no timer's callback has a bound, and nor does any callback below it.
+- It can be given only with `--host` for now. The platform file's `measured` section has no
+  key for it, so the plan that `response_time` chooses does not count this delay.
+- A bound that holds this delay is *bounded, not proved*.
 
 `middleware_threads` is the CPU time of the nodes' own middleware threads (DDS
 receiving, events, logging) on a real-time CPU. They run at their node's
@@ -1638,9 +1664,27 @@ A reservation whose period equals its timer's has no room, so with a release lat
 `measured.posix.kernel_release_latency`, a reservation derived from the node's
 `max_latency` gets a deadline shorter by twice that, and the response time is within the
 limit. A latency given only with `--host` is not known when the plan is made, so then
-`check` reports the response time as past the limit by that much. The same holds where the
+`check` reports the response time as past the limit by that much. This is for a callback
+that a stated stream releases; a timer's is later, as follows. The same holds where the
 runtime would not fit the shorter deadline. (Until 2026-12-26 such a node had no bound at
 all, #263.)
+
+A timer's callback can start later still, since its executor sets the next timer inside
+the reservation (`timer_sleep` above). An earlier deadline can take the CPU in between, or
+the budget can run out. The timer is then late by at most
+
+```text
+deadline + release latency                   where two runs never come within a period
+period + deadline + 2 x release latency      otherwise
+```
+
+and that is a release delay in the sum above. The first line needs a timer whose period
+is longer than the reservation's by the deadline, twice the release latency and the
+timer's jitter. A reservation derived from the timer has the timer's own period, so it gets
+the second, and its response time is past the node's `max_latency` in nearly every plan.
+This needs no measured value and applies unless `timer_sleep` is stated as `0us`. One
+stated longer than the reservation's runtime leaves no bound. A timer's
+node that needs a tight bound is better off with `SCHED_FIFO`.
 
 Interrupts run above every reservation, so
 the test takes `m x m` times their largest share of one CPU, in windows from the shortest
