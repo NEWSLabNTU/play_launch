@@ -61,13 +61,14 @@ verdict-only.
 
 play_launch (constants: sweep `PERIOD` 10 ms, `monitor.rs:27`; `CPU_LIMIT` 2 ms
 a period, a sweep cut short carries over, `monitor.rs:31`; `drop::SETTLE_NS`
-1 s; a take whose publish is unread is held, at most 1 s):
+1 s, over a link whose clocks are not synchronised only; a take whose publish
+is unread is held, at most 1 s):
 
 | Trigger | Detection after the breach |
 |---|---|
 | Silence (outage, availability, outages, rate gaps, hazard silence, final element, reaction within) | the first sweep that **begins** after the breach, plus that sweep: at most one period plus one sweep, unbounded if sweeps keep being cut short; plus the hold, when a take waits for its publish |
 | An event that is itself the violation (late publish, arrival curve, source latency, creation count) | the ring wait: up to one period plus the sweep |
-| Loss (`lossless`) | emitted at `pub + max(1 s, the largest max_latency over the topic's subscribers)` plus a sweep, while the breach is `pub + max_latency` of the subscriber that lost it |
+| Loss (`lossless`) | per subscription, the first complete sweep that **begins** after `pub + max_latency + ε` of that subscriber, plus that sweep: at most one period plus one sweep after the breach (#33, #96). Over a link whose clocks are not synchronised, where only a sample never taken is lost, at `pub + max(1 s, max_latency)` plus a sweep |
 | Event chain `max_latency` | at the late output plus the ring wait; **a missing output is never reported** |
 | Feedback loop | at the end of the run only |
 
