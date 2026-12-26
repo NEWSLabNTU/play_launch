@@ -976,9 +976,11 @@ pub(crate) async fn play(
         );
         crate::execution::isolation::reconcile(
             &system_model,
+            container_mode,
             configured,
             recorded,
             runtime_config.isolation.is_empty(),
+            crate::cli::options::container_mode_given_explicitly(),
         )
     };
 
@@ -1391,16 +1393,27 @@ pub(crate) async fn play(
             }
             {
                 use crate::execution::callback_order;
+                // Each target container decided once.
+                let forking: HashMap<&str, bool> = load_node_contexts
+                    .iter()
+                    .map(|l| l.record.target_container_name.as_str())
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .map(|t| {
+                        let forks = crate::execution::isolation::target_forks(
+                            &system_model,
+                            t,
+                            &composable_processes,
+                        );
+                        (t, forks)
+                    })
+                    .collect();
                 let composables = load_node_contexts.iter().filter_map(|l| {
                     let fqn = l.model_fqn.as_deref()?;
                     let target = l.record.target_container_name.as_str();
                     let runs = if composable_processes.own_process(fqn) {
                         callback_order::Runs::Process
-                    } else if crate::execution::isolation::target_forks(
-                        &system_model,
-                        target,
-                        &composable_processes,
-                    ) {
+                    } else if forking.get(target).copied().unwrap_or(false) {
                         callback_order::Runs::ThreadOfForking
                     } else {
                         callback_order::Runs::Thread

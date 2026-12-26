@@ -362,11 +362,46 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
             independence_cpus = Some(crate::ros::independence::node_cpus(&derived.plan));
         }
         let containers = crate::ros::sched_loader::Containers::of(&dump, inputs.stock_containers);
+        // play_launch #49, #0062: `up --sched-apply strict` with no
+        // `--container-mode` runs such composables under `isolated`, which
+        // this check, run for the mode given, does not assume.
+        let composable_containers = crate::ros::sched_loader::composable_containers(&dump);
+        if inputs.composable_processes.none() {
+            let threads = crate::ros::sched_loader::composables_with_unapplied_task(
+                &derived,
+                &composable_containers,
+                &inputs.composable_processes,
+            );
+            if !threads.is_empty() {
+                crate::say_raw!(
+                    "note: {} composable(s) carry a task only a process of their own applies \
+                     ({}); a run with `--sched-apply strict` and no `--container-mode` forks \
+                     them (`isolated`), so check with `--container-mode isolated` to check \
+                     those processes\n",
+                    threads.len(),
+                    threads.join(", ")
+                );
+            }
+        }
+        // play_launch #49: a container that forks some composables runs the
+        // isolated manager, whose executor does not run by rank; its thread
+        // composables' callbacks are analysed in any order, as they run.
+        let unranked = crate::ros::sched_loader::threads_of_forking_containers(&index);
+        if !unranked.is_empty() {
+            crate::say_raw!(
+                "note: {} composable(s) run as threads of a container that forks others \
+                 (container.isolation), whose executor does not run callbacks by rank; \
+                 their response times are for callbacks in any order: {}\n",
+                unranked.len(),
+                unranked.join(", ")
+            );
+        }
         if inputs.explain {
             crate::ros::sched_loader::print_explain(&derived, resolved, Some(&index));
-            let note = crate::ros::sched_loader::render_composable_task_note(
+            let note = crate::ros::sched_loader::render_composable_task_note_for(
                 &derived,
-                &crate::ros::sched_loader::composable_containers(&dump),
+                &composable_containers,
+                &inputs.composable_processes,
             );
             if !note.is_empty() {
                 crate::say_raw!("{note}");

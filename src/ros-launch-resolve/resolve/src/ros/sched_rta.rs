@@ -4114,6 +4114,7 @@ topics:
             )),
         );
         assert_ne!(kind(&forked, "/detect"), Kind::Proved { row: "R8" });
+
         let mut r = ranked_plan(&plan);
         for node in ["/detect", "/brake"] {
             assert_eq!(kind(&r, node), Kind::Proved { row: "R8" }, "{node}");

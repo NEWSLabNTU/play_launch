@@ -176,14 +176,27 @@ pub fn target_forks(model: &SystemModel, target: &str, processes: &ComposablePro
 /// uses it, and says which composables it moves.
 pub fn reconcile(
     model: &SystemModel,
+    mode: ContainerMode,
     configured: ComposableProcesses,
     recorded: Option<ComposableProcesses>,
     configured_is_default: bool,
+    mode_given_explicitly: bool,
 ) -> ComposableProcesses {
     let Some(recorded) = recorded else {
         return configured;
     };
-    if configured_is_default {
+    // Containers that are not ours take no boundary at all.
+    if matches!(mode, ContainerMode::Stock | ContainerMode::CloneVm) {
+        tracing::warn!(
+            "container.isolation: the model records a boundary per composable, which \
+             --container-mode {} cannot give; every composable runs in its container's \
+             process",
+            crate::execution::sched_plan::container_mode_flag(mode)
+        );
+        return ComposableProcesses::None;
+    }
+    // An explicit `--container-mode` is the run's own answer, as a policy is.
+    if configured_is_default && !mode_given_explicitly {
         tracing::info!(
             "container.isolation: spawning each composable with the boundary its model \
              records"
@@ -200,8 +213,8 @@ pub fn reconcile(
         .collect();
     if !moved.is_empty() {
         tracing::warn!(
-            "container.isolation: this run's configuration gives {} composable(s) another \
-             boundary than the model was checked with, and is used: {}",
+            "container.isolation: this run's configuration or --container-mode gives {} \
+             composable(s) another boundary than the model was checked with, and is used: {}",
             moved.len(),
             moved.join(", ")
         );
@@ -383,14 +396,49 @@ mod tests {
         let recorded =
             || ComposableProcesses::Only(std::sync::Arc::new(|n: &str| n == "/perception/det"));
         // No policy of the run's own: the model's.
-        let got = reconcile(&m, ComposableProcesses::None, Some(recorded()), true);
+        let obs = ContainerMode::Observable;
+        let got = reconcile(
+            &m,
+            obs,
+            ComposableProcesses::None,
+            Some(recorded()),
+            true,
+            false,
+        );
         assert!(got.own_process("/perception/det"));
         assert!(!got.own_process("/perception/mon"));
-        // The run's own policy wins.
-        let got = reconcile(&m, ComposableProcesses::All, Some(recorded()), false);
+        // The run's own policy wins, and so does an explicit mode.
+        let got = reconcile(
+            &m,
+            obs,
+            ComposableProcesses::All,
+            Some(recorded()),
+            false,
+            false,
+        );
         assert!(got.own_process("/perception/mon"));
+        let iso = ContainerMode::Isolated;
+        let got = reconcile(
+            &m,
+            iso,
+            ComposableProcesses::All,
+            Some(recorded()),
+            true,
+            true,
+        );
+        assert!(got.own_process("/perception/mon"));
+        // `stock` drops a recorded policy.
+        let got = reconcile(
+            &m,
+            ContainerMode::Stock,
+            ComposableProcesses::None,
+            Some(recorded()),
+            true,
+            false,
+        );
+        assert!(got.none());
         // A model that records none leaves the run's.
-        assert!(reconcile(&m, ComposableProcesses::None, None, true).none());
+        assert!(reconcile(&m, obs, ComposableProcesses::None, None, true, false).none());
     }
 
     #[test]
