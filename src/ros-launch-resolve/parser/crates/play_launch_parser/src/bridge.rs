@@ -429,6 +429,7 @@ pub fn drain_produced(ctx: &mut LaunchContext) -> crate::exchange::Produced {
         declared_arguments: std::mem::take(ctx.captured_declarations_mut()),
         unsupported: ctx.take_unsupported_actions(),
         config_events: ctx.take_config_log(),
+        unresolved_packages: ctx.take_unresolved_packages(),
     }
 }
 

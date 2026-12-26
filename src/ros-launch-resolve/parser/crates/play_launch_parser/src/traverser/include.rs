@@ -67,6 +67,7 @@ impl LaunchTraverser {
     pub(crate) fn process_include(&mut self, include: &IncludeAction) -> Result<()> {
         // `IncludeLaunchDescription.execute` resolves the file BEFORE it sets
         // any argument.
+        let refs_since = self.context.unresolved_packages_len();
         let file_path_str = resolve_substitutions(&include.file, &self.context)
             .map_err(|e| ParseError::InvalidSubstitution(e.to_string()))?;
         self.include_line = include.line;
@@ -74,6 +75,7 @@ impl LaunchTraverser {
             include.line.and_then(|l| u32::try_from(l).ok()),
             include.arg_lines.iter().cloned().collect(),
         ));
+        self.pending_include_refs_since = Some(refs_since);
         self.process_include_target(&file_path_str, IncludeArgs::Subs(&include.args))
     }
 
@@ -84,11 +86,22 @@ impl LaunchTraverser {
     fn set_include_args(&mut self, args: IncludeArgs) -> Result<Vec<(String, String)>> {
         let mut out = Vec::new();
         let line = self.include_line.take();
+        let arg_lines = self.include_arg_lines.take().unwrap_or_default();
         match args {
             IncludeArgs::Subs(args) => {
                 for (key, value_subs) in args {
+                    let refs_since = self.context.unresolved_packages_len();
                     let value = resolve_substitutions(value_subs, &self.context)
                         .map_err(|e| ParseError::InvalidSubstitution(e.to_string()))?;
+                    // Collect mode (#386): a package this `<arg>` located was
+                    // asked for on the `<arg>`'s own line.
+                    if let Some(&arg_line) = arg_lines.get(key) {
+                        self.context.with_unresolved_packages(|refs| {
+                            for r in refs.iter_mut().skip(refs_since) {
+                                r.line.get_or_insert(arg_line);
+                            }
+                        });
+                    }
                     log::trace!("  Include arg: {} = {}", key, value);
                     self.context
                         .assign_configuration(key.clone(), value.clone(), "include", line);
@@ -116,8 +129,30 @@ impl LaunchTraverser {
         let file_path = Path::new(file_path_str);
         // Where this include was written (#220), if its frontend knows.
         let include_origin = self.pending_include_origin.take();
+        let refs_since = self.pending_include_refs_since.take();
+        // Handed to `set_include_args` right where it runs, so an include
+        // that fails before then leaves nothing behind for the next one.
+        let arg_lines = include_origin.as_ref().map(|(_, lines)| lines.clone());
 
         log::trace!("Processing include: {}", file_path_str);
+
+        // `--missing-packages collect` (#386): the path names a package that
+        // is not installed. Its subtree cannot be evaluated; say so on the
+        // reference that made the path, and go on.
+        if let Some(package) = self.context.placeholder_package(file_path_str) {
+            let package = package.to_string();
+            let line = include_origin.as_ref().and_then(|(line, _)| *line);
+            self.skip_include_of_missing_package(&package, refs_since, line);
+            log::warn!(
+                "Skipping include {file_path_str}: package '{package}' is not installed \
+                 (--missing-packages collect)"
+            );
+            // launch sets the include's arguments before it loads the file;
+            // they are set (and what they locate is recorded) all the same.
+            self.include_arg_lines = arg_lines.clone();
+            self.set_include_args(args)?;
+            return Ok(());
+        }
 
         // Validate the include path has a launch file extension
         validate_include_path(file_path, file_path_str)?;
@@ -201,6 +236,7 @@ impl LaunchTraverser {
             log::debug!("Including Python launch file: {}", resolved_path.display());
 
             let span_start = self.context.config_log_len();
+            self.include_arg_lines = arg_lines.clone();
             self.set_include_args(args)?;
 
             let py_file_name = resolved_path
@@ -302,6 +338,7 @@ impl LaunchTraverser {
         check_required_include_args(&required, &given, &resolved_path)?;
 
         let span_start = self.context.config_log_len();
+        self.include_arg_lines = arg_lines.clone();
         self.set_include_args(args)?;
 
         // Push a new scope for this include
@@ -357,6 +394,44 @@ impl LaunchTraverser {
         result
     }
 
+    /// Mark the reference that made an include's path a placeholder as
+    /// [`Skipped::Include`](crate::missing_packages::Skipped::Include): the
+    /// last value reference to `package` from the current file recorded since
+    /// `since` (the include's path was resolved after it). When there is none
+    /// — the path came from an argument set elsewhere — the include is a
+    /// reference of its own.
+    fn skip_include_of_missing_package(
+        &mut self,
+        package: &str,
+        since: Option<usize>,
+        line: Option<u32>,
+    ) {
+        use crate::missing_packages::{Skipped, UnresolvedPackageRef};
+        let file = self.context.current_file().map(|p| p.display().to_string());
+        self.context.with_unresolved_packages(|refs| {
+            let since = since.unwrap_or(refs.len()).min(refs.len());
+            let found = refs[since..]
+                .iter_mut()
+                .rev()
+                .find(|r| r.package == package && r.skipped == Skipped::Value && r.file == file);
+            match found {
+                Some(r) => {
+                    r.skipped = Skipped::Include;
+                    if line.is_some() {
+                        r.line = line;
+                    }
+                }
+                None => refs.push(UnresolvedPackageRef {
+                    package: package.to_string(),
+                    file,
+                    line,
+                    scope: None,
+                    skipped: Skipped::Include,
+                }),
+            }
+        });
+    }
+
     /// Stamp `scope_id` on every record and capture appended since `mark`
     /// that does not carry a scope yet. Innermost includes stamp first, so
     /// an entry already stamped belongs to a nested include and is kept.
@@ -379,6 +454,11 @@ impl LaunchTraverser {
         for cap in &mut self.context.captured_load_nodes_mut()[mark.captured_load_nodes..] {
             cap.scope_id.get_or_insert(scope_id);
         }
+        self.context.with_unresolved_packages(|refs| {
+            for r in refs.iter_mut().skip(mark.unresolved_packages) {
+                r.scope.get_or_insert(scope_id);
+            }
+        });
     }
 }
 

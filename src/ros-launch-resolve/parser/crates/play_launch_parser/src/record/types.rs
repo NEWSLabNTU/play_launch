@@ -437,6 +437,13 @@ pub struct RecordJson {
     /// Every change to the launch configurations, in order (phase 94).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub config_log: Vec<ConfigEvent>,
+    /// `--missing-packages collect` (#386): every package the launch tree
+    /// located and that is not installed, one entry per reference, in
+    /// resolve order. Non-empty means the record is PARTIAL — what depended
+    /// on these packages was skipped or holds a placeholder. Always empty in
+    /// the default mode, which fails instead.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unresolved_packages: Vec<crate::missing_packages::UnresolvedPackageRef>,
 }
 
 impl RecordJson {
@@ -451,6 +458,7 @@ impl RecordJson {
             scopes: Vec::new(),
             dropped_actions: Vec::new(),
             config_log: Vec::new(),
+            unresolved_packages: Vec::new(),
         }
     }
 

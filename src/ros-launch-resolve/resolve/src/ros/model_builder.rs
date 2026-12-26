@@ -167,6 +167,14 @@ fn scope_keys(dump: &LaunchDump) -> BTreeMap<usize, String> {
     keys
 }
 
+/// The model scope key (`structure.scopes`) of the file scope enclosing the
+/// dump's scope `scope_id` — what a node in that scope is keyed under
+/// (play_launch #386's unresolved-package report names scopes this way).
+pub fn file_scope_key(dump: &LaunchDump, scope_id: usize) -> Option<String> {
+    let fid = nearest_file_scope(dump, scope_id)?;
+    scope_keys(dump).remove(&fid)
+}
+
 /// Model scope key -> the dump's scope id, for the file scopes (phase 106
 /// export: an `<include>` needs the dump entry's path, arguments and
 /// namespace).

@@ -1,0 +1,11 @@
+launch:
+- include:
+    file: "$(find-pkg-share mp_present)/launch/present_only.launch.xml"
+- include:
+    file: "$(find-pkg-share mp_missing_yaml_launch)/launch/a.launch.yaml"
+- node:
+    pkg: demo_nodes_cpp
+    exec: talker
+    name: talker
+    param:
+    - from: "$(find-pkg-share mp_missing_yaml_params)/config/talker.yaml"

@@ -108,3 +108,40 @@ fn a_substitution_no_extension_exposes_is_refused() {
         "names the extension that failed: {e}"
     );
 }
+
+/// play_launch #386: a package an extension's substitution locates and that
+/// is not installed is recorded in the walk's collector (it was recorded on
+/// the Python half's own context and dropped), on the element's line. In the
+/// default mode it is an error, as before.
+#[test]
+fn a_missing_package_located_by_an_extension_is_collected() {
+    use play_launch_parser::{
+        ParseOptions,
+        missing_packages::{MissingPackages, PLACEHOLDER_ROOT, Skipped},
+        parse_launch_file_with_options,
+    };
+    extensions_importable();
+    let _guard = python_test_guard();
+    let path = fixture("missing_package.launch.xml");
+    let record = parse_launch_file_with_options(
+        &path,
+        HashMap::new(),
+        ParseOptions {
+            missing_packages: MissingPackages::Collect,
+            ..ParseOptions::default()
+        },
+    )
+    .unwrap_or_else(|e| panic!("{}: {e:#}", path.display()));
+    let refs = &record.unresolved_packages;
+    assert_eq!(refs.len(), 1, "{refs:#?}");
+    assert_eq!(refs[0].package, "mp_ext_missing");
+    assert_eq!(refs[0].skipped, Skipped::Value);
+    // The element's line: the `<node>`, whose `<param>` performed it.
+    assert_eq!(refs[0].line, Some(4));
+    assert_eq!(refs[0].file.as_deref(), path.to_str());
+    // The placeholder is in the value, and the record says why.
+    assert!(record.to_json().unwrap().contains(PLACEHOLDER_ROOT));
+
+    let err = parse_launch_file(&path, HashMap::new()).unwrap_err();
+    assert!(err.to_string().contains("mp_ext_missing"), "{err:#}");
+}

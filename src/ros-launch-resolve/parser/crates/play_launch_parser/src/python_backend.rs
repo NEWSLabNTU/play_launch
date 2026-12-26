@@ -63,6 +63,9 @@ pub trait PythonBackend: Send + Sync {
     /// (#0099). `args` are its arguments, already performed; `state` is the
     /// launch context it is performed in.
     ///
+    /// The value comes back with what the extension's lookups recorded in
+    /// `--missing-packages collect` mode (#386).
+    ///
     /// `Err` says what went wrong, and is `Unknown substitution type: <name>`
     /// when no extension exposes `name`. That is also the default, for a
     /// backend that cannot load extensions.
@@ -71,7 +74,7 @@ pub trait PythonBackend: Send + Sync {
         name: &str,
         args: &[String],
         state: crate::exchange::ContextState,
-    ) -> Result<String, String> {
+    ) -> Result<crate::exchange::Performed, String> {
         let _ = (args, state);
         Err(format!("Unknown substitution type: {name}"))
     }

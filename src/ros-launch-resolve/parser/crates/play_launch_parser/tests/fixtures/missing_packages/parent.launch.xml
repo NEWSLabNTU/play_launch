@@ -1,0 +1,14 @@
+<launch>
+  <arg name="use_extra" default="false"/>
+  <include file="$(find-pkg-share mp_present)/launch/present.launch.xml"/>
+  <include file="$(find-pkg-share mp_missing_launch)/launch/planning.launch.xml">
+    <arg name="vehicle" value="$(find-pkg-share mp_missing_arg)/config/vehicle.yaml"/>
+  </include>
+  <node pkg="demo_nodes_cpp" exec="talker" name="talker">
+    <param from="$(find-pkg-share mp_missing_params)/config/talker.yaml"/>
+  </node>
+  <group if="$(var use_extra)">
+    <include file="$(find-pkg-share mp_missing_conditional)/launch/extra.launch.xml"/>
+  </group>
+  <node pkg="mp_missing_node_pkg" exec="worker" name="worker"/>
+</launch>

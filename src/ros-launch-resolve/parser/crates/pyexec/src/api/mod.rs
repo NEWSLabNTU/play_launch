@@ -160,6 +160,16 @@ pub fn register_modules(py: Python) -> PyResult<()> {
     // What `crate::executor::ensure_mocks` looks for: these stand-ins, not
     // the real package, are what `sys.modules` holds.
     launch_mod.add("__play_launch_mock__", true)?;
+    // What the `ament_index_python` wrapper in `executor::ISOLATION_CODE`
+    // calls (#386).
+    launch_mod.add_function(wrap_pyfunction!(
+        utils::_play_launch_unresolved_package,
+        &launch_mod
+    )?)?;
+    launch_mod.add_function(wrap_pyfunction!(
+        utils::_play_launch_find_package,
+        &launch_mod
+    )?)?;
     launch_mod.add_class::<launch::LaunchDescription>()?;
 
     // Add SomeSubstitutionsType_types_tuple to launch module (for top-level imports)

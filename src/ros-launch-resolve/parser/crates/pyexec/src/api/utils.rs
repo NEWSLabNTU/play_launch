@@ -287,6 +287,56 @@ pub fn perform_some(context: &Bound<'_, PyAny>, obj: &Bound<'_, PyAny>) -> PyRes
     )))
 }
 
+/// `--missing-packages collect` (#386): record `package` as not installed,
+/// in the walk's context, and return its placeholder share directory. `None`
+/// outside collect mode (and outside a walk), where the caller raises as it
+/// always has.
+pub fn unresolved_package_share(package: &str) -> Option<String> {
+    play_launch_parser::bridge::try_with_launch_context(|ctx| {
+        ctx.record_missing_package(package)
+            .then(|| play_launch_parser::missing_packages::placeholder_share(package))
+    })
+    .flatten()
+}
+
+/// Whether `path` is a missing package's placeholder (#386) — only ever in
+/// `--missing-packages collect` mode, so the default mode treats no path
+/// specially.
+pub fn is_unresolved_placeholder(path: &str) -> bool {
+    play_launch_parser::bridge::try_with_launch_context(|ctx| {
+        ctx.placeholder_package(path).is_some()
+    })
+    .unwrap_or(false)
+}
+
+/// The `ament_index_python` stand-in's lookup (#386, collect mode with no
+/// ament_index_python importable): the parser's own, `AMENT_PREFIX_PATH`
+/// first. `None` when the package is not installed.
+#[pyfunction]
+pub fn _play_launch_find_package(package: &str, kind: &str) -> Option<String> {
+    use play_launch_parser::substitution::types::{find_package_prefix, find_package_share};
+    match kind {
+        "prefix" => find_package_prefix(package),
+        _ => find_package_share(package),
+    }
+}
+
+/// The `ament_index_python` wrapper's fallback (#386): for a package
+/// `ament_index` did not find, in collect mode, record it and return the
+/// placeholder share directory (`kind == "share"`) or install prefix
+/// (`"prefix"`). `None` otherwise, and the wrapper re-raises.
+#[pyfunction]
+pub fn _play_launch_unresolved_package(package: &str, kind: &str) -> Option<String> {
+    use play_launch_parser::missing_packages::{placeholder_prefix, placeholder_share};
+    play_launch_parser::bridge::try_with_launch_context(|ctx| {
+        ctx.record_missing_package(package).then(|| match kind {
+            "prefix" => placeholder_prefix(package),
+            _ => placeholder_share(package),
+        })
+    })
+    .flatten()
+}
+
 /// Resolve one substitution with the parser's own engine
 /// ([`play_launch_parser::substitution::types::Substitution::resolve`]) in
 /// the context the walk is in — the evaluator `$(...)` in XML and YAML goes

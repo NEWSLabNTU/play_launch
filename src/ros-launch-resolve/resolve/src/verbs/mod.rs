@@ -33,6 +33,7 @@ pub mod contract;
 pub mod dump;
 pub mod export;
 pub mod migrate;
+pub mod missing_packages;
 pub mod plot;
 pub mod resolve;
 
@@ -41,6 +42,7 @@ pub use check::CheckInputs;
 pub use contract::ContractEjectInputs;
 pub use dump::DumpInputs;
 pub use migrate::MigrateInputs;
+pub use missing_packages::MissingPackages;
 pub use plot::PlotInputs;
 pub use resolve::ResolveInputs;
 
@@ -281,28 +283,92 @@ pub async fn parse_to_launch_dump(
     launch_arguments: &[String],
     parser: ParserBackend,
 ) -> eyre::Result<(crate::ros::launch_dump::LaunchDump, std::path::PathBuf)> {
+    let parsed = parse_to_launch_dump_with(
+        package_or_path,
+        launch_file,
+        launch_arguments,
+        parser,
+        MissingPackages::Error,
+    )
+    .await?;
+    Ok((parsed.dump, parsed.launch_path))
+}
+
+/// What [`parse_to_launch_dump_with`] returns.
+pub struct ParsedLaunch {
+    pub dump: crate::ros::launch_dump::LaunchDump,
+    /// The resolved launch file path (used for provenance hashing).
+    pub launch_path: std::path::PathBuf,
+    /// `--missing-packages collect` (#386): every reference to a package
+    /// that is not installed. Non-empty means the dump is PARTIAL. Always
+    /// empty in the default mode, which fails instead.
+    pub unresolved_packages: Vec<missing_packages::UnresolvedPackageRef>,
+}
+
+/// [`parse_to_launch_dump`], with a choice of what a missing package does.
+/// Collect mode needs the Rust parser: stock `launch_ros`, which the Python
+/// parser runs, raises at the first one.
+pub async fn parse_to_launch_dump_with(
+    package_or_path: &str,
+    launch_file: Option<&str>,
+    launch_arguments: &[String],
+    parser: ParserBackend,
+    missing: MissingPackages,
+) -> eyre::Result<ParsedLaunch> {
+    if missing == MissingPackages::Collect && parser == ParserBackend::Python {
+        eyre::bail!(
+            "--missing-packages collect needs the Rust parser (`--parser rust`, the default): \
+             `--parser python` runs stock launch_ros, whose FindPackageShare raises at the \
+             first package that is not installed"
+        );
+    }
     let launch_path = resolve_launch_file(package_or_path, launch_file)?;
+    let mut unresolved_packages = Vec::new();
 
     let dump = match parser {
         ParserBackend::Rust => {
             let cli_args = parse_launch_arguments(launch_arguments);
-            let record = crate::verbs::parse_launch_file(&launch_path, cli_args).map_err(|e| {
-                // Verb- and binary-neutral: two CLIs share this, and
-                // every verb that reaches it accepts `--parser`.
-                let _ = launch_file;
-                // A file the launch tree names and that does not exist is a
-                // bad launch file; the other parser fails on it too (#0088).
-                if e.is_missing_file() {
-                    return eyre::eyre!("Rust parser error while parsing {package_or_path}: {e}");
-                }
-                eyre::eyre!(
-                    "Rust parser error while parsing {package_or_path}: {e}\n\n\
+            let options = play_launch_parser::ParseOptions {
+                missing_packages: missing,
+                ..play_launch_parser::ParseOptions::default()
+            };
+            let mut record =
+                crate::verbs::parse_launch_file_with_options(&launch_path, cli_args, options)
+                    .map_err(|e| {
+                        // Verb- and binary-neutral: two CLIs share this, and
+                        // every verb that reaches it accepts `--parser`.
+                        let _ = launch_file;
+                        // A file the launch tree names and that does not exist is a
+                        // bad launch file; the other parser fails on it too (#0088).
+                        if e.is_missing_file() {
+                            return eyre::eyre!(
+                                "Rust parser error while parsing {package_or_path}: {e}"
+                            );
+                        }
+                        eyre::eyre!(
+                            "Rust parser error while parsing {package_or_path}: {e}\n\n\
                          Hint: if this is a parser limitation rather than a bad launch \
                          file, re-run the same command with `--parser python` (slower, \
                          maximum compatibility)."
-                )
-            })?;
+                        )
+                    })?;
+            unresolved_packages = std::mem::take(&mut record.unresolved_packages);
             let json = serde_json::to_string_pretty(&record)?;
+            // Backstop (#386): a placeholder that reached the record without
+            // a reference saying why would be written into a model as if it
+            // were a path. Every lookup that makes one records it, so this
+            // is a bug in the parser, and the run stops rather than emit it.
+            if missing == MissingPackages::Collect
+                && unresolved_packages.is_empty()
+                && json.contains(play_launch_parser::missing_packages::PLACEHOLDER_ROOT)
+            {
+                eyre::bail!(
+                    "internal error: the resolved launch tree holds a missing-package \
+                     placeholder ({}) that no reference accounts for; refusing to write a \
+                     model (--missing-packages collect)",
+                    play_launch_parser::missing_packages::PLACEHOLDER_ROOT
+                );
+            }
             serde_json::from_str(&json)?
         }
         ParserBackend::Python => {
@@ -338,7 +404,11 @@ pub async fn parse_to_launch_dump(
         }
     };
 
-    Ok((dump, launch_path))
+    Ok(ParsedLaunch {
+        dump,
+        launch_path,
+        unresolved_packages,
+    })
 }
 
 /// Parse `KEY:=VALUE` launch arguments, warning on anything that isn't.
@@ -352,6 +422,15 @@ pub async fn parse_to_launch_dump(
 pub fn parse_launch_file(
     path: &std::path::Path,
     args: std::collections::HashMap<String, String>,
+) -> play_launch_parser::error::Result<play_launch_parser::record::RecordJson> {
+    parse_launch_file_with_options(path, args, play_launch_parser::ParseOptions::default())
+}
+
+/// [`parse_launch_file`] with parser options (`--missing-packages`, #386).
+pub fn parse_launch_file_with_options(
+    path: &std::path::Path,
+    args: std::collections::HashMap<String, String>,
+    options: play_launch_parser::ParseOptions,
 ) -> play_launch_parser::error::Result<play_launch_parser::record::RecordJson> {
     // Load the Python half against a discovered interpreter. A
     // failure here is NOT fatal: with no usable interpreter the
@@ -368,7 +447,7 @@ pub fn parse_launch_file(
         play_launch_parser::python_backend::set_unavailable_reason(e.to_string());
         log::warn!("Python launch support unavailable: {e}");
     }
-    play_launch_parser::parse_launch_file(path, args)
+    play_launch_parser::parse_launch_file_with_options(path, args, options)
 }
 
 pub fn parse_launch_arguments(args: &[String]) -> std::collections::HashMap<String, String> {
@@ -395,7 +474,7 @@ mod tests {
 
     /// Serialises AMENT_PREFIX_PATH across these tests and restores it after.
     /// The variable is process-global and cargo runs tests in threads.
-    struct AmentGuard {
+    pub(super) struct AmentGuard {
         prev: Option<String>,
         _lock: std::sync::MutexGuard<'static, ()>,
     }
@@ -403,7 +482,7 @@ mod tests {
     static AMENT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     impl AmentGuard {
-        fn set(prefix: &std::path::Path) -> Self {
+        pub(super) fn set(prefix: &std::path::Path) -> Self {
             let lock = AMENT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let prev = std::env::var("AMENT_PREFIX_PATH").ok();
             unsafe { std::env::set_var("AMENT_PREFIX_PATH", prefix) };

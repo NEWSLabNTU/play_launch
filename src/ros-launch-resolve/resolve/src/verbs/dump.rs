@@ -35,6 +35,8 @@ pub struct DumpInputs {
     pub block_commands: bool,
     /// Output path. Defaults to `system_model.yaml` when `None`.
     pub output: Option<PathBuf>,
+    /// play_launch #386: see [`ResolveInputs::missing_packages`].
+    pub missing_packages: crate::verbs::MissingPackages,
 }
 
 /// Emit the SystemModel. Delegates straight to [`super::resolve::run`] (same
@@ -68,6 +70,7 @@ pub fn run(inputs: DumpInputs) -> Result<()> {
         composable_processes: Default::default(),
         accept_errors: Vec::new(),
         selection: None,
+        missing_packages: inputs.missing_packages,
     })?;
 
     info!("To run: play_launch up {}", output.display());

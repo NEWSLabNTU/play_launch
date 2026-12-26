@@ -89,7 +89,7 @@ impl play_launch_parser::python_backend::PythonBackend for Pyo3Backend {
         name: &str,
         args: &[String],
         state: play_launch_parser::exchange::ContextState,
-    ) -> Result<String, String> {
+    ) -> Result<play_launch_parser::exchange::Performed, String> {
         extension_impl::perform_substitution_pyo3(name, args, &state)
     }
 }

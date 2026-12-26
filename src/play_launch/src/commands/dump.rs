@@ -25,5 +25,6 @@ pub fn handle_dump(args: &DumpArgs) -> Result<()> {
         // `system_model.yaml` default itself (clap declares `--output`
         // without one), so do NOT substitute a default here.
         output: args.output.clone(),
+        missing_packages: args.missing_packages.into(),
     })
 }

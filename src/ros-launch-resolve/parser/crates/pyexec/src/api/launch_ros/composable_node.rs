@@ -140,7 +140,13 @@ impl ComposableNode {
             if !params.is_none() {
                 for item in params.try_iter()? {
                     for (key, value) in parse_parameter_item(&item?)? {
-                        if key == "__param_file" && !std::path::Path::new(&value).is_file() {
+                        if key == "__param_file"
+                            && crate::api::utils::is_unresolved_placeholder(&value)
+                        {
+                            // A missing package's file (#386, collect mode):
+                            // the placeholder stands in for its values.
+                            parameters.push((key, value));
+                        } else if key == "__param_file" && !std::path::Path::new(&value).is_file() {
                             // `LoadComposableNodes` opens the file to build
                             // the request, so launch fails here (#0089).
                             return Err(pyo3::exceptions::PyFileNotFoundError::new_err(format!(

@@ -29,6 +29,7 @@ pub fn handle_resolve(args: &ResolveArgs) -> Result<()> {
             args.config.as_deref(),
         )?
         .composable_processes(),
+        missing_packages: args.missing_packages.into(),
         accept_errors: args.accept_errors.clone(),
         selection: Some(ros_launch_resolve::selection::SelectionSpec::parse(
             &args.only,

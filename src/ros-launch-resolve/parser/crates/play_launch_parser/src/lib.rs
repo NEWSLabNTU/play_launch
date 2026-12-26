@@ -12,6 +12,7 @@ pub mod exchange;
 mod file_cache;
 #[cfg(feature = "ir")]
 pub mod ir;
+pub mod missing_packages;
 pub mod param_value;
 pub mod params;
 // The seam between parsing and executing Python — see python_backend.rs.
@@ -52,6 +53,12 @@ pub struct ParseOptions {
     /// cycles a hard error. Mirrors how `MaxIncludeDepthExceeded` is already
     /// surfaced.
     pub strict_includes: bool,
+
+    /// What a package-locating substitution does when the package is not
+    /// installed (play_launch #386): fail (the default), or record it and
+    /// continue (see [`missing_packages`]). The records come back on
+    /// [`record::RecordJson::unresolved_packages`].
+    pub missing_packages: missing_packages::MissingPackages,
 }
 
 impl Default for ParseOptions {
@@ -59,6 +66,7 @@ impl Default for ParseOptions {
         Self {
             max_include_depth: DEFAULT_MAX_INCLUDE_DEPTH,
             strict_includes: false,
+            missing_packages: missing_packages::MissingPackages::Error,
         }
     }
 }
@@ -95,6 +103,13 @@ pub struct LaunchTraverser {
     /// and its `<arg>`s' lines. Taken by the include it belongs to.
     pub(crate) pending_include_origin:
         Option<(Option<u32>, std::collections::BTreeMap<String, u32>)>,
+    /// Collect mode (#386): where the unresolved-package records of the next
+    /// include's PATH start, so the include can tell which reference made it
+    /// a placeholder. Taken by the include it belongs to.
+    pub(crate) pending_include_refs_since: Option<usize>,
+    /// The `<arg>` lines of the include whose arguments are being set (#220),
+    /// so collect mode (#386) can place what an argument locates.
+    pub(crate) include_arg_lines: Option<std::collections::BTreeMap<String, u32>>,
 }
 
 impl LaunchTraverser {
@@ -104,6 +119,9 @@ impl LaunchTraverser {
 
     pub fn with_options(cli_args: HashMap<String, String>, options: ParseOptions) -> Self {
         let mut context = LaunchContext::new();
+        if options.missing_packages == missing_packages::MissingPackages::Collect {
+            context.collect_missing_packages();
+        }
         // Apply CLI args to LaunchContext for substitution resolution
         for (k, v) in &cli_args {
             context.assign_configuration(k.clone(), v.clone(), "cli", None);
@@ -122,6 +140,8 @@ impl LaunchTraverser {
             dropped_actions: Vec::new(),
             include_line: None,
             pending_include_origin: None,
+            pending_include_refs_since: None,
+            include_arg_lines: None,
         }
     }
 

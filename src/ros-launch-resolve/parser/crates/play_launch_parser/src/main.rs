@@ -246,6 +246,7 @@ fn main() {
     let parse_options = ParseOptions {
         max_include_depth: cli.max_include_depth,
         strict_includes: cli.strict_includes,
+        ..ParseOptions::default()
     };
     let record = match parse_launch_file_with_options(&launch_path, cli_args, parse_options) {
         Ok(r) => r,

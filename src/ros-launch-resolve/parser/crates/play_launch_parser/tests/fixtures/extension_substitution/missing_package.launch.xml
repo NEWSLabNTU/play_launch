@@ -1,0 +1,7 @@
+<!-- A launch extension's substitution that locates a package that is not
+     installed (play_launch #386): the only missing package in the tree. -->
+<launch>
+  <node pkg="demo_nodes_cpp" exec="talker" name="talker">
+    <param name="config" value="$(fixture-pkg-config mp_ext_missing)"/>
+  </node>
+</launch>

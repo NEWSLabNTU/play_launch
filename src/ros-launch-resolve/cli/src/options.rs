@@ -23,6 +23,27 @@ impl From<ParserBackend> for ros_launch_resolve::verbs::ParserBackend {
     }
 }
 
+/// What `resolve`/`dump` do with a package the launch tree locates and that
+/// is not installed (`--missing-packages`, play_launch #386).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub enum MissingPackages {
+    /// Fail at the first one (the default).
+    #[default]
+    Error,
+    /// Record every one and keep going; when any is missing, write the
+    /// report `<output>.unresolved.yaml` and no model.
+    Collect,
+}
+
+impl From<MissingPackages> for ros_launch_resolve::verbs::MissingPackages {
+    fn from(m: MissingPackages) -> Self {
+        match m {
+            MissingPackages::Error => Self::Error,
+            MissingPackages::Collect => Self::Collect,
+        }
+    }
+}
+
 /// Container mode selection
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ContainerMode {
@@ -287,6 +308,16 @@ pub struct ResolveArgs {
     #[arg(long, short = 'o', default_value = "system_model.yaml")]
     pub out: String,
 
+    /// What a package the launch tree locates (`$(find-pkg-share x)`,
+    /// `FindPackageShare('x')`, `get_package_share_directory('x')`, ...) and
+    /// that is not installed does (#386). `error` (default): fail at the
+    /// first one. `collect`: record every one with where it is referenced,
+    /// skip what depends on it, and when any is missing write
+    /// `<output stem>.unresolved.yaml` instead of the model (exit status 1).
+    /// Needs `--parser rust`.
+    #[arg(long, value_enum, default_value = "error")]
+    pub missing_packages: MissingPackages,
+
     /// Print the merged scheduling plan with provenance per node (Phase
     /// 45.6), rendered from the SystemModel this invocation just built —
     /// same table `check --sched --explain` shows for the same inputs, one
@@ -336,6 +367,16 @@ pub struct DumpArgs {
     /// arguments.
     #[arg(long, short = 'o', global = true)]
     pub output: Option<PathBuf>,
+
+    /// What a package the launch tree locates (`$(find-pkg-share x)`,
+    /// `FindPackageShare('x')`, `get_package_share_directory('x')`, ...) and
+    /// that is not installed does (#386). `error` (default): fail at the
+    /// first one. `collect`: record every one with where it is referenced,
+    /// skip what depends on it, and when any is missing write
+    /// `<output stem>.unresolved.yaml` instead of the model (exit status 1).
+    /// Needs `--parser rust`.
+    #[arg(long, value_enum, default_value = "error", global = true)]
+    pub missing_packages: MissingPackages,
 
     /// Enable debug output during dump. May be given before or after the
     /// subcommand.

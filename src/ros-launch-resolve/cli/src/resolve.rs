@@ -24,6 +24,7 @@ pub fn handle_resolve(args: &ResolveArgs) -> Result<()> {
         out: args.out.clone(),
         explain: args.explain,
         composable_processes: Default::default(),
+        missing_packages: args.missing_packages.into(),
         accept_errors: Vec::new(),
         selection: None,
     })

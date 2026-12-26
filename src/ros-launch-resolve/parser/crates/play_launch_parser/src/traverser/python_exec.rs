@@ -141,6 +141,11 @@ impl PythonIncludeHost<'_> {
         ctx.captured_nodes_mut().extend(produced.nodes);
         ctx.captured_containers_mut().extend(produced.containers);
         ctx.captured_load_nodes_mut().extend(produced.load_nodes);
+        // What the Python half's package lookups recorded (#386).
+        if !produced.unresolved_packages.is_empty() {
+            let refs = produced.unresolved_packages;
+            ctx.with_unresolved_packages(|all| all.extend(refs));
+        }
         self.declared.extend(produced.declared_arguments);
         // Anything the Python frontend could not model. Stamped with THIS
         // file, which is the one thing the mock action could not know.
@@ -173,6 +178,8 @@ impl IncludeHost for PythonIncludeHost<'_> {
             args,
             delay_secs,
         } = request;
+        // The records the include's path may have come from start here.
+        let refs_since = self.traverser.context.unresolved_packages_len();
         self.take_in(produced);
         self.adopt(&state);
 
@@ -183,6 +190,7 @@ impl IncludeHost for PythonIncludeHost<'_> {
             args.len()
         );
         let mark = self.traverser.delay_mark();
+        self.traverser.pending_include_refs_since = Some(refs_since);
         let result = self
             .traverser
             .process_include_target(&file_path, IncludeArgs::Resolved(&args));
