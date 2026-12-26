@@ -482,7 +482,7 @@ impl<'a> Builder<'a> {
         let shared = index
             .executor_of
             .iter()
-            .filter(|(_, c)| !index.process_per_composable && real_time_container(c))
+            .filter(|(n, c)| !index.composable_processes.own_process(n) && real_time_container(c))
             .map(|(node, _)| node.as_str());
         let callbacks = placed
             .keys()
@@ -923,7 +923,7 @@ impl<'a> Builder<'a> {
     /// The process whose executor runs `node`.
     fn executor(&self, node: &str) -> String {
         match self.index.executor_of.get(node) {
-            Some(c) if !self.index.process_per_composable => c.clone(),
+            Some(c) if !self.index.composable_processes.own_process(node) => c.clone(),
             _ => node.to_string(),
         }
     }
@@ -1094,8 +1094,10 @@ impl<'a> Builder<'a> {
                      give the container one, or run them with `--container-mode isolated`"
                 ));
             }
-            if (shared || is_container)
-                && !self.index.process_per_composable
+            // `shared` already means the node runs on its container's
+            // thread; a container runs composables unless every one is a
+            // process of its own.
+            if (shared || (is_container && !self.index.composable_processes.all()))
                 && !self.containers.single_threaded.contains(&executor)
             {
                 missing.insert(format!(
@@ -1306,14 +1308,15 @@ impl<'a> Builder<'a> {
     /// The `sleep_setup` of the executor that runs `node`, which every node on it
     /// has (#344); `None` where none of them states one.
     fn stated_sleep(&self, node: &str) -> Option<Fact<Ns>> {
-        let executor = (!self.index.process_per_composable)
+        let own_process = |n: &str| self.index.composable_processes.own_process(n);
+        let executor = (!own_process(node))
             .then(|| self.index.executor_of.get(node))
             .flatten();
         let on_it = self
             .index
             .executor_of
             .iter()
-            .filter(|(_, e)| Some(*e) == executor)
+            .filter(|(n, e)| Some(*e) == executor && !own_process(n))
             .map(|(n, _)| n.as_str())
             .chain(executor.map(String::as_str))
             .chain([node]);
@@ -3116,6 +3119,24 @@ overrides:
         isolated: bool,
         stock: bool,
     ) -> Responses {
+        run_with(
+            launch,
+            contract,
+            plan,
+            host,
+            crate::ros::composable_processes::ComposableProcesses::from_mode(isolated),
+            stock,
+        )
+    }
+
+    fn run_with(
+        launch: &str,
+        contract: &str,
+        plan: &str,
+        host: &[&str],
+        processes: crate::ros::composable_processes::ComposableProcesses,
+        stock: bool,
+    ) -> Responses {
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str, text: &str| {
             let p = dir.path().join(name);
@@ -3135,7 +3156,7 @@ overrides:
                 overlays: Vec::new(),
                 provider: true,
                 lock: Default::default(),
-                process_per_composable: isolated,
+                composable_processes: processes,
                 supervision: None,
                 realization: None,
             },
@@ -3758,6 +3779,40 @@ topics:
             }
         }
 
+        // #49: with b in a process of its own, the box forks, and its executor
+        // does not run by rank: a's timer can be late, and b's cannot. b's
+        // executor is another one, so what it states says nothing about a's.
+        let b_node = b;
+        let only_b = |a: &str, b: &str| {
+            let stating = |plan: String, budget: &str, what: &str| {
+                plan.replace(budget, &format!("{budget}{what}"))
+            };
+            let plan = stating(two.clone(), "budget: 2ms", a);
+            let processes = crate::ros::composable_processes::ComposableProcesses::Only(
+                std::sync::Arc::new(|n: &str| n == "/b"),
+            );
+            run_with(
+                &launch(b_node),
+                &contract(true),
+                &stating(plan, "budget: 9ms", b),
+                &host,
+                processes,
+                false,
+            )
+        };
+        let r = only_b("", "");
+        let m = missing(&r, "/a");
+        assert!(
+            m.iter().any(|m| m.contains("overrides./a.sleep_setup")),
+            "{m:?}"
+        );
+        assert!(
+            !m.iter().any(|m| m.contains("overrides./b.sleep_setup")),
+            "{m:?}"
+        );
+        let r = only_b(", sleep_setup: 0us", ", sleep_setup: 100us");
+        assert!(ms(&r, "/a").is_some(), "{:?}", missing(&r, "/a"));
+
         // Not stated, it is named, and nothing it delays has a bound.
         let host = [
             hosts::model("6.8.0-rt", true, -1),
@@ -4219,6 +4274,13 @@ topics:
 
     /// Two timer composables in one container beside lidar.
     fn ranked_plan(plan: &str) -> Responses {
+        ranked_plan_with(plan, Default::default())
+    }
+
+    fn ranked_plan_with(
+        plan: &str,
+        processes: crate::ros::composable_processes::ComposableProcesses,
+    ) -> Responses {
         const TIMERS: &str = r#"
 nodes:
   lidar:
@@ -4244,7 +4306,7 @@ topics:
 </launch>"#;
         let q = quiet();
         let q: Vec<&str> = q.iter().map(String::as_str).collect();
-        run(BOX, TIMERS, plan, &q, false)
+        run_with(BOX, TIMERS, plan, &q, processes, false)
     }
 
     /// Realization map R8: composables that play_launch's container runs by
@@ -4253,6 +4315,17 @@ topics:
     fn composables_run_by_rank_are_proved() {
         let plan = PLAN.to_string()
             + "  box: { sched_class: SCHED_FIFO, priority: 20, core: 2, budget: 8ms }\n";
+        // #49: with brake in a process of its own, the box forks and runs
+        // play_launch's isolated manager, whose executor does not run by
+        // rank: detect, a thread there, is not proved by rank.
+        let forked = ranked_plan_with(
+            &plan,
+            crate::ros::composable_processes::ComposableProcesses::Only(std::sync::Arc::new(
+                |n: &str| n == "/brake",
+            )),
+        );
+        assert_ne!(kind(&forked, "/detect"), Kind::Proved { row: "R8" });
+
         let mut r = ranked_plan(&plan);
         for node in ["/detect", "/brake"] {
             assert_eq!(kind(&r, node), Kind::Proved { row: "R8" }, "{node}");
@@ -4736,6 +4809,35 @@ topics:
         assert!(missing(&r, "/brake")[0].contains("a single thread"));
         let r = of("component_container_mt", true, false);
         assert_eq!(ms(&r, "/brake"), Some(5.0), "a process of its own");
+        // #49: brake alone in a process of its own; detect stays on the
+        // container's executor. With a multi-threaded container detect is
+        // not bounded, and neither is brake, which shares CPU 2 with it.
+        let only_brake = || {
+            crate::ros::composable_processes::ComposableProcesses::Only(std::sync::Arc::new(
+                |n: &str| n == "/brake",
+            ))
+        };
+        let r = run_with(
+            &launch("component_container_mt"),
+            CONTRACT,
+            &plan,
+            &q,
+            only_brake(),
+            false,
+        );
+        assert!(missing(&r, "/detect")[0].contains("a single thread"));
+        // With one thread, both are bounded, and no longer as one thread.
+        let r = run_with(
+            &launch("component_container"),
+            CONTRACT,
+            &plan,
+            &q,
+            only_brake(),
+            true,
+        );
+        let (brake, detect) = (ms(&r, "/brake"), ms(&r, "/detect"));
+        assert!(brake.is_some() && detect.is_some(), "{brake:?} {detect:?}");
+        assert_ne!(brake, detect, "brake is not on detect's thread");
         // By rank, brake comes before detect: 3 twice, lidar 2, and detect's 8
         // when it is running.
         let r = of("component_container", false, false);

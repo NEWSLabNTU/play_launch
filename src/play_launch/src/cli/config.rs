@@ -38,6 +38,11 @@ pub struct RuntimeConfig {
     #[serde(default)]
     pub cgroups: CgroupSettings,
 
+    /// Our own container's settings: `isolation`, a boundary per composable
+    /// (#49).
+    #[serde(default)]
+    pub container: crate::execution::isolation::ContainerSettings,
+
     /// What happens to earlier runs under the log directory
     #[serde(default)]
     pub play_log: PlayLogSettings,
@@ -1033,6 +1038,9 @@ pub struct ResolvedRuntimeConfig {
     pub startup: StartupSettings,
     /// Phase 66 W2 — per-container cgroup limits.
     pub cgroups: CgroupSettings,
+    /// `container.isolation` as written (#49); compiled against the
+    /// container mode by `execution::isolation::Isolation::new`.
+    pub isolation: crate::execution::isolation::IsolationSettings,
     /// Retention of earlier runs (#0098).
     pub play_log: PlayLogSettings,
     /// E2E protection, resolved and checked (`execution::e2e`).
@@ -1194,6 +1202,7 @@ pub fn load_runtime_config(
         interception: config.interception,
         startup: config.startup,
         cgroups: config.cgroups,
+        isolation: config.container.isolation,
         play_log: config.play_log,
         realtime: config.realtime,
         known_nodes,

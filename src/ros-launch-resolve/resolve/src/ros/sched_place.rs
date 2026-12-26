@@ -180,7 +180,7 @@ pub fn search(
     let mut out = Placement::default();
     let process = |node: &str| -> String {
         match facts.index.executor_of.get(node) {
-            Some(c) if !facts.index.process_per_composable => c.clone(),
+            Some(c) if !facts.index.composable_processes.own_process(node) => c.clone(),
             _ => node.to_string(),
         }
     };

@@ -145,7 +145,7 @@ impl Found {
 pub fn check(
     model: &SystemModel,
     plan: &ResolvedTaskTable,
-    process_per_composable: bool,
+    processes: &crate::ros::composable_processes::ComposableProcesses,
 ) -> Vec<Diagnostic> {
     let levels = plan
         .tasks
@@ -165,7 +165,7 @@ pub fn check(
         })
         .flatten()
         .collect();
-    find(model, &levels, process_per_composable)
+    find(model, &levels, processes)
         .iter()
         .map(Found::diagnostic)
         .collect()
@@ -176,13 +176,9 @@ pub fn check(
 pub fn find(
     model: &SystemModel,
     levels: &BTreeMap<&str, Level>,
-    process_per_composable: bool,
+    processes: &crate::ros::composable_processes::ComposableProcesses,
 ) -> Vec<Found> {
-    let level = |node: &str| {
-        levels
-            .get(process_of(model, node, process_per_composable))
-            .copied()
-    };
+    let level = |node: &str| levels.get(process_of(model, node, processes)).copied();
     let wiring = |services, contracts| (services, contracts);
     let mut out = Vec::new();
     for (services, contracts) in [
@@ -210,16 +206,7 @@ pub fn find(
                     .server
                     .iter()
                     .filter_map(|r| Some(r.rsplit_once('/')?.0))
-                    .filter_map(|s| {
-                        judge(
-                            model,
-                            levels,
-                            process_per_composable,
-                            client,
-                            client_level,
-                            s,
-                        )
-                    })
+                    .filter_map(|s| judge(model, levels, processes, client, client_level, s))
                     .chain(w.server.is_empty().then_some(Server::Unknown))
                     .collect();
                 out.extend(servers.into_iter().map(|server| Found {
@@ -241,12 +228,12 @@ pub fn find(
 fn judge(
     model: &SystemModel,
     levels: &BTreeMap<&str, Level>,
-    per_composable: bool,
+    processes: &crate::ros::composable_processes::ComposableProcesses,
     client: &str,
     client_level: Level,
     server: &str,
 ) -> Option<Server> {
-    let process = |n| process_of(model, n, per_composable);
+    let process = |n| process_of(model, n, processes);
     if process(server) == process(client) {
         return None;
     }
@@ -304,6 +291,18 @@ contracts:
     }
 
     fn found(server: &str, cli: &str, isolated: bool) -> Vec<Found> {
+        found_with(
+            server,
+            cli,
+            crate::ros::composable_processes::ComposableProcesses::from_mode(isolated),
+        )
+    }
+
+    fn found_with(
+        server: &str,
+        cli: &str,
+        processes: crate::ros::composable_processes::ComposableProcesses,
+    ) -> Vec<Found> {
         let model =
             SystemModel::from_yaml_str(&MODEL.replace("SERVER", server).replace("CLI", cli))
                 .unwrap();
@@ -313,7 +312,7 @@ contracts:
             ("/map", at(20, 3)),
             ("/box", at(50, 3)),
         ];
-        find(&model, &levels.into(), isolated)
+        find(&model, &levels.into(), &processes)
     }
 
     fn one(server: &str, cli: &str) -> String {
@@ -352,5 +351,15 @@ contracts:
         assert_eq!(found("/box/get", blocking, false), []);
         let f = found("/in_box/get", blocking, true);
         assert!(f[0].message().contains("not real-time"), "{f:?}");
+        // #49: /in_box alone in a process of its own is as under isolated;
+        // a policy naming another composable leaves it on the box's thread.
+        let only = |own: &'static str| {
+            crate::ros::composable_processes::ComposableProcesses::Only(std::sync::Arc::new(
+                move |n: &str| n == own,
+            ))
+        };
+        let f = found_with("/in_box/get", blocking, only("/in_box"));
+        assert!(f[0].message().contains("not real-time"), "{f:?}");
+        assert_eq!(found_with("/in_box/get", blocking, only("/other")), []);
     }
 }

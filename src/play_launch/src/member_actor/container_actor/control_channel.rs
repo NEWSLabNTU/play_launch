@@ -58,6 +58,8 @@ impl ChildEnd {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ContainerHello {
     pub(super) loads_over_socket: bool,
+    /// The container reads a load's boundary and cgroup leaf (#49).
+    pub(super) boundaries: bool,
 }
 
 /// The supervisor's end of one container's control channel.
@@ -126,6 +128,11 @@ impl ControlChannel {
 
     /// Whether loads for this container should go over the socket rather than
     /// the LoadNode service.
+    /// Whether the container reads a load's boundary and cgroup leaf (#49).
+    pub(super) fn reads_boundaries(&self) -> bool {
+        self.hello.is_some_and(|h| h.boundaries)
+    }
+
     pub(super) fn loads_over_socket(&self) -> bool {
         !self.closed && self.hello.is_some_and(|h| h.loads_over_socket)
     }
@@ -161,6 +168,7 @@ impl ControlChannel {
                     protocol,
                     pid,
                     loads_over_socket,
+                    boundaries,
                 })) => {
                     if protocol != CONTROL_PROTOCOL_VERSION {
                         warn!(
@@ -175,7 +183,10 @@ impl ControlChannel {
                         "container control channel negotiated (v{}, container pid {}, loads over socket: {})",
                         protocol, pid, loads_over_socket
                     );
-                    self.hello = Some(ContainerHello { loads_over_socket });
+                    self.hello = Some(ContainerHello {
+                        loads_over_socket,
+                        boundaries,
+                    });
                     return true;
                 }
                 Ok(Some(other)) => self.buffered.push_back(other),

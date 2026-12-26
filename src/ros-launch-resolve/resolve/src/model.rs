@@ -36,8 +36,8 @@ pub struct ModelBuildInputs<'a> {
     pub target: &'a str,
     pub explain: bool,
     /// Every composable runs in its own process (`--container-mode
-    /// isolated`); see `ContractSources::process_per_composable`.
-    pub process_per_composable: bool,
+    /// isolated`); see `ContractSources::composable_processes`.
+    pub composable_processes: crate::ros::composable_processes::ComposableProcesses,
     /// `--sched-apply`: under `strict` a plan that cannot be made as asked is
     /// an error, not a warning.
     pub sched_apply: crate::config::SchedApplyMode,
@@ -96,7 +96,7 @@ pub fn build_checked_model_accepting(
         system,
         target,
         explain,
-        process_per_composable,
+        composable_processes,
         sched_apply,
         accept_errors,
     } = inputs;
@@ -134,7 +134,7 @@ pub fn build_checked_model_accepting(
         overlays,
         provider: !no_provider_contracts,
         lock: Default::default(),
-        process_per_composable,
+        composable_processes: composable_processes.clone(),
         supervision,
         realization,
         target: target_facts,
@@ -505,6 +505,10 @@ pub fn build_checked_model_accepting(
         }
     }
 
+    // play_launch #49: the model says which composables it was checked as
+    // having a process of their own, so `up` spawns what was checked.
+    composable_processes.record(&mut model);
+
     // play_launch #104: the model says which errors it was emitted under, so
     // one written to disk (`resolve`) carries them to every reader.
     model.meta.diagnostics.extend(
@@ -553,7 +557,7 @@ mod tests {
             system: None,
             target: "posix",
             explain: false,
-            process_per_composable: false,
+            composable_processes: Default::default(),
             sched_apply: crate::config::SchedApplyMode::Warn,
             accept_errors: &[],
         })
@@ -617,7 +621,7 @@ mod tests {
             system: None,
             target: "posix",
             explain: false,
-            process_per_composable: false,
+            composable_processes: Default::default(),
             sched_apply: crate::config::SchedApplyMode::Warn,
             accept_errors: &[],
         })
@@ -708,7 +712,7 @@ topics:
             system: None,
             target: "posix",
             explain: false,
-            process_per_composable: false,
+            composable_processes: Default::default(),
             sched_apply: crate::config::SchedApplyMode::Warn,
             accept_errors: accept,
         })
@@ -778,7 +782,7 @@ topics:
             system: None,
             target: "posix",
             explain: false,
-            process_per_composable: false,
+            composable_processes: Default::default(),
             sched_apply: crate::config::SchedApplyMode::Warn,
             accept_errors: accept,
         })

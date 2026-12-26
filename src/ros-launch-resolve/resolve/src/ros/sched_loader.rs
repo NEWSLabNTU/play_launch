@@ -322,8 +322,43 @@ impl Containers {
     /// Whether `node`, a composable or a container, has play_launch's executor.
     pub fn run_by_rank(&self, node: &str, index: &super::manifest_loader::ManifestIndex) -> bool {
         let container = index.executor_of.get(node);
-        self.ranked.contains(container.map_or(node, String::as_str))
+        let executor = container.map_or(node, String::as_str);
+        // A composable with a process of its own runs `component_node`,
+        // whose executor is the ranked one wherever its container's would
+        // be (play_launch's own, one thread), as on main.
+        if container.is_some() && index.composable_processes.own_process(node) {
+            return self.ranked.contains(executor);
+        }
+        // play_launch #49: a container that forks some of its composables
+        // runs play_launch's isolated manager, whose executor does not run
+        // by rank, so its thread composables are not ranked either.
+        let forks = container.is_some()
+            && index
+                .executor_of
+                .iter()
+                .any(|(n, c)| c == executor && index.composable_processes.own_process(n));
+        self.ranked.contains(executor) && !forks
     }
+}
+
+/// The composables that are threads of a container forking others
+/// (play_launch #49), which `Containers::run_by_rank` does not rank.
+pub fn threads_of_forking_containers(index: &super::manifest_loader::ManifestIndex) -> Vec<&str> {
+    let own = |n: &str| index.composable_processes.own_process(n);
+    let forking: std::collections::BTreeSet<&str> = index
+        .executor_of
+        .iter()
+        .filter(|(n, _)| own(n))
+        .map(|(_, c)| c.as_str())
+        .collect();
+    let mut out: Vec<&str> = index
+        .executor_of
+        .iter()
+        .filter(|(n, c)| !own(n) && forking.contains(c.as_str()))
+        .map(|(n, _)| n.as_str())
+        .collect();
+    out.sort_unstable();
+    out
 }
 
 /// Whether a container runs its composables on several threads each.
@@ -348,6 +383,36 @@ pub fn render_composable_task_note(
     derived: &DerivedSchedPlan,
     containers: &BTreeMap<String, String>,
 ) -> String {
+    render_composable_task_note_for(derived, containers, &Default::default())
+}
+
+/// The composables that carry a task only a process of their own applies,
+/// and are threads under `processes` (play_launch #49): a composable the
+/// policy gives a process has its task.
+pub fn composables_with_unapplied_task<'a>(
+    derived: &'a DerivedSchedPlan,
+    containers: &'a BTreeMap<String, String>,
+    processes: &crate::ros::composable_processes::ComposableProcesses,
+) -> Vec<&'a str> {
+    derived
+        .plan
+        .tasks
+        .iter()
+        .filter(|t| t.name != ros_launch_manifest_sched::DEFAULT_TASK)
+        .filter(|t| t.sched_class.is_some() || t.core.is_some())
+        .flat_map(|t| t.members.iter())
+        .filter(|m| containers.contains_key(*m) && !processes.own_process(m))
+        .map(String::as_str)
+        .collect()
+}
+
+/// `render_composable_task_note` for the composables that are threads under
+/// `processes`.
+pub fn render_composable_task_note_for(
+    derived: &DerivedSchedPlan,
+    containers: &BTreeMap<String, String>,
+    processes: &crate::ros::composable_processes::ComposableProcesses,
+) -> String {
     use std::fmt::Write as _;
 
     let mut rows: Vec<(&str, &ResolvedTask, &str)> = derived
@@ -360,6 +425,7 @@ pub fn render_composable_task_note(
         .flat_map(|t| {
             t.members
                 .iter()
+                .filter(|m| !processes.own_process(m))
                 .filter_map(move |m| containers.get(m).map(|c| (m.as_str(), t, c.as_str())))
         })
         .collect();
@@ -1128,7 +1194,7 @@ pub fn derive_sched_plan(
                         usable: isolated_cpus,
                         sharing: &super::shm_inversion::domains(
                             &model,
-                            index.process_per_composable,
+                            &index.composable_processes,
                             |k| std::env::var(k).ok(),
                         ),
                     },
@@ -1870,6 +1936,55 @@ pub struct Costs {
     /// `sleep_setup`, in nanoseconds: 0 where the executor sleeps until a point
     /// in time.
     sleep: std::collections::BTreeMap<String, u64>,
+}
+
+#[cfg(test)]
+mod run_by_rank_tests {
+    use super::*;
+    use crate::ros::composable_processes::ComposableProcesses;
+
+    /// Who runs by rank (play_launch #49): a composable with a process of
+    /// its own runs `component_node`'s ranked executor wherever its
+    /// container's would be ranked; a thread of a container that forks runs
+    /// the isolated manager's, which is not ranked; a thread of one that
+    /// forks nothing runs the container's.
+    #[test]
+    fn a_process_of_its_own_is_ranked_and_a_thread_of_a_forking_container_is_not() {
+        let containers = Containers {
+            single_threaded: ["/box".to_string()].into(),
+            ranked: ["/box".to_string()].into(),
+        };
+        let index = |processes| {
+            let mut i = super::super::manifest_loader::ManifestIndex::default();
+            i.executor_of.insert("/detect".into(), "/box".into());
+            i.executor_of.insert("/brake".into(), "/box".into());
+            i.composable_processes = processes;
+            i
+        };
+        let none = index(ComposableProcesses::None);
+        assert!(containers.run_by_rank("/detect", &none));
+        let all = index(ComposableProcesses::All);
+        assert!(
+            containers.run_by_rank("/brake", &all),
+            "a process of its own"
+        );
+        let only = index(ComposableProcesses::Only(std::sync::Arc::new(|n: &str| {
+            n == "/brake"
+        })));
+        assert!(
+            containers.run_by_rank("/brake", &only),
+            "a process of its own"
+        );
+        assert!(
+            !containers.run_by_rank("/detect", &only),
+            "a thread of a forking box"
+        );
+        assert_eq!(threads_of_forking_containers(&only), ["/detect"]);
+        assert!(threads_of_forking_containers(&all).is_empty());
+        // A container the plan does not rank ranks nothing.
+        let stock = Containers::default();
+        assert!(!stock.run_by_rank("/brake", &all));
+    }
 }
 
 #[cfg(test)]
@@ -3484,7 +3599,7 @@ resources:
                 overlays: Vec::new(),
                 provider: true,
                 lock: Default::default(),
-                process_per_composable: false,
+                composable_processes: Default::default(),
                 supervision: None,
                 realization: None,
             },

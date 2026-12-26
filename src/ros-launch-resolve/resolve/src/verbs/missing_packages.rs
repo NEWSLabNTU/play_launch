@@ -188,7 +188,7 @@ mod tests {
             parser: ParserBackend::Rust,
             out: out.display().to_string(),
             explain: false,
-            process_per_composable: false,
+            composable_processes: Default::default(),
             accept_errors: Vec::new(),
             selection: None,
             missing_packages: missing,

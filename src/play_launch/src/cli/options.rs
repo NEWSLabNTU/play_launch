@@ -481,6 +481,12 @@ pub struct CheckArgs {
     #[arg(long, value_enum, default_value = "observable")]
     pub container_mode: ContainerMode,
 
+    /// The runtime configuration file `launch` and `up` take. Only
+    /// `container.isolation` is read: which composables run in a process of
+    /// their own (#49), refining `--container-mode`.
+    #[arg(long, value_name = "PATH")]
+    pub config: Option<PathBuf>,
+
     /// Package name or path to launch file
     pub package_or_path: String,
 
@@ -677,6 +683,12 @@ pub struct ResolveArgs {
     /// composables share their container's process.
     #[arg(long, value_enum, default_value = "observable")]
     pub container_mode: ContainerMode,
+
+    /// The runtime configuration file `launch` and `up` take. Only
+    /// `container.isolation` is read: which composables run in a process of
+    /// their own (#49), refining `--container-mode`.
+    #[arg(long, value_name = "PATH")]
+    pub config: Option<PathBuf>,
 
     /// Package name or path to launch file
     pub package_or_path: String,
@@ -1579,7 +1591,11 @@ impl CommonOptions {
             )?,
             provider: !self.contract_opts.no_provider_contracts,
             lock: Default::default(),
-            process_per_composable: self.containers.container_mode == ContainerMode::Isolated,
+            composable_processes: crate::execution::isolation::from_config_file(
+                self.containers.container_mode,
+                self.config.as_deref(),
+            )?
+            .composable_processes(),
             supervision: None,
             realization: None,
             target: Default::default(),

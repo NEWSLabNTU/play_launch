@@ -1,0 +1,18 @@
+<launch>
+  <!-- play_launch #49: the same three composables as mixed_boundary, with no
+       isolation in the launch file. A run's container.isolation gives the
+       SlowLoader a process of its own; the talker and listener stay threads. The
+       launch file names component_container_isolated, whose dedicated executors
+       cannot be combined with forking. -->
+  <node_container pkg="play_launch_container" exec="component_container_isolated"
+                  name="dedicated_container" namespace="">
+    <composable_node pkg="composition" plugin="composition::Talker"
+                     name="thread_talker" namespace=""/>
+    <composable_node pkg="composition" plugin="composition::Listener"
+                     name="thread_listener" namespace=""/>
+    <composable_node pkg="play_launch_container" plugin="play_launch_container::SlowLoader"
+                     name="process_slow" namespace="">
+      <param name="load_delay_ms" value="6000"/>
+    </composable_node>
+  </node_container>
+</launch>

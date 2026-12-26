@@ -103,7 +103,7 @@ pub struct CheckInputs {
     pub width: Option<usize>,
     /// Every composable runs in its own process (`--container-mode
     /// isolated`).
-    pub process_per_composable: bool,
+    pub composable_processes: crate::ros::composable_processes::ComposableProcesses,
     /// Containers are the launch file's own (`--container-mode stock`), with
     /// rclcpp's executor rather than play_launch's.
     pub stock_containers: bool,
@@ -168,7 +168,7 @@ impl CheckInputs {
             } else {
                 crate::ros::rlm_lock::LockMode::Prefer
             },
-            process_per_composable: self.process_per_composable,
+            composable_processes: self.composable_processes.clone(),
             supervision: None,
             realization: None,
         })
@@ -362,11 +362,46 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
             independence_cpus = Some(crate::ros::independence::node_cpus(&derived.plan));
         }
         let containers = crate::ros::sched_loader::Containers::of(&dump, inputs.stock_containers);
+        // play_launch #49, #0062: `up --sched-apply strict` with no
+        // `--container-mode` runs such composables under `isolated`, which
+        // this check, run for the mode given, does not assume.
+        let composable_containers = crate::ros::sched_loader::composable_containers(&dump);
+        if inputs.composable_processes.none() {
+            let threads = crate::ros::sched_loader::composables_with_unapplied_task(
+                &derived,
+                &composable_containers,
+                &inputs.composable_processes,
+            );
+            if !threads.is_empty() {
+                crate::say_raw!(
+                    "note: {} composable(s) carry a task only a process of their own applies \
+                     ({}); a run with `--sched-apply strict` and no `--container-mode` forks \
+                     them (`isolated`), so check with `--container-mode isolated` to check \
+                     those processes\n",
+                    threads.len(),
+                    threads.join(", ")
+                );
+            }
+        }
+        // play_launch #49: a container that forks some composables runs the
+        // isolated manager, whose executor does not run by rank; its thread
+        // composables' callbacks are analysed in any order, as they run.
+        let unranked = crate::ros::sched_loader::threads_of_forking_containers(&index);
+        if !unranked.is_empty() {
+            crate::say_raw!(
+                "note: {} composable(s) run as threads of a container that forks others \
+                 (container.isolation), whose executor does not run callbacks by rank; \
+                 their response times are for callbacks in any order: {}\n",
+                unranked.len(),
+                unranked.join(", ")
+            );
+        }
         if inputs.explain {
             crate::ros::sched_loader::print_explain(&derived, resolved, Some(&index));
-            let note = crate::ros::sched_loader::render_composable_task_note(
+            let note = crate::ros::sched_loader::render_composable_task_note_for(
                 &derived,
-                &crate::ros::sched_loader::composable_containers(&dump),
+                &composable_containers,
+                &inputs.composable_processes,
             );
             if !note.is_empty() {
                 crate::say_raw!("{note}");
@@ -454,7 +489,7 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
         if matches!(derived.target.as_str(), "posix" | "native") {
             use crate::ros::{server_below_client, shm_inversion};
             let model = crate::ros::sched_derive::pre_sched_model(&dump, Some(&index));
-            let (plan, own) = (&derived.plan, inputs.process_per_composable);
+            let (plan, own) = (&derived.plan, &inputs.composable_processes);
             let found = &mut index.merge_diagnostics;
             found.extend(shm_inversion::check(&model, plan, own));
             found.extend(server_below_client::check(&model, plan, own));
@@ -492,7 +527,7 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
     let model = crate::ros::sched_derive::pre_sched_model(&dump, Some(&index));
     crate::ros::publish_age::check_publish_ages(&mut index, &model);
     // #364: a chain whose input a run cannot see, on this container mode.
-    let intra = crate::ros::intra_process::check(&index, &model, inputs.process_per_composable);
+    let intra = crate::ros::intra_process::check(&index, &model, &inputs.composable_processes);
     index.merge_diagnostics.extend(intra);
     // play_launch #110 (autoware-contract #143): the launch's parameter values
     // against the contracts' `params:` declarations, the check `resolve` and

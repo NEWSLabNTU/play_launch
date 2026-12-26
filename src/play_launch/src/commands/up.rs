@@ -259,7 +259,11 @@ pub(crate) async fn play(
         super::run_control::apply_prefixes(
             &mut m,
             &run_control.prefixes,
-            common.containers.container_mode == cli::options::ContainerMode::Isolated,
+            &crate::execution::isolation::from_config_file(
+                common.containers.container_mode,
+                common.config.as_deref(),
+            )?
+            .composable_processes(),
         )?;
         std::sync::Arc::new(m)
     };
@@ -961,6 +965,24 @@ pub(crate) async fn play(
         model_plan.as_ref(),
         &system_model,
     );
+    // #49: which composables get a process of their own, decided once for
+    // the spawn and every check below.
+    let composable_processes = {
+        let configured =
+            crate::execution::isolation::Isolation::new(container_mode, &runtime_config.isolation)?
+                .composable_processes();
+        let recorded = ros_launch_resolve::ros::composable_processes::ComposableProcesses::recorded(
+            &system_model,
+        );
+        crate::execution::isolation::reconcile(
+            &system_model,
+            container_mode,
+            configured,
+            recorded,
+            runtime_config.isolation.is_empty(),
+            crate::cli::options::container_mode_given_explicitly(),
+        )
+    };
 
     // Prepare node and container execution contexts. Phase 46.3b/47.B3: the
     // spawn context (argv/env/params-files/LoadNode requests) is built from
@@ -988,12 +1010,10 @@ pub(crate) async fn play(
     // in the environment the nodes inherit. Strict means the plan or no start,
     // and priorities that a shared lock inverts are not the plan. A
     // best-effort peer stays a warning: no plan of ours removes it.
-    for found in model_plan.iter().flat_map(|plan| {
-        plan.shared_memory_inversions(
-            &system_model,
-            container_mode == crate::cli::options::ContainerMode::Isolated,
-        )
-    }) {
+    for found in model_plan
+        .iter()
+        .flat_map(|plan| plan.shared_memory_inversions(&system_model, &composable_processes))
+    {
         use ros_launch_resolve::ros::shm_inversion::{Inversion, RULE};
         let strict =
             common.sched_opts.sched_apply == crate::execution::sched_apply::SchedApplyMode::Strict;
@@ -1007,12 +1027,10 @@ pub(crate) async fn play(
     }
     // #265: a warning also under strict. Every priority is as planned, and a
     // contract may accept the wait (`deviations:`), which a model does not say.
-    for found in model_plan.iter().flat_map(|plan| {
-        plan.servers_below_clients(
-            &system_model,
-            container_mode == crate::cli::options::ContainerMode::Isolated,
-        )
-    }) {
+    for found in model_plan
+        .iter()
+        .flat_map(|plan| plan.servers_below_clients(&system_model, &composable_processes))
+    {
         use ros_launch_resolve::ros::server_below_client::RULE;
         warn!("{RULE}: {}", found.message());
     }
@@ -1028,6 +1046,7 @@ pub(crate) async fn play(
         &system_model,
         &node_log_dir,
         container_mode,
+        &composable_processes,
         cgroups.as_ref(),
         cgroup_limits.as_ref(),
     )?;
@@ -1051,7 +1070,11 @@ pub(crate) async fn play(
 
     // Prepare LoadNode request execution contexts
     let ComposableNodeContextSet { load_node_contexts } =
-        prepare_composable_node_contexts_from_model(&system_model, &load_node_log_dir)?;
+        prepare_composable_node_contexts_from_model(
+            &system_model,
+            &load_node_log_dir,
+            &composable_processes,
+        )?;
 
     // Phase 36.7: write the topic-FQN allowlist file when
     // `--block-unauthorized-endpoints` is set. Children's
@@ -1223,6 +1246,7 @@ pub(crate) async fn play(
         for msg in crate::execution::sched_plan::chain_colocation_warnings_for_plan(
             &launch_dump,
             container_mode,
+            &composable_processes,
             &plan,
         ) {
             tracing::warn!("{msg}");
@@ -1242,6 +1266,7 @@ pub(crate) async fn play(
         let unapplied = crate::execution::sched_plan::composable_tasks_not_applied(
             &plan,
             container_mode,
+            &composable_processes,
             &load_node_contexts
                 .iter()
                 .map(|ctx| {
@@ -1368,11 +1393,32 @@ pub(crate) async fn play(
             }
             {
                 use crate::execution::callback_order;
+                // Each target container decided once.
+                let forking: HashMap<&str, bool> = load_node_contexts
+                    .iter()
+                    .map(|l| l.record.target_container_name.as_str())
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .map(|t| {
+                        let forks = crate::execution::isolation::target_forks(
+                            &system_model,
+                            t,
+                            &composable_processes,
+                        );
+                        (t, forks)
+                    })
+                    .collect();
                 let composables = load_node_contexts.iter().filter_map(|l| {
-                    Some((
-                        l.model_fqn.as_deref()?,
-                        l.record.target_container_name.as_str(),
-                    ))
+                    let fqn = l.model_fqn.as_deref()?;
+                    let target = l.record.target_container_name.as_str();
+                    let runs = if composable_processes.own_process(fqn) {
+                        callback_order::Runs::Process
+                    } else if forking.get(target).copied().unwrap_or(false) {
+                        callback_order::Runs::ThreadOfForking
+                    } else {
+                        callback_order::Runs::Thread
+                    };
+                    Some((fqn, target, runs))
                 });
                 let order = callback_order::write(
                     runtime_config.realtime.executor,
@@ -1402,10 +1448,16 @@ pub(crate) async fn play(
                     .collect();
                 // A real-time container's thread runs its composables, each
                 // with an execution time of its own.
+                // #49: a composable with a process of its own is not on it.
                 if container_mode == crate::cli::options::ContainerMode::Observable {
                     let inside: Vec<_> = load_node_contexts
                         .iter()
                         .filter(|l| expected.contains_key(&l.record.target_container_name))
+                        .filter(|l| {
+                            !l.model_fqn
+                                .as_deref()
+                                .is_some_and(|f| composable_processes.own_process(f))
+                        })
                         .filter_map(|l| l.model_fqn.clone())
                         .map(|fqn| (fqn.clone(), plan.budget_ns(&fqn)))
                         .collect();
@@ -1494,15 +1546,15 @@ pub(crate) async fn play(
             sched_audit::set_host_weaknesses(weak);
             sched_audit::set_host_reads(crate::health::premises::HostReads::of(&host));
             sched_audit::set_host_context(plan.real_time_cpus(), lock.is_ok());
-            // Under `isolated` a composable is a process its container starts.
+            // A composable with a process of its own (`isolated`, or
+            // `container.isolation`, #49) is a process its container starts.
             let own_process: Vec<(&str, &str)> = load_node_contexts
                 .iter()
-                .filter(|_| container_mode == crate::cli::options::ContainerMode::Isolated)
                 .filter_map(|l| {
-                    Some((
-                        l.model_fqn.as_deref()?,
-                        l.record.target_container_name.as_str(),
-                    ))
+                    let fqn = l.model_fqn.as_deref()?;
+                    composable_processes
+                        .own_process(fqn)
+                        .then_some((fqn, l.record.target_container_name.as_str()))
                 })
                 .collect();
             match crate::execution::partition::start(
@@ -1578,13 +1630,14 @@ pub(crate) async fn play(
         if common.containers.disable_respawn {
             settings.composable_respawn = crate::cli::config::ComposableRespawn::Off;
         }
-        // A composable crash is a process of its own exiting only under
-        // `isolated`. Elsewhere it takes its container down with it, so there is
-        // no composable to reload: the container's own `respawn` is what
-        // recovers. Asked for and unable to act, it says so rather than doing
-        // nothing in silence (observable became the default in 0.15).
+        // A composable crash is a process of its own exiting only where it
+        // has one (`isolated`, or `container.isolation`, #49). Elsewhere it
+        // takes its container down with it, so there is no composable to
+        // reload: the container's own `respawn` is what recovers. Asked for
+        // and unable to act, it says so rather than doing nothing in silence
+        // (observable became the default in 0.15).
         if settings.composable_respawn != crate::cli::config::ComposableRespawn::Off
-            && container_mode != crate::cli::options::ContainerMode::Isolated
+            && composable_processes.none()
         {
             warn!(
                 "composable respawn ({:?}) has no effect under --container-mode {}: a \
@@ -1592,6 +1645,17 @@ pub(crate) async fn play(
                  Use respawn=\"true\" on the container, or --container-mode isolated.",
                 settings.composable_respawn,
                 crate::execution::sched_plan::container_mode_flag(container_mode),
+            );
+        } else if settings.composable_respawn != crate::cli::config::ComposableRespawn::Off
+            && !composable_processes.all()
+        {
+            // #49: only the composables with a process of their own can be
+            // reloaded after a crash; a thread's crash ends its container.
+            info!(
+                "composable respawn ({:?}) applies to the composables container.isolation \
+                 gives a process of their own; a thread composable's crash ends its \
+                 container, which its own respawn recovers",
+                settings.composable_respawn,
             );
         }
         crate::member_actor::container_actor::LoadTimings::from_settings(&settings)
@@ -1641,6 +1705,33 @@ pub(crate) async fn play(
     // names the alternative together with what it forfeits. It is emphatically
     // not an automatic downgrade: on a vehicle, trading crash containment for
     // CPU is a safety decision that belongs to the integrator.
+    // #49: under a per-composable policy, the composables it forks.
+    let forked = match &composable_processes {
+        ros_launch_resolve::ros::composable_processes::ComposableProcesses::Only(_) => {
+            load_node_contexts
+                .iter()
+                .filter(|l| {
+                    l.model_fqn
+                        .as_deref()
+                        .is_some_and(|f| composable_processes.own_process(f))
+                })
+                .count()
+        }
+        _ => 0,
+    };
+    if container_mode != crate::cli::options::ContainerMode::Isolated && forked > 0 {
+        let ncpu = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1);
+        if forked > ncpu * 4 {
+            warn!(
+                "container.isolation forks {forked} composables into processes of their own \
+                 on a {ncpu}-core machine; each process costs startup CPU and memory (see \
+                 docs/guide/edge-machines.md), so isolate only the composables whose crash \
+                 must not take their container down"
+            );
+        }
+    }
     if container_mode == crate::cli::options::ContainerMode::Isolated {
         let ncpu = std::thread::available_parallelism()
             .map(|n| n.get())
@@ -2066,6 +2157,7 @@ pub(crate) async fn play(
                 &log_dir,
                 launch_source.clone(),
                 container_mode,
+                composable_processes.clone(),
                 absent_topics.clone(),
                 resources_rx.clone(),
                 GrowInputs {
@@ -2073,6 +2165,7 @@ pub(crate) async fn play(
                     node_log_dir: log_dir.join("node"),
                     load_node_log_dir: log_dir.join("load_node"),
                     container_mode,
+                    processes: composable_processes.clone(),
                     pgid,
                     disable_respawn: common.containers.disable_respawn,
                     sched_plan: sched_plan.clone(),
@@ -2274,7 +2367,7 @@ pub(crate) async fn play(
                 .with_absent_topics(absent_topics.clone())
                 .with_intra_process(ros_launch_resolve::ros::intra_process::composables(
                     &system_model,
-                    container_mode == crate::cli::options::ContainerMode::Isolated,
+                    &composable_processes,
                 ))
                 .with_strict_threshold(match common.contract_opts.strict_on {
                     crate::cli::options::StrictOn::Warning => {
@@ -2761,21 +2854,44 @@ pub(super) fn interception_identity_path(log_dir: &std::path::Path) -> Option<Pa
 /// a task. Only `isolated` gives a composable a process of its own to schedule,
 /// so strict would otherwise refuse a mode the user did not choose. Then the run
 /// uses `isolated`, and says so.
-fn effective_container_mode(
+/// The mode `up` will run `model` under (`effective_container_mode`),
+/// decided before `up` runs and saying nothing: `launch` builds its model's
+/// checks under it (#49), and `up` says the switch when it makes it.
+pub(crate) fn effective_container_mode_quiet(
+    flag: crate::cli::options::ContainerMode,
+    sched_apply: crate::execution::sched_apply::SchedApplyMode,
+    given_explicitly: bool,
+    model: &ros_launch_manifest_model::SystemModel,
+    target: &str,
+) -> crate::cli::options::ContainerMode {
+    if model.execution.is_empty() {
+        return flag;
+    }
+    let Ok(plan) = crate::execution::sched_plan::SchedPlan::from_model(model, target, sched_apply)
+    else {
+        return flag;
+    };
+    match strict_switch(flag, sched_apply, given_explicitly, Some(&plan), model) {
+        Some(_) => crate::cli::options::ContainerMode::Isolated,
+        None => flag,
+    }
+}
+
+/// The composables with a task that only `isolated` can apply, when
+/// `--sched-apply strict` switches an unchosen mode to it (#0062).
+fn strict_switch<'m>(
     flag: crate::cli::options::ContainerMode,
     sched_apply: crate::execution::sched_apply::SchedApplyMode,
     given_explicitly: bool,
     plan: Option<&crate::execution::sched_plan::SchedPlan>,
-    model: &ros_launch_manifest_model::SystemModel,
-) -> crate::cli::options::ContainerMode {
+    model: &'m ros_launch_manifest_model::SystemModel,
+) -> Option<Vec<&'m str>> {
     use crate::{cli::options::ContainerMode, execution::sched_apply::SchedApplyMode};
     if given_explicitly || flag == ContainerMode::Isolated || sched_apply != SchedApplyMode::Strict
     {
-        return flag;
+        return None;
     }
-    let Some(plan) = plan else {
-        return flag;
-    };
+    let plan = plan?;
     let with_task: Vec<&str> = model
         .structure
         .nodes
@@ -2783,9 +2899,20 @@ fn effective_container_mode(
         .filter(|(fqn, inst)| inst.plugin.is_some() && plan.for_fqn(fqn).is_some())
         .map(|(fqn, _)| fqn.as_str())
         .collect();
-    if with_task.is_empty() {
+    (!with_task.is_empty()).then_some(with_task)
+}
+
+fn effective_container_mode(
+    flag: crate::cli::options::ContainerMode,
+    sched_apply: crate::execution::sched_apply::SchedApplyMode,
+    given_explicitly: bool,
+    plan: Option<&crate::execution::sched_plan::SchedPlan>,
+    model: &ros_launch_manifest_model::SystemModel,
+) -> crate::cli::options::ContainerMode {
+    use crate::cli::options::ContainerMode;
+    let Some(with_task) = strict_switch(flag, sched_apply, given_explicitly, plan, model) else {
         return flag;
-    }
+    };
     info!(
         "--sched-apply strict: {} composable(s) carry a scheduling task, which only \
          --container-mode isolated can apply; using isolated (the default is {}). Pass \
@@ -2811,6 +2938,7 @@ async fn selection_state(
     log_dir: &std::path::Path,
     launch_source: Option<std::sync::Arc<crate::web::selection::LaunchSource>>,
     container_mode: cli::options::ContainerMode,
+    processes: ros_launch_resolve::ros::composable_processes::ComposableProcesses,
     absent_topics: crate::runtime_enforcement::AbsentTopics,
     resources: Option<crate::web::selection::ResourceWatch>,
     grow: GrowInputs,
@@ -2818,6 +2946,7 @@ async fn selection_state(
     let members = member_handle.member_model_keys().await;
     let node_log_dir = log_dir.join("node");
     let load_node_log_dir = log_dir.join("load_node");
+    let replace_processes = processes.clone();
     let replace: crate::web::selection::ReplaceFn =
         std::sync::Arc::new(move |model, id_of, keys| {
             replacement_events(
@@ -2827,6 +2956,7 @@ async fn selection_state(
                 &node_log_dir,
                 &load_node_log_dir,
                 container_mode,
+                &replace_processes,
             )
             .unwrap_or_else(|e| {
                 warn!("selection: could not rebuild the reloaded members' contexts: {e:#}");
@@ -2842,7 +2972,7 @@ async fn selection_state(
         Some(grow_fn(grow)),
         absent_topics,
         resources,
-        container_mode == cli::options::ContainerMode::Isolated,
+        processes,
     )
 }
 
@@ -2853,6 +2983,7 @@ struct GrowInputs {
     node_log_dir: PathBuf,
     load_node_log_dir: PathBuf,
     container_mode: cli::options::ContainerMode,
+    processes: ros_launch_resolve::ros::composable_processes::ComposableProcesses,
     pgid: i32,
     disable_respawn: bool,
     sched_plan: Option<std::sync::Arc<crate::execution::sched_plan::SchedPlan>>,
@@ -2961,6 +3092,7 @@ async fn add_new_members(
         model,
         &inputs.node_log_dir,
         inputs.container_mode,
+        &inputs.processes,
         None,
         None,
     )? {
@@ -2979,7 +3111,11 @@ async fn add_new_members(
         push(r, key);
     }
     let ComposableNodeContextSet { load_node_contexts } =
-        prepare_composable_node_contexts_from_model(model, &inputs.load_node_log_dir)?;
+        prepare_composable_node_contexts_from_model(
+            model,
+            &inputs.load_node_log_dir,
+            &inputs.processes,
+        )?;
     for ctx in load_node_contexts {
         let key = ctx.model_fqn.clone();
         let sched = inputs
@@ -3028,6 +3164,7 @@ fn replacement_events(
     node_log_dir: &std::path::Path,
     load_node_log_dir: &std::path::Path,
     container_mode: cli::options::ContainerMode,
+    processes: &ros_launch_resolve::ros::composable_processes::ComposableProcesses,
 ) -> eyre::Result<Vec<(String, crate::member_actor::events::ControlEvent)>> {
     use crate::member_actor::events::{ControlEvent, Replacement};
     let mut out = Vec::new();
@@ -3042,9 +3179,14 @@ fn replacement_events(
             ));
         }
     }
-    for ctx in
-        prepare_container_contexts_from_model(model, node_log_dir, container_mode, None, None)?
-    {
+    for ctx in prepare_container_contexts_from_model(
+        model,
+        node_log_dir,
+        container_mode,
+        processes,
+        None,
+        None,
+    )? {
         let ctx = ctx.node_context;
         if wanted(&ctx.model_fqn)
             && let Some(id) = ctx.model_fqn.as_ref().and_then(|k| id_of.get(k))
@@ -3056,7 +3198,7 @@ fn replacement_events(
         }
     }
     let ComposableNodeContextSet { load_node_contexts } =
-        prepare_composable_node_contexts_from_model(model, load_node_log_dir)?;
+        prepare_composable_node_contexts_from_model(model, load_node_log_dir, processes)?;
     for ctx in load_node_contexts {
         let Some(key) = ctx.model_fqn.clone().filter(|k| keys.contains(k)) else {
             continue;

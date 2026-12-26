@@ -81,7 +81,7 @@ pub fn handle_export(args: &ExportArgs) -> Result<()> {
         no_provider_contracts: args.no_provider_contracts,
         sched: None,
         target: "posix".to_string(),
-        process_per_composable: false,
+        composable_processes: Default::default(),
         model: args.model.clone(),
         selection: spec,
         form,

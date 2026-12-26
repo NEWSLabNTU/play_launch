@@ -710,7 +710,14 @@ impl ComposableSupervisor {
                 // control channel negotiated, the load goes over the socket
                 // and none of the LoadNode queue/dispatch/timeout machinery
                 // below runs at all.
-                if let Some(channel) = control.filter(|c| c.loads_over_socket()) {
+                // #49: a thread-boundary composable is constructed on the
+                // container's executor, which only a LoadNode request
+                // reaches; the container refuses one sent over the socket.
+                let thread = self
+                    .composable_nodes
+                    .get(name)
+                    .is_some_and(|e| thread_boundary_params(&e.metadata.extra_args));
+                if let Some(channel) = control.filter(|c| c.loads_over_socket() && !thread) {
                     self.send_load_over_socket(name, channel).await;
                     return;
                 }
@@ -1128,7 +1135,11 @@ impl ComposableSupervisor {
                     self.container_name, composable_name
                 );
 
-                if let Some(channel) = control.filter(|c| c.loads_over_socket()) {
+                // #49: a thread-boundary load goes as a LoadNode request.
+                let thread = extra_args
+                    .iter()
+                    .any(|(k, v)| k == crate::execution::isolation::BOUNDARY_ARG && v == "thread");
+                if let Some(channel) = control.filter(|c| c.loads_over_socket() && !thread) {
                     self.send_load_over_socket(&composable_name, channel).await;
                     return;
                 }
@@ -1289,6 +1300,14 @@ impl ComposableSupervisor {
 /// deferred LOAD, decided here, where the node and container cases are a
 /// deferred spawn decided in `execution::start_delay`. These tests cover the
 /// decision; `tests/start_delay.rs` covers the wall clock.
+/// Whether a composable's extra arguments name the thread boundary (#49):
+/// `play_launch.boundary` = `thread`.
+fn thread_boundary_params(extra_args: &[rcl_interfaces::msg::Parameter]) -> bool {
+    extra_args.iter().any(|p| {
+        p.name == crate::execution::isolation::BOUNDARY_ARG && p.value.string_value == "thread"
+    })
+}
+
 #[cfg(test)]
 mod start_delay_tests {
     use super::*;

@@ -566,6 +566,7 @@ pub fn prepare_container_contexts_from_model(
     system_model: &model::SystemModel,
     container_log_dir: &Path,
     container_mode: ContainerMode,
+    processes: &ros_launch_resolve::ros::composable_processes::ComposableProcesses,
     cgroups: Option<&super::cgroup::CgroupTree>,
     limits: Option<&super::cgroup::LimitRules>,
 ) -> eyre::Result<Vec<NodeContainerContext>> {
@@ -616,13 +617,35 @@ pub fn prepare_container_contexts_from_model(
                 // one thread instead, and a starved NVENC encoder beside a
                 // ZED X emitted frames twice (#0082). `isolated` and
                 // `clone-vm` already run each component on its own.
+                // #49: a container forks a composable when the policy gives
+                // one of its composables a process of its own; where it
+                // holds threads too, a load without a boundary of its own is
+                // a thread (each load names its boundary anyway).
+                let (forks, mixed) =
+                    super::isolation::container_boundaries(system_model, fqn, processes);
                 if record.executable == "component_container_isolated"
                     && container_mode == ContainerMode::Observable
                 {
-                    args.push("--dedicated-executors".to_string());
+                    if forks {
+                        // The isolated manager cannot also give each thread
+                        // composable an executor of its own (the container
+                        // refuses the pair): its forked composables have
+                        // one, its threads share the container's.
+                        warn!(
+                            "{fqn}: component_container_isolated gives each component an \
+                             executor of its own; with container.isolation forking some of \
+                             them, its thread composables share one executor instead"
+                        );
+                    } else {
+                        args.push("--dedicated-executors".to_string());
+                    }
                 }
-                if container_mode == ContainerMode::Isolated {
+                if forks {
                     args.push("--isolated".to_string());
+                }
+                if mixed {
+                    args.push("--isolation-default".to_string());
+                    args.push("thread".to_string());
                 }
                 // Every clone child spins its own SingleThreadedExecutor, so
                 // --use_multi_threaded_executor above governs the manager's own
@@ -718,6 +741,7 @@ pub fn prepare_container_contexts_from_model(
 pub fn prepare_composable_node_contexts_from_model(
     system_model: &model::SystemModel,
     load_node_log_dir: &Path,
+    processes: &ros_launch_resolve::ros::composable_processes::ComposableProcesses,
 ) -> eyre::Result<ComposableNodeContextSet> {
     let entries: Vec<(&String, &model::NodeInstance)> = system_model
         .structure
@@ -768,10 +792,18 @@ pub fn prepare_composable_node_contexts_from_model(
             log_level: None,
             remaps,
             params,
+            // A model built under a per-composable policy records each
+            // boundary (#49); where the run forks, its own answer replaces
+            // it. Where it forks nothing (`None`: our container is the
+            // observable manager, which reads no boundary, or `stock`,
+            // which runs the launch file as written) a boundary stays as
+            // written.
             extra_args: inst
                 .extra_args
                 .iter()
+                .filter(|(k, _)| processes.none() || k.as_str() != super::isolation::BOUNDARY_ARG)
                 .map(|(k, v)| (k.clone(), v.clone()))
+                .chain(super::isolation::boundary_arg(fqn, processes))
                 .collect(),
             env,
             // The launch `<timer>` delay. For a composable this is the wait

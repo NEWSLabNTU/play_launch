@@ -1149,18 +1149,21 @@ fn check_reports_a_chain_with_an_intra_process_input_by_container_mode() {
     let launch = fixtures::test_workspace_path("simple_test")
         .join("launch")
         .join("intra_process.launch.xml");
-    let check = |mode: &str| {
+    let check_with = |mode: &str, config: Option<&str>| {
         let env = fixtures::install_env();
         let mut cmd = play_launch_cmd_with_cargo(&env);
-        let out = cmd
-            .current_dir(work.path())
+        cmd.current_dir(work.path())
             .args(["check", "--container-mode", mode, "--contracts"])
-            .arg(&overlay_root)
-            .arg(&launch)
-            .output()
-            .expect("run check");
+            .arg(&overlay_root);
+        if let Some(config) = config {
+            let path = work.path().join("config.yaml");
+            std::fs::write(&path, config).expect("config");
+            cmd.arg("--config").arg(path);
+        }
+        let out = cmd.arg(&launch).output().expect("run check");
         String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr)
     };
+    let check = |mode: &str| check_with(mode, None);
     let shared = check("observable");
     assert!(shared.contains("chain-intra-process"), "{shared}");
     assert!(shared.contains("/ipc/chatter"), "{shared}");
@@ -1169,6 +1172,15 @@ fn check_reports_a_chain_with_an_intra_process_input_by_container_mode() {
     // was not reported.
     assert!(isolated.contains("dangling-entity"), "{isolated}");
     assert!(!isolated.contains("chain-intra-process"), "{isolated}");
+    // #49: `container.isolation` giving the listener a process of its own
+    // under `observable` is the same answer: the talker's messages reach it
+    // through rcl.
+    let policy = check_with(
+        "observable",
+        Some("container:\n  isolation:\n    isolate: [\"/ipc/listener\"]\n"),
+    );
+    assert!(policy.contains("dangling-entity"), "{policy}");
+    assert!(!policy.contains("chain-intra-process"), "{policy}");
 }
 
 /// The same launch under `isolated` (#364): each composable is a process of

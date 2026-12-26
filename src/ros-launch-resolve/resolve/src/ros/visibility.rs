@@ -356,7 +356,7 @@ pub fn judge(dump: &LaunchDump, index: &mut ManifestIndex) {
 /// The Linux realizer's grouping of model nodes into processes
 /// (`docs/design/topic-visibility-linux.md`, "Grouping"): a composable node
 /// shares its container's process, every other node is its own. With
-/// `process_per_composable` (isolated container mode) each composable is a
+/// `processes` (isolated container mode) each composable is a
 /// process of its own too.
 ///
 /// Grouping alone never makes a name local: [`linux_localities`] passes it to
@@ -364,13 +364,13 @@ pub fn judge(dump: &LaunchDump, index: &mut ManifestIndex) {
 /// `true`. A closure that is `Unknown` is never treated as closed.
 pub fn linux_grouping(
     model: &ros_launch_manifest_model::SystemModel,
-    process_per_composable: bool,
+    processes: &crate::ros::composable_processes::ComposableProcesses,
 ) -> BTreeMap<String, String> {
     let nodes = &model.structure.nodes;
     nodes
         .iter()
         .map(|(key, n)| {
-            let group = match (&n.container, process_per_composable) {
+            let group = match (&n.container, processes.own_process(key)) {
                 (Some(c), false) => {
                     // The container as a model key: written relative or
                     // absolute in the launch file.
@@ -400,7 +400,7 @@ pub fn linux_grouping(
 /// read `Unknown` as closed either.
 pub fn linux_localities(
     model: &ros_launch_manifest_model::SystemModel,
-    process_per_composable: bool,
+    processes: &crate::ros::composable_processes::ComposableProcesses,
 ) -> ros_launch_manifest_model::Localities {
     let placement: BTreeMap<String, String> = model
         .structure
@@ -408,7 +408,7 @@ pub fn linux_localities(
         .keys()
         .map(|k| (k.clone(), "localhost".to_string()))
         .collect();
-    let grouping = linux_grouping(model, process_per_composable);
+    let grouping = linux_grouping(model, processes);
     ros_launch_manifest_model::locality(model, &placement, &grouping)
 }
 
@@ -472,13 +472,36 @@ mod tests {
                 }),
             ),
         );
-        let l = linux_localities(&m, false).topics;
+        let l = linux_localities(
+            &m,
+            &crate::ros::composable_processes::ComposableProcesses::None,
+        )
+        .topics;
         assert_eq!(l["/in_container"], Locality::Local);
         assert_eq!(l["/across"], Locality::Host);
         assert_eq!(l["/public"], Locality::Open);
         assert_eq!(l["/unknown"], Locality::Open);
         // Isolated container mode: every composable its own process.
-        let l = linux_localities(&m, true).topics;
+        let l = linux_localities(
+            &m,
+            &crate::ros::composable_processes::ComposableProcesses::All,
+        )
+        .topics;
         assert_eq!(l["/in_container"], Locality::Host);
+        // A per-composable policy (#49): /b alone in a process of its own
+        // leaves /a and /b in different processes; /a alone shares nothing
+        // either; a policy naming neither keeps them together.
+        for (own, local) in [("/b", false), ("/a", false), ("/other", true)] {
+            let only = crate::ros::composable_processes::ComposableProcesses::Only(
+                std::sync::Arc::new(move |n: &str| n == own),
+            );
+            let l = linux_localities(&m, &only).topics;
+            let want = if local {
+                Locality::Local
+            } else {
+                Locality::Host
+            };
+            assert_eq!(l["/in_container"], want, "{own} in its own process");
+        }
     }
 }
