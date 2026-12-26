@@ -1211,21 +1211,66 @@ pub fn build_system_model(
     /// Returns empty when the node has no ordered sources, which keeps the
     /// documented "empty means use the legacy views" contract for records that
     /// predate the ordered list.
+    ///
+    /// A record with globals but no ordered list (the Python parser writes
+    /// none, #381) gets one built from its split views: the globals as
+    /// `Global`, then its files, then its inline values, which is the
+    /// order ROS applies them in (globals first) and the legacy views'
+    /// files-then-inline. Without it a global would read as a by-name value
+    /// under one parser and as a global under the other.
     fn lower_param_sources(
         global: Option<&[(String, String)]>,
         sources: &[DumpParamSource],
+        params: &[(String, String)],
+        params_files: &[String],
     ) -> Vec<model::ParamSource> {
         if sources.is_empty() {
-            return Vec::new();
+            let global = global.unwrap_or(&[]);
+            if global.is_empty() {
+                return Vec::new();
+            }
+            let mut out: Vec<model::ParamSource> = global
+                .iter()
+                .map(|(name, value)| model::ParamSource::Global {
+                    name: name.clone(),
+                    value: lower_scalar(value),
+                })
+                .collect();
+            out.extend(params_files.iter().map(|content| model::ParamSource::File {
+                content: content.clone(),
+            }));
+            out.extend(
+                params
+                    .iter()
+                    .map(|(name, value)| model::ParamSource::Inline {
+                        name: name.clone(),
+                        value: lower_scalar(value),
+                    }),
+            );
+            return out;
         }
         let mut out: Vec<model::ParamSource> = global
-            .unwrap_or(&[])
+            .unwrap_or_default()
             .iter()
             .map(|(name, value)| model::ParamSource::Global {
                 name: name.clone(),
                 value: lower_scalar(value),
             })
             .collect();
+        // The Rust parser already puts the globals at the head of the
+        // record's list, as `Inline` (phase 54). They are the `Global`
+        // entries above, so that copy is dropped; left in, each global
+        // would also read as a value addressed to the node by name.
+        let global = global.unwrap_or(&[]);
+        let repeated = sources.len() >= global.len()
+            && global.iter().zip(sources).all(|((gn, gv), src)| {
+                matches!(src, DumpParamSource::Inline { name, value } if name == gn && value == gv)
+            });
+        let sources = if repeated {
+            &sources[global.len()..]
+        } else {
+            sources
+        };
         out.extend(sources.iter().map(|src| match src {
             DumpParamSource::Inline { name, value } => model::ParamSource::Inline {
                 name: name.clone(),
@@ -1449,7 +1494,12 @@ pub fn build_system_model(
                 // never fed: an inline `<param>` written BEFORE a `<param
                 // from=>` still won, because the legacy split forces
                 // files-then-inline.
-                param_sources: lower_param_sources(n.global_params.as_deref(), &n.param_sources),
+                param_sources: lower_param_sources(
+                    n.global_params.as_deref(),
+                    &n.param_sources,
+                    &n.params,
+                    &n.params_files,
+                ),
                 // GAP-5: <executable> tags (no package) carry their raw
                 // command line here; real ROS nodes leave this empty.
                 raw_cmd: if n.package.is_none() {
@@ -1530,7 +1580,12 @@ pub fn build_system_model(
                 args: c.args.clone().unwrap_or_default(),
                 params_files: c.params_files.clone(),
                 // phase-54 / issue 0007 — see the regular-node site above.
-                param_sources: lower_param_sources(c.global_params.as_deref(), &c.param_sources),
+                param_sources: lower_param_sources(
+                    c.global_params.as_deref(),
+                    &c.param_sources,
+                    &c.params,
+                    &c.params_files,
+                ),
                 // Containers always have a package/executable — never raw.
                 raw_cmd: Vec::new(),
                 extra_args: Default::default(),
@@ -3691,6 +3746,68 @@ mod tests {
             Some(&model::ParamValue::Bool(true)),
             "global-only param must still be present"
         );
+    }
+
+    /// #381: a plain node's globals are `Global` once, from either parser.
+    /// The Rust parser's record repeats them at the head of its list as
+    /// `Inline`; that copy is dropped. The Python parser's record has no list;
+    /// one is built from its split views, globals first.
+    #[test]
+    fn a_plain_nodes_globals_are_global_once_from_either_parser() {
+        let node = |name: &str, sources: serde_json::Value| {
+            serde_json::json!({
+                "executable": "x", "package": "p", "name": name, "namespace": "/",
+                "cmd": [], "remaps": [],
+                "params": [["topic", "/t"]],
+                "params_files": ["/**:\n  ros__parameters:\n    rate: 1\n"],
+                "global_params": [["wheel_base", "2.79"]],
+                "param_sources": sources
+            })
+        };
+        let json = serde_json::json!({
+            "node": [
+                node("rust", serde_json::json!([
+                    {"kind": "inline", "name": "wheel_base", "value": "2.79"},
+                    {"kind": "inline", "name": "topic", "value": "/t"}
+                ])),
+                node("python", serde_json::json!([])),
+            ],
+            "container": [], "load_node": [], "lifecycle_node": [],
+            "file_data": {},
+            "scopes": [{"id": 0, "ns": "/", "parent": null}]
+        });
+        let dump: LaunchDump = serde_json::from_value(json).expect("valid LaunchDump");
+        let model = build_system_model(
+            &dump,
+            &ManifestIndex::default(),
+            None,
+            BTreeMap::new(),
+            &BTreeSet::new(),
+            None,
+        );
+        for fqn in ["/rust", "/python"] {
+            let src = &model.structure.nodes[fqn].param_sources;
+            let globals: Vec<_> = src
+                .iter()
+                .filter_map(|s| match s {
+                    model::ParamSource::Global { name, .. } => Some(name.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(globals, ["wheel_base"], "{fqn}: {src:?}");
+            assert!(
+                !src.iter().any(
+                    |s| matches!(s, model::ParamSource::Inline { name, .. } if name == "wheel_base")
+                ),
+                "{fqn}: the global also reads as by name: {src:?}"
+            );
+            assert!(
+                src.iter().any(
+                    |s| matches!(s, model::ParamSource::Inline { name, .. } if name == "topic")
+                ),
+                "{fqn}: {src:?}"
+            );
+        }
     }
 
     /// A composable node's globals (`SetParameter`) that it does not set

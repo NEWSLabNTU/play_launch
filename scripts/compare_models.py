@@ -420,9 +420,26 @@ def node_diffs(rust: Dict, python: Dict, fqn: Optional[str] = None) -> List[str]
     diffs = structural_diffs(rust, python)
     if node_kind(rust) == 'node':
         diffs.extend(spawn_input_diffs(rust, python, fqn))
+    diffs.extend(global_param_diffs(rust, python))
     diffs.extend(process_diffs(rust, python))
     diffs.extend(origin_diffs(rust.get('origin'), python.get('origin'), 'node'))
     return diffs
+
+
+def global_param_diffs(rust: Dict, python: Dict) -> List[str]:
+    """#373: which parameters reached the node as a scope-wide global
+    (`param_sources` entries of kind `global`). `param_check` warns on an
+    undeclared global and refuses an undeclared by-name value, so the two
+    parsers must agree on the set, for composables too. The Python parser
+    keeps a global the node overrides as a separate entry and the Rust one
+    merges it, so only the kind of each name is compared, not the list."""
+    def globals_of(n: Dict) -> List[str]:
+        return sorted({s.get('name') for s in (n.get('param_sources') or [])
+                       if isinstance(s, dict) and s.get('kind') == 'global'})
+    r, p = globals_of(rust), globals_of(python)
+    if r != p:
+        return [f"global params: {r!r} vs {p!r}"]
+    return []
 
 
 # =============================================================================

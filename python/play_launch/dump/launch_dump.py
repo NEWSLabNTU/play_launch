@@ -164,6 +164,9 @@ class LoadNodeRecord:
     # Phase 94: how many `config_log` entries had happened where this member
     # was declared -- the point a contract's `$(var x @<node>)` reads at.
     config_seq: int | None = None
+    # #373: the names in `params` that are a scope-wide global parameter
+    # (SetParameter) the node does not set itself, as the Rust parser records.
+    global_param_names: list[str] = field(default_factory=list)
 
 
 @dataclass
