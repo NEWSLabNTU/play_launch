@@ -236,6 +236,11 @@ struct TopicRuntimeState {
     /// [`StampTimes::CAPACITY`] stamps. Every stamp matcher reads it:
     /// `max-latency-runtime`, `publish-age-runtime`, the chain monitors.
     last_pub_for_stamp: StampTimes,
+    /// The same for a type without a stamp, keyed by sample id (#349,
+    /// `interception::sample`): the per-take timing (`outage-runtime`'s
+    /// on-time test, `transport-runtime`, `late-take`) reads it. Kept apart
+    /// from the stamp map, whose other readers match real stamps.
+    last_pub_for_sample: StampTimes,
     /// Publisher handle -> the expected time since its latest publish, for
     /// the `min_rate` gap check.
     pub_last_ns: HashMap<u64, GapClock>,
@@ -1029,13 +1034,30 @@ impl RuleEngine {
                         event.monotonic_ns,
                     ),
                 }
-                if event.stamp_sec != 0 || event.stamp_nanosec != 0 {
+                // The key a take finds this publish by: its stamp, or for a
+                // type without one its sample id (#349).
+                let pub_key = if event.stamp_sec != 0 || event.stamp_nanosec != 0 {
                     entry.latest_stamp_sec = event.stamp_sec;
                     entry.latest_stamp_nanosec = event.stamp_nanosec;
                     let stamp_key = pack_stamp(event.stamp_sec, event.stamp_nanosec);
                     entry
                         .last_pub_for_stamp
                         .insert(stamp_key, event.monotonic_ns);
+                    Some(stamp_key)
+                } else {
+                    match self.sample {
+                        Some(tag)
+                            if tag.status == crate::interception::sample::Status::Identified =>
+                        {
+                            entry
+                                .last_pub_for_sample
+                                .insert(tag.key(), event.monotonic_ns);
+                            Some(tag.key())
+                        }
+                        _ => None,
+                    }
+                };
+                if let Some(stamp_key) = pub_key {
                     // A take of this stamp read before its publish waits
                     // for it: its on-time verdict is known now.
                     for (_, o) in self
@@ -1220,10 +1242,26 @@ impl RuleEngine {
                         None
                     }
                 };
-                let published = (event.stamp_sec != 0 || event.stamp_nanosec != 0).then(|| {
+                let published = if event.stamp_sec != 0 || event.stamp_nanosec != 0 {
                     let key = pack_stamp(event.stamp_sec, event.stamp_nanosec);
-                    (key, entry.last_pub_for_stamp.get(&key).copied())
-                });
+                    Some((key, entry.last_pub_for_stamp.get(&key).copied()))
+                } else {
+                    // A type without a stamp: paired by sample id where the
+                    // take has one and its writer's ids are still the
+                    // middleware's (#349); otherwise not timed.
+                    match self.sample {
+                        Some(tag)
+                            if tag.status == crate::interception::sample::Status::Identified
+                                && !entry.loss.is_unordered(tag.gid32) =>
+                        {
+                            Some((
+                                tag.key(),
+                                entry.last_pub_for_sample.get(&tag.key()).copied(),
+                            ))
+                        }
+                        _ => None,
+                    }
+                };
 
                 drop_borrow(&mut self.state);
                 self.transport_take(
@@ -2128,8 +2166,10 @@ impl RuleEngine {
             if self.seen.insert(key, ts).is_none() {
                 self.sink.note(Note::Warn(format!(
                     "[runtime] subscriber '{}' on '{}' crosses a link with a max_transport, \
-                     but the topic's messages carry no header.stamp, so a take cannot be \
-                     matched to its publish: not judged (transport-unverified)",
+                     but the topic's messages carry no header.stamp and its take no sample \
+                     number from the middleware (Fast DDS and Zenoh give one, Cyclone DDS \
+                     does not), so a take cannot be matched to its publish: not judged \
+                     (transport-unverified)",
                     t.sub_ref, t.topic
                 )));
             }
@@ -2400,9 +2440,10 @@ impl RuleEngine {
                 if self.seen.insert(key, ts).is_none() {
                     self.sink.note(Note::Warn(format!(
                         "[runtime] subscriber '{}' on '{}' states `max_latency`, but the \
-                         topic's messages carry no header.stamp, so a take cannot be timed \
-                         against its publish: every take counts as on time for its \
-                         max_outage (max-latency-unverified)",
+                         topic's messages carry no header.stamp and its take no sample \
+                         number from the middleware (Fast DDS and Zenoh give one, Cyclone DDS \
+                         does not), so a take cannot be timed against its publish: every take \
+                         counts as on time for its max_outage (max-latency-unverified)",
                         o.sub_ref, o.topic
                     )));
                 }
@@ -8049,6 +8090,75 @@ mod tests {
         let (_, noted, summed) = run(5, "late_take_none");
         assert!(!noted, "a take within max_latency notes nothing");
         assert_eq!(summed, (0, 3));
+    }
+
+    /// #349: a type without a stamp is timed by its sample id where the
+    /// take has one. Takes 30 ms after their publish against a 10 ms
+    /// `max_latency` are late, so none is on time for a 150 ms
+    /// `max_outage` and the subscription is in an outage, and the late
+    /// take is noted. The same takes with no sample number (Cyclone DDS)
+    /// cannot be timed: every one counts as on time, there is no outage,
+    /// and the log says the bound is unverified. Negative control: on-time
+    /// takes by sample id give no outage and no late take.
+    #[test]
+    fn an_unstamped_take_is_timed_by_its_sample_id() {
+        use crate::interception::{
+            EventKind::{Publish, SubscriptionInit, Take},
+            sample::{SampleTag, Status},
+        };
+        let id = |seq: u32| SampleTag {
+            status: Status::Identified,
+            gid32: 7,
+            seq,
+        };
+        let none = SampleTag {
+            status: Status::NoSequence,
+            gid32: 0,
+            seq: 0,
+        };
+        let run = |delay_ms: u64, numbered: bool, tag: &str| {
+            let (mut re, tmp) =
+                trace_engine(sub_view(transmission(Some(10.0), Some(150.0)), false), tag);
+            re.observe(&ev(SubscriptionInit, "/t", 9, 0, 0));
+            for n in 1..=10u32 {
+                let at = u64::from(n) * 100;
+                let pub_tag = if numbered { id(n) } else { none };
+                let take_tag = if numbered { id(n) } else { none };
+                re.observe_tagged(&ev(Publish, "/t", 1, at, 0), Some(pub_tag));
+                re.observe_tagged(&ev(Take, "/t", 9, at + delay_ms, 0), Some(take_tag));
+            }
+            re.all_read = true;
+            // Before the last take's interval could pass `max_outage`.
+            re.tick(1_100 * 1_000_000);
+            let out = violations(&mut re, &tmp);
+            let seen: Vec<String> = re.seen.keys().map(|(r, _)| r.clone()).collect();
+            let _ = std::fs::remove_dir_all(&tmp);
+            (out, seen)
+        };
+        let (out, seen) = run(30, true, "unstamped_late");
+        assert!(
+            out.contains("outage-runtime"),
+            "late takes are not on time: {out}"
+        );
+        assert!(seen.iter().any(|r| r == "late-take"), "{seen:?}");
+        let (out, seen) = run(30, false, "unstamped_unnumbered");
+        assert!(
+            !out.contains("outage-runtime"),
+            "an untimed take counts as on time: {out}"
+        );
+        assert!(
+            seen.iter().any(|r| r == "max-latency-unverified"),
+            "{seen:?}"
+        );
+        assert!(!seen.iter().any(|r| r == "late-take"), "{seen:?}");
+        let (out, seen) = run(5, true, "unstamped_on_time");
+        assert!(!out.contains("outage-runtime"), "{out}");
+        assert!(
+            !seen
+                .iter()
+                .any(|r| r == "late-take" || r == "max-latency-unverified"),
+            "{seen:?}"
+        );
     }
 
     /// A subscription whose topic has an intra-process publisher in its

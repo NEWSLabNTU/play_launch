@@ -202,7 +202,7 @@ note = "A link whose stated or measured latency exceeds the hop's bound is repor
 status = "planned"
 [property.monitor]
 status = "partial"
-note = "A take later than its link's `max_transport` after its publish is reported (`transport-runtime`), across a link whose clocks are synchronised or whose offset the target states; across any other link it is unverified. A take past the subscriber's `max_latency` is no violation by itself, as ros-contract's dynamic.md defines: it counts as not on time for `max_outage` and as lost on a `lossless` topic, and it is noted as information (`late-take`: the first late take per subscription, with its latency, and a count at the end of the run; never a violation, so `--enforce-rules strict` does not fail on it). The Health page reports slow delivery against its own threshold, not the contract's."
+note = "A take later than its link's `max_transport` after its publish is reported (`transport-runtime`), across a link whose clocks are synchronised or whose offset the target states; across any other link it is unverified. A take is matched to its publish by `header.stamp`, or on a type without one by the writer's GID and publication sequence number, which Fast DDS and Zenoh give and Cyclone DDS does not; with neither it is unverified (#349). A take past the subscriber's `max_latency` is no violation by itself, as ros-contract's dynamic.md defines: it counts as not on time for `max_outage` and as lost on a `lossless` topic, and it is noted as information (`late-take`: the first late take per subscription, with its latency, and a count at the end of the run; never a violation, so `--enforce-rules strict` does not fail on it). The Health page reports slow delivery against its own threshold, not the contract's."
 evidence = [
   { kind = "monitor-key", ref = "transport-runtime" },
   { kind = "monitor-key", ref = "outage-runtime" },
@@ -287,7 +287,7 @@ issues = [269]
 status = "planned"
 [property.monitor]
 status = "partial"
-note = "Each subscription is judged on its own takes (`outage-runtime`, `outages-runtime`). Along a chain, with interception on, an end subscription that takes no sample carrying a stamp its input published after the last such sample, for longer than its `max_outage`, is `chain-outage-runtime`, so a republished stale input is an outage. It is judged from the first such take on; a chain whose outputs carry no input stamp is `chain-outage-unverified`."
+note = "Each subscription is judged on its own takes (`outage-runtime`, `outages-runtime`); a take is on time by `header.stamp`, or on a type without one by its sample number (Fast DDS, Zenoh), and counts as on time where neither exists (Cyclone DDS, #349). Along a chain, with interception on, an end subscription that takes no sample carrying a stamp its input published after the last such sample, for longer than its `max_outage`, is `chain-outage-runtime`, so a republished stale input is an outage. It is judged from the first such take on; a chain whose outputs carry no input stamp is `chain-outage-unverified`."
 evidence = [
   { kind = "monitor-key", ref = "outages-runtime" },
   { kind = "monitor-key", ref = "chain-outage-runtime" },
