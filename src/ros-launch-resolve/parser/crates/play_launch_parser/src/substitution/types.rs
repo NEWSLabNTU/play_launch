@@ -485,7 +485,7 @@ fn resolve_call(
                 .join(&pkg)
                 .join(&exe);
             // A missing package's placeholder (#386) stays a placeholder.
-            if path.is_file() || crate::missing_packages::placeholder_package(&prefix).is_some() {
+            if path.is_file() || context.placeholder_package(&prefix).is_some() {
                 Ok(path.to_string_lossy().into_owned())
             } else {
                 Err(SubstitutionError::InvalidSubstitution(format!(
@@ -498,7 +498,7 @@ fn resolve_call(
             let path = arg(0)?;
             // A missing package's file (#386): its content is unknown, and the
             // placeholder path is what stands in for it.
-            if crate::missing_packages::placeholder_package(&path).is_some() {
+            if context.placeholder_package(&path).is_some() {
                 return Ok(path);
             }
             std::fs::read_to_string(&path).map_err(|e| {
@@ -593,9 +593,16 @@ fn perform_extension(
         .map(|arg| resolve_substitutions(arg, context))
         .collect::<Result<Vec<_>, _>>()?;
     let state = context.export_state(&crate::exchange::ListSync::default());
-    backend
+    let performed = backend
         .perform_substitution(name, &performed, state)
-        .map_err(SubstitutionError::InvalidSubstitution)
+        .map_err(SubstitutionError::InvalidSubstitution)?;
+    // Collect mode (#386): what the extension located and did not find was
+    // recorded on the Python half's context; it joins this one's.
+    if !performed.unresolved_packages.is_empty() {
+        let refs = performed.unresolved_packages;
+        context.with_unresolved_packages(|all| all.extend(refs));
+    }
+    Ok(performed.value)
 }
 
 /// Resolve list of substitutions to single string

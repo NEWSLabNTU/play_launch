@@ -260,6 +260,12 @@ impl FileContent {
             return Ok(String::new());
         };
 
+        // A missing package's file (#386, collect mode): the placeholder
+        // stands in for its content, as the engine's `$(file-content)` has it.
+        if sub_utils::is_unresolved_placeholder(&path_str) {
+            return Ok(path_str);
+        }
+
         // Read file contents
         match std::fs::read_to_string(&path_str) {
             Ok(content) => Ok(content),
@@ -293,6 +299,12 @@ impl FileContent {
             // Fallback to __str__
             path_obj_ref.call_method0("__str__")?.extract::<String>()?
         };
+
+        // A missing package's file (#386, collect mode): the placeholder
+        // stands in for its content, as the engine's `$(file-content)` has it.
+        if sub_utils::is_unresolved_placeholder(&path_str) {
+            return Ok(path_str);
+        }
 
         log::debug!("FileContent: Reading file '{}'", path_str);
 

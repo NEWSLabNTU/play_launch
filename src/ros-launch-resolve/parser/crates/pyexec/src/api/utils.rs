@@ -299,11 +299,14 @@ pub fn unresolved_package_share(package: &str) -> Option<String> {
     .flatten()
 }
 
-/// Whether the walk is in `--missing-packages collect` mode (#386).
-#[pyfunction]
-pub fn _play_launch_collecting_missing_packages() -> bool {
-    play_launch_parser::bridge::try_with_launch_context(|ctx| ctx.collecting_missing_packages())
-        .unwrap_or(false)
+/// Whether `path` is a missing package's placeholder (#386) — only ever in
+/// `--missing-packages collect` mode, so the default mode treats no path
+/// specially.
+pub fn is_unresolved_placeholder(path: &str) -> bool {
+    play_launch_parser::bridge::try_with_launch_context(|ctx| {
+        ctx.placeholder_package(path).is_some()
+    })
+    .unwrap_or(false)
 }
 
 /// The `ament_index_python` stand-in's lookup (#386, collect mode with no

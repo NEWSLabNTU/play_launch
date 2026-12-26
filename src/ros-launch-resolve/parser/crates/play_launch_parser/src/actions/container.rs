@@ -554,7 +554,7 @@ pub(crate) fn composable_param_file(
     log::debug!("Found param file='{}', checking if YAML", from_resolved);
     // A missing package's file (#386): its values are unknown, and the
     // placeholder path stands in for them, as an unreadable file's does below.
-    if crate::missing_packages::placeholder_package(from_resolved).is_some() {
+    if context.placeholder_package(from_resolved).is_some() {
         return Ok(vec![(
             "__param_file".to_string(),
             from_resolved.to_string(),

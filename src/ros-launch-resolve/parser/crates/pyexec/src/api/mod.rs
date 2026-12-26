@@ -163,10 +163,6 @@ pub fn register_modules(py: Python) -> PyResult<()> {
     // What the `ament_index_python` wrapper in `executor::ISOLATION_CODE`
     // calls (#386).
     launch_mod.add_function(wrap_pyfunction!(
-        utils::_play_launch_collecting_missing_packages,
-        &launch_mod
-    )?)?;
-    launch_mod.add_function(wrap_pyfunction!(
         utils::_play_launch_unresolved_package,
         &launch_mod
     )?)?;

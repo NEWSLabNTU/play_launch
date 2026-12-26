@@ -130,16 +130,16 @@ impl LaunchTraverser {
         // Where this include was written (#220), if its frontend knows.
         let include_origin = self.pending_include_origin.take();
         let refs_since = self.pending_include_refs_since.take();
-        self.include_arg_lines = include_origin.as_ref().map(|(_, lines)| lines.clone());
+        // Handed to `set_include_args` right where it runs, so an include
+        // that fails before then leaves nothing behind for the next one.
+        let arg_lines = include_origin.as_ref().map(|(_, lines)| lines.clone());
 
         log::trace!("Processing include: {}", file_path_str);
 
         // `--missing-packages collect` (#386): the path names a package that
         // is not installed. Its subtree cannot be evaluated; say so on the
         // reference that made the path, and go on.
-        if self.context.collecting_missing_packages()
-            && let Some(package) = crate::missing_packages::placeholder_package(file_path_str)
-        {
+        if let Some(package) = self.context.placeholder_package(file_path_str) {
             let package = package.to_string();
             let line = include_origin.as_ref().and_then(|(line, _)| *line);
             self.skip_include_of_missing_package(&package, refs_since, line);
@@ -149,6 +149,7 @@ impl LaunchTraverser {
             );
             // launch sets the include's arguments before it loads the file;
             // they are set (and what they locate is recorded) all the same.
+            self.include_arg_lines = arg_lines.clone();
             self.set_include_args(args)?;
             return Ok(());
         }
@@ -235,6 +236,7 @@ impl LaunchTraverser {
             log::debug!("Including Python launch file: {}", resolved_path.display());
 
             let span_start = self.context.config_log_len();
+            self.include_arg_lines = arg_lines.clone();
             self.set_include_args(args)?;
 
             let py_file_name = resolved_path
@@ -336,6 +338,7 @@ impl LaunchTraverser {
         check_required_include_args(&required, &given, &resolved_path)?;
 
         let span_start = self.context.config_log_len();
+        self.include_arg_lines = arg_lines.clone();
         self.set_include_args(args)?;
 
         // Push a new scope for this include

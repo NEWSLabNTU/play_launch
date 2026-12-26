@@ -11,3 +11,7 @@ not installed. The tests point `AMENT_PREFIX_PATH` at `prefix/`.
   package, and a node whose own `pkg` is not installed (not a package lookup).
 - `all_present.launch.xml`: every package installed.
 - `parent.launch.yaml`, `parent.launch.py`: the YAML and Python frontends.
+- `find_package_share.launch.py`: `FindPackageShare` only, so its default-mode
+  error is the parser's own whatever is importable.
+- `default_mode_untouched.launch.py`: fails if collect mode's changes to
+  `ament_index_python` are still in place in the default mode.

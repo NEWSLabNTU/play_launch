@@ -141,8 +141,7 @@ impl ComposableNode {
                 for item in params.try_iter()? {
                     for (key, value) in parse_parameter_item(&item?)? {
                         if key == "__param_file"
-                            && play_launch_parser::missing_packages::placeholder_package(&value)
-                                .is_some()
+                            && crate::api::utils::is_unresolved_placeholder(&value)
                         {
                             // A missing package's file (#386, collect mode):
                             // the placeholder stands in for its values.

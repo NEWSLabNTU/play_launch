@@ -57,6 +57,10 @@ struct Response {
     /// The `$(eval …)` result.
     value: String,
     error: String,
+    /// `perform_substitution` in `--missing-packages collect` mode (ABI 18,
+    /// play_launch #386): the packages it located and did not find.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unresolved_packages: Vec<play_launch_parser::missing_packages::UnresolvedPackageRef>,
 }
 
 fn respond(r: Response) -> *mut c_char {
@@ -119,6 +123,7 @@ pub unsafe extern "C" fn play_launch_py_call(req: *const c_char) -> *mut c_char 
             ok: false,
             value: String::new(),
             error: format!("pyexec: panicked: {}", panic_message(&payload)),
+            unresolved_packages: Vec::new(),
         }),
     }
 }
@@ -145,6 +150,7 @@ unsafe fn call_inner(req: *const c_char) -> Response {
             ok: false,
             value: String::new(),
             error: "pyexec: null request".into(),
+            unresolved_packages: Vec::new(),
         };
     }
     let text = match unsafe { CStr::from_ptr(req) }.to_str() {
@@ -154,6 +160,7 @@ unsafe fn call_inner(req: *const c_char) -> Response {
                 ok: false,
                 value: String::new(),
                 error: format!("pyexec: request is not UTF-8: {e}"),
+                unresolved_packages: Vec::new(),
             };
         }
     };
@@ -164,6 +171,7 @@ unsafe fn call_inner(req: *const c_char) -> Response {
                 ok: false,
                 value: String::new(),
                 error: format!("pyexec: malformed request: {e}"),
+                unresolved_packages: Vec::new(),
             };
         }
     };
@@ -171,9 +179,11 @@ unsafe fn call_inner(req: *const c_char) -> Response {
     use play_launch_parser::python_backend::PythonBackend;
     let backend = crate::Pyo3Backend;
     let result = match req.op.as_str() {
-        "eval_expr" => backend.eval_expr(&req.arg),
+        "eval_expr" => backend.eval_expr(&req.arg).map(|value| (value, Vec::new())),
         // A launch extension's substitution (ABI 15, play_launch #0099).
-        "perform_substitution" => backend.perform_substitution(&req.arg, &req.args, req.state),
+        "perform_substitution" => backend
+            .perform_substitution(&req.arg, &req.args, req.state)
+            .map(|p| (p.value, p.unresolved_packages)),
         "exec_file" => {
             Err("pyexec: `exec_file` moved to `play_launch_py_exec` in C ABI 7".to_string())
         }
@@ -188,15 +198,17 @@ unsafe fn call_inner(req: *const c_char) -> Response {
         )),
     };
     match result {
-        Ok(value) => Response {
+        Ok((value, unresolved_packages)) => Response {
             ok: true,
             value,
             error: String::new(),
+            unresolved_packages,
         },
         Err(error) => Response {
             ok: false,
             value: String::new(),
             error,
+            unresolved_packages: Vec::new(),
         },
     }
 }
@@ -482,7 +494,8 @@ pub extern "C" fn play_launch_py_abi_version() -> u32 {
     // `output='screen'` would silently print only its stderr.
     //
     // 18: the context state carries `collect_missing_packages` and what
-    // crosses back carries `unresolved_packages` (play_launch #386).
+    // crosses back carries `unresolved_packages` (play_launch #386), from a
+    // `.launch.py` and from `perform_substitution` alike.
     // Serde-defaulted, so a v17 object would report no package a `.launch.py`
     // located and did not find, and a `--missing-packages collect` resolve
     // would call a tree complete that is not.

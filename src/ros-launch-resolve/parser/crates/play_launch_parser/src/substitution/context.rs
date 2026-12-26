@@ -263,6 +263,15 @@ impl LaunchContext {
         true
     }
 
+    /// The missing package `path` is a placeholder for — only in collect
+    /// mode. Outside it, no path is ever treated as one.
+    pub fn placeholder_package<'a>(&self, path: &'a str) -> Option<&'a str> {
+        if !self.collecting_missing_packages() {
+            return None;
+        }
+        crate::missing_packages::placeholder_package(path)
+    }
+
     /// How many unresolved-package records there are so far (0 outside
     /// collect mode) — a mark for [`Self::with_unresolved_packages`].
     pub fn unresolved_packages_len(&self) -> usize {

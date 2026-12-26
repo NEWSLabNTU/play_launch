@@ -96,10 +96,12 @@ pub fn placeholder_share(package: &str) -> String {
     format!("{}/share/{package}", placeholder_prefix(package))
 }
 
-/// The missing package a value names through a placeholder, if it holds one.
+/// The missing package a path names, if it is a placeholder: it must START
+/// with [`PLACEHOLDER_ROOT`]. Callers ask only in collect mode
+/// ([`crate::substitution::context::LaunchContext::placeholder_package`]),
+/// so the default mode never treats a path specially.
 pub fn placeholder_package(value: &str) -> Option<&str> {
-    let at = value.find(PLACEHOLDER_ROOT)?;
-    let rest = value[at + PLACEHOLDER_ROOT.len()..].strip_prefix('/')?;
+    let rest = value.strip_prefix(PLACEHOLDER_ROOT)?.strip_prefix('/')?;
     let package = rest.split('/').next()?;
     (!package.is_empty()).then_some(package)
 }
@@ -128,9 +130,14 @@ mod tests {
             placeholder_package(&format!("{}/config/p.yaml", placeholder_share("abc"))),
             Some("abc")
         );
+        // Anchored: only a path that IS a placeholder.
         assert_eq!(
             placeholder_package(&format!("--x={}", placeholder_prefix("q"))),
-            Some("q")
+            None
+        );
+        assert_eq!(
+            placeholder_package(&format!("/home{}", placeholder_prefix("q"))),
+            None
         );
         assert_eq!(placeholder_package("/opt/ros/humble/share/abc"), None);
         assert_eq!(placeholder_package(PLACEHOLDER_ROOT), None);

@@ -126,6 +126,17 @@ pub struct IncludeRequest {
     pub delay_secs: Option<f64>,
 }
 
+/// A launch extension's substitution, performed (ABI 15): its value, and
+/// the missing packages it located in `--missing-packages collect` mode
+/// (ABI 18, #386) — recorded on the Python half's own context, so they
+/// travel back to join the walk's.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Performed {
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unresolved_packages: Vec<crate::missing_packages::UnresolvedPackageRef>,
+}
+
 /// How a `.launch.py` finished.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ExecResult {

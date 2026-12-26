@@ -276,15 +276,29 @@ fn the_python_frontend_collects_find_package_share_and_ament_index() {
 #[test]
 fn the_python_frontend_still_fails_in_the_default_mode() {
     let _guard = python_test_guard();
-    let path = setup().join("parent.launch.py");
+    // FindPackageShare only, so the outcome does not depend on what is on
+    // the Python path. As before collect mode existed, the lookup's token is
+    // left in the include path, and the include of that path fails.
+    let path = setup().join("find_package_share.launch.py");
     let err = parse_launch_file(&path, HashMap::new()).unwrap_err();
-    // ament_index_python's own error where ROS is sourced; where it is not,
-    // the import fails, as it did before collect mode existed (the stand-in
-    // module is collect mode's alone).
     let msg = err.to_string();
     assert!(
-        msg.contains("mp_missing_py_params")
-            || msg.contains("No module named 'ament_index_python'"),
+        msg.contains("Included launch file not found")
+            && msg.contains("$(find-pkg-share mp_missing_py_fps)"),
         "{msg}"
     );
+    // And collect mode records it.
+    let record = collect("find_package_share.launch.py");
+    assert_eq!(packages(&record), ["mp_missing_py_fps"]);
+}
+
+#[test]
+fn the_default_mode_leaves_ament_index_python_as_collect_mode_found_it() {
+    let _guard = python_test_guard();
+    // Collect mode wraps ament_index_python's lookups, or installs a
+    // stand-in where it is not importable ...
+    collect("parent.launch.py");
+    // ... and a default-mode run in the same interpreter sees neither.
+    let path = setup().join("default_mode_untouched.launch.py");
+    parse_launch_file(&path, HashMap::new()).unwrap_or_else(|e| panic!("{e}"));
 }

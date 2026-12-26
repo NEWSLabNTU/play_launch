@@ -95,30 +95,24 @@ if not _ok:
 /// ament_index_python is the REAL package, so a
 /// `get_package_share_directory('x')` for an uninstalled `x` raises before
 /// any stand-in sees it. In collect mode its two lookups are wrapped: what
-/// ament_index does not find is recorded and given a placeholder path.
-/// Outside collect mode the originals are put back, so the default is exactly
-/// what it was. With no ament_index_python at all (no ROS sourced), collect
-/// mode installs a stand-in that looks packages up the way the parser does
-/// (`AMENT_PREFIX_PATH`); outside collect mode the stand-in is removed again.
+/// ament_index does not find is recorded and given a placeholder path. With
+/// no ament_index_python at all (no ROS sourced), collect mode installs a
+/// stand-in that looks packages up the way the parser does
+/// (`AMENT_PREFIX_PATH`). Run ONLY in collect mode; the default mode runs
+/// nothing ([`apply_missing_packages_mode`]), and [`MISSING_PACKAGES_UNDO`]
+/// takes this back out for a default-mode run after a collect-mode one.
 const MISSING_PACKAGES_CODE: &str = r#"
 import sys, types
 import launch as _pl
 
-collecting = _pl._play_launch_collecting_missing_packages()
 _top = sys.modules.get('ament_index_python')
 if _top is not None and getattr(_top, '__play_launch_stand_in__', False):
-    if not collecting:
-        del sys.modules['ament_index_python']
-        sys.modules.pop('ament_index_python.packages', None)
-        _top = None
     _pk = _top
 else:
     try:
         import ament_index_python as _top
         import ament_index_python.packages as _pk
     except ImportError:
-        _top = _pk = None
-    if _pk is None and collecting:
         _top = types.ModuleType('ament_index_python')
         _top.__play_launch_stand_in__ = True
 
@@ -141,43 +135,76 @@ else:
         sys.modules['ament_index_python.packages'] = _top
         _pk = _top
 
-if _pk is not None:
-    originals = getattr(_pk, '__play_launch_originals__', None)
-    if not collecting and originals:
-        for name, f in originals.items():
-            setattr(_pk, name, f)
-            if _top is not _pk and hasattr(_top, name):
-                setattr(_top, name, f)
-        _pk.__play_launch_originals__ = None
-    elif collecting and not originals:
-        originals = {}
-        for name, kind in (('get_package_share_directory', 'share'),
-                           ('get_package_prefix', 'prefix')):
-            orig = getattr(_pk, name, None)
-            if orig is None:
-                continue
-            originals[name] = orig
+if not getattr(_pk, '__play_launch_originals__', None):
+    originals = {}
+    for name, kind in (('get_package_share_directory', 'share'),
+                       ('get_package_prefix', 'prefix')):
+        orig = getattr(_pk, name, None)
+        if orig is None:
+            continue
+        originals[name] = orig
 
-            def wrapped(package_name, *args, _orig=orig, _kind=kind, **kwargs):
-                try:
-                    return _orig(package_name, *args, **kwargs)
-                except _pk.PackageNotFoundError:
-                    found = _pl._play_launch_unresolved_package(str(package_name), _kind)
-                    if found is None:
-                        raise
-                    return found
+        def wrapped(package_name, *args, _orig=orig, _kind=kind, **kwargs):
+            try:
+                return _orig(package_name, *args, **kwargs)
+            except _pk.PackageNotFoundError:
+                found = _pl._play_launch_unresolved_package(str(package_name), _kind)
+                if found is None:
+                    raise
+                return found
 
-            setattr(_pk, name, wrapped)
-            if _top is not _pk and getattr(_top, name, None) is orig:
-                setattr(_top, name, wrapped)
-        _pk.__play_launch_originals__ = originals
+        setattr(_pk, name, wrapped)
+        if _top is not _pk and getattr(_top, name, None) is orig:
+            setattr(_top, name, wrapped)
+    _pk.__play_launch_originals__ = originals
 "#;
 
-/// Run [`MISSING_PACKAGES_CODE`] in a fresh namespace.
+/// Undo [`MISSING_PACKAGES_CODE`] for a run that does not collect, in a
+/// process where an earlier run did. Imports nothing: it only looks at what
+/// `sys.modules` already holds, and changes only what collect mode put there.
+const MISSING_PACKAGES_UNDO: &str = r#"
+import sys
+_top = sys.modules.get('ament_index_python')
+if _top is not None and getattr(_top, '__play_launch_stand_in__', False):
+    del sys.modules['ament_index_python']
+    sys.modules.pop('ament_index_python.packages', None)
+else:
+    _pk = sys.modules.get('ament_index_python.packages')
+    originals = getattr(_pk, '__play_launch_originals__', None) if _pk is not None else None
+    if originals:
+        for name, f in originals.items():
+            setattr(_pk, name, f)
+            if _top is not None and _top is not _pk and hasattr(_top, name):
+                setattr(_top, name, f)
+        _pk.__play_launch_originals__ = None
+"#;
+
+/// Whether this process ever ran [`MISSING_PACKAGES_CODE`]: until it has, a
+/// run that does not collect touches nothing at all.
+static MISSING_PACKAGES_INSTALLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Apply the run's `--missing-packages` mode to `ament_index_python`, in a
+/// fresh namespace. Not collecting: return at once, unless an earlier
+/// collect-mode run in this process changed something to undo — the default
+/// mode imports nothing and changes no `sys.modules` entry.
 fn apply_missing_packages_mode(py: Python<'_>) -> PyResult<()> {
+    use std::sync::atomic::Ordering;
+    let collecting = play_launch_parser::bridge::try_with_launch_context(|ctx| {
+        ctx.collecting_missing_packages()
+    })
+    .unwrap_or(false);
+    let code = if collecting {
+        MISSING_PACKAGES_INSTALLED.store(true, Ordering::Relaxed);
+        MISSING_PACKAGES_CODE
+    } else if MISSING_PACKAGES_INSTALLED.load(Ordering::Relaxed) {
+        MISSING_PACKAGES_UNDO
+    } else {
+        return Ok(());
+    };
     let globals = pyo3::types::PyDict::new(py);
     globals.set_item("__builtins__", py.import("builtins")?)?;
-    let code = CString::new(MISSING_PACKAGES_CODE).expect("code contains NUL");
+    let code = CString::new(code).expect("code contains NUL");
     py.run(&code, Some(&globals), None)
 }
 

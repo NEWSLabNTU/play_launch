@@ -588,14 +588,15 @@ impl play_launch_parser::python_backend::PythonBackend for Loaded {
         name: &str,
         args: &[String],
         state: play_launch_parser::exchange::ContextState,
-    ) -> Result<String, String> {
-        self.send(&serde_json::json!({
+    ) -> Result<play_launch_parser::exchange::Performed, String> {
+        let v = self.send(&serde_json::json!({
             "op": "perform_substitution",
             "arg": name,
             "args": args,
             "state": state,
-        }))
-        .map(|v| v["value"].as_str().unwrap_or_default().to_string())
+        }))?;
+        // `value` and, in collect mode, `unresolved_packages` (ABI 18, #386).
+        serde_json::from_value(v).map_err(|e| format!("malformed perform_substitution answer: {e}"))
     }
 }
 
