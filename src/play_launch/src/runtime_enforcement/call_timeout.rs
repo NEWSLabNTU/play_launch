@@ -123,8 +123,8 @@ pub fn why_unverified(w: &OnTimeoutWatch, t: &Track) -> &'static str {
         (_, true) => "a late retry cannot be told without the client path's release jitter",
         (CallReaction::Mode(_), _) => "the mode it enters is carried by no topic",
         (CallReaction::Chain(_), _) if t.sends.len() >= w.attempts as usize => {
-            if w.route_ms.is_none() {
-                "its reaction's route is not in the model"
+            if w.route_ms.is_none() || w.outputs.is_empty() {
+                "its reaction's route, or the chain's outputs, are not in the model"
             } else {
                 "its reaction chain published in time, but no output can be linked back to \
                  the timeout"

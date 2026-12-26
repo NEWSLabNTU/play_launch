@@ -4131,11 +4131,26 @@ impl RuleEngine {
         for (client_ref, fqn, w, t, breach) in violated {
             let what = if t.sends.len() > 1 {
                 format!(
-                    "sent attempt {} of {} outside its window after the previous attempt's                      timeout of {:.2} ms and backoff of {:.2} ms",
+                    "sent attempt {} of {} outside its window after the previous attempt's \
+                     timeout of {:.2} ms and backoff of {:.2} ms",
                     t.sends.len(),
                     w.attempts,
                     w.timeout_ms,
                     w.backoff_ms
+                )
+            } else if let (
+                ros_launch_manifest_check::conformance::CallReaction::Chain(chain),
+                Some(route_ms),
+            ) = (&w.reaction, w.route_ms)
+            {
+                // ros-contract K52: no output of the chain within
+                // [T_last, T_last + R], R the route the walk charged it.
+                format!(
+                    "timed out after {:.2} ms, and its on_timeout reaction '{chain}' published \
+                     nothing on {} within {route_ms:.2} ms of the timeout (the route the \
+                     static check charged it)",
+                    w.timeout_ms,
+                    w.outputs.join(", ")
                 )
             } else {
                 format!(
@@ -4156,7 +4171,8 @@ impl RuleEngine {
             let k = ("on-timeout-unverified".to_string(), client_ref.clone());
             if self.seen.insert(k, now_ns).is_none() {
                 self.sink.note(Note::Warn(format!(
-                    "[runtime] client '{client_ref}' on '{fqn}' states `on_timeout`, but {}:                      not judged (on-timeout-unverified)",
+                    "[runtime] client '{client_ref}' on '{fqn}' states `on_timeout`, but {}: \
+                     not judged (on-timeout-unverified)",
                     call_timeout::why_unverified(&w, &t)
                 )));
             }
