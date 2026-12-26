@@ -5,7 +5,7 @@
 use super::InterceptionEvent;
 use serde::Serialize;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::Path,
     sync::{Mutex, OnceLock},
 };
@@ -16,11 +16,14 @@ pub const FILE_NAME: &str = "callbacks.json";
 
 /// The run's real-time nodes, each with its stated `budget` in ns.
 static EXPECTED: OnceLock<HashMap<String, Option<u64>>> = OnceLock::new();
+/// The topics that release a callback of one of them (#393).
+static RELEASING: OnceLock<HashSet<String>> = OnceLock::new();
 /// The last second's totals, for the Health page.
 static ROWS: Mutex<Vec<CallbackUse>> = Mutex::new(Vec::new());
 
-pub fn expect(nodes: HashMap<String, Option<u64>>) {
+pub fn expect(nodes: HashMap<String, Option<u64>>, releasing: HashSet<String>) {
     let _ = EXPECTED.set(nodes);
+    let _ = RELEASING.set(releasing);
 }
 
 /// The real-time nodes whose callbacks are reported; `None` when none are
@@ -34,6 +37,10 @@ pub fn expected_nodes() -> Option<Vec<String>> {
 pub fn latest() -> Vec<CallbackUse> {
     ROWS.lock().unwrap().clone()
 }
+
+/// How many messages of one thread are kept for its next callback end, and so
+/// the most that are counted in a run.
+const SENT_KEPT: usize = 256;
 
 /// The row of an executor's wake-ups that ran no callback (#280).
 pub const NOTHING: &str = "no callback (the executor woke up and waited again)";
@@ -86,9 +93,24 @@ pub struct CallbackUse {
     /// Runs in which the thread gave up the CPU by itself; `None` when the
     /// node's executor has several threads, where that cannot be told.
     pub blocked: Option<u64>,
+    /// Topics that release a real-time callback and got more than one message in
+    /// a run: the response-time analysis takes one (#393). Not seen: messages
+    /// that another thread published, and rclcpp's intra-process ones.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sent_several: Vec<SentSeveral>,
     /// The longest of those: elapsed and CPU time; `None` with `blocked`.
     pub blocked_longest_us: Option<f64>,
     pub blocked_longest_cpu_us: Option<f64>,
+}
+
+/// A topic a callback published more than one message on in a run.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct SentSeveral {
+    pub topic: String,
+    /// Runs in which it did.
+    pub runs: u64,
+    /// The most messages in one run.
+    pub most: u32,
 }
 
 #[derive(Debug, Default)]
@@ -101,6 +123,8 @@ struct Totals {
     over_budget: u64,
     blocked: u64,
     blocked_longest: (u64, u64),
+    /// By topic hash: runs that sent several messages, and the most in one.
+    several: BTreeMap<u64, (u64, u32)>,
 }
 
 #[derive(Debug, Default)]
@@ -109,7 +133,10 @@ pub(super) struct JobBook {
     /// Wake-ups of each ring's process that ran no callback.
     empty: HashMap<usize, Totals>,
     /// Rings whose process has an executor with several threads.
-    shared: std::collections::HashSet<usize>,
+    shared: HashSet<usize>,
+    /// The last messages of each thread since a callback of it ended: topic
+    /// hash and time.
+    sent: HashMap<(usize, u32), VecDeque<(u64, u64)>>,
 }
 
 /// What an rcl id in an event stands for.
@@ -139,6 +166,12 @@ fn node_of(
     expected.get(member).map(|b| (member.to_string(), *b))
 }
 
+/// The name of a topic that releases a real-time callback.
+fn releasing(topics: &HashMap<u64, String>, hash: u64) -> Option<String> {
+    let name = topics.get(&hash)?;
+    RELEASING.get()?.contains(name).then(|| name.clone())
+}
+
 impl JobBook {
     /// `node` created the entity that started the callback, when known.
     pub(super) fn observe(
@@ -155,6 +188,16 @@ impl JobBook {
         self.add(ring, e, budget);
     }
 
+    /// A thread of `ring` published a message.
+    pub(super) fn published(&mut self, ring: usize, e: &InterceptionEvent) {
+        let sent = self.sent.entry((ring, e.tid)).or_default();
+        // A thread that runs no callback never clears them.
+        if sent.len() == SENT_KEPT {
+            sent.pop_front();
+        }
+        sent.push_back((e.topic_hash, e.monotonic_ns));
+    }
+
     /// An executor of `ring` woke up and waits again, with no callback (#280).
     pub(super) fn woken_for_nothing(&mut self, ring: usize, e: &InterceptionEvent) {
         let t = self.empty.entry(ring).or_default();
@@ -165,6 +208,13 @@ impl JobBook {
 
     fn add(&mut self, ring: usize, e: &InterceptionEvent, budget: Option<u64>) {
         let elapsed = e.topic_hash;
+        let start = e.monotonic_ns.saturating_sub(elapsed);
+        let mut each: BTreeMap<u64, u32> = BTreeMap::new();
+        for (topic, at) in self.sent.entry((ring, e.tid)).or_default().drain(..) {
+            if at >= start {
+                *each.entry(topic).or_default() += 1;
+            }
+        }
         let t = self
             .by_callback
             .entry((ring, e.handle, e._pad[0]))
@@ -176,6 +226,11 @@ impl JobBook {
         let cost = e.cpu_ns + u64::from(e.stamp_nanosec);
         t.cost_max = t.cost_max.max(cost);
         t.over_budget += u64::from(budget.is_some_and(|b| cost > b));
+        for (topic, n) in each.into_iter().filter(|(_, n)| *n > 1) {
+            let (runs, most) = t.several.entry(topic).or_default();
+            *runs += 1;
+            *most = n.max(*most);
+        }
         if e.stamp_sec > 0 {
             t.blocked += 1;
             t.blocked_longest = t.blocked_longest.max((elapsed, e.cpu_ns));
@@ -189,6 +244,7 @@ impl JobBook {
         &self,
         expected: &HashMap<String, Option<u64>>,
         entity: &dyn Fn(usize, u64) -> Entity,
+        releasing: &dyn Fn(u64) -> Option<String>,
     ) -> Vec<CallbackUse> {
         let us = |ns: u64| ns as f64 / 1e3;
         let mut out: Vec<CallbackUse> = self
@@ -217,6 +273,14 @@ impl JobBook {
                     cost_max_us: us(t.cost_max),
                     budget_us: budget.map(us),
                     over_budget: t.over_budget,
+                    sent_several: t
+                        .several
+                        .iter()
+                        .filter_map(|(&topic, &(runs, most))| {
+                            let topic = releasing(topic)?;
+                            Some(SentSeveral { topic, runs, most })
+                        })
+                        .collect(),
                     blocked: own.then_some(t.blocked),
                     blocked_longest_us: own.then(|| us(t.blocked_longest.0)),
                     blocked_longest_cpu_us: own.then(|| us(t.blocked_longest.1)),
@@ -251,12 +315,16 @@ impl JobBook {
         out
     }
 
-    /// Once a second, for the Health page.
-    pub(super) fn publish(&self, entity: &dyn Fn(usize, u64) -> Entity) {
+    /// Once a second, for the Health page. `topics`: names by hash.
+    pub(super) fn publish(
+        &self,
+        entity: &dyn Fn(usize, u64) -> Entity,
+        topics: &HashMap<u64, String>,
+    ) {
         if let Some(expected) = EXPECTED.get()
             && !self.by_callback.is_empty()
         {
-            *ROWS.lock().unwrap() = self.rows(expected, entity);
+            *ROWS.lock().unwrap() = self.rows(expected, entity, &|t| releasing(topics, t));
         }
     }
 
@@ -264,11 +332,12 @@ impl JobBook {
         &self,
         dir: &Path,
         entity: &dyn Fn(usize, u64) -> Entity,
+        topics: &HashMap<u64, String>,
     ) -> eyre::Result<()> {
         if let Some(expected) = EXPECTED.get()
             && !self.by_callback.is_empty()
         {
-            let rows = self.rows(expected, entity);
+            let rows = self.rows(expected, entity, &|t| releasing(topics, t));
             std::fs::write(dir.join(FILE_NAME), serde_json::to_vec_pretty(&rows)?)?;
         }
         Ok(())
@@ -302,6 +371,64 @@ mod tests {
         }
     }
 
+    /// #393: messages count for the run they were published in, by thread and
+    /// by topic, and only on topics that release a real-time callback.
+    #[test]
+    fn several_messages_in_one_run_are_counted() {
+        let expected = HashMap::from([("/n".to_string(), None)]);
+        let entity = |_: usize, _: u64| Entity {
+            member: "/n".into(),
+            ..Default::default()
+        };
+        let topics = |h: u64| (h != 99).then(|| format!("/t{h}"));
+        let sent = |tid, topic_hash, at| InterceptionEvent {
+            kind: EventKind::Publish,
+            topic_hash,
+            tid,
+            monotonic_ns: at,
+            ..job(0, 0, 0, 0, 0, 0)
+        };
+        let ends = |at, elapsed| InterceptionEvent {
+            monotonic_ns: at,
+            ..job(7, 2, 1, elapsed, 0, 0)
+        };
+        let mut b = JobBook::default();
+        // Before the thread's first callback, as a node starts.
+        b.published(0, &sent(1, 5, 10));
+        b.published(0, &sent(1, 5, 20));
+        b.add(0, &ends(100, 50), None);
+        // Between callbacks, then one message on each of two topics.
+        b.published(0, &sent(1, 5, 110));
+        b.published(0, &sent(1, 5, 160));
+        b.published(0, &sent(1, 6, 170));
+        b.add(0, &ends(200, 50), None);
+        assert_eq!(b.rows(&expected, &entity, &topics)[0].sent_several, []);
+        // Another thread's message is not this callback's.
+        b.published(0, &sent(1, 5, 260));
+        b.published(0, &sent(2, 5, 265));
+        b.add(0, &ends(300, 50), None);
+        assert_eq!(b.rows(&expected, &entity, &topics)[0].sent_several, []);
+        // Three, then two, and a topic nothing real-time reads.
+        for at in [360, 370, 380] {
+            b.published(0, &sent(1, 5, at));
+            b.published(0, &sent(1, 99, at));
+        }
+        b.add(0, &ends(400, 50), None);
+        b.published(0, &sent(1, 5, 460));
+        b.published(0, &sent(1, 5, 470));
+        b.add(0, &ends(500, 50), None);
+        let rows = b.rows(&expected, &entity, &topics);
+        assert_eq!(rows[0].runs, 5);
+        assert_eq!(
+            rows[0].sent_several,
+            [SentSeveral {
+                topic: "/t5".into(),
+                runs: 2,
+                most: 3
+            }]
+        );
+    }
+
     #[test]
     fn only_a_real_time_nodes_callbacks_are_listed_under_its_name() {
         let expected = HashMap::from([("/c/a".to_string(), Some(5_000)), ("/n".into(), None)]);
@@ -327,7 +454,7 @@ mod tests {
         for cpu in [3_000, 9_000] {
             b.woken_for_nothing(0, &job(0, 0, cpu, 0, 0, 0));
         }
-        let mut rows = b.rows(&expected, &entity);
+        let mut rows = b.rows(&expected, &entity, &|_| None);
         assert_eq!(rows.len(), 3, "{rows:?}");
         let empty = rows.remove(0);
         assert_eq!((&empty.node[..], &empty.callback[..]), ("/c", NOTHING));

@@ -1285,6 +1285,11 @@ one. No privilege is needed. The Health page reports:
   only compared.
 - `rt_callback_blocked`: a callback gave up the CPU, for a sleep, a lock, a file
   or a device. This is information: the middleware's own locks count too.
+- `rt_sent_several`: a callback published more than one message in a run on a topic
+  that a real-time node subscribes to (#393). `check --explain` releases a
+  subscriber once for each run, so its response times can be too short then. Not
+  seen: messages that another thread published, and those rclcpp hands over inside
+  one process.
 
 `play_log/<run>/interception/callbacks.json` lists every such callback with its
 runs, CPU time, elapsed time and longest wait. The CPU time includes the take
@@ -1849,8 +1854,9 @@ With `--format json` each kind is an info finding, `response-kind`.
 A run with a real-time plan reads the premises only a run can show and writes
 them to `play_log/<run>/premises.json`, with the time window they were read
 over: the kernel holds the planned priorities, no budget limits real-time work
-(`sched_rt_runtime_us = -1` before 6.12), and no real-time callback gave up the
-CPU partway through. Each is held, failed or unknown, and the Health page opens
+(`sched_rt_runtime_us = -1` before 6.12), no real-time callback gave up the
+CPU partway through, and none published several messages in a run on a topic that
+releases a real-time node. Each is held, failed or unknown, and the Health page opens
 `premise_failed` or `premise_unknown` for each one that is not held. Unknown is
 not held: a run without interception cannot show that no callback suspended.
 

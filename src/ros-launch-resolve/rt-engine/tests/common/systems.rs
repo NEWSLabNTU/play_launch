@@ -9,7 +9,11 @@
 //! neighbour. This generator draws every dimension of a global fixed-priority
 //! system on purpose, and [`Features`] says which ones a system has.
 
-use ros_launch_rt_engine::{Arrival, Fact, Ns, cluster::Task, simulate::Random};
+use ros_launch_rt_engine::{
+    Arrival, Fact, Load, Ns,
+    cluster::{Reservation, Task},
+    simulate::Random,
+};
 
 /// What the generator does with a dimension of the engine's input: draws it
 /// as a [`Feature`], or leaves it out for a named reason.
@@ -291,4 +295,303 @@ pub fn features_of(cpus: u32, tasks: &[Task]) -> Vec<Feature> {
         f.push(Feature::Overload);
     }
     f
+}
+
+// ---- Reservations (#34 PR 2) ---------------------------------------------
+
+/// One feature of a drawn reservation partition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ResFeature {
+    OneCpu,
+    SeveralCpus,
+    /// Deadline shorter than the period (constrained).
+    Constrained,
+    /// A thread released later than its arrival (`release_delay`).
+    ReleaseDelay,
+    /// Arrivals with jitter.
+    Jitter,
+    /// Runs that come closer together than the reservation period could
+    /// allow without the jitter.
+    Bunched,
+    /// Interrupts on every CPU (#314).
+    Interrupts,
+    /// An interrupt with a second, longer window (`Load::also`, #161).
+    InterruptWindows,
+    /// A reserved thread that takes a plain lock a thread outside the
+    /// reservations also takes (#320).
+    Lock,
+    /// More density than the partition serves: no bound.
+    Overloaded,
+}
+
+impl ResFeature {
+    pub const ALL: [ResFeature; 10] = [
+        ResFeature::OneCpu,
+        ResFeature::SeveralCpus,
+        ResFeature::Constrained,
+        ResFeature::ReleaseDelay,
+        ResFeature::Jitter,
+        ResFeature::Bunched,
+        ResFeature::Interrupts,
+        ResFeature::InterruptWindows,
+        ResFeature::Lock,
+        ResFeature::Overloaded,
+    ];
+}
+
+/// A plain lock: the reserved threads in `takers` take it at the start of
+/// each run, and a thread outside the reservations (below them, on a CPU
+/// none of them uses) holds it for `hold` of its own CPU time, once every
+/// `every`.
+#[derive(Debug, Clone)]
+pub struct PlainLock {
+    pub takers: Vec<usize>,
+    pub hold: Ns,
+    pub every: Ns,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReservedSystem {
+    pub cpus: u32,
+    pub reservations: Vec<Reservation>,
+    pub interrupts: Vec<Load>,
+    pub lock: Option<PlainLock>,
+    pub features: Vec<ResFeature>,
+}
+
+/// A random reservation partition, each dimension drawn on purpose.
+pub fn reserved_system(r: &mut Random) -> ReservedSystem {
+    let cpus = 1 + r.below(4) as u32;
+    // Tight in a third: runs use their whole budget and the servers fill
+    // most of what the partition serves, so a term left out shows.
+    // Heavy in a sixth: more density than it serves.
+    let mode = r.below(6);
+    let (tight, heavy) = (mode < 2, mode == 2);
+    let n = 1 + r.below(2 * cpus as u64 + 1) as usize + if heavy { 2 * cpus as usize } else { 0 };
+    let reservations: Vec<Reservation> = (0..n)
+        .map(|i| {
+            let period = 20 + r.below(80);
+            let deadline = if r.below(2) == 0 {
+                period
+            } else {
+                period / 2 + r.below(period / 2 + 1)
+            };
+            let runtime = if heavy {
+                deadline / 2 + r.below(deadline / 2)
+            } else if tight {
+                1 + r.below(deadline * 2 / 3)
+            } else {
+                1 + r.below(deadline / 2)
+            };
+            let cost = if tight { runtime } else { 1 + r.below(runtime) };
+            let jitter = if r.below(2) == 0 { 0 } else { r.below(period) };
+            Reservation {
+                name: format!("r{i}"),
+                runtime,
+                deadline,
+                period,
+                cost: Fact::Known(cost),
+                arrival: Fact::Known(Arrival {
+                    period: period + r.below(3) * r.below(period),
+                    jitter,
+                }),
+                release_delay: if r.below(3) == 0 { r.below(10) } else { 0 },
+            }
+        })
+        .collect();
+    let interrupts: Vec<Load> = (0..if r.below(2) == 0 { 1 + r.below(2) } else { 0 })
+        .map(|i| {
+            let period = if tight {
+                8 + r.below(20)
+            } else {
+                15 + r.below(60)
+            };
+            let cost = 1 + r.below(if tight { 5 } else { 3 });
+            let a = Arrival {
+                period,
+                jitter: r.below(period / 2),
+            };
+            let also = if r.below(2) == 0 {
+                let window = period * (2 + r.below(3));
+                let most = a.eta(window).unwrap() * cost;
+                vec![(
+                    most,
+                    Arrival {
+                        period: window,
+                        jitter: window.saturating_sub(most),
+                    },
+                )]
+            } else {
+                vec![]
+            };
+            Load {
+                name: format!("irq{i}"),
+                above: None,
+                work: Fact::Known((cost, a)),
+                also,
+            }
+        })
+        .collect();
+    let lock = (r.below(4) == 0).then(|| PlainLock {
+        takers: vec![r.below(n as u64) as usize],
+        hold: 1 + r.below(15),
+        every: 30 + r.below(100),
+    });
+    let features = res_features_of(cpus, &reservations, &interrupts, lock.as_ref());
+    ReservedSystem {
+        cpus,
+        reservations,
+        interrupts,
+        lock,
+        features,
+    }
+}
+
+pub fn res_features_of(
+    cpus: u32,
+    reservations: &[Reservation],
+    interrupts: &[Load],
+    lock: Option<&PlainLock>,
+) -> Vec<ResFeature> {
+    let mut f = vec![if cpus == 1 {
+        ResFeature::OneCpu
+    } else {
+        ResFeature::SeveralCpus
+    }];
+    let arrival = |r: &Reservation| match r.arrival {
+        Fact::Known(a) => a,
+        Fact::Missing(_) => unreachable!(),
+    };
+    if reservations.iter().any(|r| r.deadline < r.period) {
+        f.push(ResFeature::Constrained);
+    }
+    if reservations.iter().any(|r| r.release_delay > 0) {
+        f.push(ResFeature::ReleaseDelay);
+    }
+    if reservations.iter().any(|r| arrival(r).jitter > 0) {
+        f.push(ResFeature::Jitter);
+    }
+    if reservations
+        .iter()
+        .any(|r| arrival(r).jitter + r.release_delay > arrival(r).period - r.period)
+    {
+        f.push(ResFeature::Bunched);
+    }
+    if !interrupts.is_empty() {
+        f.push(ResFeature::Interrupts);
+    }
+    if interrupts.iter().any(|l| !l.also.is_empty()) {
+        f.push(ResFeature::InterruptWindows);
+    }
+    if lock.is_some() {
+        f.push(ResFeature::Lock);
+    }
+    let m = f64::from(cpus);
+    let density = |r: &Reservation| r.runtime as f64 / r.deadline.min(r.period) as f64;
+    let total: f64 = reservations.iter().map(density).sum();
+    let largest = reservations.iter().map(density).fold(0.0, f64::max);
+    if total > m - (m - 1.0) * largest {
+        f.push(ResFeature::Overloaded);
+    }
+    f
+}
+
+/// How the reservation generator covers a dimension of the engine's input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResCovered {
+    Drawn(ResFeature),
+    Label,
+    NotDrawn(&'static str),
+}
+
+/// Each dimension of one engine reservation and interrupt load, taken apart
+/// with no `..` and no wildcard, as [`engine_dimensions`] does for `Task`.
+pub fn reservation_dimensions(
+    r: &Reservation,
+    l: Option<&Load>,
+) -> Vec<(&'static str, ResCovered)> {
+    use ResCovered::{Drawn, Label, NotDrawn};
+    let Reservation {
+        name: _,
+        runtime: _,
+        deadline,
+        period,
+        cost,
+        arrival,
+        release_delay,
+    } = r;
+    let mut out = vec![
+        ("Reservation::name", Label),
+        (
+            "Reservation::runtime and period (density)",
+            Drawn(ResFeature::Overloaded),
+        ),
+        (
+            "Reservation::deadline",
+            if deadline < period {
+                Drawn(ResFeature::Constrained)
+            } else {
+                Label
+            },
+        ),
+        (
+            "Reservation::cost",
+            match cost {
+                Fact::Known(_) => Label,
+                Fact::Missing(_) => NotDrawn(NOT_DRAWN[0]),
+            },
+        ),
+        (
+            "Reservation::arrival",
+            match arrival {
+                Fact::Known(Arrival { period: _, jitter }) if *jitter > 0 => {
+                    Drawn(ResFeature::Jitter)
+                }
+                Fact::Known(Arrival {
+                    period: _,
+                    jitter: _,
+                }) => Label,
+                Fact::Missing(_) => NotDrawn(NOT_DRAWN[0]),
+            },
+        ),
+        (
+            "Reservation::release_delay",
+            if *release_delay > 0 {
+                Drawn(ResFeature::ReleaseDelay)
+            } else {
+                Label
+            },
+        ),
+    ];
+    if let Some(Load {
+        name: _,
+        above,
+        work,
+        also,
+    }) = l
+    {
+        out.push((
+            "Load::above",
+            match above {
+                None => Label,
+                Some(_) => NotDrawn("an interrupt runs above every reservation"),
+            },
+        ));
+        out.push((
+            "Load::work",
+            match work {
+                Fact::Known(_) => Drawn(ResFeature::Interrupts),
+                Fact::Missing(_) => NotDrawn(NOT_DRAWN[0]),
+            },
+        ));
+        out.push((
+            "Load::also",
+            if also.is_empty() {
+                Label
+            } else {
+                Drawn(ResFeature::InterruptWindows)
+            },
+        ));
+    }
+    out
 }
