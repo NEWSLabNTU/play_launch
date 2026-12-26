@@ -284,12 +284,20 @@ play_launch resolve --missing-packages collect -o autoware.yaml \
 - A node whose own `pkg` is not installed is not a lookup and is not
   reported; the model lists it with its `pkg` as always.
 
-When anything is missing, the tree is partial: no model is written (a model
-on disk is always complete, so `up` cannot spawn a partial one), the report
-goes to `autoware.unresolved.yaml` (the output's `.yaml` replaced by
-`.unresolved.yaml`; stdout with `-o -`), a summary goes to stderr, and the
-exit status is 1. When nothing is missing, the model is written exactly as
-without the flag, and a report left by an earlier run is removed.
+When anything is missing, the tree is partial:
+
+- No model is written, so `up` cannot spawn a partial one.
+- If an earlier run left a model at this run's own output path (the file
+  `-o` names, which this run would have written as the model), that one
+  file is removed: it describes another tree. Nothing else is removed, and
+  with `-o -` (stdout) nothing is removed at all.
+- The report goes to `autoware.unresolved.yaml` (the output's `.yaml`
+  replaced by `.unresolved.yaml`), or to stdout with `-o -`.
+- A summary goes to stderr, and the exit status is 1.
+
+When nothing is missing, the model is written exactly as without the flag,
+and a report left by an earlier run is removed. Without the flag (`error`,
+the default), no report is ever written or removed.
 
 ```yaml
 version: 1

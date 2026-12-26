@@ -354,6 +354,21 @@ pub async fn parse_to_launch_dump_with(
                     })?;
             unresolved_packages = std::mem::take(&mut record.unresolved_packages);
             let json = serde_json::to_string_pretty(&record)?;
+            // Backstop (#386): a placeholder that reached the record without
+            // a reference saying why would be written into a model as if it
+            // were a path. Every lookup that makes one records it, so this
+            // is a bug in the parser, and the run stops rather than emit it.
+            if missing == MissingPackages::Collect
+                && unresolved_packages.is_empty()
+                && json.contains(play_launch_parser::missing_packages::PLACEHOLDER_ROOT)
+            {
+                eyre::bail!(
+                    "internal error: the resolved launch tree holds a missing-package \
+                     placeholder ({}) that no reference accounts for; refusing to write a \
+                     model (--missing-packages collect)",
+                    play_launch_parser::missing_packages::PLACEHOLDER_ROOT
+                );
+            }
             serde_json::from_str(&json)?
         }
         ParserBackend::Python => {

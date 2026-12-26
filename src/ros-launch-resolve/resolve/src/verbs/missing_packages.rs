@@ -307,6 +307,86 @@ mod tests {
     }
 
     #[test]
+    fn a_partial_run_removes_the_model_at_its_own_output_path_and_nothing_else() {
+        let _g = crate::verbs::tests::AmentGuard::set(&fixtures().join("prefix"));
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("system_model.yaml");
+        let other = dir.path().join("other_model.yaml");
+        std::fs::write(&out, "an earlier, complete model\n").unwrap();
+        std::fs::write(&other, "someone else's model\n").unwrap();
+        let _ =
+            resolve::run(inputs("parent.launch.xml", &out, MissingPackages::Collect)).unwrap_err();
+        assert!(
+            !out.exists(),
+            "the earlier model at -o must not survive a partial run"
+        );
+        assert!(report_beside(&out).exists());
+        assert!(other.exists(), "only the output path is ours to remove");
+    }
+
+    #[test]
+    fn with_dash_o_dash_the_report_goes_to_stdout_and_nothing_is_written() {
+        let _g = crate::verbs::tests::AmentGuard::set(&fixtures().join("prefix"));
+        let dir = tempfile::tempdir().unwrap();
+        let mut i = inputs(
+            "parent.launch.xml",
+            Path::new("-"),
+            MissingPackages::Collect,
+        );
+        i.out = "-".to_string();
+        let mut stdout = Vec::new();
+        let err = resolve::run_to(i, &mut stdout).unwrap_err().to_string();
+        assert!(err.contains("no SystemModel written"), "{err}");
+        let report: UnresolvedReport = serde_yaml_ng::from_slice(&stdout).unwrap();
+        assert!(report.partial);
+        assert_eq!(report.unresolved_packages.len(), 4, "{report:#?}");
+        // No file named after `-`, and nothing in the directory.
+        assert!(!Path::new("-.unresolved.yaml").exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn the_default_mode_leaves_a_report_alone() {
+        let _g = crate::verbs::tests::AmentGuard::set(&fixtures().join("prefix"));
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("system_model.yaml");
+        let report = report_beside(&out);
+        std::fs::write(&report, "version: 1\n").unwrap();
+        // A complete tree: the model is written, the report is not touched.
+        resolve::run(inputs(
+            "all_present.launch.xml",
+            &out,
+            MissingPackages::Error,
+        ))
+        .unwrap();
+        assert!(out.exists());
+        assert_eq!(std::fs::read_to_string(&report).unwrap(), "version: 1\n");
+        // A failing one: nothing is touched either.
+        std::fs::remove_file(&out).unwrap();
+        let _ =
+            resolve::run(inputs("parent.launch.xml", &out, MissingPackages::Error)).unwrap_err();
+        assert_eq!(std::fs::read_to_string(&report).unwrap(), "version: 1\n");
+    }
+
+    /// The backstop: a placeholder in the tree that no reference accounts
+    /// for refuses the model. A real one cannot arise (every lookup that
+    /// makes one records it); a launch argument that spells one stands in.
+    #[test]
+    fn a_placeholder_no_reference_accounts_for_refuses_the_model() {
+        let _g = crate::verbs::tests::AmentGuard::set(&fixtures().join("prefix"));
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("system_model.yaml");
+        let mut i = inputs("all_present.launch.xml", &out, MissingPackages::Collect);
+        i.launch_arguments = vec![format!(
+            "stray:={}/config/x.yaml",
+            play_launch_parser::missing_packages::placeholder_share("ghost")
+        )];
+        let err = resolve::run(i).unwrap_err().to_string();
+        assert!(err.contains("refusing to write a model"), "{err}");
+        assert!(!out.exists());
+    }
+
+    #[test]
     fn the_python_parser_refuses_collect_mode_naming_the_rust_parser() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("system_model.yaml");

@@ -58,6 +58,11 @@ pub struct ResolveInputs {
 }
 
 pub fn run(inputs: ResolveInputs) -> Result<()> {
+    run_to(inputs, &mut std::io::stdout())
+}
+
+/// [`run`], with the collect-mode report for `-o -` written to `stdout`.
+pub(crate) fn run_to(inputs: ResolveInputs, stdout: &mut dyn std::io::Write) -> Result<()> {
     if let Some(spec) = &inputs.selection
         && !spec.is_whole()
         && !inputs.explain
@@ -107,6 +112,7 @@ pub fn run(inputs: ResolveInputs) -> Result<()> {
                 &launch_path,
                 &unresolved_packages,
                 report_out.as_deref(),
+                stdout,
             );
         }
     }
@@ -200,6 +206,7 @@ fn write_unresolved_report(
     launch_path: &std::path::Path,
     refs: &[super::missing_packages::UnresolvedPackageRef],
     report_out: Option<&str>,
+    stdout: &mut dyn std::io::Write,
 ) -> Result<()> {
     use super::missing_packages::{build_report, summary};
     // `meta.inputs` and node origins are recorded relative to this, so the
@@ -213,19 +220,26 @@ fn write_unresolved_report(
         serde_yaml_ng::to_string(&report).wrap_err("serializing the unresolved-package report")?;
     eprint!("{}", summary(&report));
     let Some(path) = report_out else {
-        print!("{yaml}");
+        // `-o -`: the report on stdout, and nothing on disk touched.
+        stdout
+            .write_all(yaml.as_bytes())
+            .wrap_err("writing the unresolved-package report to stdout")?;
         eyre::bail!(
             "the launch tree is partial: no SystemModel written (--missing-packages collect)"
         );
     };
     std::fs::write(path, &yaml).wrap_err_with(|| format!("writing {path}"))?;
-    // A model from an earlier run is left alone, but named: beside this
-    // report it would read as this tree's.
-    if std::path::Path::new(&inputs.out).exists() {
-        eprintln!(
-            "warning: {} is from an earlier resolve and does not describe this tree",
+    // A model an earlier run wrote at this run's own output path describes
+    // another tree, and `up` would still run it beside this report: it goes.
+    // Only that one path, which this run would have written; never with
+    // `-o -` (returned above).
+    match std::fs::remove_file(&inputs.out) {
+        Ok(()) => eprintln!(
+            "removed {}, written by an earlier resolve; it does not describe this tree",
             inputs.out
-        );
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).wrap_err_with(|| format!("removing stale {}", inputs.out)),
     }
     eyre::bail!(
         "the launch tree is partial: report written to {path}, no SystemModel written \
