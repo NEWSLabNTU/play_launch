@@ -1466,12 +1466,22 @@ impl<'a> Builder<'a> {
             };
             let mut set_late = 0;
             // Its executor sets the next timer inside the reservation (#336).
-            if matches!(callbacks.first().map(|c| &c.by), Some(By::Timer(_)))
-                && self.host.timer_section() != Fact::Known(0)
-                && let Some(l) = server.set_late(late)
+            let section = match self.host.timer_section() {
+                Fact::Known(s) => Some(s),
+                // Part of a run, which has to fit the runtime.
+                Fact::Missing(_) => None,
+            };
+            if matches!(callbacks.first().map(|c| &c.by), Some(By::Timer(_))) && section != Some(0)
             {
-                server.release_delay = server.release_delay.saturating_add(l);
-                set_late = l;
+                if let Some(l) = server.set_late(section, late) {
+                    server.release_delay = server.release_delay.saturating_add(l);
+                    set_late = l;
+                } else if let Some(s) = section.filter(|s| r.is_some() && *s > runtime) {
+                    missing.push(format!(
+                        "a runtime for {node} of at least `terms.timer_sleep`, {s} ns: going to \
+                         sleep is part of a run, and one longer than its budget has no end"
+                    ));
+                }
             }
             servers.push(server);
             of.push((names, missing, set_late));
@@ -3245,6 +3255,14 @@ overrides:
                     .contains("a timer set late inside the reservation 25.00 ms")
             );
         }
+        // Longer than the budget of 2 ms.
+        let term = "  timer_sleep: { longest: 3ms, source: test }\n";
+        let r = with("6.8.0-rt", true, QUIET.replace(zero, term), CONTRACT);
+        let m = missing(&r, "/lidar");
+        assert!(
+            m.iter().any(|m| m.contains("at least `terms.timer_sleep`")),
+            "{m:?}"
+        );
         // Released by another node's message, with no stream stated.
         let r = on(CONTRACT, 2);
         assert_eq!(ms(&r, "/lidar"), Some(5.0));

@@ -103,7 +103,11 @@
 //!
 //! Else the budget can run out inside the section. The clock was read in a
 //! server period, the next one starts within `P + late` of it with budget for
-//! what is left, and that ends by its deadline: at most `P + D + 2 * late`.
+//! what is left, and that ends by its deadline: at most `P + D + 2 * late`. One
+//! more budget is enough where the section fits the runtime. It does as a part of
+//! a run, whose cost has to, and [`Reservation::set_late`] refuses one stated
+//! longer. Nothing else of the thread spends that budget: its next run waits for
+//! the timer that is still being set.
 //!
 //! **A message for a reserved thread** ([`hand_over`], #263). Only a node's
 //! first thread is reserved. The middleware's thread that receives its messages
@@ -171,8 +175,13 @@ pub struct Reservation {
 impl Reservation {
     /// How late the thread can set the timer that releases it, where the kernel
     /// starts a run or gives a budget up to `late` after its time (#336).
-    /// `None` where how often it runs is missing.
-    pub fn set_late(&self, late: Ns) -> Option<Ns> {
+    /// `section` is the CPU time from reading the clock to the wait, where it is
+    /// stated. `None` where that is longer than the runtime, which could take
+    /// budgets without end, or where how often the thread runs is missing.
+    pub fn set_late(&self, section: Option<Ns>, late: Ns) -> Option<Ns> {
+        if section.is_some_and(|s| s > self.runtime) {
+            return None;
+        }
         let Fact::Known(a) = self.arrival else {
             return None;
         };
