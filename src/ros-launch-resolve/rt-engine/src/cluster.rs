@@ -132,7 +132,7 @@
 //! Missing is not zero here either: a fact left out gives
 //! [`Outcome::Unbounded`] naming it.
 
-use crate::{Arrival, Fact, HORIZON, Load, Ns, Outcome, least_demand};
+use crate::{Arrival, Fact, HORIZON, Load, Ns, Outcome, STEPS, least_demand};
 use serde::Serialize;
 
 /// What every bound of [`global_fp`] rests on.
@@ -324,12 +324,9 @@ pub fn global_fp(cpus: u32, tasks: &[Task]) -> Vec<Verdict> {
                     None | Some(Fact::Missing(_)) => Ok(0),
                     Some(Fact::Known(0)) => Ok(0),
                     Some(Fact::Known(s)) => {
-                        // One run of the section alone, however long it takes.
-                        let once = Arrival {
-                            period: HORIZON,
-                            jitter: 0,
-                        };
-                        match solve(m, *s, once, &above) {
+                        // Later than its period less its jitter, the thread has
+                        // no bound anyway.
+                        match solve(m, *s, a, &above) {
                             Outcome::Bounded(w) => Ok(w),
                             o => Err(o),
                         }
@@ -394,9 +391,21 @@ fn unbounded_at_or_above(name: &str) -> String {
 /// The least fixed point for one thread, or none within its period.
 fn solve(m: u64, cost: Ns, a: Arrival, above: &[(Ns, Arrival, Ns)]) -> Outcome {
     let limit = a.period.saturating_sub(a.jitter).min(HORIZON);
+    // Work that takes every CPU leaves none for one more run. The comparison
+    // errs towards no bound.
+    let load: f64 = above
+        .iter()
+        .map(|(c, a, _)| *c as f64 / a.period as f64)
+        .sum();
+    if load >= m as f64 * (1.0 - 1e-12) {
+        return Outcome::Overloaded;
+    }
     let mut r = cost;
+    let mut steps = 0u32;
     loop {
-        if r > limit {
+        // A backstop, and never a bound, as in the search for a window.
+        steps += 1;
+        if r > limit || steps > STEPS {
             return Outcome::Unbounded {
                 missing: vec![
                     "a response time within the period less the jitter, which global analysis \
@@ -407,17 +416,26 @@ fn solve(m: u64, cost: Ns, a: Arrival, above: &[(Ns, Arrival, Ns)]) -> Outcome {
             };
         }
         let mut sum: Ns = 0;
+        let mut work = Vec::with_capacity(above.len());
         for &(c, ai, ri) in above {
             let Some(w) = workload(c, ai, ri, r) else {
                 return Outcome::Overloaded;
             };
             sum = sum.saturating_add(w.min(r - cost + 1));
+            work.push(w);
         }
         let next = cost + sum / m;
         if next == r {
             return Outcome::Bounded(r);
         }
-        r = next;
+        // While `m` threads have more work than the cap, the sum passes any `r`,
+        // by as little as one unit a round (#387). None of them has less in a
+        // longer window, so the answer is past the least of the `m` largest.
+        work.sort_unstable_by(|a, b| b.cmp(a));
+        let past = work
+            .get(m as usize - 1)
+            .map_or(0, |w| cost.saturating_add(*w));
+        r = next.max(past);
     }
 }
 
@@ -683,6 +701,36 @@ mod tests {
         assert_eq!(bounds(&v), [Some(13), Some(17), None, None, None]);
         assert!(matches!(&v[2].outcome, Outcome::Unbounded { missing, .. }
             if missing[0].contains("at or above c's priority")));
+    }
+
+    /// #387: `b` fills the CPU, so nothing beside it has a bound. The search went
+    /// up by one nanosecond a round, to a minute for a timer's section.
+    #[test]
+    fn a_cpu_that_an_equal_thread_fills_is_no_long_search() {
+        const MS: Ns = 1_000_000;
+        let timed = |name: &str, cost, period, section| Task {
+            section: Some(Fact::Known(section)),
+            ..task(name, 1, cost, period)
+        };
+        let began = std::time::Instant::now();
+        let v = global_fp(
+            1,
+            &[
+                timed("a", MS, 11 * MS, MS),
+                timed("b", 20 * MS, 20 * MS, 2 * MS),
+            ],
+        );
+        assert_eq!(bounds(&v), [None, None]);
+        // And one that has a bound, beside one that takes nearly all.
+        let v = global_fp(
+            1,
+            &[
+                task("a", 2, 90 * MS, 100 * MS),
+                task("b", 1, MS, 1_000 * MS),
+            ],
+        );
+        assert_eq!(bounds(&v), [Some(90 * MS), Some(91 * MS)]);
+        assert!(began.elapsed().as_secs() < 2, "{:?}", began.elapsed());
     }
 
     #[test]
