@@ -624,7 +624,8 @@ fn sched_apply_warn_smoke_launch() {
     let env = fixtures::rt_workspace_env();
     let sched = fixture_dir().join("manual.system.posix.yaml");
 
-    let work_tmp = tempfile::TempDir::new().expect("failed to create tempdir");
+    // Kept under tmp/test-failures/ when the test fails (#145, #310).
+    let work_tmp = fixtures::WorkDir::new("rt_workspace-sched_apply_warn_smoke_launch");
     let stdout_path = work_tmp.path().join("stdout.log");
     let stderr_path = work_tmp.path().join("stderr.log");
     let stdout_file = fs::File::create(&stdout_path).expect("failed to create stdout file");
@@ -742,7 +743,8 @@ fn per_tid_sched_fifo_launch_privileged_only() {
     let env = fixtures::rt_workspace_env();
     let sched = fixture_dir().join("manual.system.posix.yaml");
 
-    let work_tmp = tempfile::TempDir::new().expect("failed to create tempdir");
+    // Kept under tmp/test-failures/ when the test fails (#145, #310).
+    let work_tmp = fixtures::WorkDir::new("rt_workspace-per_tid_sched_fifo_launch_privileged_only");
     let mut cmd = fixtures::play_launch_cmd(&env);
     cmd.current_dir(work_tmp.path());
     cmd.args([
@@ -757,8 +759,9 @@ fn per_tid_sched_fifo_launch_privileged_only() {
         "rt_demo",
         "bringup.launch.xml",
     ]);
-    cmd.stdout(Stdio::null());
-    cmd.stderr(Stdio::null());
+    // play_launch's own output, kept with the work dir on a failure.
+    cmd.stdout(fs::File::create(work_tmp.path().join("play_launch.stdout")).unwrap());
+    cmd.stderr(fs::File::create(work_tmp.path().join("play_launch.stderr")).unwrap());
 
     let _proc = ManagedProcess::spawn(&mut cmd).expect("failed to spawn play_launch");
 
@@ -766,10 +769,19 @@ fn per_tid_sched_fifo_launch_privileged_only() {
     fixtures::wait_for_processes(&play_log, 3, Duration::from_secs(30));
 
     let pid_path = play_log.join("node/control_node/pid");
+    // `wait_for_processes` returns without failing when fewer appear, so name
+    // what the run did start: an early exit (a refused apply under
+    // `strict`), another directory name and a slow start look alike here.
     assert!(
         pid_path.is_file(),
-        "control_node pid file not found: {}",
-        pid_path.display()
+        "control_node pid file not found: {}; node directories: {:?}",
+        pid_path.display(),
+        fs::read_dir(play_log.join("node"))
+            .map(|d| d
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect::<Vec<_>>())
+            .unwrap_or_default()
     );
     let pid: i32 = fs::read_to_string(&pid_path)
         .expect("failed to read control_node pid file")
@@ -1128,7 +1140,9 @@ fn replay_model_spawns_without_record_companion() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let work_tmp = tempfile::TempDir::new().expect("failed to create tempdir");
+    // Kept under tmp/test-failures/ when the test fails (#145, #310).
+    let work_tmp =
+        fixtures::WorkDir::new("rt_workspace-replay_model_spawns_without_record_companion");
     let stdout_path = work_tmp.path().join("stdout.log");
     let stderr_path = work_tmp.path().join("stderr.log");
     let stdout_file = fs::File::create(&stdout_path).expect("failed to create stdout file");
@@ -1235,7 +1249,10 @@ fn resolve_parser_python_produces_model_that_replays_cleanly() {
          model): {model}"
     );
 
-    let work_tmp = tempfile::TempDir::new().expect("failed to create tempdir");
+    // Kept under tmp/test-failures/ when the test fails (#145, #310).
+    let work_tmp = fixtures::WorkDir::new(
+        "rt_workspace-resolve_parser_python_produces_model_that_replays_cleanly",
+    );
     let mut cmd = fixtures::play_launch_cmd(&env);
     cmd.current_dir(work_tmp.path());
     cmd.args([
@@ -1457,7 +1474,9 @@ fn dump_default_emits_model_and_replays_cleanly() {
     // And it replays cleanly, from a separate empty dir, with no record.json
     // anywhere — same acceptance `replay_model_spawns_without_record_companion`
     // runs for `resolve`.
-    let work_tmp = tempfile::TempDir::new().expect("failed to create tempdir");
+    // Kept under tmp/test-failures/ when the test fails (#145, #310).
+    let work_tmp =
+        fixtures::WorkDir::new("rt_workspace-dump_default_emits_model_and_replays_cleanly");
     let mut cmd = fixtures::play_launch_cmd(&env);
     cmd.current_dir(work_tmp.path());
     cmd.args([
