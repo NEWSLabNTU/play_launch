@@ -261,6 +261,8 @@ impl LaunchTraverser {
             dropped_actions: Vec::new(),
             include_line: None,
             pending_include_origin: None,
+            pending_include_refs_since: None,
+            include_arg_lines: None,
         };
 
         child_traverser.evaluate_ir(body)?;

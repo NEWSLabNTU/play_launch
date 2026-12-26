@@ -135,8 +135,7 @@ impl Substitution {
             }
             Substitution::FindPackageShare(package_subs) => {
                 let package_name = resolve_substitutions(package_subs, context)?;
-                find_package_share(&package_name)
-                    .ok_or(SubstitutionError::PackageNotFound(package_name))
+                locate_package_share(&package_name, context)
             }
             Substitution::Dirname => context
                 .current_dir()
@@ -398,6 +397,38 @@ fn bool_str(b: bool) -> String {
     if b { "true" } else { "false" }.to_string()
 }
 
+/// `$(find-pkg-share package)` in `context`: the share directory, else —
+/// in `--missing-packages collect` mode (#386) — a recorded placeholder, else
+/// [`SubstitutionError::PackageNotFound`].
+pub fn locate_package_share(
+    package: &str,
+    context: &LaunchContext,
+) -> Result<String, SubstitutionError> {
+    if let Some(share) = find_package_share(package) {
+        return Ok(share);
+    }
+    if context.record_missing_package(package) {
+        log::warn!("Package '{package}' not found; recorded (--missing-packages collect)");
+        return Ok(crate::missing_packages::placeholder_share(package));
+    }
+    Err(SubstitutionError::PackageNotFound(package.to_string()))
+}
+
+/// `$(find-pkg-prefix package)` in `context`, as [`locate_package_share`].
+pub fn locate_package_prefix(
+    package: &str,
+    context: &LaunchContext,
+) -> Result<String, SubstitutionError> {
+    if let Some(prefix) = find_package_prefix(package) {
+        return Ok(prefix);
+    }
+    if context.record_missing_package(package) {
+        log::warn!("Package '{package}' not found; recorded (--missing-packages collect)");
+        return Ok(crate::missing_packages::placeholder_prefix(package));
+    }
+    Err(SubstitutionError::PackageNotFound(package.to_string()))
+}
+
 /// The package's install prefix, the way `ament_index` finds it.
 pub fn find_package_prefix(package: &str) -> Option<String> {
     let share = find_package_share(package)?;
@@ -424,7 +455,7 @@ fn resolve_call(
         }
         "find-pkg-prefix" => {
             let pkg = arg(0)?;
-            find_package_prefix(&pkg).ok_or(SubstitutionError::PackageNotFound(pkg))
+            locate_package_prefix(&pkg, context)
         }
         // `FindExecutable`: `shutil.which`, the first EXECUTABLE match on
         // `PATH`. A non-executable file of the same name earlier on `PATH` is
@@ -448,13 +479,13 @@ fn resolve_call(
         "exec-in-pkg" => {
             let exe = arg(0)?;
             let pkg = arg(1)?;
-            let prefix =
-                find_package_prefix(&pkg).ok_or(SubstitutionError::PackageNotFound(pkg.clone()))?;
+            let prefix = locate_package_prefix(&pkg, context)?;
             let path = std::path::Path::new(&prefix)
                 .join("lib")
                 .join(&pkg)
                 .join(&exe);
-            if path.is_file() {
+            // A missing package's placeholder (#386) stays a placeholder.
+            if path.is_file() || crate::missing_packages::placeholder_package(&prefix).is_some() {
                 Ok(path.to_string_lossy().into_owned())
             } else {
                 Err(SubstitutionError::InvalidSubstitution(format!(
@@ -465,6 +496,11 @@ fn resolve_call(
         }
         "file-content" => {
             let path = arg(0)?;
+            // A missing package's file (#386): its content is unknown, and the
+            // placeholder path is what stands in for it.
+            if crate::missing_packages::placeholder_package(&path).is_some() {
+                return Ok(path);
+            }
             std::fs::read_to_string(&path).map_err(|e| {
                 SubstitutionError::InvalidSubstitution(format!("file-content: {path}: {e}"))
             })

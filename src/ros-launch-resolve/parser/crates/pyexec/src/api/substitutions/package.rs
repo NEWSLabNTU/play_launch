@@ -169,12 +169,17 @@ impl FindPackageShare {
     /// finds it; a package it does not find is an error.
     fn perform(&self, py: Python, context: &Bound<'_, PyAny>) -> PyResult<String> {
         let pkg_name = sub_utils::perform_or_to_string(&self.package_name, py, context)?;
-        Self::find_package_share(&pkg_name).ok_or_else(|| {
-            pyo3::exceptions::PyFileNotFoundError::new_err(format!(
-                "Package '{}' not found. Ensure the package is installed and sourced.",
-                pkg_name
-            ))
-        })
+        if let Some(share) = Self::find_package_share(&pkg_name) {
+            return Ok(share);
+        }
+        // `--missing-packages collect` (#386): recorded, and a placeholder.
+        if let Some(placeholder) = sub_utils::unresolved_package_share(&pkg_name) {
+            return Ok(placeholder);
+        }
+        Err(pyo3::exceptions::PyFileNotFoundError::new_err(format!(
+            "Package '{}' not found. Ensure the package is installed and sourced.",
+            pkg_name
+        )))
     }
 }
 

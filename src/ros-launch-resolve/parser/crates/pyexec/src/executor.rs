@@ -88,6 +88,99 @@ if not _ok:
     raise RuntimeError(f"Mock verification failed: {_msg}")
 "#;
 
+/// `--missing-packages collect` (play_launch #386), run after
+/// [`ISOLATION_CODE`] in a namespace of its own (two threads running it in
+/// `__main__` would race on its names).
+///
+/// ament_index_python is the REAL package, so a
+/// `get_package_share_directory('x')` for an uninstalled `x` raises before
+/// any stand-in sees it. In collect mode its two lookups are wrapped: what
+/// ament_index does not find is recorded and given a placeholder path.
+/// Outside collect mode the originals are put back, so the default is exactly
+/// what it was. With no ament_index_python at all (no ROS sourced), collect
+/// mode installs a stand-in that looks packages up the way the parser does
+/// (`AMENT_PREFIX_PATH`); outside collect mode the stand-in is removed again.
+const MISSING_PACKAGES_CODE: &str = r#"
+import sys, types
+import launch as _pl
+
+collecting = _pl._play_launch_collecting_missing_packages()
+_top = sys.modules.get('ament_index_python')
+if _top is not None and getattr(_top, '__play_launch_stand_in__', False):
+    if not collecting:
+        del sys.modules['ament_index_python']
+        sys.modules.pop('ament_index_python.packages', None)
+        _top = None
+    _pk = _top
+else:
+    try:
+        import ament_index_python as _top
+        import ament_index_python.packages as _pk
+    except ImportError:
+        _top = _pk = None
+    if _pk is None and collecting:
+        _top = types.ModuleType('ament_index_python')
+        _top.__play_launch_stand_in__ = True
+
+        class PackageNotFoundError(KeyError):
+            pass
+
+        def _lookup(kind):
+            def lookup(package_name, *args, **kwargs):
+                found = _pl._play_launch_find_package(str(package_name), kind)
+                if found is None:
+                    raise PackageNotFoundError(f"package '{package_name}' not found")
+                return found
+            return lookup
+
+        _top.PackageNotFoundError = PackageNotFoundError
+        _top.get_package_share_directory = _lookup('share')
+        _top.get_package_prefix = _lookup('prefix')
+        _top.packages = _top
+        sys.modules['ament_index_python'] = _top
+        sys.modules['ament_index_python.packages'] = _top
+        _pk = _top
+
+if _pk is not None:
+    originals = getattr(_pk, '__play_launch_originals__', None)
+    if not collecting and originals:
+        for name, f in originals.items():
+            setattr(_pk, name, f)
+            if _top is not _pk and hasattr(_top, name):
+                setattr(_top, name, f)
+        _pk.__play_launch_originals__ = None
+    elif collecting and not originals:
+        originals = {}
+        for name, kind in (('get_package_share_directory', 'share'),
+                           ('get_package_prefix', 'prefix')):
+            orig = getattr(_pk, name, None)
+            if orig is None:
+                continue
+            originals[name] = orig
+
+            def wrapped(package_name, *args, _orig=orig, _kind=kind, **kwargs):
+                try:
+                    return _orig(package_name, *args, **kwargs)
+                except _pk.PackageNotFoundError:
+                    found = _pl._play_launch_unresolved_package(str(package_name), _kind)
+                    if found is None:
+                        raise
+                    return found
+
+            setattr(_pk, name, wrapped)
+            if _top is not _pk and getattr(_top, name, None) is orig:
+                setattr(_top, name, wrapped)
+        _pk.__play_launch_originals__ = originals
+"#;
+
+/// Run [`MISSING_PACKAGES_CODE`] in a fresh namespace.
+fn apply_missing_packages_mode(py: Python<'_>) -> PyResult<()> {
+    let globals = pyo3::types::PyDict::new(py);
+    globals.set_item("__builtins__", py.import("builtins")?)?;
+    let code = CString::new(MISSING_PACKAGES_CODE).expect("code contains NUL");
+    py.run(&code, Some(&globals), None)
+}
+
 /// Executes Python launch files with mock API
 #[derive(Default)]
 
@@ -143,6 +236,7 @@ impl PythonLaunchExecutor {
             // CRITICAL: Run isolation AGAIN right before executing the file
             // This ensures any modifications to sys.modules/sys.path by previous files are reset
             py.run(&isolation_cstr, None, None).map_err(py_err)?;
+            apply_missing_packages_mode(py).map_err(py_err)?;
             log::debug!("Re-applied isolation right before file execution");
 
             // Add debug logging to catch Python execution errors

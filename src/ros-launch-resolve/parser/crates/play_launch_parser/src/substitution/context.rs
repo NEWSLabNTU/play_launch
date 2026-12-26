@@ -166,6 +166,10 @@ pub struct LaunchContext {
     /// Every change to the launch configurations, in order (phase 94).
     /// Local like the captures: a member captured here records its index.
     config_log: Vec<crate::record::ConfigEvent>,
+    /// `--missing-packages collect` (#386): the packages a substitution
+    /// located and did not find, in resolve order. `None` in the default
+    /// mode, where such a substitution fails.
+    unresolved_packages: Option<crate::missing_packages::Collector>,
 }
 
 impl LaunchContext {
@@ -187,6 +191,7 @@ impl LaunchContext {
             captured_declarations: Vec::new(),
             opaque_depth: 0,
             config_log: Vec::new(),
+            unresolved_packages: None,
         }
     }
 
@@ -222,7 +227,64 @@ impl LaunchContext {
             captured_declarations: Vec::new(),
             opaque_depth: 0,
             config_log: Vec::new(),
+            // One list for the whole resolve.
+            unresolved_packages: self.unresolved_packages.clone(),
         }
+    }
+
+    /// Turn on `--missing-packages collect` (#386) for this context.
+    pub fn collect_missing_packages(&mut self) {
+        if self.unresolved_packages.is_none() {
+            self.unresolved_packages = Some(Default::default());
+        }
+    }
+
+    /// Whether a missing package is recorded rather than an error.
+    pub fn collecting_missing_packages(&self) -> bool {
+        self.unresolved_packages.is_some()
+    }
+
+    /// Record that `package`, located in the current file, is not installed.
+    /// Returns `false` (recording nothing) outside collect mode.
+    pub fn record_missing_package(&self, package: &str) -> bool {
+        let Some(c) = &self.unresolved_packages else {
+            return false;
+        };
+        let file = self.current_file.as_ref().map(|p| p.display().to_string());
+        c.lock().unwrap_or_else(|e| e.into_inner()).push(
+            crate::missing_packages::UnresolvedPackageRef {
+                package: package.to_string(),
+                file,
+                line: None,
+                scope: None,
+                skipped: crate::missing_packages::Skipped::Value,
+            },
+        );
+        true
+    }
+
+    /// How many unresolved-package records there are so far (0 outside
+    /// collect mode) — a mark for [`Self::with_unresolved_packages`].
+    pub fn unresolved_packages_len(&self) -> usize {
+        self.unresolved_packages
+            .as_ref()
+            .map_or(0, |c| c.lock().unwrap_or_else(|e| e.into_inner()).len())
+    }
+
+    /// Run `f` on the unresolved-package records, if collecting.
+    pub fn with_unresolved_packages<R>(
+        &self,
+        f: impl FnOnce(&mut Vec<crate::missing_packages::UnresolvedPackageRef>) -> R,
+    ) -> Option<R> {
+        self.unresolved_packages
+            .as_ref()
+            .map(|c| f(&mut c.lock().unwrap_or_else(|e| e.into_inner())))
+    }
+
+    /// Take every unresolved-package record out (empty outside collect mode).
+    pub fn take_unresolved_packages(&self) -> Vec<crate::missing_packages::UnresolvedPackageRef> {
+        self.with_unresolved_packages(std::mem::take)
+            .unwrap_or_default()
     }
 
     /// Record the launch file currently being parsed.
@@ -811,6 +873,7 @@ impl LaunchContext {
                 .current_file
                 .as_ref()
                 .and_then(|p| p.to_str().map(String::from)),
+            collect_missing_packages: self.collecting_missing_packages(),
         }
     }
 
@@ -867,6 +930,13 @@ impl LaunchContext {
             .collect();
         if let Some(f) = &state.current_file {
             self.current_file = Some(PathBuf::from(f));
+        }
+        // The mode is the sender's (#386); a list already being collected
+        // into is kept.
+        if state.collect_missing_packages {
+            self.collect_missing_packages();
+        } else {
+            self.unresolved_packages = None;
         }
         self.list_sync()
     }

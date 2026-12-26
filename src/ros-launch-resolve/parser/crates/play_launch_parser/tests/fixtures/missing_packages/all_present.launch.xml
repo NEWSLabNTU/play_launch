@@ -1,0 +1,3 @@
+<launch>
+  <include file="$(find-pkg-share mp_present)/launch/present_only.launch.xml"/>
+</launch>

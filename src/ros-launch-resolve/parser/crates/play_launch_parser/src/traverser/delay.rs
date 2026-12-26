@@ -29,6 +29,8 @@ pub(crate) struct DelayMark {
     pub(super) captured_nodes: usize,
     pub(super) captured_containers: usize,
     pub(super) captured_load_nodes: usize,
+    /// Collect mode's unresolved-package records (#386), for scope stamping.
+    pub(super) unresolved_packages: usize,
 }
 
 /// Nested timers ADD: ROS 2 starts the inner timer when the outer one fires,
@@ -84,6 +86,7 @@ impl LaunchTraverser {
             captured_nodes: self.context.captured_nodes().len(),
             captured_containers: self.context.captured_containers().len(),
             captured_load_nodes: self.context.captured_load_nodes().len(),
+            unresolved_packages: self.context.unresolved_packages_len(),
         }
     }
 

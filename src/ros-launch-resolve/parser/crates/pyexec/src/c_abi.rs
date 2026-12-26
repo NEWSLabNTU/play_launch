@@ -480,7 +480,13 @@ pub extern "C" fn play_launch_py_abi_version() -> u32 {
     // 17: the captures carry `output` (play_launch #0112). Serde-defaulted,
     // so a v16 object reports none, and a `.launch.py` node declared
     // `output='screen'` would silently print only its stderr.
-    17
+    //
+    // 18: the context state carries `collect_missing_packages` and what
+    // crosses back carries `unresolved_packages` (play_launch #386).
+    // Serde-defaulted, so a v17 object would report no package a `.launch.py`
+    // located and did not find, and a `--missing-packages collect` resolve
+    // would call a tree complete that is not.
+    18
 }
 
 #[cfg(test)]
@@ -872,7 +878,7 @@ mod tests {
     /// launch tree that silently resolves to nothing.
     #[test]
     fn the_abi_version_moved_with_the_contract() {
-        assert_eq!(play_launch_py_abi_version(), 17);
+        assert_eq!(play_launch_py_abi_version(), 18);
     }
 
     /// `exec_file` on the old entry point is refused by name, not answered

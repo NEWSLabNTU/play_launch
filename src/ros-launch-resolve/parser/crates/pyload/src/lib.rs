@@ -194,7 +194,10 @@ impl std::error::Error for LoadError {}
 /// 16: the captures carry `lifecycle_configure_only`, and `ChangeState`
 /// events reach `lifecycle_autostart` (play_launch #0108).
 /// 17: the captures carry `output` (play_launch #0112).
-const ABI_VERSION: u32 = 17;
+/// 18: the context state carries `collect_missing_packages`, and what crosses
+/// back carries `unresolved_packages` (play_launch #386). A v17 object
+/// reports none, so a collect-mode resolve would call a partial tree complete.
+const ABI_VERSION: u32 = 18;
 
 type SetLoggerFn =
     unsafe extern "C" fn(extern "C" fn(u32, *const std::ffi::c_char, *const std::ffi::c_char), u32);

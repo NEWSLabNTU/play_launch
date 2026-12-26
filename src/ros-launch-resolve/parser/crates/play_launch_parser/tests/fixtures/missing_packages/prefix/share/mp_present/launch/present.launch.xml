@@ -1,0 +1,6 @@
+<launch>
+  <node pkg="demo_nodes_cpp" exec="listener" name="listener">
+    <param from="$(find-pkg-share mp_present)/config/listener.yaml"/>
+  </node>
+  <let name="nested_prefix" value="$(find-pkg-prefix mp_missing_nested)"/>
+</launch>

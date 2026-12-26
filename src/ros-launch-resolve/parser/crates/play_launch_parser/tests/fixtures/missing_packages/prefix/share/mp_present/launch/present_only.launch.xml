@@ -1,0 +1,5 @@
+<launch>
+  <node pkg="demo_nodes_cpp" exec="listener" name="listener">
+    <param from="$(find-pkg-share mp_present)/config/listener.yaml"/>
+  </node>
+</launch>
