@@ -19,7 +19,10 @@ use std::collections::HashMap;
 /// in the LoadNode request's extra arguments (#0022), as launch_ros reads
 /// it. A composable in a process of its own (`isolated`, or named by
 /// play_launch's `container.isolation`, #49) shares no process with a peer.
-pub fn composables(model: &SystemModel, processes: &crate::ros::composable_processes::ComposableProcesses) -> HashMap<String, String> {
+pub fn composables(
+    model: &SystemModel,
+    processes: &crate::ros::composable_processes::ComposableProcesses,
+) -> HashMap<String, String> {
     if processes.all() {
         return HashMap::new();
     }
@@ -147,7 +150,10 @@ mod tests {
             &["/ipc/chatter".to_string()],
             |t| w(t).publishers,
             |t| w(t).subscribers,
-            &composables(m, &crate::ros::composable_processes::ComposableProcesses::from_mode(isolated)),
+            &composables(
+                m,
+                &crate::ros::composable_processes::ComposableProcesses::from_mode(isolated),
+            ),
         )
     }
 

@@ -178,11 +178,7 @@ pub fn find(
     levels: &BTreeMap<&str, Level>,
     processes: &crate::ros::composable_processes::ComposableProcesses,
 ) -> Vec<Found> {
-    let level = |node: &str| {
-        levels
-            .get(process_of(model, node, processes))
-            .copied()
-    };
+    let level = |node: &str| levels.get(process_of(model, node, processes)).copied();
     let wiring = |services, contracts| (services, contracts);
     let mut out = Vec::new();
     for (services, contracts) in [
@@ -210,16 +206,7 @@ pub fn find(
                     .server
                     .iter()
                     .filter_map(|r| Some(r.rsplit_once('/')?.0))
-                    .filter_map(|s| {
-                        judge(
-                            model,
-                            levels,
-                            processes,
-                            client,
-                            client_level,
-                            s,
-                        )
-                    })
+                    .filter_map(|s| judge(model, levels, processes, client, client_level, s))
                     .chain(w.server.is_empty().then_some(Server::Unknown))
                     .collect();
                 out.extend(servers.into_iter().map(|server| Found {
@@ -313,7 +300,11 @@ contracts:
             ("/map", at(20, 3)),
             ("/box", at(50, 3)),
         ];
-        find(&model, &levels.into(), &crate::ros::composable_processes::ComposableProcesses::from_mode(isolated))
+        find(
+            &model,
+            &levels.into(),
+            &crate::ros::composable_processes::ComposableProcesses::from_mode(isolated),
+        )
     }
 
     fn one(server: &str, cli: &str) -> String {

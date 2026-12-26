@@ -3046,7 +3046,8 @@ overrides:
                 overlays: Vec::new(),
                 provider: true,
                 lock: Default::default(),
-                composable_processes: crate::ros::composable_processes::ComposableProcesses::from_mode(isolated),
+                composable_processes:
+                    crate::ros::composable_processes::ComposableProcesses::from_mode(isolated),
                 supervision: None,
                 realization: None,
             },

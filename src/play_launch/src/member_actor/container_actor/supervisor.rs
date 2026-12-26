@@ -1300,6 +1300,14 @@ impl ComposableSupervisor {
 /// deferred LOAD, decided here, where the node and container cases are a
 /// deferred spawn decided in `execution::start_delay`. These tests cover the
 /// decision; `tests/start_delay.rs` covers the wall clock.
+/// Whether a composable's extra arguments name the thread boundary (#49):
+/// `play_launch.boundary` = `thread`.
+fn thread_boundary_params(extra_args: &[rcl_interfaces::msg::Parameter]) -> bool {
+    extra_args.iter().any(|p| {
+        p.name == crate::execution::isolation::BOUNDARY_ARG && p.value.string_value == "thread"
+    })
+}
+
 #[cfg(test)]
 mod start_delay_tests {
     use super::*;
@@ -1529,12 +1537,4 @@ mod start_delay_tests {
             "the same wait was announced twice"
         );
     }
-}
-
-/// Whether a composable's extra arguments name the thread boundary (#49):
-/// `play_launch.boundary` = `thread`.
-fn thread_boundary_params(extra_args: &[rcl_interfaces::msg::Parameter]) -> bool {
-    extra_args.iter().any(|p| {
-        p.name == crate::execution::isolation::BOUNDARY_ARG && p.value.string_value == "thread"
-    })
 }

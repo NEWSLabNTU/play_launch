@@ -201,7 +201,8 @@ impl<'a> Search<'a> {
             return Some("its task holds several nodes");
         };
         let container = f.index.executor_of.values().any(|c| c == node);
-        let shares = f.index.executor_of.contains_key(node) && !f.index.composable_processes.own_process(node);
+        let shares = f.index.executor_of.contains_key(node)
+            && !f.index.composable_processes.own_process(node);
         if f.pinned.contains(node) {
             Some("an override states its policy or priority")
         } else if task.sched_class.as_deref() != Some("SCHED_FIFO") {

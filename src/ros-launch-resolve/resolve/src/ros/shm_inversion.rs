@@ -55,9 +55,7 @@ pub fn check(
     plan: &ResolvedTaskTable,
     processes: &crate::ros::composable_processes::ComposableProcesses,
 ) -> Vec<Diagnostic> {
-    let found = find(model, placed(plan), processes, |k| {
-        std::env::var(k).ok()
-    });
+    let found = find(model, placed(plan), processes, |k| std::env::var(k).ok());
     found
         .iter()
         .map(|i| Diagnostic {
@@ -405,14 +403,35 @@ mod tests {
     #[test]
     fn two_priorities_on_one_cpu_are_named_the_most_urgent_first() {
         let m = model(TWO);
-        let got = find(&m, [at("/a", 4, 20), at("/b", 4, 22)], &crate::ros::composable_processes::ComposableProcesses::None, |_| None);
+        let got = find(
+            &m,
+            [at("/a", 4, 20), at("/b", 4, 22)],
+            &crate::ros::composable_processes::ComposableProcesses::None,
+            |_| None,
+        );
         assert_eq!(got.len(), 1);
         assert_eq!(on_one_cpu(&got[0]), [("/b".into(), 22), ("/a".into(), 20)]);
         let text = got[0].message();
         assert!(text.contains("CPU 4") && text.contains("UDPv4"), "{text}");
         // One priority, or a CPU each: nobody waits for a less urgent one.
-        assert!(find(&m, [at("/a", 4, 20), at("/b", 4, 20)], &crate::ros::composable_processes::ComposableProcesses::None, |_| None).is_empty());
-        assert!(find(&m, [at("/a", 4, 20), at("/b", 6, 22)], &crate::ros::composable_processes::ComposableProcesses::None, |_| None).is_empty());
+        assert!(
+            find(
+                &m,
+                [at("/a", 4, 20), at("/b", 4, 20)],
+                &crate::ros::composable_processes::ComposableProcesses::None,
+                |_| None
+            )
+            .is_empty()
+        );
+        assert!(
+            find(
+                &m,
+                [at("/a", 4, 20), at("/b", 6, 22)],
+                &crate::ros::composable_processes::ComposableProcesses::None,
+                |_| None
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -420,7 +439,13 @@ mod tests {
         let m = model(TWO);
         let with = |var: &'static str, value: &'static str| {
             let two = [at("/a", 4, 20), at("/b", 4, 22)];
-            find(&m, two, &crate::ros::composable_processes::ComposableProcesses::None, |v| (v == var).then(|| value.into())).len()
+            find(
+                &m,
+                two,
+                &crate::ros::composable_processes::ComposableProcesses::None,
+                |v| (v == var).then(|| value.into()),
+            )
+            .len()
         };
         assert_eq!(with("RMW_IMPLEMENTATION", "rmw_cyclonedds_cpp"), 0);
         assert_eq!(with("RMW_IMPLEMENTATION", "rmw_zenoh_cpp"), 0);
@@ -443,10 +468,23 @@ mod tests {
         let cyclone = |v: &str| (v == "RMW_IMPLEMENTATION").then(|| "rmw_cyclonedds_cpp".into());
         let all = || [at("/a", 4, 20), at("/b", 4, 21), at("/c", 4, 22)];
         // /a is off shared memory; /b and /c are left.
-        let got = find(&m, all(), &crate::ros::composable_processes::ComposableProcesses::None, |_| None);
+        let got = find(
+            &m,
+            all(),
+            &crate::ros::composable_processes::ComposableProcesses::None,
+            |_| None,
+        );
         assert_eq!(on_one_cpu(&got[0]), [("/c".into(), 22), ("/b".into(), 21)]);
         // Under Cyclone only /c, which unsets it, runs Fast DDS.
-        assert!(find(&m, all(), &crate::ros::composable_processes::ComposableProcesses::None, cyclone).is_empty());
+        assert!(
+            find(
+                &m,
+                all(),
+                &crate::ros::composable_processes::ComposableProcesses::None,
+                cyclone
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -456,8 +494,21 @@ mod tests {
              /y: { scope: s, container: /box }\n",
         );
         let two = || [at("/x", 4, 20), at("/y", 4, 22)];
-        assert!(find(&m, two(), &crate::ros::composable_processes::ComposableProcesses::None, |_| None).is_empty());
-        let apart = find(&m, two(), &crate::ros::composable_processes::ComposableProcesses::All, |_| None);
+        assert!(
+            find(
+                &m,
+                two(),
+                &crate::ros::composable_processes::ComposableProcesses::None,
+                |_| None
+            )
+            .is_empty()
+        );
+        let apart = find(
+            &m,
+            two(),
+            &crate::ros::composable_processes::ComposableProcesses::All,
+            |_| None,
+        );
         assert_eq!(on_one_cpu(&apart[0]).len(), 2);
     }
 
@@ -499,7 +550,12 @@ mod tests {
              /else: { type: a/msg/B, pub: [/apart/o], sub: [] }\n",
         );
         let real_time = || [at("/send", 4, 21), at("/recv", 8, 22)];
-        let got = find(&m, real_time(), &crate::ros::composable_processes::ComposableProcesses::None, |_| None);
+        let got = find(
+            &m,
+            real_time(),
+            &crate::ros::composable_processes::ComposableProcesses::None,
+            |_| None,
+        );
         let by = vec!["/busy".to_string()];
         assert_eq!(
             delays(&got),
@@ -511,7 +567,15 @@ mod tests {
             "{text}"
         );
         let udp = |v: &str| (v == "FASTDDS_BUILTIN_TRANSPORTS").then(|| "UDPv4".into());
-        assert!(find(&m, real_time(), &crate::ros::composable_processes::ComposableProcesses::None, udp).is_empty());
+        assert!(
+            find(
+                &m,
+                real_time(),
+                &crate::ros::composable_processes::ComposableProcesses::None,
+                udp
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -520,7 +584,12 @@ mod tests {
             FOUR,
             "/rt: { type: a/msg/B, pub: [/send/o], sub: [/busy/i] }\n",
         );
-        let got = find(&m, [at("/send", 4, 21)], &crate::ros::composable_processes::ComposableProcesses::None, |_| None);
+        let got = find(
+            &m,
+            [at("/send", 4, 21)],
+            &crate::ros::composable_processes::ComposableProcesses::None,
+            |_| None,
+        );
         assert_eq!(delays(&got), [("/send".into(), vec!["/busy".to_string()])]);
     }
 
@@ -532,13 +601,27 @@ mod tests {
              /be: { type: a/msg/B, pub: [/busy/o], sub: [/apart/i] }\n",
         );
         let two = [at("/send", 4, 21), at("/recv", 8, 22)];
-        assert!(find(&m, two, &crate::ros::composable_processes::ComposableProcesses::None, |_| None).is_empty());
+        assert!(
+            find(
+                &m,
+                two,
+                &crate::ros::composable_processes::ComposableProcesses::None,
+                |_| None
+            )
+            .is_empty()
+        );
     }
 
     #[test]
     fn nodes_with_no_stated_topic_are_said_to_be_unknown() {
         let m = model(TWO);
-        let text = find(&m, [at("/a", 4, 20)], &crate::ros::composable_processes::ComposableProcesses::None, |_| None)[0].message();
+        let text = find(
+            &m,
+            [at("/a", 4, 20)],
+            &crate::ros::composable_processes::ComposableProcesses::None,
+            |_| None,
+        )[0]
+        .message();
         assert!(
             text.contains("may delay") && text.contains("no topic for /a, /b"),
             "{text}"
@@ -549,14 +632,28 @@ mod tests {
             "/rt: { type: a/msg/B, pub: [/send/o], sub: [/recv/i] }\n",
         );
         let two = || [at("/send", 4, 21), at("/recv", 8, 22)];
-        let text = find(&m, two(), &crate::ros::composable_processes::ComposableProcesses::None, |_| None)[0].message();
+        let text = find(
+            &m,
+            two(),
+            &crate::ros::composable_processes::ComposableProcesses::None,
+            |_| None,
+        )[0]
+        .message();
         assert!(text.contains("no topic for /apart, /busy,"), "{text}");
         // Nothing best effort beside them: nothing to say.
         let m = wired(
             "/send: { scope: s }\n/recv: { scope: s }\n",
             "/rt: { type: a/msg/B, pub: [/send/o], sub: [/recv/i] }\n",
         );
-        assert!(find(&m, two(), &crate::ros::composable_processes::ComposableProcesses::None, |_| None).is_empty());
+        assert!(
+            find(
+                &m,
+                two(),
+                &crate::ros::composable_processes::ComposableProcesses::None,
+                |_| None
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -565,10 +662,23 @@ mod tests {
             "/a: { scope: s, env: [{ name: ROS_DOMAIN_ID, value: '7' }] }\n/b: { scope: s }\n",
         );
         let two = || [at("/a", 4, 20), at("/b", 4, 22)];
-        assert!(find(&m, two(), &crate::ros::composable_processes::ComposableProcesses::None, |_| None).is_empty());
+        assert!(
+            find(
+                &m,
+                two(),
+                &crate::ros::composable_processes::ComposableProcesses::None,
+                |_| None
+            )
+            .is_empty()
+        );
         let file = |v: &str| (v == "FASTRTPS_DEFAULT_PROFILES_FILE").then(|| "/p.xml".into());
         let plain = model(TWO);
-        let got = find(&plain, two(), &crate::ros::composable_processes::ComposableProcesses::None, file);
+        let got = find(
+            &plain,
+            two(),
+            &crate::ros::composable_processes::ComposableProcesses::None,
+            file,
+        );
         assert!(got[0].message().contains("was not read"));
     }
 }

@@ -44,7 +44,10 @@ impl PartialEq for ComposableProcesses {
     /// `Only` is equal to nothing, itself included: two functions cannot be
     /// compared.
     fn eq(&self, other: &Self) -> bool {
-        matches!((self, other), (Self::None, Self::None) | (Self::All, Self::All))
+        matches!(
+            (self, other),
+            (Self::None, Self::None) | (Self::All, Self::All)
+        )
     }
 }
 
@@ -52,7 +55,11 @@ impl ComposableProcesses {
     /// `All` when `per_composable`, else `None`: the answer a container
     /// mode alone gives.
     pub fn from_mode(per_composable: bool) -> Self {
-        if per_composable { Self::All } else { Self::None }
+        if per_composable {
+            Self::All
+        } else {
+            Self::None
+        }
     }
 
     /// Whether the composable `node` (a model key) runs in a process of its
@@ -83,7 +90,13 @@ mod tests {
         assert!(!only.own_process("/b"));
         assert!(ComposableProcesses::All.own_process("/b"));
         assert!(!ComposableProcesses::None.own_process("/a"));
-        assert_eq!(ComposableProcesses::from_mode(true), ComposableProcesses::All);
-        assert_eq!(ComposableProcesses::from_mode(false), ComposableProcesses::None);
+        assert_eq!(
+            ComposableProcesses::from_mode(true),
+            ComposableProcesses::All
+        );
+        assert_eq!(
+            ComposableProcesses::from_mode(false),
+            ComposableProcesses::None
+        );
     }
 }

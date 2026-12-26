@@ -472,13 +472,21 @@ mod tests {
                 }),
             ),
         );
-        let l = linux_localities(&m, &crate::ros::composable_processes::ComposableProcesses::None).topics;
+        let l = linux_localities(
+            &m,
+            &crate::ros::composable_processes::ComposableProcesses::None,
+        )
+        .topics;
         assert_eq!(l["/in_container"], Locality::Local);
         assert_eq!(l["/across"], Locality::Host);
         assert_eq!(l["/public"], Locality::Open);
         assert_eq!(l["/unknown"], Locality::Open);
         // Isolated container mode: every composable its own process.
-        let l = linux_localities(&m, &crate::ros::composable_processes::ComposableProcesses::All).topics;
+        let l = linux_localities(
+            &m,
+            &crate::ros::composable_processes::ComposableProcesses::All,
+        )
+        .topics;
         assert_eq!(l["/in_container"], Locality::Host);
     }
 }
