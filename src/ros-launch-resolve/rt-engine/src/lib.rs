@@ -45,10 +45,18 @@
 //! **Run by run** (#359). Charging a message's way for each of its releases in the
 //! window makes it far too long on a busy CPU. For a callback `X` alone on its
 //! thread the runs are counted one by one instead, and a verdict's window stays
-//! what a certificate states ([`Analysis::shorter`] is the lesser response). `X`'s
-//! run `q` cannot start before the runs before it, and what follows `X` by its
-//! messages runs only for those: `q` times, and once for each message that was on
-//! its way as the window began. With `J` the jitter of what follows, those were
+//! what a certificate states ([`Analysis::shorter`] is the lesser response).
+//!
+//! This asks two things that the window does not. **The runs of one callback start
+//! in the order they were released**, and **one sender's messages arrive in the
+//! order they were sent**. rclcpp and play_launch's executor do the first: a timer
+//! has at most one run waiting, and a subscription takes its oldest message. DDS
+//! does the second for each writer. Without them a later run and what follows it
+//! can go before the run that waits, and the figure is too short.
+//!
+//! So `X`'s run `q` waits for the `q` runs before it and for no later one, and what
+//! follows `X` by its messages runs only for those: `q` times, and once for each
+//! message that was on its way as the window began. With `J` the jitter of what follows, those were
 //! released in the `J` before, so they are at most `eta(1)`:
 //!
 //! ```text
@@ -211,7 +219,8 @@ pub enum Fact<T> {
 #[serde(rename_all = "snake_case")]
 pub enum Dispatch {
     /// Any order, as long as it never waits while a callback is ready: rclcpp's
-    /// single-threaded executor.
+    /// single-threaded executor. [`Analysis::shorter`] also needs the runs of
+    /// one callback in the order of their releases, which holds there.
     AnyOrder,
     /// The ready callback of the highest rank, chosen again after each one:
     /// play_launch's own executor.
@@ -958,7 +967,6 @@ impl<'a> System<'a> {
         for q in 0..RUNS {
             // The messages of the runs before this one, and none of its own.
             let w = runs.window(q + 1, q, from)?;
-            from = w;
             let after = q.checked_mul(a.period)?;
             let end = w
                 .saturating_add(late)
@@ -969,7 +977,10 @@ impl<'a> System<'a> {
             if end > longest.0 {
                 longest = (end, w, q);
             }
-            if w <= after.checked_add(a.period)?.saturating_sub(a.jitter) {
+            // The next run comes after all that, its own message included: one
+            // of a thread of equal priority would still be before it.
+            from = runs.window(q + 1, q + 1, w)?;
+            if from <= after.checked_add(a.period)?.saturating_sub(a.jitter) {
                 let (end, w, q) = longest;
                 return Some(End {
                     end,

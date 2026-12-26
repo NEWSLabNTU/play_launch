@@ -93,6 +93,16 @@ fn random_core(r: &mut Random) -> Core {
     }
 }
 
+/// Every order an executor may pick in. Those that take one callback's runs or
+/// messages out of order are held to the window alone.
+const PICKS: [Picks; 5] = [
+    Picks::Snapshot,
+    Picks::AnyCallback,
+    Picks::NewestCallback,
+    Picks::Random,
+    Picks::Newest,
+];
+
 /// How many bounds were checked, the largest overshoot seen (0 when sound),
 /// how many responses came within 2% of their bound, and the most a response
 /// fell short of its best case (0 when sound).
@@ -113,7 +123,7 @@ fn attack(
         {
             continue;
         }
-        for picks in [Picks::Snapshot, Picks::Random, Picks::Newest] {
+        for picks in PICKS {
             for dense in [true, false] {
                 let seen = longest_responses(&core, picks, dense, 150_000, &mut r);
                 for window in [3_000, 20_000] {
@@ -124,7 +134,8 @@ fn attack(
                     let Outcome::Bounded(window) = v.outcome else {
                         unreachable!()
                     };
-                    let bound = analysis.shorter(v).map_or(window, |run| run.end);
+                    let run = analysis.shorter(v).filter(|_| picks.keeps_order());
+                    let bound = run.map_or(window, |run| run.end);
                     checked += 1;
                     over = over.max(seen.saturating_sub(bound));
                     close += usize::from(seen * 100 >= bound * 98);
@@ -377,7 +388,7 @@ fn attack_receivers(seeds: std::ops::Range<u64>, charge: impl Fn(Ns) -> Ns) -> (
         let Some(bounds) = charged(&core, charge(cost)).filter(|_| !receivers.is_empty()) else {
             continue;
         };
-        for picks in [Picks::Snapshot, Picks::Random, Picks::Newest] {
+        for picks in PICKS {
             for dense in [true, false] {
                 let seen = longest_from_arrival(&real, &receivers, picks, dense, 150_000, &mut r);
                 for (seen, bound) in seen.longest.iter().zip(&bounds) {
@@ -455,13 +466,14 @@ fn no_run_of_a_chain_that_falls_behind_ends_after_its_bound() {
         let mut r = Random::new(seed);
         let core = chain_that_falls_behind(&mut r);
         let analysis = analyse(std::slice::from_ref(&core));
-        for dense in [true, false] {
-            let seen = longest_responses(&core, Picks::Snapshot, dense, 12_000, &mut r);
+        for (picks, dense) in PICKS.into_iter().flat_map(|p| [(p, true), (p, false)]) {
+            let seen = longest_responses(&core, picks, dense, 12_000, &mut r);
             for (v, seen) in analysis.verdicts[0].iter().zip(seen.longest) {
                 let Outcome::Bounded(window) = v.outcome else {
                     continue;
                 };
-                let bound = analysis.shorter(v).map_or(window, |run| run.end);
+                let run = analysis.shorter(v).filter(|_| picks.keeps_order());
+                let bound = run.map_or(window, |run| run.end);
                 assert!(
                     seen <= bound,
                     "seed {seed}: {} took {seen}, past {bound}: {core:?}",
@@ -475,4 +487,83 @@ fn no_run_of_a_chain_that_falls_behind_ends_after_its_bound() {
     }
     eprintln!("{checked} checked, {near} within 2% of the bound, {tighter} below the window");
     assert!(checked > 20_000 && near > 2_000 && tighter > 5_000);
+}
+
+/// A callback whose messages release a more urgent one, below an urgent rare
+/// one (the review of #359). Its runs are to start in the order they were
+/// released: a later one that goes first takes what follows it along.
+#[test]
+fn counting_runs_one_by_one_needs_them_in_order() {
+    let node = |name: &str, priority, cost, release| Thread {
+        name: name.into(),
+        priority,
+        dispatch: Dispatch::AnyOrder,
+        callbacks: vec![Callback {
+            name: name.into(),
+            cost: Fact::Known(cost),
+            best: None,
+            rank: 0,
+            releases: vec![release],
+        }],
+        missing: vec![],
+    };
+    let every = |period, jitter| Release::Every(Fact::Known(Arrival { period, jitter }));
+    let system = |r: &mut Random, given: bool| {
+        let mut one = |least, below| least + r.below(below);
+        let (x, e, way) = if given {
+            ((2, 11, 6), (9, 47, 23), 10)
+        } else {
+            let (tx, te) = (one(8, 12), one(30, 40));
+            (
+                (one(1, 4), tx, one(0, tx)),
+                (one(2, 12), te, one(0, te)),
+                one(0, 12),
+            )
+        };
+        Core {
+            threads: vec![
+                node("x", 1, x.0, every(x.1, x.2)),
+                node("e", 2, e.0, every(e.1, e.2)),
+                node(
+                    "f",
+                    3,
+                    1,
+                    Release::After {
+                        callback: "x".into(),
+                        transit: Fact::Known(way),
+                    },
+                ),
+            ],
+            ..Default::default()
+        }
+    };
+    let (mut checked, mut past) = (0, 0);
+    for seed in 0..3_000 {
+        let mut r = Random::new(seed);
+        let core = system(&mut r, seed < 200);
+        let analysis = analyse(std::slice::from_ref(&core));
+        let v = &analysis.verdicts[0][0];
+        let Some(run) = analysis.shorter(v) else {
+            continue;
+        };
+        if seed < 200 {
+            assert_eq!((&v.outcome, run.end), (&Outcome::Bounded(20), 14));
+        }
+        for (picks, dense) in PICKS.into_iter().flat_map(|p| [(p, true), (p, false)]) {
+            let seen = longest_responses(&core, picks, dense, 6_000, &mut r).longest[0];
+            if picks.keeps_order() {
+                assert!(
+                    seen <= run.end,
+                    "seed {seed}: {seen} past {}: {core:?}",
+                    run.end
+                );
+                checked += 1;
+            } else {
+                past += usize::from(seen > run.end);
+            }
+        }
+    }
+    eprintln!("{checked} checked in order; {past} past the figure out of order");
+    assert!(checked > 5_000);
+    assert!(past > 20, "runs out of order went unnoticed: {past}");
 }
