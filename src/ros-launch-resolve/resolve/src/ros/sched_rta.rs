@@ -4032,6 +4032,13 @@ topics:
 
     /// Two timer composables in one container beside lidar.
     fn ranked_plan(plan: &str) -> Responses {
+        ranked_plan_with(plan, Default::default())
+    }
+
+    fn ranked_plan_with(
+        plan: &str,
+        processes: crate::ros::composable_processes::ComposableProcesses,
+    ) -> Responses {
         const TIMERS: &str = r#"
 nodes:
   lidar:
@@ -4057,7 +4064,7 @@ topics:
 </launch>"#;
         let q = quiet();
         let q: Vec<&str> = q.iter().map(String::as_str).collect();
-        run(BOX, TIMERS, plan, &q, false)
+        run_with(BOX, TIMERS, plan, &q, processes, false)
     }
 
     /// Realization map R8: composables that play_launch's container runs by
@@ -4066,6 +4073,16 @@ topics:
     fn composables_run_by_rank_are_proved() {
         let plan = PLAN.to_string()
             + "  box: { sched_class: SCHED_FIFO, priority: 20, core: 2, budget: 8ms }\n";
+        // #49: with brake in a process of its own, the box forks and runs
+        // play_launch's isolated manager, whose executor does not run by
+        // rank: detect, a thread there, is not proved by rank.
+        let forked = ranked_plan_with(
+            &plan,
+            crate::ros::composable_processes::ComposableProcesses::Only(std::sync::Arc::new(
+                |n: &str| n == "/brake",
+            )),
+        );
+        assert_ne!(kind(&forked, "/detect"), Kind::Proved { row: "R8" });
         let mut r = ranked_plan(&plan);
         for node in ["/detect", "/brake"] {
             assert_eq!(kind(&r, node), Kind::Proved { row: "R8" }, "{node}");

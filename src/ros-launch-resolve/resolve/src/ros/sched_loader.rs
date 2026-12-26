@@ -322,7 +322,16 @@ impl Containers {
     /// Whether `node`, a composable or a container, has play_launch's executor.
     pub fn run_by_rank(&self, node: &str, index: &super::manifest_loader::ManifestIndex) -> bool {
         let container = index.executor_of.get(node);
-        self.ranked.contains(container.map_or(node, String::as_str))
+        let executor = container.map_or(node, String::as_str);
+        // play_launch #49: a container that forks some of its composables
+        // runs play_launch's isolated manager, whose executor does not run
+        // by rank, so its thread composables are not ranked either.
+        let forks = container.is_some()
+            && index
+                .executor_of
+                .iter()
+                .any(|(n, c)| c == executor && index.composable_processes.own_process(n));
+        self.ranked.contains(executor) && !forks
     }
 }
 
