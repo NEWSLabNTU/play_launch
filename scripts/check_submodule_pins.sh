@@ -28,7 +28,12 @@ while read -r key path; do
         fail=1
         continue
     fi
-    git -C "$path" fetch -q "$url" "+refs/heads/$branch:refs/remotes/pin-check/$branch"
+    # CI checks a submodule out with one commit of history. With the branch ahead of
+    # the pin, the check there called a pin on the branch missing: ask for it all.
+    full=()
+    [ "$(git -C "$path" rev-parse --is-shallow-repository)" = false ] || full=(--unshallow)
+    git -C "$path" fetch -q "${full[@]}" "$url" \
+        "+refs/heads/$branch:refs/remotes/pin-check/$branch"
     if git -C "$path" merge-base --is-ancestor "$sha" "refs/remotes/pin-check/$branch"; then
         echo "ok   $path  $sha  on $branch"
     else
