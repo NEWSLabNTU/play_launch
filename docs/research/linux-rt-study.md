@@ -184,6 +184,21 @@ the analysis. Its host terms are **assumed**. 60 s a run
 | brake | 3.21 | 12.20 |
 | chain | 12.46 | 31.50 |
 
+With a more urgent node that runs for 10 ms, 2.7 times a second, on the same CPU
+(2026-12-26, [output](../reports/rt-laptop/data/bound-busy.txt)):
+
+| ms | Observed | Analysed |
+|---|---|---|
+| detect | 20.79 | 226.80 |
+| brake | 15.18 | 98.60 |
+| chain | 23.84 | 325.40 |
+
+The bounds hold and are about ten times too long. The calculation counts the time a
+message is on its way as CPU time, and `brake` both waits for `detect` and delays it. With
+20 ms instead of 10 it gives no figure at all since #345, although the work and the
+kernel's limit leave a tenth of the CPU free. Before, it gave 219 and 109 ms
+([output](../reports/rt-laptop/data/bound.txt)), without the timers' delay.
+
 The same on another host (Neoverse-N1, 5.15, not real-time, 2026-12-21):
 
 | Chain, ms | Observed | Analysed |

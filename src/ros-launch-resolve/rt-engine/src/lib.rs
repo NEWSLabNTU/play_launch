@@ -61,7 +61,10 @@
 //! releases, however long `w` is.
 //!
 //! That is release jitter of the thread's timers: it delays their own callbacks
-//! and brings two of their releases closer together for every thread below. A
+//! and brings two of their releases closer together for every thread below. For
+//! those it counts at most as one period. An executor skips the ticks it missed
+//! (`rcl_timer_call` moves the next one past now), so one run comes late and the
+//! next no sooner than its own tick, however late the first was. A
 //! section of 0 is an executor that waits until a point in time, which is never
 //! late this way.
 //!
@@ -115,6 +118,23 @@ const RUNS: u64 = 1_000;
 
 /// Periods a timer can be set late before that is taken as never settling.
 const LATEST: Ns = 4;
+
+/// How the time a message is on its way is named among what makes a window. It
+/// is counted there as if it took the CPU.
+const WAY: &str = "waiting for the message to ";
+
+/// Whether the work in `sources` alone, over a long time, needs a whole CPU.
+fn full(sources: &[Source]) -> bool {
+    let shares = sources.iter().filter(|s| !s.name.starts_with(WAY));
+    let share: f64 = shares
+        .filter_map(|s| {
+            let of = |(cost, a): &(Ns, Arrival)| *cost as f64 / a.period.max(1) as f64;
+            let also = s.also.iter().map(of);
+            Some(also.fold(of(&(s.cost, s.arrival?)), f64::min))
+        })
+        .sum();
+    share >= 1.0
+}
 
 /// Rounds in which response times may still raise each other.
 const ROUNDS: usize = 200;
@@ -260,8 +280,13 @@ pub enum Outcome {
         missing: Vec<String>,
         known: Option<Ns>,
     },
-    /// The known work alone never leaves the CPU free within [`HORIZON`].
+    /// The known work alone needs a whole CPU or more.
     Overloaded,
+    /// The calculation does not settle, though the work leaves the CPU free: the
+    /// time a message is on its way counts as work in a window, and response
+    /// times raise each other where each is part of how late the other's releases
+    /// can be.
+    Unsettled,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -510,7 +535,7 @@ impl<'a> System<'a> {
                 let k = known.get(producer.as_str()).cloned().unwrap_or_default();
                 if k.overloaded {
                     seen.arrivals.push(Fact::Missing(format!(
-                        "when {producer} ends: its CPU is overloaded"
+                        "when {producer} ends: it has no response time"
                     )));
                     continue;
                 }
@@ -696,12 +721,7 @@ impl<'a> System<'a> {
                                 repeated(c.name.clone(), cost, a, Vec::new());
                             }
                             if way > 0 {
-                                repeated(
-                                    format!("waiting for the message to {}", c.name),
-                                    way,
-                                    a,
-                                    Vec::new(),
-                                );
+                                repeated(format!("{WAY}{}", c.name), way, a, Vec::new());
                             }
                         }
                         Fact::Missing(what) => {
@@ -814,6 +834,7 @@ impl<'a> System<'a> {
         thread: usize,
         window: Ns,
         late: Ns,
+        other: Option<Ns>,
         outside: &HashMap<&'a str, Seen>,
     ) -> Option<(Ns, Vec<Share>)> {
         let [c] = self.cores[core].threads[thread].callbacks.as_slice() else {
@@ -823,7 +844,7 @@ impl<'a> System<'a> {
         else {
             return None;
         };
-        let other = a.jitter.saturating_sub(late);
+        let other = other.unwrap_or(a.jitter);
         let mut longest: Option<(Ns, Vec<Share>)> = None;
         for q in 0..RUNS {
             let (w, sources) =
@@ -856,10 +877,12 @@ impl<'a> System<'a> {
             .into_iter()
             .min_by_key(|(found, (_, missing))| (!missing.is_empty(), found.is_none(), *found))
             .expect("two");
+        let full = full(&sources);
         let shares = shares_in(sources, found.unwrap_or(1));
         (
             match (found, missing.is_empty()) {
-                (None, _) => Outcome::Overloaded,
+                (None, _) if full => Outcome::Overloaded,
+                (None, _) => Outcome::Unsettled,
                 (Some(x), true) => Outcome::Bounded(x),
                 (known, false) => Outcome::Unbounded {
                     missing: missing.into_iter().collect(),
@@ -969,7 +992,11 @@ pub fn analyse_timers(cores: &[Core], timers: &BTreeSet<String>, section: &Fact<
                 }
                 for r in &mut cb.releases {
                     if let Release::Every(Fact::Known(a)) = r {
-                        a.jitter = a.jitter.saturating_add(*late);
+                        // A tick that is missed is skipped and does not wait in a
+                        // queue, so however late one is, only the next can follow
+                        // it sooner than a period.
+                        let most = a.jitter.max(a.period);
+                        a.jitter = a.jitter.saturating_add(*late).min(most);
                     }
                 }
             }
@@ -1011,9 +1038,13 @@ pub fn analyse_timers(cores: &[Core], timers: &BTreeSet<String>, section: &Fact<
                     {
                         Outcome::Bounded(x) => *x,
                         Outcome::Unbounded { known, .. } => (*known)?,
-                        Outcome::Overloaded => return None,
+                        Outcome::Overloaded | Outcome::Unsettled => return None,
                     };
-                    let end = system.run_by_run(c, t, window, *late, &outside)?;
+                    let other = match &stated[c].threads[t].callbacks[0].releases[..] {
+                        [Release::Every(Fact::Known(a))] => Some(a.jitter),
+                        _ => None,
+                    };
+                    let end = system.run_by_run(c, t, window, *late, other, &outside)?;
                     Some((name.clone(), end))
                 })
                 .collect();
@@ -1091,7 +1122,7 @@ impl Analysis {
             .map(|v| match &v.outcome {
                 Outcome::Bounded(x) => Some(*x),
                 Outcome::Unbounded { known, .. } => *known,
-                Outcome::Overloaded => None,
+                Outcome::Overloaded | Outcome::Unsettled => None,
             })
             .try_fold(0, |a, x| Some(a.max(x?)))?;
         let (work, blocking) = &self.work[core];
@@ -1171,7 +1202,7 @@ fn analyse_with(cores: &[Core], timers: &BTreeSet<String>) -> Analysis {
                 if timers.contains(&c.name)
                     && !known.overloaded
                     && let Some((run, _)) =
-                        system.run_by_run(core, thread, known.window, 0, &next_outside)
+                        system.run_by_run(core, thread, known.window, 0, None, &next_outside)
                 {
                     known.window = known.window.min(run);
                 }
@@ -1190,14 +1221,16 @@ fn analyse_with(cores: &[Core], timers: &BTreeSet<String>) -> Analysis {
             // Response times that keep raising each other have no bound.
             for v in verdicts.iter_mut().flatten() {
                 if next.get(v.callback.as_str()) != known.get(v.callback.as_str()) {
-                    v.outcome = Outcome::Overloaded;
+                    // Also where this round's window never closed: the next starts
+                    // again without it. A full CPU is one in every round.
+                    v.outcome = Outcome::Unsettled;
                 }
             }
             // Nor has anything that a thread of the same system delays.
             if verdicts
                 .iter()
                 .flatten()
-                .any(|v| v.outcome == Outcome::Overloaded)
+                .any(|v| matches!(v.outcome, Outcome::Overloaded | Outcome::Unsettled))
             {
                 for v in verdicts.iter_mut().flatten() {
                     if let Outcome::Bounded(x) = v.outcome {
@@ -1279,7 +1312,7 @@ impl Known {
                 missing: missing.iter().cloned().collect(),
                 overloaded: false,
             },
-            Outcome::Overloaded => Self {
+            Outcome::Overloaded | Outcome::Unsettled => Self {
                 overloaded: true,
                 ..Default::default()
             },
@@ -1522,8 +1555,9 @@ mod tests {
         ];
         let verdicts = analyse(&cores).verdicts;
         let outcome = |c: usize, i: usize| verdicts[c][i].outcome.clone();
-        // What still moved in the last round is overloaded ...
-        assert_eq!(outcome(1, 0), Outcome::Overloaded);
+        // What still moved in the last round never settled, on CPUs that are far
+        // from full ...
+        assert_eq!(outcome(1, 0), Outcome::Unsettled);
         // ... and what it delays has no bound, naming why, with the window
         // the last round found (where the round limit is, exactly: one round
         // more or fewer moves it).

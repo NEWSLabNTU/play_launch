@@ -61,6 +61,9 @@ const PROVED_NOTE: &str = "  Proved: the row names ros-contract's theorem answer
 const GIVEN: &str = "given that the stated costs include the executor's work between callbacks and \
                      that it wakes up only for a callback";
 
+/// What a response time lacks that others keep raising ([`Outcome::Unsettled`]).
+const UNSETTLED: &str = "a response time that settles";
+
 /// Where `check` finds ros-contract's Lean checker, `rta-check`, or why it did not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Checker {
@@ -572,6 +575,7 @@ impl<'a> Builder<'a> {
                 .iter()
                 .flat_map(|v| match &v.outcome {
                     Outcome::Unbounded { missing, .. } => missing.clone(),
+                    Outcome::Unsettled => vec![format!("{} for {}", UNSETTLED, v.callback)],
                     _ => Vec::new(),
                 })
                 .collect();
@@ -1786,7 +1790,7 @@ impl<'a> Builder<'a> {
             let known = match &v.outcome {
                 Outcome::Bounded(x) => Some(*x),
                 Outcome::Unbounded { known, .. } => *known,
-                Outcome::Overloaded => None,
+                Outcome::Overloaded | Outcome::Unsettled => None,
             };
             let Some(x) = known else { continue };
             let (x, shares) = timed.from_timer(v, x);
@@ -1794,7 +1798,7 @@ impl<'a> Builder<'a> {
             match &mut v.outcome {
                 Outcome::Bounded(b) => *b = x,
                 Outcome::Unbounded { known, .. } => *known = Some(x),
-                Outcome::Overloaded => {}
+                Outcome::Overloaded | Outcome::Unsettled => {}
             }
             v.shares.push(Share {
                 name: self.host.timer_section_name(),
@@ -1817,7 +1821,7 @@ impl<'a> Builder<'a> {
                         missing,
                         known: known.map(|x| x.saturating_add(l)),
                     },
-                    Outcome::Overloaded => Outcome::Overloaded,
+                    none @ (Outcome::Overloaded | Outcome::Unsettled) => none,
                 };
                 v.shares.push(Share {
                     name: self.host.release_latency_name(),
@@ -2021,7 +2025,7 @@ pub(super) fn responses_of(
                 .max_by_key(|(_, v)| match &v.outcome {
                     Outcome::Bounded(x) => (0, *x),
                     Outcome::Unbounded { known, .. } => (1, known.unwrap_or(Ns::MAX)),
-                    Outcome::Overloaded => (2, 0),
+                    Outcome::Overloaded | Outcome::Unsettled => (2, 0),
                 });
             let Some((cpu, v)) = slowest else {
                 continue;
@@ -2149,7 +2153,7 @@ fn chains(
                 .and_then(|p| match &p.outcome {
                     Outcome::Bounded(x) => Some(*x),
                     Outcome::Unbounded { known, .. } => *known,
-                    Outcome::Overloaded => None,
+                    Outcome::Overloaded | Outcome::Unsettled => None,
                 });
             if let Some(x) = window {
                 let value = ros_launch_manifest_types::duration::Duration::from_nanos(x as i64);
@@ -2186,6 +2190,9 @@ fn chains(
                         Outcome::Unbounded { missing: m, .. } => missing.extend(m.iter().cloned()),
                         Outcome::Overloaded => {
                             missing.insert(format!("a free CPU for {node}: it is overloaded"));
+                        }
+                        Outcome::Unsettled => {
+                            missing.insert(format!("{UNSETTLED} for {node}"));
                         }
                     }
                 }
@@ -2441,6 +2448,22 @@ impl Responses {
         }
     }
 
+    /// The other callbacks whose response time does not settle, for `p`'s row.
+    fn unsettled_with(&self, p: &PathResponse) -> String {
+        let others: Vec<String> = self
+            .paths
+            .iter()
+            .filter(|o| matches!(o.outcome, Outcome::Unsettled))
+            .filter(|o| (&o.node, &o.path) != (&p.node, &p.path))
+            .map(|o| format!("{}/{}", o.node, o.path))
+            .collect();
+        if others.is_empty() {
+            String::new()
+        } else {
+            format!(", together with {}", others.join(", "))
+        }
+    }
+
     pub fn diagnostics(&self) -> Vec<Diagnostic> {
         let warning = |rule: &str, path: String, message: String| Diagnostic {
             rule_id: rule.into(),
@@ -2529,6 +2552,20 @@ impl Responses {
                          above needs a whole CPU or more ({})",
                         p.node,
                         p.path,
+                        reasons()
+                    ),
+                )),
+                Outcome::Unsettled => out.push(warning(
+                    "response-time",
+                    at,
+                    format!(
+                        "{}/{} has no response time: the calculation does not settle{}. The CPU \
+                         need not be full. The calculation counts the time a message is on its way \
+                         as CPU time, and nodes that wait for each other's messages and also delay \
+                         each other raise each other's figures ({})",
+                        p.node,
+                        p.path,
+                        self.unsettled_with(p),
                         reasons()
                     ),
                 )),
@@ -2740,6 +2777,14 @@ impl Responses {
                     cite(missing),
                 ),
                 Outcome::Overloaded => ("?".into(), "OVERLOADED: the CPU is full".into()),
+                Outcome::Unsettled => (
+                    "?".into(),
+                    format!(
+                        "NOT BOUNDED: the calculation does not settle{}, though the CPU need not \
+                         be full",
+                        self.unsettled_with(p)
+                    ),
+                ),
             };
             out.push_str(&format!(
                 "  {}/{}  [{place}]\n             {time}  {verdict}\n",
