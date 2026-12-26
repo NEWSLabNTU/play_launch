@@ -36,6 +36,28 @@ pub struct OnTimeoutWatch {
     pub route_ms: Option<f64>,
     /// The chain reaction's output topics, whose publishes are its outputs.
     pub outputs: Vec<String>,
+    /// ε, ms: the client path's stated release jitter (contract-semantics
+    /// K52): a retry is due within `[T_k + backoff, T_k + backoff + ε]`.
+    /// `None` where it is not stated, and a late retry is then unverified.
+    /// Resolved by [`client_release_jitter_ms`].
+    pub epsilon_ms: Option<f64>,
+}
+
+/// The client path's stated release jitter (K52, #346): the paths that send
+/// on the client are those whose `output` names it. Each must be a timer
+/// path that states its jitter; the largest is ε, the reading under which
+/// no retry is judged late that some sending path could have released on
+/// time. Any sending path with no stated jitter (another trigger, or a
+/// timer that states none) leaves ε unstated, and none at all does too.
+pub fn client_release_jitter_ms(
+    sending_paths: impl IntoIterator<Item = Option<f64>>,
+) -> Option<f64> {
+    let mut eps: Option<f64> = None;
+    for j in sending_paths {
+        let j = j?;
+        eps = Some(eps.map_or(j, |e| e.max(j)));
+    }
+    eps
 }
 
 /// One call: its attempts' sends and the responses taken to them, as
@@ -138,10 +160,18 @@ pub fn why_unverified(w: &OnTimeoutWatch, t: &Track) -> &'static str {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_client_release_jitter_is_the_largest_stated_and_none_if_any_is_unstated() {
+        assert_eq!(client_release_jitter_ms([]), None);
+        assert_eq!(client_release_jitter_ms([Some(2.0), Some(3.0)]), Some(3.0));
+        assert_eq!(client_release_jitter_ms([Some(2.0), None]), None);
+    }
+
     const MS: u64 = 1_000_000;
 
     fn watch(attempts: u32, reaction: CallReaction) -> OnTimeoutWatch {
         OnTimeoutWatch {
+            epsilon_ms: None,
             timeout_ms: 10.0,
             attempts,
             backoff_ms: 5.0,

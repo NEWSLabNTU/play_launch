@@ -268,9 +268,8 @@ Clock drift, timer jitter and tick granularity.
 
 Monitor soundness: a monitor reports every violation it is meant to.
 
-- **Checked before it runs: partly.** The outage, availability, lossless, rate, miss and creation-count monitors give ros-contract's verdict on every one of its reference traces, and the call-timeout judge does too. The other monitors have no reference trace. Each rule's detection delay is stated once (`runtime_enforcement::detection`), and every reference trace with a breach instant, replayed at the monitor's own sweep cadence, is known within it, except a late retry, which the engine leaves unverified (#346). With a real-time plan the rules are judged on a thread above every real-time node; the longest wait to be judged is recorded and one over a bound is reported, so the time to detect on a host is measured, not proved. The Health page and the callback and CPU counters run at ordinary priority. P22 says what they cannot see.
+- **Checked before it runs: partly.** The outage, availability, lossless, rate, miss and creation-count monitors give ros-contract's verdict on every one of its reference traces, and the call-timeout judge does too. The other monitors have no reference trace. Each rule's detection delay is stated once (`runtime_enforcement::detection`), and every reference trace with a breach instant, replayed at the monitor's own sweep cadence, is known within it. With a real-time plan the rules are judged on a thread above every real-time node; the longest wait to be judged is recorded and one over a bound is reported, so the time to detect on a host is measured, not proved. The Health page and the callback and CPU counters run at ordinary priority. P22 says what they cannot see.
   Evidence: `trace_cases` (code), `rlm_trace_conformance` (test), `rlm_cases_are_known_within_the_stated_detection_delay` (test), `every_emitted_rule_has_a_detection_delay` (test), `the_contract_is_judged_on_time_while_real_time_nodes_hold_the_cpus` (test), `monitor_late` (Health page), `monitor_not_scheduled` (Health page).
-  Open: [#346](https://github.com/nano-ros-project/play_launch/issues/346).
 
 ### P10
 

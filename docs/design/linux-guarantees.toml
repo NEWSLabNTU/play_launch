@@ -395,7 +395,7 @@ note = "A chain's latency spread is judged against `max_jitter` where its output
 id = "P9"
 [property.static]
 status = "partial"
-note = "The outage, availability, lossless, rate, miss and creation-count monitors give ros-contract's verdict on every one of its reference traces, and the call-timeout judge does too. The other monitors have no reference trace. Each rule's detection delay is stated once (`runtime_enforcement::detection`), and every reference trace with a breach instant, replayed at the monitor's own sweep cadence, is known within it, except a late retry, which the engine leaves unverified (#346). With a real-time plan the rules are judged on a thread above every real-time node; the longest wait to be judged is recorded and one over a bound is reported, so the time to detect on a host is measured, not proved. The Health page and the callback and CPU counters run at ordinary priority. P22 says what they cannot see."
+note = "The outage, availability, lossless, rate, miss and creation-count monitors give ros-contract's verdict on every one of its reference traces, and the call-timeout judge does too. The other monitors have no reference trace. Each rule's detection delay is stated once (`runtime_enforcement::detection`), and every reference trace with a breach instant, replayed at the monitor's own sweep cadence, is known within it. With a real-time plan the rules are judged on a thread above every real-time node; the longest wait to be judged is recorded and one over a bound is reported, so the time to detect on a host is measured, not proved. The Health page and the callback and CPU counters run at ordinary priority. P22 says what they cannot see."
 evidence = [
   { kind = "test", ref = "rlm_trace_conformance" },
   { kind = "test", ref = "rlm_cases_are_known_within_the_stated_detection_delay" },
@@ -404,7 +404,6 @@ evidence = [
   { kind = "health", ref = "monitor_late" },
   { kind = "health", ref = "monitor_not_scheduled" },
 ]
-issues = [346]
 [property.runtime]
 status = "n/a"
 [property.monitor]

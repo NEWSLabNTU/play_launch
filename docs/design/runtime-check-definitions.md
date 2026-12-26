@@ -233,8 +233,9 @@ first spin that breaks the count), and K52 `CallTimeout` through
 reaction's output publishes; a case whose outputs carry provenance would
 be listed, since a trace cannot give the engine that). A case the engine
 does not yet judge as rlm does is listed in `KNOWN_GAPS` with its issue and
-must still fail; today that is `k52-retry-late` (#346: the engine passes no
-release jitter, so a late retry is unverified).
+must still fail; the list is empty since #346 (a late retry is judged
+against ε, the client path's stated release jitter: the largest jitter its
+sending timer paths state, unstated if any sending path states none).
 
 Charging `D` in an FDTI is not needed (#32, comment of 2026-12-26):
 ros-contract's FDTI charges the detectors in the nodes (`qos`,

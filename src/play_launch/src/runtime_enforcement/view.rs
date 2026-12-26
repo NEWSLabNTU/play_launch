@@ -801,6 +801,15 @@ impl ContractView {
                                     // The manifest path has no walk's route.
                                     route_ms: None,
                                     outputs: Vec::new(),
+                                    epsilon_ms: super::call_timeout::client_release_jitter_ms(
+                                        node.paths
+                                            .values()
+                                            .filter(|p| p.output.iter().any(|o| o == ep))
+                                            .map(|p| {
+                                                p.timer_jitter()
+                                                    .and_then(ros_launch_manifest_types::Bound::ms)
+                                            }),
+                                    ),
                                 },
                             );
                         }
@@ -1159,6 +1168,13 @@ impl ContractView {
                             reaction,
                             route_ms,
                             outputs,
+                            epsilon_ms: super::call_timeout::client_release_jitter_ms(
+                                m.contracts
+                                    .node_paths
+                                    .values()
+                                    .filter(|p| p.output.iter().any(|o| o == ep_ref))
+                                    .map(|p| p.timer_jitter_ms),
+                            ),
                         },
                     );
                 }
@@ -1720,6 +1736,47 @@ mod tests {
         assert_eq!(chain_outputs(&c, "sys.horn"), Vec::<String>::new());
         c.event_chains.insert("sys.horn".into(), chain("/bare"));
         assert_eq!(chain_outputs(&c, "sys.horn"), vec!["/bare".to_string()]);
+    }
+
+    /// K52 (#346): a client's ε is the release jitter its sending timer
+    /// path states; a sending path with none, or no sending path, leaves it
+    /// unstated.
+    #[test]
+    fn a_clients_retry_window_reads_its_sending_paths_jitter() {
+        let mut m = ros_launch_manifest_model::SystemModel::default();
+        m.contracts.cli_endpoints.insert(
+            "/c/lookup".into(),
+            model::CliContract {
+                timeout_ms: Some(10.0),
+                on_timeout: Some(model::OnTimeoutContract {
+                    attempts: Some(2),
+                    backoff_ms: Some(5.0),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        let path = |jitter: Option<f64>| model::PathContract {
+            output: vec!["/c/lookup".into()],
+            timer_jitter_ms: jitter,
+            ..Default::default()
+        };
+        let eps = |m: &ros_launch_manifest_model::SystemModel| {
+            ContractView::from_model(m).cli_on_timeout["/c/lookup"].epsilon_ms
+        };
+        assert_eq!(eps(&m), None, "no sending path: unstated");
+        m.contracts
+            .node_paths
+            .insert("/c/tick".into(), path(Some(2.0)));
+        assert_eq!(eps(&m), Some(2.0));
+        m.contracts
+            .node_paths
+            .insert("/c/fast".into(), path(Some(3.0)));
+        assert_eq!(eps(&m), Some(3.0), "the largest of the sending paths");
+        m.contracts
+            .node_paths
+            .insert("/c/on_input".into(), path(None));
+        assert_eq!(eps(&m), None, "a sending path with no stated jitter");
     }
 
     /// The two constructors must agree: a model carrying the same facts as

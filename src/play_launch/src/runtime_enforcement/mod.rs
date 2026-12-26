@@ -4378,6 +4378,8 @@ impl RuleEngine {
                 .copied()
                 .collect(),
             route_ms: w.route_ms,
+            // K52 (#346): the window a retry is due in.
+            epsilon_ms: w.epsilon_ms,
             ..Default::default()
         };
         let all_read = self.all_read;
@@ -8683,6 +8685,7 @@ mod tests {
                     reaction,
                     route_ms,
                     outputs: vec!["/stop".into()],
+                    epsilon_ms: None,
                 },
             );
             view.topics
@@ -8700,6 +8703,30 @@ mod tests {
         assert_eq!(out.matches("on-timeout-runtime").count(), 1, "{out}");
         assert!(out.contains("\"breach_ns\":112000000"), "{out}");
         let _ = std::fs::remove_dir_all(&tmp);
+
+        // #346: a retry past the window is late once the client path's
+        // release jitter is stated: timeout at 110, window [115, 117], the
+        // retry at 120 breaks it at 117. Without ε it is unverified.
+        for (eps, violated) in [(Some(2.0), true), (None, false)] {
+            let mut view = view_with(CallReaction::None);
+            view.cli_on_timeout.get_mut("/c/cli").unwrap().epsilon_ms = eps;
+            let (mut re, tmp) = trace_engine(view, "k52_late");
+            re.observe(&sev(Sent, 4, 1, 0, 100));
+            re.observe(&sev(Sent, 4, 2, 0, 120));
+            re.finish(1_000 * 1_000_000);
+            let out = violations(&mut re, &tmp);
+            assert_eq!(
+                out.contains("on-timeout-runtime"),
+                violated,
+                "{eps:?}: {out}"
+            );
+            if violated {
+                assert!(out.contains("\"breach_ns\":117000000"), "{out}");
+            } else {
+                assert!(re.seen.keys().any(|(r, _)| r == "on-timeout-unverified"));
+            }
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
 
         // A send before the timeout is another call, and answered calls hold.
         let (mut re, tmp) = trace_engine(view_with(CallReaction::None), "k52_answered");
@@ -10059,6 +10086,7 @@ mod tests {
         backoff_ms: f64,
         reaction: &ros_launch_manifest_check::conformance::CallReaction,
         route_ms: Option<f64>,
+        epsilon_ms: Option<f64>,
         sends_ms: &[u64],
         responses_ms: &[u64],
         outputs_ms: &[u64],
@@ -10084,6 +10112,7 @@ mod tests {
                 reaction: reaction.clone(),
                 route_ms,
                 outputs: vec!["/stop".into()],
+                epsilon_ms,
             },
         );
         view.topics
@@ -10128,11 +10157,7 @@ mod tests {
         use ros_launch_manifest_check::conformance::{TraceCheck, trace_cases};
         // Cases the engine does not yet judge as rlm does, each with its
         // issue. Such a case must still fail; once it passes, its entry goes.
-        const KNOWN_GAPS: &[(&str, u32)] = &[
-            // The engine passes no release jitter, so a late retry is
-            // unverified, never violated.
-            ("k52-retry-late", 346),
-        ];
+        const KNOWN_GAPS: &[(&str, u32)] = &[];
         let mut failures = Vec::new();
         let mut checked = 0;
         let mut not_checked = Vec::new();
@@ -10262,6 +10287,7 @@ mod tests {
                     outputs_ms,
                     traced_ms,
                     route_ms,
+                    epsilon_ms,
                     end_ms,
                     ..
                 } => match call_timeout_played(
@@ -10270,6 +10296,7 @@ mod tests {
                     *backoff_ms,
                     reaction,
                     *route_ms,
+                    *epsilon_ms,
                     sends_ms,
                     responses_ms,
                     outputs_ms,
@@ -10513,6 +10540,7 @@ mod tests {
                         reaction: reaction.clone(),
                         route_ms: *route_ms,
                         outputs: Vec::new(),
+                        epsilon_ms: *epsilon_ms,
                     };
                     let t = call_timeout::Track {
                         sends: ns(sends_ms),
