@@ -1054,7 +1054,8 @@ fn strict_without_the_interception_library_fails_before_spawn() {
 /// (#95): the listener takes every message, but over rclcpp's intra-process
 /// transport, which interception cannot see. Its `max_outage` is therefore
 /// unverified, logged once, never a violation; it used to be reported as an
-/// outage from the subscription's creation.
+/// outage from the subscription's creation. A chain starting at that input
+/// is unverified too, said once (#364 W1).
 #[test]
 fn an_intra_process_subscription_is_unverified_not_an_outage() {
     let work = tempfile::TempDir::new().expect("tempdir");
@@ -1064,8 +1065,13 @@ fn an_intra_process_subscription_is_unverified_not_an_outage() {
     std::fs::write(
         launch_dir.join("intra_process.contract.yaml"),
         "nodes:\n  talker:\n    pub:\n      chatter: {}\n  listener:\n    sub:\n      \
-         chatter: { max_outage: 3s }\ntopics:\n  /ipc/chatter:\n    type: std_msgs/msg/String\n    \
-         pub: [talker/chatter]\n    sub: [listener/chatter]\n",
+         chatter: { max_outage: 3s }\n    pub:\n      heard: { created: deferred }\n    paths:\n      hear: \
+         { trigger: { input: [chatter] }, output: [heard], max_latency: 5ms }\n\
+         event_chains:\n  ipc.hear:\n    trigger: { input: [/ipc/chatter] }\n    \
+         output: [/ipc/heard]\n    max_latency: 50ms\n\
+         topics:\n  /ipc/chatter:\n    type: std_msgs/msg/String\n    \
+         pub: [talker/chatter]\n    sub: [listener/chatter]\n  /ipc/heard:\n    \
+         type: std_msgs/msg/String\n    pub: [listener/heard]\n",
     )
     .expect("write contract");
     let run = spawn_launch_file(
@@ -1096,6 +1102,12 @@ fn an_intra_process_subscription_is_unverified_not_an_outage() {
     assert!(!violations.contains("outage-runtime"), "{violations}");
     let output = std::fs::read_to_string(log.join("play_launch.log")).unwrap_or_default();
     assert!(output.contains("intra-process-unverified"), "{output}");
+    // #364 W1: the chain starting at the intra-process input is said to be
+    // unverified, naming the input, though no event of it is ever seen.
+    assert!(
+        output.contains("/ipc.hear': its input /ipc/chatter is delivered over rclcpp's"),
+        "{output}"
+    );
 }
 
 /// The contract of `call_timeout.launch.xml` (#187): `contract_call_late_effect`'s,

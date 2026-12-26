@@ -842,11 +842,59 @@ impl RuleEngine {
     /// where each composable is a process of its own and the transport
     /// finds no peer.
     pub fn with_intra_process(mut self, nodes: HashMap<String, String>) -> Self {
+        self.note_intra_process_chains(&nodes);
         self.intra_process = nodes
             .into_iter()
             .map(|(node, container)| (fnv1a(node.as_bytes()), container))
             .collect();
         self
+    }
+
+    /// An event chain whose input is delivered over rclcpp's intra-process
+    /// transport (#364 W1): a publisher and a subscriber of the input run
+    /// with it in one container, so interception sees neither the publish
+    /// nor the take and the chain's input stamp is never seen. Without this
+    /// such a chain was silently absent from the run's verdicts (no output
+    /// matched, and with outputs never published, not even
+    /// `latency-unverified` fired). It is said once, at the start, as
+    /// `latency-unverified` naming the input; never a violation.
+    fn note_intra_process_chains(&mut self, nodes: &HashMap<String, String>) {
+        let node_of = |r: &String| split_endpoint_ref(r).map(|(n, _)| n);
+        let mut found: Vec<(String, String, String)> = Vec::new();
+        for sp in &self.view.scope_paths {
+            if sp.max_latency_ms.is_none() && sp.max_jitter_ms.is_none() {
+                continue;
+            }
+            let hit = sp.input_topics.iter().find_map(|t| {
+                let topic = self.view.topics.get(t)?;
+                topic.publishers.iter().find_map(|p| {
+                    let c = nodes.get(&node_of(p)?)?;
+                    topic
+                        .subscribers
+                        .iter()
+                        .any(|s| node_of(s).and_then(|n| nodes.get(&n)) == Some(c))
+                        .then(|| (t.clone(), c.clone()))
+                })
+            });
+            if let Some((topic, container)) = hit {
+                found.push((sp.name.clone(), topic, container));
+            }
+        }
+        for (name, topic, container) in found {
+            if self
+                .seen
+                .insert(("latency-unverified".to_string(), name.clone()), 0)
+                .is_none()
+            {
+                self.sink.note(Note::Warn(format!(
+                    "[runtime] event chain '{name}': its input {topic} is delivered over \
+                     rclcpp's intra-process transport in container '{container}', which \
+                     bypasses rcl, so interception sees neither its publish nor its take and \
+                     the chain's max_latency and max_jitter are unverified at run time \
+                     (latency-unverified)"
+                )));
+            }
+        }
     }
 
     pub fn with_absent_topics(mut self, topics: AbsentTopics) -> Self {
@@ -8275,6 +8323,55 @@ mod tests {
         assert!(!same.contains("outage-runtime"), "{same}");
         let other = run("/d", "ipc_other");
         assert!(other.contains("outage-runtime"), "{other}");
+    }
+
+    /// #364 W1: an event chain whose input a subscriber in the publisher's
+    /// container takes over intra-process is reported once as
+    /// `latency-unverified`, naming the input, with no event at all; one
+    /// whose intra-process publisher is in another container is not.
+    #[test]
+    fn a_chain_with_an_intra_process_input_is_unverified_from_the_start() {
+        let view = || {
+            let mut v = ContractView::default();
+            for (t, p, s) in [("/in", "/p/out", "/s/in"), ("/out", "/s/out", "/q/in")] {
+                v.topics.insert(
+                    t.into(),
+                    view::TopicView {
+                        msg_type: "sensor_msgs/msg/PointCloud2".into(),
+                        publishers: vec![p.into()],
+                        subscribers: vec![s.into()],
+                        lossless: false,
+                    },
+                );
+            }
+            v.scope_paths.push(view::ScopePathView {
+                name: "cloud_to_objects".into(),
+                input_topics: vec!["/in".into()],
+                output_topics: vec!["/out".into()],
+                max_latency_ms: Some(100.0),
+                max_jitter_ms: None,
+                miss: None,
+                earliest: false,
+            });
+            v
+        };
+        let key = (
+            "latency-unverified".to_string(),
+            "cloud_to_objects".to_string(),
+        );
+        let run = |pub_container: &str, tag: &str| {
+            let (re, tmp) = trace_engine(view(), tag);
+            let re = re.with_intra_process(HashMap::from([
+                ("/p".to_string(), pub_container.to_string()),
+                ("/s".to_string(), "/c".to_string()),
+            ]));
+            let _ = std::fs::remove_dir_all(&tmp);
+            re
+        };
+        assert!(run("/c", "ipc_chain_same").seen.contains_key(&key));
+        // Negative control: the publisher is in another container, so the
+        // input goes through rcl and the chain is judged as before.
+        assert!(!run("/d", "ipc_chain_other").seen.contains_key(&key));
     }
 
     /// `depends-on-runtime` (rlm v0.3.48, #259): a node's first delta frame
