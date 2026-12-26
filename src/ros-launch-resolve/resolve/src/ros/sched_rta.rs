@@ -1296,8 +1296,10 @@ impl<'a> Builder<'a> {
 
     /// What reserved nodes take from every thread below them: their runtime in
     /// each period, as late in one and as early in the next as the kernel
-    /// allows. A reservation is above every fixed priority.
+    /// allows, a budget that itself came late included. A reservation is above
+    /// every fixed priority.
     fn reservation_loads(&self) -> Vec<Load> {
+        let late = self.latency().unwrap_or(0);
         self.reserved()
             .into_iter()
             .map(|(node, r)| Load {
@@ -1309,7 +1311,7 @@ impl<'a> Builder<'a> {
                         q,
                         Arrival {
                             period: p,
-                            jitter: p - q.min(p),
+                            jitter: p - q.min(p) + late,
                         },
                     )),
                     None => {
@@ -1322,8 +1324,9 @@ impl<'a> Builder<'a> {
 
     /// Response times of the reserved nodes, by earliest deadline in their
     /// partition (#0129): a node's one callback ends within its reservation's
-    /// deadline when every server of the partition keeps its deadlines and a
-    /// run fits the runtime and comes at most once a period.
+    /// deadline, and what its release can be late or early by (#263), when
+    /// every server of the partition keeps its deadlines and a run fits the
+    /// runtime and comes once a period on average.
     fn solve_reserved(&self) -> Vec<(String, Verdict)> {
         let reserved = self.reserved();
         if reserved.is_empty() {
@@ -1334,6 +1337,9 @@ impl<'a> Builder<'a> {
         // partition's verdict.
         let mut of: Vec<(Vec<String>, Vec<String>)> = Vec::new();
         let mut host = Vec::new();
+        // How late the kernel wakes a thread, or gives a reservation its
+        // next budget: each is a timer or an interrupt it serves.
+        let late = self.latency().unwrap_or(0);
         if let Fact::Missing(what) = self.host.release_latency() {
             host.push(what);
         }
@@ -1385,22 +1391,9 @@ impl<'a> Builder<'a> {
                 ));
             }
             let arrival = match callbacks.first().map(|c| &c.by) {
-                Some(By::Timer(a)) => {
-                    let mut r = [Release::Every(Fact::Known(*a))];
-                    self.woken_late(&mut r);
-                    match r {
-                        [Release::Every(a)] => a,
-                        _ => unreachable!(),
-                    }
-                }
+                Some(By::Timer(a)) => Fact::Known(*a),
                 Some(By::Topic(e)) => match self.releases(node, e).as_mut_slice() {
-                    [r @ Release::Every(_)] => {
-                        self.woken_late(std::slice::from_mut(r));
-                        match r {
-                            Release::Every(a) => a.clone(),
-                            _ => unreachable!(),
-                        }
-                    }
+                    [Release::Every(a)] => a.clone(),
                     _ => Fact::Missing(format!(
                         "how often {node}/{e} is released, as an `arrival_curve` on the \
                          subscription: a reservation is analysed for a stream it is told"
@@ -1434,11 +1427,14 @@ impl<'a> Builder<'a> {
                     )),
                 },
                 arrival,
+                release_delay: late,
             });
             of.push((names, missing));
         }
         let verdicts = match self.host.reservation_cpus() {
-            Fact::Known((m, _)) => cluster::global_edf(m, &servers, &self.host.interrupt_loads()),
+            Fact::Known((m, _)) => {
+                cluster::global_edf(m, &servers, &self.host.interrupt_loads(), late)
+            }
             Fact::Missing(what) => servers
                 .iter()
                 .map(|s| cluster::Verdict {
@@ -1474,7 +1470,15 @@ impl<'a> Builder<'a> {
                         callback: name.clone(),
                         outcome: outcome.clone(),
                         best: self.best(&v.name, c).unwrap_or(0),
-                        shares: vec![],
+                        shares: self
+                            .latency()
+                            .map(|l| Share {
+                                name: self.host.release_latency_name(),
+                                times: 1,
+                                total: l,
+                            })
+                            .into_iter()
+                            .collect(),
                     },
                 ));
             }
@@ -1627,11 +1631,6 @@ impl<'a> Builder<'a> {
             .zip(found.verdicts)
             .flat_map(|(cpu, v)| v.into_iter().map(|v| (v.callback.clone(), (*cpu, v))))
             .collect();
-        out.extend(
-            self.solve_reserved()
-                .into_iter()
-                .map(|(name, v)| (name, (None, v))),
-        );
         let pinned: BTreeSet<u32> = cpus.iter().flatten().copied().collect();
         out.extend(
             self.solve_clusters(&pinned)
@@ -1656,6 +1655,13 @@ impl<'a> Builder<'a> {
                 });
             }
         }
+        // A reservation's response holds its own wake-up, which can also
+        // make it wait for a budget.
+        out.extend(
+            self.solve_reserved()
+                .into_iter()
+                .map(|(name, v)| (name, (None, v))),
+        );
         out
     }
 }
@@ -2987,6 +2993,16 @@ overrides:
         assert!(QUIET.contains(line));
         let r = with("6.8.0-rt", true, QUIET.replace(line, light));
         assert_eq!(ms(&r, "/lidar"), Some(5.0));
+        // #263: a wake-up up to 34 us late, and a budget up to 34 us late
+        // for a run released less than a period after the one before.
+        let wake = "kernel_blocking: { longest: 0us, source: test }";
+        assert!(QUIET.contains(wake));
+        let r = with(
+            "6.8.0-rt",
+            true,
+            QUIET.replace(wake, &wake.replace("0us", "34us")),
+        );
+        assert_eq!(ms(&r, "/lidar"), Some(5.068));
         for (release, preempt, quiet, what) in [
             (
                 "6.8.0-rt",

@@ -1615,11 +1615,30 @@ play_launch ships; elsewhere `interception.locks` is refused, never dropped
 in silence.
 
 **Reservations** (`reservations: required`) are analysed together, by earliest
-deadline across their partition: a node's callback ends within its
-reservation's deadline when the partition's reservations pass a density test
+deadline across their partition: a node's callback ends by its
+reservation's deadline, later by what its release can vary (below), when the
+partition's reservations pass a density test
 (their densities, runtime over the shorter of deadline and period, add up to at
 most `m - (m - 1) x` the largest, on `m` CPUs), a run fits the runtime, and
-the callback comes at most once a period. Interrupts run above every reservation, so
+the callback comes once a period or less often, on average.
+
+The kernel can wake the thread late, by up to `kernel_release_latency`, and a stream with
+jitter can bring two runs closer together than the reservation's period. The second then
+may have to wait for the next period's budget, which can come late as well. So the
+response time is
+
+```text
+deadline + release latency
+         + the jitter that the reservation's period leaves no room for
+         + release latency again, where two runs can come less than a period apart
+```
+
+A reservation whose period equals its timer's has no room, so with a release latency of
+34 us its callback ends within its deadline and 68 us. Where the deadline is the node's
+`max_latency`, `check` reports that the response time can pass it by that much. (Until
+2026-12-26 such a node had no bound at all, #263.)
+
+Interrupts run above every reservation, so
 the test takes `m x m` times their largest share of one CPU, in windows from the shortest
 deadline on, out of what the partition serves: on one CPU that is their share, on several
 it is a safe charge and a large one (four times the share on two CPUs). So the analysis
