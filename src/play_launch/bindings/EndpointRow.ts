@@ -53,4 +53,14 @@ created_late: boolean,
  * Delivery latency over the run, publish to take, for a subscription
  * that took stamped messages; see `latency.rs`.
  */
-latency: LatencySummary | null, };
+latency: LatencySummary | null, 
+/**
+ * Fed over rclcpp's intra-process transport (#364): `messages` are its
+ * deliveries, and `latency` runs from the message's hand-over to the
+ * start of its callback, with no stamp.
+ */
+intra_process: boolean, 
+/**
+ * Intra-process messages a full keep-last buffer dropped.
+ */
+intra_overwritten: number | null, };

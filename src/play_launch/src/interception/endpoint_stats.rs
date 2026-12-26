@@ -373,23 +373,18 @@ impl EndpointTracker {
                     self.intra.bind(key, depth);
                 }
             }
-            EventKind::IntraEnqueue => {
-                self.intra.enqueue(key, event.monotonic_ns);
-                if let (Some(ep), Some((overwritten, _))) =
-                    (self.live.get_mut(&key), self.intra.counts(key))
-                {
-                    ep.intra_overwritten = overwritten;
-                }
-            }
+            EventKind::IntraEnqueue => self.intra.enqueue(key, event.monotonic_ns),
             EventKind::IntraWithdraw => self.intra.withdraw(
                 key,
                 ((event.stamp_sec as u32 as u64) << 32) | event.stamp_nanosec as u64,
             ),
             EventKind::IntraTake => {
                 let latency = self.intra.take(key, event.monotonic_ns);
+                let overwritten = self.intra.counts(key).map_or(0, |c| c.0);
                 if let Some(ep) = self.live.get_mut(&key)
                     && ep.intra_process
                 {
+                    ep.intra_overwritten = overwritten;
                     if ep.messages == 0 {
                         ep.first_message_ns = event.monotonic_ns;
                     }

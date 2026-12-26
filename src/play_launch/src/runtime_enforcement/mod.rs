@@ -521,6 +521,20 @@ pub struct RuleEngine {
     /// `depends_on` (rlm v0.3.48, #259): who took what, what was sent.
     depends: depends_on::Watch,
     blind_subs: HashSet<(u64, u64)>,
+    /// Subscriptions fed in process, waiting for rclcpp's tracepoints to bind
+    /// them (#364 W2): `(topic, handle) -> (created at, instance)`. Bound,
+    /// they are judged on their intra-process deliveries; not bound within
+    /// [`INTRA_BIND_WAIT_NS`], they are unverified.
+    awaiting_bind: HashMap<(u64, u64), (u64, Option<u32>)>,
+    /// Intra-process deliveries, paired first in, first out, keyed
+    /// `(topic hash, handle)`.
+    intra: crate::interception::intra::IntraBook,
+    /// While a synthesized intra-process take is judged: the publish it is
+    /// timed from, `None` when no hand-over was paired with it (then it is
+    /// not timed, as a take with no stamp).
+    intra_published: Option<Option<(u64, Option<u64>)>>,
+    /// A key no stamp or sample id takes, per intra-process delivery.
+    intra_seq: u64,
     /// Creation counting (rlm register K36): what each contracted node
     /// declares, how many of each it created, and which nodes have spun.
     creations: creation::Creations,
@@ -744,6 +758,10 @@ impl RuleEngine {
             intra_process: HashMap::new(),
             sample: None,
             blind_subs: HashSet::new(),
+            awaiting_bind: HashMap::new(),
+            intra: Default::default(),
+            intra_published: None,
+            intra_seq: 0,
             chain_outage: chain_outage::Book::default(),
             depends: depends_on::Watch::default(),
             creations,
@@ -892,9 +910,9 @@ impl RuleEngine {
                 self.sink.note(Note::Warn(format!(
                     "[runtime] event chain '{name}': its input {topic} is delivered over \
                      rclcpp's intra-process transport in container '{container}', which \
-                     bypasses rcl, so interception sees neither its publish nor its take and \
-                     the chain's max_latency and max_jitter are unverified at run time \
-                     (latency-unverified)"
+                     bypasses rcl: no stamp of it is seen (rclcpp's intra-process tracepoints \
+                     carry the delivery's times, not its message), so the chain's max_latency \
+                     and max_jitter are unverified at run time (latency-unverified)"
                 )));
             }
         }
@@ -961,6 +979,9 @@ impl RuleEngine {
             return;
         }
         self.sample = sample;
+        if self.intra_event(event) {
+            return;
+        }
         // Per-endpoint attribution for `endpoint_stats.json`. These carry a
         // NODE hash in `topic_hash`, which must not create topic state below.
         if matches!(event.kind, EventKind::EndpointOwner) {
@@ -1300,6 +1321,9 @@ impl RuleEngine {
                     }
                 };
                 let blind = match self.sample {
+                    // An intra-process delivery: no publish of it is seen,
+                    // so it settles no loss (`lossless` stays unverified).
+                    _ if self.intra_published.is_some() => None,
                     Some(tag) => entry
                         .loss
                         .take_sample(event.handle, tag, event.monotonic_ns),
@@ -1313,7 +1337,9 @@ impl RuleEngine {
                         None
                     }
                 };
-                let published = if event.stamp_sec != 0 || event.stamp_nanosec != 0 {
+                let published = if let Some(intra) = self.intra_published {
+                    intra
+                } else if event.stamp_sec != 0 || event.stamp_nanosec != 0 {
                     let key = pack_stamp(event.stamp_sec, event.stamp_nanosec);
                     Some((key, entry.last_pub_for_stamp.get(&key).copied()))
                 } else {
@@ -2027,22 +2053,104 @@ impl RuleEngine {
     /// the topic also has publishers outside the process, the takes come
     /// over both paths, which is no better. The subscription is marked and
     /// said once to be unverified; it is never a violation.
+    fn in_process_publisher(
+        &self,
+        topic_hash: u64,
+        handle: u64,
+        fqn: &str,
+    ) -> Option<(String, String)> {
+        let owner = self.handle_owner.get(&(topic_hash, handle))?;
+        let container = self.intra_process.get(owner)?;
+        let topic = self.view.topics.get(fqn)?;
+        let publisher = topic.publishers.iter().find(|r| {
+            split_endpoint_ref(r).is_some_and(|(n, _)| {
+                self.intra_process.get(&fnv1a(n.as_bytes())) == Some(container)
+            })
+        })?;
+        Some((publisher.clone(), container.clone()))
+    }
+
+    /// rclcpp's intra-process events (#364 W2). Returns true when `event`
+    /// was one: a take is judged as a take through rcl would be, timed
+    /// from the message's hand-over (the subscription's guard condition),
+    /// with no stamp.
+    fn intra_event(&mut self, event: &InterceptionEvent) -> bool {
+        let key = (event.topic_hash as usize, event.handle);
+        match event.kind {
+            EventKind::IntraBind => {
+                self.intra.bind(key, None);
+                if let Some((ts, instance)) =
+                    self.awaiting_bind.remove(&(event.topic_hash, event.handle))
+                    && let Some(fqn) = self.topic_hash_to_fqn.get(&event.topic_hash).cloned()
+                {
+                    self.subscription_judged_from(
+                        event.topic_hash,
+                        event.handle,
+                        &fqn,
+                        ts,
+                        instance,
+                    );
+                }
+                true
+            }
+            EventKind::IntraEnqueue => {
+                self.intra.enqueue(key, event.monotonic_ns);
+                true
+            }
+            EventKind::IntraWithdraw => {
+                self.intra.withdraw(
+                    key,
+                    ((event.stamp_sec as u32 as u64) << 32) | event.stamp_nanosec as u64,
+                );
+                true
+            }
+            EventKind::IntraTake => {
+                let latency = self.intra.take(key, event.monotonic_ns);
+                self.intra_seq += 1;
+                // A key no stamp takes: the high bit, then the delivery.
+                let synthetic = (1u64 << 63) | self.intra_seq;
+                self.intra_published =
+                    Some(latency.map(|l| (synthetic, Some(event.monotonic_ns.saturating_sub(l)))));
+                let take = InterceptionEvent {
+                    kind: EventKind::Take,
+                    stamp_sec: 0,
+                    stamp_nanosec: 0,
+                    ..*event
+                };
+                self.observe_tagged(&take, None);
+                self.intra_published = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Fed in process and not bound by rclcpp's tracepoints within
+    /// [`INTRA_BIND_WAIT_NS`]: unverified.
+    fn expire_unbound(&mut self, now_ns: u64) {
+        let due: Vec<(u64, u64)> = self
+            .awaiting_bind
+            .iter()
+            .filter(|(_, (ts, _))| now_ns.saturating_sub(*ts) >= INTRA_BIND_WAIT_NS)
+            .map(|(k, _)| *k)
+            .collect();
+        for (topic_hash, handle) in due {
+            self.awaiting_bind.remove(&(topic_hash, handle));
+            if let Some(fqn) = self.topic_hash_to_fqn.get(&topic_hash).cloned() {
+                self.fed_in_process(topic_hash, handle, &fqn);
+            }
+        }
+    }
+
+    /// A subscription fed in process that rclcpp's tracepoints never bound:
+    /// marked and said once to be unverified (#95; since #364 only where the
+    /// tracepoints are silent).
     fn fed_in_process(&mut self, topic_hash: u64, handle: u64, fqn: &str) -> bool {
-        let Some(owner) = self.handle_owner.get(&(topic_hash, handle)) else {
-            return false;
-        };
-        let Some(container) = self.intra_process.get(owner).cloned() else {
+        let Some((publisher, container)) = self.in_process_publisher(topic_hash, handle, fqn)
+        else {
             return false;
         };
         let Some(topic) = self.view.topics.get(fqn) else {
-            return false;
-        };
-        let publisher = topic.publishers.iter().find(|r| {
-            split_endpoint_ref(r).is_some_and(|(n, _)| {
-                self.intra_process.get(&fnv1a(n.as_bytes())) == Some(&container)
-            })
-        });
-        let Some(publisher) = publisher.cloned() else {
             return false;
         };
         let sub = refs_of(&self.handle_owner, &topic.subscribers, topic_hash, handle)
@@ -2055,9 +2163,10 @@ impl RuleEngine {
                 "[runtime] subscriber '{sub}' on '{fqn}' takes from '{publisher}' over rclcpp's \
                  intra-process transport in container '{container}', which bypasses rcl, so \
                  interception sees neither the publish nor the take (and with publishers \
-                 outside the process too, sees only some of its takes): its outage, \
-                 availability, lossless, rate and latency bounds are not judged at run time \
-                 (intra-process-unverified)"
+                 outside the process too, sees only some of its takes), and rclcpp's \
+                 tracepoints did not report the subscription (tracetools built disabled, or \
+                 a client library other than rclcpp): its outage, availability, lossless, rate \
+                 and latency bounds are not judged at run time (intra-process-unverified)"
             )));
         }
         true
@@ -2076,9 +2185,30 @@ impl RuleEngine {
         let Some(fqn) = self.topic_hash_to_fqn.get(&topic_hash).cloned() else {
             return;
         };
-        if self.fed_in_process(topic_hash, handle, &fqn) {
+        if self
+            .in_process_publisher(topic_hash, handle, &fqn)
+            .is_some()
+        {
+            // Judged once rclcpp's tracepoints bind it (#364 W2).
+            self.awaiting_bind
+                .insert((topic_hash, handle), (ts, instance));
             return;
         }
+        self.subscription_judged_from(topic_hash, handle, &fqn, ts, instance);
+    }
+
+    /// [`Self::subscription_created`]'s monitors, for a subscription whose
+    /// takes interception sees: through rcl, or through rclcpp's
+    /// intra-process tracepoints.
+    fn subscription_judged_from(
+        &mut self,
+        topic_hash: u64,
+        handle: u64,
+        fqn: &str,
+        ts: u64,
+        instance: Option<u32>,
+    ) {
+        let fqn = fqn.to_string();
         self.transport_created(topic_hash, handle, &fqn, ts);
         self.late_created(topic_hash, handle, &fqn);
         let Some(topic) = self.view.topics.get(&fqn) else {
@@ -5622,6 +5752,7 @@ impl RuleEngine {
             return;
         }
         self.read_to_ns = self.read_to_ns.max(now_ns);
+        self.expire_unbound(now_ns);
         self.renew_absent();
         self.tick_levels(now_ns);
         self.tick_rate_gaps(now_ns);
@@ -6144,6 +6275,13 @@ fn reaction_of(
 /// Outputs of an event chain seen with no input's stamp before its latency
 /// bounds are said unverified (register K23).
 const STAMP_EVIDENCE_OUTPUTS: u32 = 20;
+
+/// How long after its creation a subscription fed in process waits for
+/// rclcpp's tracepoints to bind it (#364 W2). They do so in the
+/// subscription's own constructor, right after `rcl_subscription_init`, so
+/// on the same ring the bind follows the init within microseconds; a
+/// second leaves room for a ring drained in turns.
+const INTRA_BIND_WAIT_NS: u64 = 1_000_000_000;
 
 /// How many input stamps a `route: earliest` chain remembers having judged
 /// the first output of (rlm v0.3.54). Outputs reflecting one input come
@@ -8378,6 +8516,63 @@ mod tests {
                 .seen
                 .contains_key(&key)
         );
+    }
+
+    /// #364 W2: a subscription fed in process that rclcpp's tracepoints bind
+    /// is judged on its intra-process deliveries: deliveries within its
+    /// `max_outage` report nothing, and a silence past it is an outage.
+    /// Never bound (tracetools silent), it is unverified after the bind
+    /// wait and never an outage.
+    #[test]
+    fn an_intra_process_subscription_is_judged_once_its_tracepoints_bind_it() {
+        use crate::interception::EventKind::{
+            EndpointOwner, IntraBind, IntraEnqueue, IntraTake, IntraWithdraw, SubscriptionInit,
+        };
+        let run = |bind: bool, deliver_until_ms: u64, tag: &str| {
+            let v = sub_view(transmission(Some(20.0), Some(50.0)), false);
+            let (re, tmp) = trace_engine(v, tag);
+            let mut re = re.with_intra_process(HashMap::from([
+                ("/p".to_string(), "/c".to_string()),
+                ("/s".to_string(), "/c".to_string()),
+            ]));
+            re.observe(&ev(EndpointOwner, "/s", 9, 0, 0));
+            re.observe(&ev(SubscriptionInit, "/t", 9, 0, 0));
+            if bind {
+                re.observe(&ev(IntraBind, "/t", 9, 0, 0));
+            }
+            let mut t = 10;
+            while t <= deliver_until_ms {
+                re.observe(&ev(IntraEnqueue, "/t", 9, t, 0));
+                // A re-trigger, withdrawn: not a message.
+                re.observe(&ev(IntraEnqueue, "/t", 9, t + 1, 0));
+                let mut w = ev(IntraWithdraw, "/t", 9, t + 2, 0);
+                let ns = (t + 1) * 1_000_000;
+                (w.stamp_sec, w.stamp_nanosec) = ((ns >> 32) as i32, ns as u32);
+                re.observe(&w);
+                re.observe(&ev(IntraTake, "/t", 9, t + 2, 0));
+                re.tick((t + 3) * 1_000_000);
+                t += 20;
+            }
+            re.tick(2_000 * 1_000_000);
+            let out = violations(&mut re, &tmp);
+            let unverified = re
+                .seen
+                .keys()
+                .any(|(rule, _)| rule == "intra-process-unverified");
+            let _ = std::fs::remove_dir_all(&tmp);
+            (out, unverified)
+        };
+        // Bound and delivering throughout: no outage, not unverified.
+        let (out, unverified) = run(true, 1_990, "intra_bound_ok");
+        assert!(!out.contains("outage-runtime"), "{out}");
+        assert!(!unverified);
+        // Bound, then silent from 500 ms: an outage (it is judged).
+        let (out, _) = run(true, 500, "intra_bound_silent");
+        assert!(out.contains("outage-runtime"), "{out}");
+        // Never bound: unverified, never an outage.
+        let (out, unverified) = run(false, 0, "intra_unbound");
+        assert!(!out.contains("outage-runtime"), "{out}");
+        assert!(unverified, "a dead tracetools is said, never silence");
     }
 
     /// `depends-on-runtime` (rlm v0.3.48, #259): a node's first delta frame

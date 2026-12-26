@@ -1069,13 +1069,15 @@ fn write_intra_process_contract(launch_dir: &std::path::Path) {
 }
 
 /// Two composables in one `observable` container with intra-process on
-/// (#95): the listener takes every message, but over rclcpp's intra-process
-/// transport, which interception cannot see. Its `max_outage` is therefore
-/// unverified, logged once, never a violation; it used to be reported as an
-/// outage from the subscription's creation. A chain starting at that input
-/// is unverified too, said once (#364 W1).
+/// (#95): the listener takes every message over rclcpp's intra-process
+/// transport, which bypasses rcl. rclcpp's tracepoints bind the
+/// subscription (#364 W2), so its deliveries are seen and its `max_outage`
+/// judged on them: no outage, and not unverified. It used to be reported as
+/// an outage from the subscription's creation (#95), then as unverified. A
+/// chain starting at that input carries no stamp, so it is unverified, said
+/// once (#364 W1).
 #[test]
-fn an_intra_process_subscription_is_unverified_not_an_outage() {
+fn an_intra_process_subscription_is_judged_on_its_deliveries() {
     let work = tempfile::TempDir::new().expect("tempdir");
     let overlay_root = work.path().join("contracts");
     let launch_dir = overlay_root.join("_/launch");
@@ -1107,7 +1109,27 @@ fn an_intra_process_subscription_is_unverified_not_an_outage() {
     );
     assert!(!violations.contains("outage-runtime"), "{violations}");
     let output = std::fs::read_to_string(log.join("play_launch.log")).unwrap_or_default();
-    assert!(output.contains("intra-process-unverified"), "{output}");
+    // #364 W2: rclcpp's tracepoints bound the subscription, so its takes are
+    // seen and its bounds judged; it is not unverified.
+    assert!(!output.contains("intra-process-unverified"), "{output}");
+    let stats =
+        std::fs::read_to_string(log.join("interception/endpoint_stats.json")).unwrap_or_default();
+    let rows: serde_json::Value = serde_json::from_str(&stats).expect("endpoint_stats.json");
+    let listener = rows
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|r| r["topic"] == "/ipc/chatter" && r["direction"] == "sub")
+        .unwrap_or_else(|| panic!("no listener row: {stats}"));
+    assert_eq!(listener["intra_process"], true, "{listener}");
+    assert!(
+        listener["messages"].as_u64().unwrap_or(0) >= 4,
+        "{listener}"
+    );
+    assert!(
+        listener["latency"]["samples"].as_u64().unwrap_or(0) >= 4,
+        "{listener}"
+    );
     // #364 W1: the chain starting at the intra-process input is said to be
     // unverified, naming the input, though no event of it is ever seen.
     assert!(

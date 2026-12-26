@@ -8,8 +8,8 @@
 //! buffer is first in, first out, so a take is paired with the oldest
 //! enqueue still queued; the time between them is the delivery latency
 //! (publish to the start of the callback). A keep-last buffer drops its
-//! oldest message when full, so the queue is cut to the history depth, and
-//! what is cut was lost. `take_data`'s own re-trigger is withdrawn by its
+//! oldest message when full, so at each take the queue is cut to the
+//! history depth, and what is cut was lost. `take_data`'s own re-trigger is withdrawn by its
 //! time (`IntraWithdraw`). Only the guard condition created with the
 //! subscription is mapped, so a trigger of any other counts for nothing.
 //!
@@ -49,8 +49,9 @@ impl IntraBook {
             return;
         };
         q.pending.push_back(at_ns);
-        let cap = q.depth.unwrap_or(UNKNOWN_DEPTH).max(1);
-        while q.pending.len() > cap {
+        // A memory bound only: the buffer's own depth is applied at the
+        // take, after any re-trigger among these was withdrawn.
+        while q.pending.len() > UNKNOWN_DEPTH {
             q.pending.pop_front();
             q.overwritten += 1;
         }
@@ -68,6 +69,13 @@ impl IntraBook {
     /// The delivery latency of a take, ns; `None` when nothing was queued.
     pub(crate) fn take(&mut self, key: (usize, u64), at_ns: u64) -> Option<u64> {
         let q = self.queues.get_mut(&key)?;
+        // A keep-last buffer holds its depth: what was queued past it was
+        // overwritten before this take.
+        let cap = q.depth.unwrap_or(UNKNOWN_DEPTH).max(1);
+        while q.pending.len() > cap {
+            q.pending.pop_front();
+            q.overwritten += 1;
+        }
         match q.pending.pop_front() {
             Some(t) => Some(at_ns.saturating_sub(t)),
             None => {
@@ -98,16 +106,20 @@ mod tests {
         b.bind(k, Some(2));
         b.enqueue(k, 10);
         b.enqueue(k, 20);
-        b.enqueue(k, 25);
-        b.withdraw(k, 25);
-        assert_eq!(b.take(k, 30), Some(20));
-        assert_eq!(b.take(k, 40), Some(20));
-        assert_eq!(b.take(k, 50), None);
+        assert_eq!(b.take(k, 30), Some(20), "first in, first out");
+        // A re-trigger among a full buffer's enqueues is withdrawn before
+        // the depth is applied, so it overwrites nothing.
+        b.enqueue(k, 40);
+        b.enqueue(k, 45);
+        b.withdraw(k, 45);
+        assert_eq!(b.take(k, 50), Some(30));
+        assert_eq!(b.take(k, 60), Some(20));
+        assert_eq!(b.take(k, 70), None, "nothing queued");
         assert_eq!(b.counts(k), Some((0, 1)));
-        b.enqueue(k, 60);
-        b.enqueue(k, 70);
         b.enqueue(k, 80);
-        assert_eq!(b.counts(k), Some((1, 1)), "the depth-2 buffer dropped one");
-        assert_eq!(b.take(k, 90), Some(20));
+        b.enqueue(k, 90);
+        b.enqueue(k, 100);
+        assert_eq!(b.take(k, 110), Some(20), "the oldest kept is 90");
+        assert_eq!(b.counts(k), Some((1, 1)), "the depth-2 buffer dropped 80");
     }
 }
