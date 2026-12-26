@@ -312,6 +312,7 @@ impl LoadNodeCapture {
             env: None,
             scope: None,
             source_line: self.source_line,
+            global_param_names: crate::record::generator::global_only_names(gp, &self.parameters),
         })
     }
 }

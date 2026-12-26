@@ -762,6 +762,12 @@ pub struct LoadNodeRecord {
     /// `$(var x @<node>)` reads the launch configurations at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_seq: Option<usize>,
+    /// The names in `params` whose value is a scope-wide global parameter
+    /// (`SetParameter`, `<set_parameter>`) the node does not set itself.
+    /// `params` merges them in, as the LoadNode request carries them; this
+    /// says which entries were a broadcast rather than addressed to the node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub global_param_names: Vec<String>,
 }
 
 #[cfg(test)]

@@ -208,6 +208,10 @@ impl LoadComposableNodeAction {
                     env: None,
                     scope: None,
                     source_line: None,
+                    global_param_names: crate::record::generator::global_only_names(
+                        &global_params_vec,
+                        &node.parameters,
+                    ),
                 }
             })
             .collect();

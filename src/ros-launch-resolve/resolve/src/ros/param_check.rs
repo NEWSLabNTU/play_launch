@@ -5,16 +5,17 @@
 //! parameter it has, by name and ROS 2 type. What happens to a launch value
 //! that disagrees depends on how the value reached the node:
 //!
-//! - A value addressed to the node BY NAME -- an inline `<param>`, a global
-//!   parameter, or a parameter-file section whose key is the node's FQN or
-//!   bare name -- that names an undeclared parameter is an ERROR. Someone
-//!   meant this node, so `upate_rate` is a typo, and left alone it reaches a
-//!   node that ignores it in silence.
+//! - A value addressed to the node BY NAME -- an inline `<param>` or a
+//!   parameter-file section whose key is the node's FQN or bare name -- that
+//!   names an undeclared parameter is an ERROR. Someone meant this node, so
+//!   `upate_rate` is a typo, and left alone it reaches a node that ignores
+//!   it in silence.
 //! - The same value reaching the node through a WILDCARD key (`/**`, `/*`,
-//!   `/**/foo`, any key with a `*`) is a WARNING. rclcpp ignores an
-//!   undeclared override, and shared files (Autoware's
-//!   `vehicle_info.param.yaml`) are loaded into many nodes that each read a
-//!   subset of them.
+//!   `/**/foo`, any key with a `*`) or a GLOBAL parameter (`SetParameter`,
+//!   `<set_parameter>`) is a WARNING. Both broadcast to every node in scope,
+//!   rclcpp ignores an undeclared override, and shared values (Autoware's
+//!   `vehicle_info.param.yaml`, its `vehicle_info.launch.py` globals) reach
+//!   many nodes that each read a subset of them.
 //! - A value for a DECLARED parameter that does not parse as the declared
 //!   type is an ERROR whatever the key: it throws at declare time, at
 //!   runtime, far from the file that set it.
@@ -130,11 +131,14 @@ pub fn check_declared_params(model: &SystemModel) -> ParamFindings {
         } else {
             for src in &inst.param_sources {
                 match src {
-                    // Nothing writes `Global` yet; until the parser does, a global reads
-                    // as the `Inline` it was written as before schema 7.
-                    ParamSource::Inline { name, value } | ParamSource::Global { name, value } => {
-                        values.push(inline(name, value))
-                    }
+                    ParamSource::Inline { name, value } => values.push(inline(name, value)),
+                    // A broadcast to the scope, not a value meant for this node.
+                    ParamSource::Global { name, value } => values.push(Value {
+                        name: name.clone(),
+                        value: value.clone(),
+                        source: format!("a global parameter (SetParameter) in scope of {launch}"),
+                        wildcard: true,
+                    }),
                     ParamSource::File { content } => {
                         file_values(content, fqn, &launch, &mut values)
                     }
@@ -409,6 +413,55 @@ mod tests {
         assert!(f.warnings.is_empty(), "{f:?}");
         assert_eq!(f.errors.len(), 1, "{f:?}");
         assert!(f.errors[0].contains("parameter `upate_rate`"), "{f:?}");
+    }
+
+    fn global(name: &str, value: ParamValue) -> ParamSource {
+        ParamSource::Global {
+            name: name.to_string(),
+            value,
+        }
+    }
+
+    /// A global parameter (`SetParameter`) broadcasts to every node in its
+    /// scope, and rclcpp ignores an override the node never declares, as for
+    /// a `/**` key: a warning naming the global, not an error. Autoware's
+    /// vehicle_info.launch.py sets ten vehicle parameters this way on every
+    /// node, the topic state monitors included.
+    #[test]
+    fn an_undeclared_global_parameter_is_a_warning() {
+        let m = model_with(vec![global("wheel_base", ParamValue::Float(2.79))]);
+        let f = check_declared_params(&m);
+        assert!(f.errors.is_empty(), "{f:?}");
+        assert_eq!(f.warnings.len(), 1, "{f:?}");
+        for part in [
+            "parameter `wheel_base`",
+            "global parameter (SetParameter)",
+            "ignores it",
+        ] {
+            assert!(f.warnings[0].contains(part), "{part}: {f:?}");
+        }
+    }
+
+    /// The same undeclared name addressed to the node by name stays an
+    /// error, and a global of a declared parameter with the wrong type is
+    /// still refused.
+    #[test]
+    fn a_by_name_value_and_a_mistyped_global_stay_errors() {
+        let m = model_with(vec![inline("wheel_base", ParamValue::Float(2.79))]);
+        let f = check_declared_params(&m);
+        assert_eq!(f.errors.len(), 1, "{f:?}");
+        assert!(f.warnings.is_empty(), "{f:?}");
+
+        let m = model_with(vec![global(
+            "update_rate",
+            ParamValue::Str("fast".to_string()),
+        )]);
+        let f = check_declared_params(&m);
+        assert_eq!(f.errors.len(), 1, "{f:?}");
+        assert!(
+            f.errors[0].contains("global parameter (SetParameter)"),
+            "{f:?}"
+        );
     }
 
     /// `params: {}` declares no parameters (phase 446 F1): a value addressed
