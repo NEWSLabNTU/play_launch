@@ -921,3 +921,142 @@ impl Drop for WorkDir {
         eprintln!("kept the failed test's work dir: {}", kept.display());
     }
 }
+
+/// Write what the ROS graph looked like into `work/discovery.txt`, for a
+/// test whose participants never matched before its deadline (#310, #330,
+/// #356). Call it at the deadline, BEFORE stopping the launch, with the
+/// `Command` that started it (its `ROS_DOMAIN_ID` and RMW are used) and the
+/// topics the test waited on.
+///
+/// It records `ros2 topic info -v` for each topic and `ros2 node list`, both
+/// `--no-daemon` on the test's domain; the domain; which processes hold the
+/// domain's lock under `tmp/ros_domains/` (see [`next_domain_id`]); and every
+/// process of this user whose environment names that domain, which is how a
+/// process outside the suite, which takes no lock, shows up. Best effort:
+/// each `ros2` call is bounded to 20 s, and a failure is written, never
+/// raised.
+pub fn record_discovery(work: &Path, cmd: &Command, topics: &[&str]) {
+    use std::fmt::Write as _;
+    let env_of = |name: &str| {
+        cmd.get_envs()
+            .find(|(k, _)| *k == name)
+            .and_then(|(_, v)| v)
+            .map(|v| v.to_string_lossy().into_owned())
+    };
+    let domain = env_of("ROS_DOMAIN_ID").unwrap_or_else(|| "(unset)".to_string());
+    let mut out = String::new();
+    let _ = writeln!(out, "ROS_DOMAIN_ID={domain}");
+    let _ = writeln!(
+        out,
+        "RMW_IMPLEMENTATION={}",
+        env_of("RMW_IMPLEMENTATION").unwrap_or_else(|| "(default)".to_string())
+    );
+
+    let ros2 = |args: &[&str]| -> String {
+        let mut c = Command::new("ros2");
+        for (k, v) in cmd.get_envs() {
+            match v {
+                Some(v) => c.env(k, v),
+                None => c.env_remove(k),
+            };
+        }
+        c.args(args).arg("--no-daemon");
+        c.stdout(std::process::Stdio::piped());
+        c.stderr(std::process::Stdio::piped());
+        let Ok(mut child) = c.spawn() else {
+            return "(could not run ros2)\n".to_string();
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(100))
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return "(timed out after 20 s)\n".to_string();
+                }
+            }
+        }
+        match child.wait_with_output() {
+            Ok(o) => format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+            Err(e) => format!("({e})\n"),
+        }
+    };
+    for t in topics {
+        let _ = writeln!(
+            out,
+            "\n$ ros2 topic info -v {t}\n{}",
+            ros2(&["topic", "info", "-v", t])
+        );
+    }
+    let _ = writeln!(out, "\n$ ros2 node list\n{}", ros2(&["node", "list"]));
+
+    // Who holds this domain's lock: /proc/locks names the inode.
+    let lock = repo_root().join(format!("tmp/ros_domains/{domain}.lock"));
+    let _ = writeln!(out, "\nholders of {}:", lock.display());
+    if let Ok(meta) = std::fs::metadata(&lock) {
+        use std::os::unix::fs::MetadataExt;
+        let ino = meta.ino();
+        for line in std::fs::read_to_string("/proc/locks")
+            .unwrap_or_default()
+            .lines()
+        {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            // "1: FLOCK  ADVISORY  WRITE 1234 08:02:5678 0 EOF"
+            if let (Some(pid), Some(dev_ino)) = (f.get(4), f.get(5))
+                && dev_ino.rsplit(':').next() == Some(&ino.to_string())
+            {
+                let _ = writeln!(out, "  pid {pid} {}", describe_pid(pid));
+            }
+        }
+    } else {
+        let _ = writeln!(out, "  (no lock file)");
+    }
+
+    // Who else is on this domain, lock or no lock.
+    let _ = writeln!(
+        out,
+        "\nprocesses whose environment has ROS_DOMAIN_ID={domain}:"
+    );
+    let needle = format!("ROS_DOMAIN_ID={domain}");
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for e in entries.flatten() {
+            let pid = e.file_name().to_string_lossy().into_owned();
+            if !pid.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let Ok(environ) = std::fs::read(e.path().join("environ")) else {
+                continue;
+            };
+            if environ.split(|b| *b == 0).any(|kv| kv == needle.as_bytes()) {
+                let _ = writeln!(out, "  pid {pid} {}", describe_pid(&pid));
+            }
+        }
+    }
+    let path = work.join("discovery.txt");
+    if std::fs::write(&path, &out).is_ok() {
+        eprintln!("discovery state written to {}", path.display());
+    }
+}
+
+/// A process's command line, shortened, for [`record_discovery`].
+fn describe_pid(pid: &str) -> String {
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    let mut s: String = cmdline
+        .split(|b| *b == 0)
+        .map(|a| String::from_utf8_lossy(a).into_owned())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if s.len() > 160 {
+        s.truncate(160);
+        s.push('…');
+    }
+    s
+}
