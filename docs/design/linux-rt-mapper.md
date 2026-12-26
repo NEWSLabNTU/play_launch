@@ -317,7 +317,31 @@ only the building of that is Linux's.
    The missed jobs of A are 11,885 that ended late and 35,655 releases that never ran,
    since the job before them was still waiting. The first 10 s and the last 1 s of every
    run are left out alike. No job took longer than `check --explain` says it can.
-5. **Certificates.** Each new form is run through `rta-check` with a case that must
+5. **On the laptop, several CPUs** (#294, done 2026-12-26,
+   [output](../reports/rt-laptop/data/mapper-several-cpus.txt)). 20 minutes a run, `just mapper
+   c d e`:
+   - System C: two controllers (90 and 77 Hz, 4.5 ms) and a planner (50 Hz, 15 ms). With
+     `chain_aware` and one set of two CPUs the planner must miss.
+   - System D: two camera chains, a planner and a controller on three CPUs. With a CPU for
+     each subsystem by hand, a camera chain must miss, whatever the order.
+   - System E: C with less work, on one set of CPUs. It must miss nothing, and tests the
+     global analysis, which has no figure for C's planner.
+
+   | | Missed |
+   |---|---|
+   | C, `chain_aware`, one set of CPUs | 29,727 of 59,427 of the planner |
+   | C, `response_time`, its own CPUs | 0 (printed as 10, an error of the test node) |
+   | D, `chain_aware`, CPUs by hand | 3,564 of 10,696 of the right camera |
+   | D, `response_time`, CPUs by hand | 5,941 of 10,693 of the right camera |
+   | D, `response_time`, its own CPUs | 0 |
+   | E, `chain_aware`, one set of CPUs | 0 |
+
+   So on D the placement decides and not the order. **36 jobs in C took longer than
+   calculated**, 11.77 ms against 10.92, and none longer than its limit. The analysis did not
+   count how late a timer can be set (#336). It does now. The search does not yet (#344), so
+   `check` reports two of these plans as past a limit: C's `brake` (21.5 ms, limit 12) and
+   D's `plan` (103 ms, limit 60).
+6. **Certificates.** Each new form is run through `rta-check` with a case that must
    be refused beside each that must pass.
 
 ## 6. Requests to ros-contract
@@ -355,8 +379,8 @@ Taken in the review of 2026-12-25 (PR #230):
    that the searched order wins. **S8 has shown it** on two small systems, each on one
    CPU of one laptop. So the guide recommends `response_time` where every real-time node
    has a budget, and `chain_aware` where budgets are missing, since the analysis then has
-   nothing to work with. It stays opt in. Not tested with real nodes: several CPUs, larger
-   systems, the Orin.
+   nothing to work with. It stays opt in. Three more systems on two and three CPUs agree
+   (section 5, item 5). Not tested with real nodes: larger systems, the Orin.
 2. **`priority_assignment: response_time`**, handled before the registry lookup, as
    section 4 says.
 3. **It replaces #46's W3 and W5.** Of W3's `deadline_decomposition` mapper, the split

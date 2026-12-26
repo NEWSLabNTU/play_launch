@@ -26,7 +26,8 @@ raw output. Every "longest" below is the largest value seen, never a proven limi
 | `SCHED_FIFO` or `SCHED_DEADLINE`? | `SCHED_FIFO`. Reservations gave up most of the benefit on stock `rclcpp` | 8 |
 | Does play_launch disturb the nodes it watches? | It did, three times. All three were found by these measurements and fixed | 7 |
 | What makes a large launch heavy on a small computer? | The number of processes, not how fast they are started | 8 |
-| Do the built-in priority rules find a schedule that works? | Not always: each fails a small system that the other schedules. `response_time` kept every limit of both for 20 minutes | 8 |
+| Do the built-in priority rules find a schedule that works? | Not always: each fails a small system that the other schedules. `response_time` kept every limit of both for 20 minutes, and of two more on several CPUs | 8 |
+| Is a calculated response time always above the measured one? | Not until 2026-12-26: 36 of 91,450 jobs passed one by up to 0.85 ms. A timer can be set late, which was not counted | 8 |
 
 ## 2. The laptop
 
@@ -479,6 +480,50 @@ the calculated one in brackets:
 - The first 10 s and the last 1 s of every run are left out alike. While the nodes start,
   single jobs took up to 139 ms.
 
+### Several CPUs
+
+2026-12-26, 09:11 to 11:11: nodes at `SCHED_FIFO`, Fast DDS with `UDPv4`, 20 minutes a run,
+`just mapper c d e` in `examples/rt_av_demo`, a branch on 0.45.0 (0f3a3d70)
+([output](../reports/rt-laptop/data/mapper-several-cpus.txt)). Longest response in ms, with
+the one calculated before the run in brackets, the host's interrupts and wake-up included:
+
+| C: two controllers and a planner, CPUs 4 and 6 | steer | brake | plan | Missed |
+|---|---|---|---|---|
+| Limit | 11 | 12 | 18 | |
+| `chain_aware`, all on both CPUs | 4.9 (5.3) | 4.9 (5.3) | **23.6** (none) | 29,727 |
+| `response_time`, its own CPUs | 4.6 (5.7) | **11.77 (10.92)** | 15.2 (16.9) | 0 |
+
+| D: two camera chains, a planner, a controller, CPUs 4, 6 and 8 | left | right | plan | ctrl | Missed |
+|---|---|---|---|---|---|
+| Limit | 65 | 65 | 60 | 10 | |
+| `chain_aware`, CPUs by hand | 40.2 (182) | **82.4** (2499) | 15.1 (16.9) | 2.1 (3.1) | 3,564 |
+| `response_time`, CPUs by hand | 42.2 (149) | **82.5** (556) | 15.1 (16.9) | 2.1 (3.1) | 5,941 |
+| `response_time`, its own CPUs | 51.8 (57.7) | 40.2 (44.1) | 55.2 (59.6) | 2.1 (3.1) | 0 |
+
+| E: C with less work, CPUs 4 and 6 | steer | brake | plan | Missed |
+|---|---|---|---|---|
+| Limit | 11 | 12 | 19 | |
+| `chain_aware`, all on both CPUs | 3.1 (3.7) | 3.1 (3.7) | 11.9 (17.6) | 0 |
+
+- **With CPUs of its own choice, `response_time` missed nothing.** In D the CPUs decide:
+  with a CPU for each subsystem no order is good enough.
+- **The script printed 10 misses for C with `response_time`. They are not real.** The test
+  node took a release from two readings, the clock and the time left until the next timer.
+  `steer` ran between the two, and the release came out 4.53 ms too early. Timed from the
+  timer's grid, these ten jobs took 9.07 to 9.09 ms. The node now reads both again when it was
+  stopped between them. A run of 150 s after that printed none.
+- **36 jobs of `brake` did take longer than calculated**, though none missed its limit of
+  12 ms. In each of them `steer` was released within 2 us of the end of brake's previous job.
+  There brake's executor has read the clock and is about to sleep for the time left. It sleeps
+  that long after `steer` has run, so it wakes up to 4.5 ms late. The mechanism is read from
+  the source of `rcl_wait` and fits all 36; the sleep itself was not traced. No analysis term
+  held this. One does since then (`terms.timer_sleep`, #336), and gives `brake` 21.5 ms.
+- **The calculated figures are no guarantee.** The middleware's threads and locks are not
+  stated here. For all nodes on one set of CPUs the analysis has no term for interrupts, so
+  each budget got them by hand. C's planner has no figure: it outlasts its period.
+- **Not run:** that two nodes which may share Fast DDS's memory never get one CPU. With its
+  default transports these systems need more CPUs than there are.
+
 ### How many processes start at once
 
 Autoware on an AGX Orin (12 cores, 64 GiB), 84 composables, 2026-08-16
@@ -532,6 +577,9 @@ Each of these went wrong here once.
 - **Look at the kernel log of the run.** `nouveau` logged 64 errors in one second of one
   hour, whose longest delays were 46 us on a reserved CPU and 392 us elsewhere. That hour
   is not used in section 4.
+- **Two clock readings are one only if nothing runs between them.** Ten jobs read as late
+  because a more urgent node ran between two lines of the test node (section 8). Check a
+  surprising time against something it cannot change, here the timer's grid.
 - **Name what is running.** The first explanation of the unnamed threads (a kernel thread
   with a borrowed priority) was plausible and wrong.
 
@@ -547,14 +595,16 @@ Each of these went wrong here once.
 | Whether play_launch's own node takes a real-time node's shared-memory locks | not measured; section 6 |
 | Brake's longest response in a partition | section 4 |
 | An executor's work between callbacks when the next one is already waiting, with many subscriptions, and without the interceptor | not measured; section 5, #280 |
-| The NVIDIA driver, SMT on, 6.12 or later (fair server), several real-time CPUs at once, reservations inside a partition | not measured |
+| How long an executor takes from reading the clock to its sleep | not measured alone; the 88 us of section 5 hold it |
+| The NVIDIA driver, SMT on, 6.12 or later (fair server), reservations inside a partition | not measured |
 | Any other machine | everything in sections 3, 4, 6 and 7 is one laptop |
 
 ## 12. Bugs these measurements found
 
 #125 (memory unlocked unless started from the repository root), #132 and #135 (a protected
 node crashed on Jazzy), #143 (`strict` failed a node after one slow attempt), #159, #199
-(a wrong wording), #201, #217, #280 (a measured budget ended at the publish),
+(a wrong wording), #201, #217, #280 (a measured budget ended at the publish), #336 (a timer set late was not
+counted), #295 (the placement left no room for a wider limit),
 and the test problems #144 and #197. #145 lists what fails
 on Jazzy.
 
@@ -566,7 +616,8 @@ on Jazzy.
 3. `rtla timerlat hist -c 4,6,8 -p 1000 -P f:95 -d 15m --no-aa`
 4. `rtla osnoise top -q -c 4,6,8 -p 10000 -r 9000 -P f:1 -d 15m`
 5. `just --set bound_cpus 4,6 bound` in `examples/rt_av_demo`; `just ab` for section 8
-6. `just --set bound_cpus 4 --set duration 1200 mapper` there for the comparison of orders
+6. `just --set bound_cpus 4 --set duration 1200 mapper` there for the comparison of orders,
+   and `just --set bound_cpus 4,6,8 --set duration 1200 mapper c d e` for several CPUs
 7. The middleware trace of the [guide](../guide/rt-scheduling.md), section 2.10, then
    `trace-cmd report trace.dat | middleware_cost.py <threads.txt> <events.jsonl> 10 20 50 100 200`
 8. `scripts/bpf_switch_cost/drive.py` for the CPU watch
