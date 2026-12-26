@@ -4721,10 +4721,23 @@ impl RuleEngine {
             {
                 // ros-contract K52: no output of the chain within
                 // [T_last, T_last + R], R the route the walk charged it.
+                // #368: and when the next one came, so a late reaction reads
+                // apart from outputs never seen.
+                let outputs: Vec<u64> = w
+                    .outputs
+                    .iter()
+                    .filter_map(|o| self.call_outputs.get(o))
+                    .flatten()
+                    .copied()
+                    .collect();
+                let next = match t.next_output_after_timeout_ms(&w, &outputs) {
+                    Some(ms) => format!("its next output came {ms:.2} ms after the timeout"),
+                    None => "no output came after the timeout".to_string(),
+                };
                 format!(
                     "timed out after {:.2} ms, and its on_timeout reaction '{chain}' published \
                      nothing on {} within {route_ms:.2} ms of the timeout (the route the \
-                     static check charged it)",
+                     static check charged it); {next}",
                     w.timeout_ms,
                     w.outputs.join(", ")
                 )

@@ -1422,20 +1422,49 @@ fn a_timeout_reaction_that_never_comes_is_reported_on_a_real_run() {
 /// #187's fix the client's chain was looked up by its bare name in a model
 /// that keys chains by scope, found no outputs, and reported every reaction
 /// violated whatever was published.
+///
+/// #368: the run waits for both a `call-timeout` and the unverified note,
+/// so it doesn't stop on one before the other is in. The 1 kHz horn is
+/// `ros2 topic pub`: on a loaded host it can miss R, and an
+/// `on-timeout-runtime` is then the right verdict. So a violation is
+/// accepted only where its message names an output that came after the
+/// timeout, later than R. That shows the outputs were seen and came late.
+/// A violation with no output after the timeout, or with one inside R, is
+/// a wrong verdict and fails the test, as #187's lookup bug did.
 #[test]
 fn a_timeout_reaction_whose_output_is_published_is_unverified_not_passed() {
     let (out, violations) = run_call_timeout("{ reaction: sys.horn }", &["horn:=true"], |o, v| {
-        o.contains("on-timeout-unverified") || v.contains("on-timeout-runtime")
+        v.contains("call-timeout") && o.contains("on-timeout-unverified")
     });
     assert!(
         violations.contains("call-timeout"),
         "no call timed out, so the run shows nothing: {violations}"
     );
-    assert!(!violations.contains("on-timeout-runtime"), "{violations}");
     assert!(
         out.contains("on-timeout-unverified") && out.contains("linked back to the timeout"),
         "{out}"
     );
+    for line in violations
+        .lines()
+        .filter(|l| l.contains("on-timeout-runtime"))
+    {
+        let late = line
+            .split("its next output came ")
+            .nth(1)
+            .and_then(|r| r.split(" ms after the timeout").next())
+            .and_then(|ms| ms.parse::<f64>().ok());
+        let r_ms = line
+            .split(" ms of the timeout")
+            .next()
+            .and_then(|h| h.rsplit("within ").next())
+            .and_then(|ms| ms.parse::<f64>().ok());
+        match (late, r_ms) {
+            (Some(late), Some(r)) if late > r => {
+                eprintln!("a horn output came {late} ms after a timeout, past R = {r} ms: {line}")
+            }
+            _ => panic!("an on-timeout-runtime without a late output it names: {line}"),
+        }
+    }
 }
 
 /// #327: a take past its subscriber's `max_latency` is `late-take`, logged
