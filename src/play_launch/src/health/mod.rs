@@ -904,6 +904,130 @@ fn expected_members(
         .collect()
 }
 
+/// Condition kinds the Health page reports. `health.ignore` names a kind
+/// from this list; another is refused at load, so a typo does not silently
+/// ignore nothing. The test `condition_kinds_are_all_listed` keeps it in step
+/// with the sources.
+pub const CONDITION_KINDS: &[&str] = &[
+    "accepted_contract_error",
+    "be_starvation_unwatched",
+    "be_starved",
+    "call_unanswered",
+    "clock_backwards",
+    "clock_stalled",
+    "cpu_throttled",
+    "crash_loop",
+    "dds_env_split",
+    "dds_udp_drops",
+    "delivery_latency",
+    "discovery_pressure",
+    "discovery_slow",
+    "discovery_unverified",
+    "down",
+    "duplicate_node",
+    "error_burst",
+    "failed",
+    "fd_growth",
+    "foreign_node",
+    "large_udp_message",
+    "log_flood",
+    "memory_growth",
+    "memory_high",
+    "missing_node",
+    "near_miss_topic",
+    "never_ready",
+    "new_error",
+    "oom_kill",
+    "param_drift",
+    "param_ignored",
+    "param_unchecked",
+    "participants_over_limit",
+    "qos_incompatible",
+    "rt_host",
+    "rt_host_changed",
+    "rt_partition_lost",
+    "sched_changed",
+    "sched_not_applied",
+    "self_cost",
+    "silent",
+    "sim_time_mixed",
+    "sim_time_no_clock",
+    "stale",
+    "stale_stamp",
+    "take_deficit",
+    "tf_disconnected",
+    "tf_never_moves",
+    "tf_stale",
+    "tf_static_at_rate",
+    "tf_two_parents",
+    "tf_two_publishers",
+];
+
+/// A `health.ignore` rule, resolved (#271).
+#[derive(Debug, Clone)]
+pub struct Ignore {
+    pub kind: String,
+    /// `None`: every subject of the kind.
+    pub subject: Option<glob::Pattern>,
+}
+
+impl Ignore {
+    pub fn from_rule(rule: &crate::cli::config::IgnoreRule) -> eyre::Result<Self> {
+        if !CONDITION_KINDS.contains(&rule.kind.as_str()) {
+            eyre::bail!(
+                "health.ignore: `{}` is not a condition kind the Health page reports (one of: {})",
+                rule.kind,
+                CONDITION_KINDS.join(", ")
+            );
+        }
+        let subject = rule
+            .subject
+            .as_deref()
+            .map(|g| {
+                glob::Pattern::new(g)
+                    .map_err(|e| eyre::eyre!("health.ignore: subject `{g}` is not a glob: {e}"))
+            })
+            .transpose()?;
+        Ok(Self {
+            kind: rule.kind.clone(),
+            subject,
+        })
+    }
+
+    fn matches(&self, c: &Condition) -> bool {
+        c.kind == self.kind
+            && self
+                .subject
+                .as_ref()
+                .is_none_or(|p| p.matches(&c.subject.name))
+    }
+}
+
+/// Drop the conditions a `health.ignore` rule names, logging each key the
+/// first time it is hidden, so what the configuration hides stays visible in
+/// play_launch.log.
+fn apply_ignore(
+    rules: &[Ignore],
+    conditions: &mut Vec<Condition>,
+    logged: &mut std::collections::HashSet<String>,
+) {
+    if rules.is_empty() {
+        return;
+    }
+    conditions.retain(|c| {
+        let hit = rules.iter().any(|r| r.matches(c));
+        if hit && logged.insert(c.key.clone()) {
+            tracing::info!(
+                "health: not reporting {} on {} ({}), as health.ignore asks",
+                c.kind,
+                c.subject.name,
+                c.title
+            );
+        }
+        !hit
+    });
+}
+
 /// The Health task: once a second, gather conditions from every source,
 /// update the book, and publish a snapshot.
 /// What the Health task reads and writes, handed over by `up`.
@@ -926,6 +1050,8 @@ pub struct HealthInputs {
     pub real_time_nodes: bool,
     /// `health.known_nodes` (#271).
     pub known_nodes: Vec<glob::Pattern>,
+    /// `health.ignore` (#271).
+    pub ignore: Vec<Ignore>,
     pub shutdown: watch::Receiver<bool>,
 }
 
@@ -943,8 +1069,10 @@ pub async fn run_health_task(inputs: HealthInputs) {
         check_parameters,
         real_time_nodes,
         known_nodes,
+        ignore,
         mut shutdown,
     } = inputs;
+    let mut ignored_logged: std::collections::HashSet<String> = std::collections::HashSet::new();
     // What holds for the whole run.
     let mut run_conds = accepted_error_conditions(&accepted_errors);
     run_conds.extend(check_parameters.skipped(real_time_nodes));
@@ -1380,6 +1508,7 @@ pub async fn run_health_task(inputs: HealthInputs) {
         {
             conditions.push(c);
         }
+        apply_ignore(&ignore, &mut conditions, &mut ignored_logged);
         book.report(conditions, now);
         let mut snap = book.snapshot(now, shown, log_watcher.views(10));
         snap.host = host_facts.clone();
@@ -1433,6 +1562,130 @@ mod tests {
             detail: String::new(),
             link: None,
         }
+    }
+
+    fn ignore(kind: &str, subject: Option<&str>) -> Ignore {
+        Ignore::from_rule(&crate::cli::config::IgnoreRule {
+            kind: kind.to_string(),
+            subject: subject.map(str::to_string),
+        })
+        .unwrap()
+    }
+
+    fn of_kind(kind: &'static str, subject: &str) -> Condition {
+        Condition {
+            key: format!("{kind}:{subject}"),
+            kind,
+            ..cond(subject, Severity::Warning)
+        }
+    }
+
+    /// `health.ignore` hides exactly the kind and subjects it names (#271).
+    #[test]
+    fn health_ignore_hides_only_what_it_names() {
+        let rules = vec![
+            ignore("qos_incompatible", Some("/sensing/*")),
+            ignore("foreign_node", None),
+        ];
+        let mut conds = vec![
+            of_kind("qos_incompatible", "/sensing/lidar/points"),
+            of_kind("qos_incompatible", "/planning/path"),
+            of_kind("foreign_node", "/vehicle (2 unaccounted)"),
+            of_kind("duplicate_node", "/vehicle/x"),
+        ];
+        let mut logged = std::collections::HashSet::new();
+        apply_ignore(&rules, &mut conds, &mut logged);
+        let left: Vec<String> = conds.iter().map(|c| c.key.clone()).collect();
+        assert_eq!(
+            left,
+            vec![
+                "qos_incompatible:/planning/path",
+                "duplicate_node:/vehicle/x"
+            ]
+        );
+        assert_eq!(logged.len(), 2);
+    }
+
+    /// A kind the Health page does not report, or a subject that is no
+    /// glob, is refused at load.
+    #[test]
+    fn health_ignore_refuses_an_unknown_kind_or_a_bad_glob() {
+        let rule = |kind: &str, subject: Option<&str>| {
+            Ignore::from_rule(&crate::cli::config::IgnoreRule {
+                kind: kind.to_string(),
+                subject: subject.map(str::to_string),
+            })
+        };
+        let e = rule("foreign_nodes", None).unwrap_err().to_string();
+        assert!(e.contains("`foreign_nodes` is not a condition kind"), "{e}");
+        let e = rule("foreign_node", Some("[")).unwrap_err().to_string();
+        assert!(e.contains("subject `[` is not a glob"), "{e}");
+    }
+
+    /// CONDITION_KINDS lists every kind a source writes as `kind: "..."` in
+    /// a condition, and nothing the sources no longer write.
+    #[test]
+    fn condition_kinds_are_all_listed() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(std::fs::read_to_string(&p).unwrap());
+                }
+            }
+        }
+        let mut sources = Vec::new();
+        walk(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut sources,
+        );
+        let mut written = std::collections::BTreeSet::new();
+        for src in &sources {
+            for (i, _) in src.match_indices("kind: \"") {
+                let rest = &src[i + 7..];
+                let lit = &rest[..rest.find('"').unwrap()];
+                // A subject's or a link's kind, or a test's.
+                let before = src[..i].trim_end();
+                let in_subject =
+                    before.ends_with("Subject {") || before.ends_with("subject: Subject {");
+                if in_subject
+                    || lit == "test"
+                    || lit.is_empty()
+                    || !lit.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+                {
+                    continue;
+                }
+                // Only a condition's kind is followed by its severity
+                // within a few lines.
+                let after: String = src[i..].lines().take(6).collect();
+                if after.contains("severity") {
+                    written.insert(lit.to_string());
+                }
+            }
+        }
+        let listed: std::collections::BTreeSet<String> =
+            CONDITION_KINDS.iter().map(|k| k.to_string()).collect();
+        let missing: Vec<_> = written.difference(&listed).collect();
+        assert!(missing.is_empty(), "add to CONDITION_KINDS: {missing:?}");
+        // Not counting the list itself, nor this module's tests.
+        let all: String = sources
+            .iter()
+            .map(|src| match src.find("pub const CONDITION_KINDS") {
+                Some(start) => {
+                    let end = start + src[start..].find("];").unwrap();
+                    let tests = src.find("#[cfg(test)]\nmod tests").unwrap_or(src.len());
+                    format!("{}{}", &src[..start], &src[end..tests])
+                }
+                None => src.clone(),
+            })
+            .collect();
+        let stale: Vec<_> = CONDITION_KINDS
+            .iter()
+            .filter(|k| !all.contains(&format!("\"{k}\"")))
+            .collect();
+        assert!(stale.is_empty(), "no source writes {stale:?}");
     }
 
     fn at(s: u64) -> SystemTime {

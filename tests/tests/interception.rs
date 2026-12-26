@@ -1875,13 +1875,11 @@ fn test_health_counts_unnamed_nodes_by_namespace_without_interception() {
     );
 }
 
-/// Nodes grouped by DDS participant (#271): a composable loaded into the
-/// run's container from outside the launch is in no record of the run, but
-/// it shares the container's participant, so only the stranger started in
-/// `/pair` outside the launch is foreign. Without the grouping the issue
-/// would read `/pair (2 unaccounted)`.
-#[test]
-fn test_health_groups_a_process_nodes_by_participant() {
+/// Run `graph_participant.launch.xml` without interception, load a
+/// composable into its container from outside the launch as `/pair/sidecar`,
+/// start `/pair/stranger` outside it, and return the open Health issues
+/// after a few graph reads, with the graph read counts.
+fn participant_probe_issues(config: Option<&Path>) -> (Vec<serde_json::Value>, serde_json::Value) {
     let env = fixtures::install_env();
     let launch =
         fixtures::test_workspace_path("simple_test").join("launch/graph_participant.launch.xml");
@@ -1898,8 +1896,11 @@ fn test_health_groups_a_process_nodes_by_participant() {
         &format!("127.0.0.1:{port}"),
         "--disable-monitoring",
         "--disable-diagnostics",
-        launch.to_str().unwrap(),
     ]);
+    if let Some(config) = config {
+        cmd.args(["--config", config.to_str().unwrap()]);
+    }
+    cmd.arg(launch.to_str().unwrap());
     cmd.stdout(Stdio::null());
     cmd.stderr(Stdio::null());
     let domain = cmd
@@ -1974,11 +1975,44 @@ fn test_health_groups_a_process_nodes_by_participant() {
     };
     drop(stranger);
     drop(proc);
+    (issues, graph)
+}
+
+/// Nodes grouped by DDS participant (#271): a composable loaded into the
+/// run's container from outside the launch is in no record of the run, but
+/// it shares the container's participant, so only the stranger started in
+/// `/pair` outside the launch is foreign. Without the grouping the issue
+/// would read `/pair (2 unaccounted)`.
+#[test]
+fn test_health_groups_a_process_nodes_by_participant() {
+    let (issues, graph) = participant_probe_issues(None);
     let foreign = issues_of(&issues, "foreign_node");
     assert_eq!(foreign.len(), 1, "{issues:?}\n--- graph reads: {graph} ---");
     assert_eq!(
         foreign[0]["subject"]["name"], "/pair/stranger",
         "{foreign:?}"
+    );
+}
+
+/// `health.ignore` reaches the Health task (#271): a rule naming the
+/// stranger hides the one `foreign_node` the run would otherwise report.
+#[test]
+fn test_health_ignore_hides_the_named_condition() {
+    let dir = tempfile::TempDir::new().expect("failed to create config dir");
+    let config = dir.path().join("config.yaml");
+    std::fs::write(
+        &config,
+        "health:\n  ignore:\n    - kind: foreign_node\n      subject: '/pair/stranger'\n",
+    )
+    .unwrap();
+    let (issues, graph) = participant_probe_issues(Some(&config));
+    assert!(
+        issues_of(&issues, "foreign_node").is_empty(),
+        "{issues:?}\n--- graph reads: {graph} ---"
+    );
+    assert!(
+        graph["completed"].as_u64().unwrap_or(0) > 0,
+        "no graph read completed: {graph}"
     );
 }
 

@@ -72,6 +72,24 @@ pub struct HealthSettings {
     /// also matches `/`. A match excuses `foreign_node` only:
     /// `duplicate_node` and `missing_node` are judged as before.
     pub known_nodes: Vec<String>,
+    /// Conditions not to report, each a condition kind and optionally a glob
+    /// over its subject (#271): a finding the deployment has judged and
+    /// accepts, such as a `qos_incompatible` it cannot fix upstream. A rule
+    /// hides only what it names; each hidden condition is logged once.
+    pub ignore: Vec<IgnoreRule>,
+}
+
+/// One `health.ignore` entry.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IgnoreRule {
+    /// The condition kind, as the Health page shows it (`foreign_node`,
+    /// `qos_incompatible`, ...).
+    pub kind: String,
+    /// A glob over the condition's subject name (`*` also matches `/`).
+    /// Absent: every subject of the kind.
+    #[serde(default)]
+    pub subject: Option<String>,
 }
 
 /// Retention of earlier runs under `play_log/`. Off by default: nothing a
@@ -1023,6 +1041,8 @@ pub struct ResolvedRuntimeConfig {
     pub realtime: crate::execution::memory_lock::RealtimeSettings,
     /// `health.known_nodes`, each a valid glob.
     pub known_nodes: Vec<Pattern>,
+    /// `health.ignore`, each subject a valid glob.
+    pub health_ignore: Vec<crate::health::Ignore>,
 }
 
 /// Resolved monitoring configuration
@@ -1109,6 +1129,12 @@ pub fn load_runtime_config(
             Pattern::new(g).map_err(|e| eyre::eyre!("health.known_nodes: `{g}` is not a glob: {e}"))
         })
         .collect::<Result<Vec<_>>>()?;
+    let health_ignore = config
+        .health
+        .ignore
+        .iter()
+        .map(crate::health::Ignore::from_rule)
+        .collect::<Result<Vec<_>>>()?;
 
     // Enable monitoring by default (enabled unless explicitly disabled via CLI)
     // If config file doesn't specify, use CLI decision
@@ -1171,6 +1197,7 @@ pub fn load_runtime_config(
         play_log: config.play_log,
         realtime: config.realtime,
         known_nodes,
+        health_ignore,
         e2e: crate::execution::e2e::resolve(config.e2e.as_ref(), config_path)?,
     })
 }
@@ -1212,6 +1239,23 @@ mod tests {
 
         let err = load("health:\n  known_nodes: ['/a/[b']\n").unwrap_err();
         assert!(format!("{err:#}").contains("is not a glob"), "{err:#}");
+
+        let c = load(
+            "health:\n  ignore:\n    - kind: qos_incompatible\n      subject: '/sensing/*'\n    - kind: param_ignored\n",
+        )
+        .unwrap();
+        assert_eq!(c.health_ignore.len(), 2);
+        assert_eq!(c.health_ignore[0].kind, "qos_incompatible");
+        assert!(c.health_ignore[1].subject.is_none());
+
+        let err = load("health:\n  ignore:\n    - kind: qos_incompatible\n      subjects: '/a'\n")
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("subjects"), "{err:#}");
+        let err = load("health:\n  ignore:\n    - kind: qos_mismatch\n").unwrap_err();
+        assert!(
+            format!("{err:#}").contains("`qos_mismatch` is not a condition kind"),
+            "{err:#}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
