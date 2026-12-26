@@ -29,10 +29,13 @@ pub type Decide = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub enum ComposableProcesses {
-    /// Every composable runs in its container's process (`observable`,
-    /// `stock`).
+    /// Every composable runs in its container's process, which is
+    /// play_launch's own (`observable`).
     #[default]
     None,
+    /// The same with rclcpp's executors, which run nothing by rank and wake no
+    /// timer on time (#344): the launch file's own containers (`stock`).
+    Stock,
     /// Every composable runs in a process of its own (`isolated`).
     All,
     /// The composables the caller's policy decides run in a process of
@@ -46,6 +49,7 @@ impl std::fmt::Debug for ComposableProcesses {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::None => f.write_str("None"),
+            Self::Stock => f.write_str("Stock"),
             Self::All => f.write_str("All"),
             Self::Only(_) => f.write_str("Only(..)"),
         }
@@ -68,7 +72,7 @@ impl ComposableProcesses {
     /// and the answer is irrelevant to every caller.
     pub fn own_process(&self, node: &str) -> bool {
         match self {
-            Self::None => false,
+            Self::None | Self::Stock => false,
             Self::All => true,
             Self::Only(decide) => decide(node),
         }
@@ -80,7 +84,7 @@ impl ComposableProcesses {
     }
 
     /// Write the answer onto `model`'s composables, under a per-composable
-    /// policy only (`BOUNDARY_ARG` in their `extra_args`): `None` and `All`
+    /// policy only (`BOUNDARY_ARG` in their `extra_args`): the others
     /// write nothing, so such a model is byte for byte what it was.
     pub fn record(&self, model: &mut SystemModel) {
         if !matches!(self, Self::Only(_)) {
@@ -123,7 +127,12 @@ impl ComposableProcesses {
     /// Whether every composable runs in its container's process. There is
     /// no `PartialEq`: `Only` holds a function, which cannot be compared.
     pub fn none(&self) -> bool {
-        matches!(self, Self::None)
+        matches!(self, Self::None | Self::Stock)
+    }
+
+    /// Whether rclcpp's executors run the composables, not play_launch's.
+    pub fn stock(&self) -> bool {
+        matches!(self, Self::Stock)
     }
 }
 

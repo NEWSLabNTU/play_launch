@@ -281,6 +281,27 @@ executor, start-up included. To show that the count works, a rclpy node was made
 every 50 ms: 388 such wake-ups in 20 s, for 104 us of CPU time on average and 228 us at
 most. So one costs about as much as a callback that does nothing.
 
+### How late a timer starts
+
+An executor that waits through `rcl_wait` reads the clock, and then sleeps for the time
+left. What a more urgent thread runs in between makes the timer late. play_launch's executor
+did the same until #344. Since then a second thread of the container wakes it at the timer's
+time (2026-12-26, [output](../reports/rt-laptop/data/timer-alarm.txt)). A 50 ms timer at
+`SCHED_FIFO` 20, and bursts of 20 ms at 30, aimed at the moment the executor goes to sleep,
+2,398 of them for each:
+
+| | Starts more than 1 ms late | Latest start | Executor's CPU time a tick | The thread's |
+|---|---|---|---|---|
+| Sleeps for the time left | 36 | 20.07 ms | 23 us | |
+| Is woken at the time | 0 | 0.08 ms | 25 us | 1 us |
+
+- **The delay is as long as the burst,** and rare: only a burst that starts within the few
+  microseconds before the sleep causes it. These were aimed there and hit it 1.5% of the time.
+- **The thread rarely has to act.** In a container with four timers and no burst it rang
+  654 times for 12,426 timer callbacks: mostly the executor wakes by itself first.
+- **One wake-up took at most 13 us,** and the executor's round with nothing to run after it
+  32 us. The analysis charges both for every timer.
+
 ## 6. The middleware
 
 ### Its threads

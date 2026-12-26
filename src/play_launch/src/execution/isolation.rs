@@ -127,7 +127,7 @@ impl Isolation {
     /// `None`, exactly what the bool they replace gave.
     pub fn composable_processes(&self) -> ComposableProcesses {
         if !self.applies() {
-            return ComposableProcesses::None;
+            return ComposableProcesses::Stock;
         }
         if self.uniform() {
             return ComposableProcesses::from_mode(self.default == Boundary::Process);
@@ -274,7 +274,7 @@ pub fn container_boundaries(
     processes: &ComposableProcesses,
 ) -> (bool, bool) {
     match processes {
-        ComposableProcesses::None => (false, false),
+        ComposableProcesses::None | ComposableProcesses::Stock => (false, false),
         ComposableProcesses::All => (true, false),
         ComposableProcesses::Only(_) => {
             let containers: Vec<&str> = model

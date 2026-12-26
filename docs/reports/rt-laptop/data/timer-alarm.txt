@@ -1,0 +1,24 @@
+How late play_launch's executor starts a timer, without and with the thread that wakes it at
+the timer's time (#344). 2026-12-26, the laptop of docs/research/linux-rt-study.md,
+6.8.1-1069-realtime, tuned, no isolcpus, throttling on, Jazzy, Fast DDS on UDPv4.
+
+One process on CPU 4, every thread at SCHED_FIFO 20: a 50 ms timer whose callback burns 1 ms. A
+thread at SCHED_FIFO 30 burns 20 ms every second period, aimed at the moment the executor goes
+to sleep: from 20 us before the callback's end to 100 us after it, in steps of 1 us. "today" is
+the executor before the change, "helper" with it (a prototype with the same two calls).
+Executor CPU time holds its work between callbacks, not the 1 ms.
+
+today    burst=1 ticks 2380  late us: p50 34.5 p99 68.5 max 20045.7  over 1 ms: 20 of 1199 bursts | CPU a tick: executor 22.5 us, helper 0.0 us
+helper   burst=1 ticks 2380  late us: p50 35.4 p99 56.1 max 78.3  over 1 ms: 0 of 1199 bursts | CPU a tick: executor 24.7 us, helper 1.2 us
+today    burst=1 ticks 2380  late us: p50 35.7 p99 61.7 max 20072.2  over 1 ms: 16 of 1199 bursts | CPU a tick: executor 23.3 us, helper 0.0 us
+helper   burst=1 ticks 2380  late us: p50 37.8 p99 61.4 max 80.4  over 1 ms: 0 of 1199 bursts | CPU a tick: executor 24.6 us, helper 0.9 us
+
+The change itself, in play_launch: one container at SCHED_FIFO 20 on CPU 4 with one composable
+that has four timers (47, 23, 17 and 13 Hz), 124 s, the interceptor recording.
+
+[INFO] [ranked_executor]: the timer alarm rang 654 times, for at most 13.4 us of CPU time
+# /box: its executor woke up 344 times with no callback to run, for at most 33 us of CPU time.
+#   No budget below holds that.
+# play_launch's executor was woken for its timers: at most 13 us for a ring, and 32 us
+#   for a round with nothing to run. For the platform file:
+#   measured: { posix: { overheads: { release: { max: 46us, source: measured, n: 654, run: "play_launch measure" } } } }

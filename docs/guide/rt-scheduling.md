@@ -1404,6 +1404,8 @@ terms:
   middleware_locks:   { longest: 30us, source: "measured on the target", protocol: ceiling }
   # Each node's parameter services, on its own executor thread:
   parameter_services: { cost: 100us, period: 100ms, source: "measured on the target" }
+  # What waking play_launch's own executor for a timer costs; `measure` prints it:
+  release_overhead:   { longest: 46us, source: "play_launch measure" }
   # Only where the host model does not say (a run started outside the partition):
   reservation_partition: { cpus: 2, source: "provision_rt_cpuset.sh" }
 ```
@@ -1434,8 +1436,8 @@ term, as `--sched` wins over a platform file found beside the launch file. A
 term both state with different values is printed with both values
 (`warning[host-term-differs]`), so a platform file that no longer describes the
 host is seen. `check --explain` lists where each term was read and what the
-platform file states that the analysis does not charge yet (`overheads`,
-`supply`). A sporadic term with no `jitter` is missing, not a jitter of 0.
+platform file states that the analysis does not charge yet (`supply`, and `overheads`
+other than `release`). A sporadic term with no `jitter` is missing, not a jitter of 0.
 `middleware_locks` there carries no protocol, so it bounds no wait until
 `--host` names one.
 
@@ -1492,8 +1494,9 @@ overrides:
 The node's executor reads the
 clock, works out how much time is left, and then sleeps for that long. When a more urgent
 node runs between the reading and the sleep, the timer fires late by as long as that took.
-This holds for every executor that waits through `rcl_wait`: rclcpp's, rclpy's and
-play_launch's own. State the most CPU time the executor needs from the reading to the
+This holds for rclcpp's and rclpy's executors, which wait through `rcl_wait`. It does not
+hold for play_launch's own executor, which runs real-time composables: it sleeps until the
+timer's time, so leave `sleep_setup` out for them. (Until 2026-12-26 it did hold there.) State the most CPU time the executor needs from the reading to the
 sleep. The delay itself is calculated from that and from the more urgent work on the CPU.
 It is added to the response time of the timer's callback, and counts for the less urgent
 nodes as release jitter.
@@ -1508,7 +1511,7 @@ nodes as release jitter.
   container share an executor, so they have the same value: state it for one of them or
   for all. Two that differ leave their callbacks NOT BOUNDED.
 - `0us` says that the executor sleeps until a point in time and not for a length of time.
-  Then there is no such delay. None of the three executors above does that.
+  Then there is no such delay.
 - A node that its own message can interrupt is late the same way: in a chain on one CPU, the
   node that the message releases often is the more urgent one, and it runs before the first
   one sleeps.
@@ -1516,6 +1519,36 @@ nodes as release jitter.
 - Not stated, no timer's callback has a bound, and nor does any callback below it.
 - `priority_assignment: response_time` counts it when it chooses a plan.
 - A bound that holds this delay is *bounded, not proved*.
+
+`overheads.release` in the platform file, or `terms.release_overhead` with `--host`, is what
+that sleep costs play_launch's own executor (#344):
+
+```yaml
+measured:
+  posix:
+    overheads:
+      release: { max: 46us, source: measured, n: 654, run: "play_log/<run>" }
+```
+
+A thread of the container, `timer_alarm` in `threads.json`, wakes the executor at the timer's
+time. It has the container's priority and CPUs. The figure holds the CPU time of one such wake-up and of the
+round that the executor can make after it with nothing to run. It is charged for each
+release of each timer. `play_launch measure` prints it for a run with real-time
+composables that has ended. Not stated, a composable's callback has no bound where its
+container has a timer, and nor does any callback below it. `priority_assignment:
+response_time` counts it where the platform file states it. No other callback is charged
+it: their stated execution time holds the executor's work. It can be `included_in`
+`middleware_threads` or `interrupts`, if the platform file states that term.
+
+This executor runs the composables of a real-time `component_container` or
+`component_container_isolated`, and each real-time composable with a process of its
+own. Not so in a `component_container_mt`, with `--container-mode stock`, or for the
+composables that stay in a container that gives others a process: they need
+`sleep_setup`.
+
+A reserved node (`SCHED_DEADLINE`) keeps its delay: that thread has a fixed priority, so it
+waits for the reservations. The round is part of the node's run, so its runtime must hold
+both.
 
 `middleware_threads` is the CPU time of the nodes' own middleware threads (DDS
 receiving, events, logging) on a real-time CPU. They run at their node's

@@ -51,7 +51,6 @@ pub fn handle_check(args: &CheckArgs) -> Result<()> {
             args.config.as_deref(),
         )?
         .composable_processes(),
-        stock_containers: args.container_mode == crate::cli::options::ContainerMode::Stock,
     })?;
 
     if code != 0 {

@@ -13,7 +13,7 @@ use std::{collections::HashSet, path::Path};
 
 /// The variable naming the file, read by the container.
 pub const ENV: &str = "PLAY_LAUNCH_CALLBACK_RANKS";
-const FILE_NAME: &str = "callback_ranks.tsv";
+pub const FILE_NAME: &str = "callback_ranks.tsv";
 
 /// `realtime.executor`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
