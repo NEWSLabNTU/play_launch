@@ -962,7 +962,7 @@ topics:
                 "posix",
                 costs,
                 host,
-                &Containers::of(&self.dump, false),
+                &Containers::of(&self.dump, self.index.composable_processes.stock()),
                 &CallbackRanks::default(),
             ))
         }
@@ -1423,7 +1423,7 @@ topics:
                 index: &l.index,
                 target: "posix",
                 costs: &budgets,
-                containers: &Containers::of(&l.dump, false),
+                containers: &Containers::of(&l.dump, l.index.composable_processes.stock()),
                 ranks: &CallbackRanks::default(),
                 band: PriorityBand { min: 10, max: 40 },
                 pinned: &BTreeSet::new(),

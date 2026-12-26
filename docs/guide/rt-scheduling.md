@@ -1540,11 +1540,11 @@ response_time` counts it where the platform file states it. No other callback is
 it: their stated execution time holds the executor's work. It can be `included_in`
 `middleware_threads` or `interrupts`, if the platform file states that term.
 
-This executor runs the composables of a real-time `component_container`, and each
-real-time composable with a process of its own, unless its container is
-`component_container_mt`. Not so with `--container-mode stock`, in a
-`component_container_isolated`, or for the composables that stay in a container
-that gives others a process: they need `sleep_setup`.
+This executor runs the composables of a real-time `component_container` or
+`component_container_isolated`, and each real-time composable with a process of its
+own. Not so in a `component_container_mt`, with `--container-mode stock`, or for the
+composables that stay in a container that gives others a process: they need
+`sleep_setup`.
 
 A reserved node (`SCHED_DEADLINE`) keeps its delay: that thread has a fixed priority, so it
 waits for the reservations. The round is part of the node's run, so its runtime must hold

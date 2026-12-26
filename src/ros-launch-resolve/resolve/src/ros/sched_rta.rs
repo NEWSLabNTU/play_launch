@@ -3917,8 +3917,9 @@ topics:
             }
         }
 
-        // `component_container_isolated` gives each composable an rclcpp
-        // executor, and play_launch's own where it has a process of its own.
+        // `component_container_isolated` gives each composable play_launch's
+        // executor on a thread of its own, which is not analysed. Nothing about
+        // its timers is missing.
         let with_alarm: Vec<String> = vec![
             hosts::model("6.8.0-rt", true, -1),
             QUIET.replace(
@@ -3931,7 +3932,10 @@ topics:
         let r = run_in(&apart, &contract(true), &two, &with_alarm, false, false);
         for node in ["/a", "/b"] {
             let m = missing(&r, node);
-            assert!(m.iter().any(|m| m.contains("sleep_setup")), "{node}: {m:?}");
+            assert!(
+                m.iter().all(|m| m.contains("a single thread")),
+                "{node}: {m:?}"
+            );
         }
         for launch in [launch(b), apart] {
             let r = run_in(&launch, &contract(true), &two, &with_alarm, true, false);

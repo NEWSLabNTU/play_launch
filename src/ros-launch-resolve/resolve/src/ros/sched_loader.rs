@@ -294,9 +294,9 @@ pub struct Containers {
     /// One thread for all of them: `component_container`. The other
     /// executables start one or more per composable or several for all.
     pub single_threaded: std::collections::BTreeSet<String>,
-    /// Those whose real-time composables run by rank where they have a process
-    /// of their own. On the container's own executor they do only where it is
-    /// one thread for all ([`Self::run_by_rank`]).
+    /// Those whose real-time composables run by rank, in play_launch's own
+    /// container and not in stock ones, unless it forks others of them
+    /// ([`Self::run_by_rank`]).
     pub ranked: std::collections::BTreeSet<String>,
 }
 
@@ -340,9 +340,9 @@ impl Containers {
             .executor_of
             .iter()
             .any(|(n, c)| c == executor && index.composable_processes.own_process(n));
-        // `component_container_isolated` gives each composable an rclcpp
-        // executor (`--dedicated-executors`).
-        self.ranked.contains(executor) && self.single_threaded.contains(executor) && !forks
+        // `component_container_isolated` gives each composable an executor of
+        // its own (`--dedicated-executors`), and that is the ranked one too.
+        self.ranked.contains(executor) && !forks
     }
 }
 
@@ -1986,13 +1986,13 @@ mod run_by_rank_tests {
         );
         assert_eq!(threads_of_forking_containers(&only), ["/detect"]);
         assert!(threads_of_forking_containers(&all).is_empty());
-        // `component_container_isolated`: an rclcpp executor for each, and
-        // play_launch's own only in a process of its own.
+        // `component_container_isolated`: a ranked executor for each.
         let dedicated = Containers {
             single_threaded: Default::default(),
             ..containers.clone()
         };
-        assert!(!dedicated.run_by_rank("/detect", &none));
+        assert!(dedicated.run_by_rank("/detect", &none));
+        assert!(!dedicated.run_by_rank("/detect", &only));
         assert!(dedicated.run_by_rank("/brake", &all));
         // The manager of a container that forks does not run by rank.
         assert!(containers.run_by_rank("/box", &none));
