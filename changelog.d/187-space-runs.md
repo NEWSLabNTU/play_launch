@@ -1,4 +1,4 @@
-- **Fixed:** eight messages printed a run of 14 to 22 spaces in the middle
+- **Fixed:** ten messages printed a run of 14 to 22 spaces in the middle
   of a sentence, where a string literal was continued onto the next source
   line without a trailing `\`: the `--enforce-rules` no-event-source
   refusal and warning, a `cwd` that is not a directory, three Host checks
