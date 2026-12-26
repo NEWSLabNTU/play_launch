@@ -932,6 +932,8 @@ event_chains:
                 ns: "".to_string(),
                 args: HashMap::new(),
                 parent: None,
+                include_line: None,
+                arg_lines: Default::default(),
             }],
         };
 

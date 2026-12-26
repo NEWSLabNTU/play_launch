@@ -260,6 +260,7 @@ impl LaunchTraverser {
             current_scope_id: self.current_scope_id,
             dropped_actions: Vec::new(),
             include_line: None,
+            pending_include_origin: None,
         };
 
         child_traverser.evaluate_ir(body)?;
@@ -472,6 +473,7 @@ fn composable_decl_to_action(
         parameters,
         remappings,
         extra_args: decl.extra_args.iter().cloned().collect(),
+        line: None,
     }
 }
 

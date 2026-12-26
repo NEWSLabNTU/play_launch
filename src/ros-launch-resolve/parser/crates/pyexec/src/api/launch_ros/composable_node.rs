@@ -210,6 +210,8 @@ impl ComposableNode {
             scope_id: None,
             config_seq: None,
             start_delay_secs: None,
+            // A `.launch.py` is executed: a file, never a line (#220).
+            source_line: None,
         });
         crate::api::visit::stamp_delay(mark);
         Ok(())

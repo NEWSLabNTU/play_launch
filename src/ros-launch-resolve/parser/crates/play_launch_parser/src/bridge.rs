@@ -47,6 +47,7 @@ impl NodeCapture {
                 ros_args: None,
                 scope: None,
                 spawn: self.spawn.clone(),
+                source_line: None,
             });
         }
         // Generate ROS command line (now includes global params)
@@ -110,6 +111,7 @@ impl NodeCapture {
             ros_args: (!self.ros_arguments.is_empty()).then(|| self.ros_arguments.clone()),
             scope: None,
             spawn: self.spawn.clone(),
+            source_line: None,
         })
     }
 
@@ -254,6 +256,7 @@ impl ContainerCapture {
             ros_args: (!self.ros_arguments.is_empty()).then(|| self.ros_arguments.clone()),
             scope: None,
             spawn: self.spawn.clone(),
+            source_line: None,
         })
     }
 }
@@ -308,6 +311,7 @@ impl LoadNodeCapture {
             extra_args: self.extra_args.clone(),
             env: None,
             scope: None,
+            source_line: self.source_line,
         })
     }
 }

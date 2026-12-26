@@ -175,6 +175,8 @@ fn test_scope_serialization_roundtrip() {
         parent: None,
         config_span: None,
         entry_context: None,
+        include_line: None,
+        arg_lines: Default::default(),
     });
 
     let json = record.to_json().unwrap();

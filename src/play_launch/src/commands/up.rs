@@ -3154,6 +3154,8 @@ fn launch_tree_from_model(
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
             parent: info.parent.as_deref().and_then(|p| ids.get(p).copied()),
+            include_line: None,
+            arg_lines: Default::default(),
         })
         .collect();
 

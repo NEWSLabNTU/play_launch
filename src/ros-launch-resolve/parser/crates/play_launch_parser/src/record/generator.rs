@@ -577,6 +577,7 @@ impl CommandGenerator {
             ros_args,
             scope: None,
             spawn,
+            source_line: None,
         })
     }
 
@@ -759,6 +760,7 @@ impl CommandGenerator {
             ros_args: None,
             scope: None,
             spawn,
+            source_line: None,
         })
     }
 }

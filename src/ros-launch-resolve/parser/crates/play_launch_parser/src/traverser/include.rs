@@ -70,6 +70,10 @@ impl LaunchTraverser {
         let file_path_str = resolve_substitutions(&include.file, &self.context)
             .map_err(|e| ParseError::InvalidSubstitution(e.to_string()))?;
         self.include_line = include.line;
+        self.pending_include_origin = Some((
+            include.line.and_then(|l| u32::try_from(l).ok()),
+            include.arg_lines.iter().cloned().collect(),
+        ));
         self.process_include_target(&file_path_str, IncludeArgs::Subs(&include.args))
     }
 
@@ -110,6 +114,8 @@ impl LaunchTraverser {
         args: IncludeArgs,
     ) -> Result<()> {
         let file_path = Path::new(file_path_str);
+        // Where this include was written (#220), if its frontend knows.
+        let include_origin = self.pending_include_origin.take();
 
         log::trace!("Processing include: {}", file_path_str);
 
@@ -213,6 +219,10 @@ impl LaunchTraverser {
             let entry_context = self.entry_context();
             self.scope_table
                 .set_entry_context(child_scope_id, entry_context);
+            if let Some((line, args)) = include_origin.clone() {
+                self.scope_table
+                    .set_include_origin(child_scope_id, line, args);
+            }
             let prev_scope_id = std::mem::replace(&mut self.current_scope_id, child_scope_id);
             let mark = self.delay_mark();
             self.include_chain.push(canonical_path);
@@ -311,6 +321,10 @@ impl LaunchTraverser {
         let entry_context = self.entry_context();
         self.scope_table
             .set_entry_context(child_scope_id, entry_context);
+        if let Some((line, args)) = include_origin.clone() {
+            self.scope_table
+                .set_include_origin(child_scope_id, line, args);
+        }
         let prev_scope_id = std::mem::replace(&mut self.current_scope_id, child_scope_id);
         let prev_file = self.context.current_file().cloned();
         let mark = self.delay_mark();

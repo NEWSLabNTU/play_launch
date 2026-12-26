@@ -15,6 +15,8 @@ pub struct IncludeAction {
     pub args: Vec<(String, Vec<Substitution>)>,
     /// The line of the `<include>` (phase 94: where its arguments were set).
     pub line: Option<usize>,
+    /// Each `<arg>`'s name and line (#220).
+    pub arg_lines: Vec<(String, u32)>,
 }
 
 impl IncludeAction {
@@ -31,6 +33,7 @@ impl IncludeAction {
         // Parse child <arg> elements for passing arguments to the included file
         // Use Vec to preserve order (later args can reference earlier ones)
         let mut args = Vec::new();
+        let mut arg_lines = Vec::new();
         for child in entity.children() {
             // Child elements never reach `traverse_entity` — validate here.
             // `<arg>` under `<include>` is a distinct ROS 2 entity from a
@@ -58,6 +61,9 @@ impl IncludeAction {
                         })?;
 
                 let value = parse_substitutions(&value_str)?;
+                if let Ok(line) = u32::try_from(child.line_number()) {
+                    arg_lines.push((name.clone(), line));
+                }
                 args.push((name, value));
             } else {
                 crate::xml::attr_spec::validate_attrs(&child)?;
@@ -68,6 +74,7 @@ impl IncludeAction {
             file,
             args,
             line: Some(entity.line_number()),
+            arg_lines,
         })
     }
 }
