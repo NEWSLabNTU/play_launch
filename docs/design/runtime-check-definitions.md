@@ -167,6 +167,20 @@ charges: a reaction starts when the detector knows. The report deferral
 to an outside observer and which the analysis adds only where a reaction goes
 through the report (6.2).
 
+**Where play_launch states it (#32 step 1).** `runtime_enforcement/detection.rs`
+holds one row per rule id the engine emits as a violation: its trigger class
+(clock or event), its code terms (`monitor.sweep_period`, the 10 ms
+`interception::monitor::PERIOD`, and `monitor.sweep_max`, the 2 ms
+`CPU_LIMIT`), and the ids of its host terms (`M.kernel_release_latency` for
+the monitor thread's wake-up; also `M.clock_offset` for `lossless-runtime`,
+decided at the far end's publish plus `max_latency`). Notes
+(`*-unverified`, `*-unjudged`) detect nothing and have no row. A unit test
+scans the engine for the rule ids it writes and fails on one with no row,
+or on a row no source writes. In a debug build `RuleEngine::report` also
+asserts the row of every violation it writes, which catches an id built at
+run time in any test that emits it. Point 3 of section 4 runs as
+`rlm_cases_are_known_within_the_stated_detection_delay`, described there.
+
 A realizer may state **no bound** for a trigger class; the FDTI is then NOT
 BOUNDED, naming it, as the response-time analysis does for a missing fact.
 play_launch intends a bound for every class (#85 gives it one under a flood).
@@ -204,6 +218,16 @@ checks three things on each case:
 3. its monitor knows at most its stated `D` after it, with the trace replayed
    at the realizer's own cadence (sweeps every 10 ms for play_launch; spins
    for nano-ros).
+
+In play_launch, point 3 replays each case that states `breach_ms` the way
+the monitor thread does (`Monitor::sweep`): a sweep starts every `PERIOD`,
+reads every event up to its start, then ticks at its start. The first
+violation carrying rlm's breach must be written by a sweep that starts
+within the rule's code bound of it. The test
+`a_sweep_slower_than_the_stated_delay_fails_point_three` sweeps every 48 ms
+against the stated 12 ms and expects the failure. Cases of a family the
+replay does not drive yet (`Creations`, `CallTimeout`) are listed, not
+passed.
 
 Point 2 catches a monitor that decides at the wrong instant, which is what
 defects 2 and 3 are. Point 3 catches a realizer whose stated delay is not
