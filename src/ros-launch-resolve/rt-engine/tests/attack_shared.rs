@@ -353,29 +353,7 @@ fn attack(
     rep
 }
 
-/// #387: `global_fp` climbs to the horizon one step at a time for a timer
-/// thread whose equals and those above fill the CPUs. Such a system is
-/// skipped, not attacked, until #387 is fixed; then this goes.
-fn hangs_387(cpus: u32, tasks: &[Task]) -> bool {
-    tasks.iter().any(|t| {
-        section(t) > 0 && {
-            let above: f64 = tasks
-                .iter()
-                .filter(|o| !std::ptr::eq(*o, t) && o.priority >= t.priority)
-                .map(|o| match (&o.cost, &o.arrival) {
-                    (Fact::Known(c), Fact::Known(a)) => *c as f64 / a.period as f64,
-                    _ => 0.0,
-                })
-                .sum();
-            above >= f64::from(cpus) * 0.9
-        }
-    })
-}
-
 fn global_bounds(cpus: u32, tasks: &[Task]) -> Vec<Option<Ns>> {
-    if hangs_387(cpus, tasks) {
-        return vec![None; tasks.len()];
-    }
     global_fp(cpus, tasks)
         .iter()
         .map(|v| match v.outcome {
