@@ -1382,7 +1382,7 @@ mod tests {
         let platform = format!("target: posix\npriority_assignment: chain_aware\n{fragment}\n");
         let file = ros_launch_manifest_sched::parse_platform_file_yaml(&platform)
             .unwrap_or_else(|e| panic!("measure's own output must load:\n{e}\n---\n{platform}"));
-        let measured = file.measured.expect("measured section");
+        let measured = file.measured;
         let obs = &measured.discovery["/c/in"];
         assert!((obs.max.as_millis_f64() - 120.5).abs() < 1e-9, "{obs:?}");
         assert_eq!(obs.n, Some(2));
