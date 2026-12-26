@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<!-- A client whose timeout reaction never comes (#187): `handler` calls
+     /operate every 0.5 s, `comfort_op` takes each request and never answers,
+     and nothing publishes the reaction chain's output. The contract the test
+     writes says the client reacts to a timeout through `sys.horn`, so
+     `on-timeout-runtime` reports each reaction violated. With horn:=true the
+     output is published, and the reaction is unverified, never passed. -->
+<launch>
+  <!-- horn:=true: horn_op publishes the reaction's output at 1 kHz, so an
+       output always falls within R of each timeout. -->
+  <arg name="horn" default="false"/>
+  <executable cmd="python3 $(dirname)/../scripts/call_probe.py server operate silent --node comfort_op --ns /" name="comfort_op" output="screen"/>
+  <executable cmd="python3 $(dirname)/../scripts/call_probe.py client operate --node handler --ns /" name="handler" output="screen"/>
+  <!-- The rest of the contract's nodes: declared, so the contract resolves,
+       and idle, so nothing publishes the reaction chain's output. -->
+  <executable cmd="sleep infinity" name="gate"/>
+  <executable cmd="sleep infinity" name="watchdog"/>
+  <executable cmd="sleep infinity" name="estop_op"/>
+  <executable cmd="sleep infinity" name="horn_op" unless="$(var horn)"/>
+  <executable cmd="ros2 topic pub -r 1000 /horn_cmd std_msgs/msg/Bool '{data: true}'" name="horn_op" if="$(var horn)"/>
+</launch>

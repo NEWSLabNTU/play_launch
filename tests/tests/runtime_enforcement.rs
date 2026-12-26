@@ -138,6 +138,26 @@ fn spawn_launch_file(
     launch_file: &str,
     container_mode: &str,
 ) -> StrictRun {
+    spawn_launch_file_with(
+        overlay_root,
+        config_yaml,
+        args,
+        launch_file,
+        &[],
+        container_mode,
+    )
+}
+
+/// As [`spawn_launch_file`], with launch arguments (`name:=value`) after the
+/// launch file.
+fn spawn_launch_file_with(
+    overlay_root: &Path,
+    config_yaml: Option<&str>,
+    args: &[&str],
+    launch_file: &str,
+    launch_args: &[&str],
+    container_mode: &str,
+) -> StrictRun {
     let env = fixtures::install_env();
     let work_dir = tempfile::TempDir::new().expect("tempdir");
     let so_path = interception_so_path();
@@ -172,6 +192,7 @@ fn spawn_launch_file(
         .join("launch")
         .join(launch_file);
     cmd.arg(launch.to_str().unwrap());
+    cmd.args(launch_args);
     cmd.env("PLAY_LAUNCH_INTERCEPTION_SO", &so_path);
     cmd.env("RUST_LOG", "play_launch=warn");
     cmd.stdout(Stdio::from(
@@ -1075,4 +1096,235 @@ fn an_intra_process_subscription_is_unverified_not_an_outage() {
     assert!(!violations.contains("outage-runtime"), "{violations}");
     let output = std::fs::read_to_string(log.join("play_launch.log")).unwrap_or_default();
     assert!(output.contains("intra-process-unverified"), "{output}");
+}
+
+/// The contract of `call_timeout.launch.xml` (#187): `contract_call_late_effect`'s,
+/// with the service at `/operate`, where the launch's client calls it. Its
+/// client says a timeout is answered by the `sys.horn` chain, whose output
+/// `/horn_cmd` nothing in the launch publishes.
+const CALL_TIMEOUT_CONTRACT: &str = "use:
+  iso26262: \"^1\"
+capabilities:
+  hpc_alive: [/availability]
+hazards:
+  hpc_loss:
+    integrity: ASIL_B
+    description: the planner's availability stops arriving
+    monitors: [/availability]
+    on: omission
+    ftti: 5s
+    leaves: engaged
+modes:
+  engaged:
+    requires: [hpc_alive]
+    fallback: [comfortable, emergency_stop]
+  comfortable:
+    requires: []
+    reaction: sys.comfortable
+  emergency_stop:
+    requires: []
+    reaction: sys.emergency_stop
+event_chains:
+  sys.comfortable:
+    trigger: { input: [/availability] }
+    output: [/comfort_cmd]
+  sys.emergency_stop:
+    trigger: { input: [/availability] }
+    output: [/estop_cmd]
+  sys.horn:
+    trigger: { input: [/availability] }
+    output: [/horn_cmd]
+nodes:
+  gate:
+    pub:
+      availability: {}
+    paths:
+      report:
+        trigger: { timer: { rate: 10Hz } }
+        output: [availability]
+        max_latency: 20ms
+  watchdog:
+    sub:
+      availability:
+        qos: { liveliness: manual_by_topic, lease_duration: 500ms }
+        fault_reaction: { on: [omission], reaction: brake }
+    pub:
+      estop_request: {}
+    paths:
+      brake:
+        trigger: { input: [availability] }
+        output: [estop_request]
+        max_latency: 5ms
+  estop_op:
+    sub:
+      request: {}
+    pub:
+      cmd: {}
+    paths:
+      brake:
+        trigger: { input: [request] }
+        output: [cmd]
+        max_latency: 5ms
+        safe_state: { emits: cmd, settle: 500ms }
+  handler:
+    sub:
+      availability:
+        qos: { liveliness: manual_by_topic, lease_duration: 500ms }
+        fault_reaction: { on: [omission], reaction: call_mrm }
+    cli:
+      operate: { call: async, timeout: 100ms, on_timeout: REACTION }
+    paths:
+      call_mrm:
+        trigger: { input: [availability] }
+        output: [operate]
+        max_latency: 10ms
+  comfort_op:
+    srv:
+      operate: {}
+    pub:
+      cmd: {}
+    paths:
+      operate:
+        trigger: { input: [operate] }
+        output: [cmd]
+        max_latency: 10ms
+        safe_state: { emits: cmd, settle: 1000ms }
+  horn_op:
+    sub:
+      request: {}
+    pub:
+      cmd: {}
+    paths:
+      honk:
+        trigger: { input: [request] }
+        output: [cmd]
+        max_latency: 5ms
+topics:
+  /availability:
+    type: std_msgs/msg/Header
+    pub: [gate/availability]
+    sub: [handler/availability, watchdog/availability]
+  /estop_request:
+    type: std_msgs/msg/Empty
+    pub: [watchdog/estop_request]
+    sub: [estop_op/request, horn_op/request]
+  /comfort_cmd:
+    type: std_msgs/msg/Float64
+    external: sub
+    pub: [comfort_op/cmd]
+  /estop_cmd:
+    type: std_msgs/msg/Float64
+    external: sub
+    pub: [estop_op/cmd]
+  /horn_cmd:
+    type: std_msgs/msg/Bool
+    external: sub
+    pub: [horn_op/cmd]
+services:
+  /operate:
+    type: std_srvs/srv/Trigger
+    server: [comfort_op/operate]
+    client: [handler/operate]
+";
+
+/// Run `call_timeout.launch.xml` under `CALL_TIMEOUT_CONTRACT` with the
+/// client's `on_timeout` set to `reaction`, until `done` holds over the
+/// run's `play_launch.log` and violations, or 40 s. Returns the two texts.
+fn run_call_timeout(
+    reaction: &str,
+    launch_args: &[&str],
+    done: impl Fn(&str, &str) -> bool,
+) -> (String, String) {
+    let work = fixtures::WorkDir::new("runtime_enforcement-call_timeout");
+    let overlay_root = work.path().join("contracts");
+    let launch_dir = overlay_root.join("_/launch");
+    std::fs::create_dir_all(&launch_dir).expect("create overlay launch dir");
+    std::fs::write(
+        launch_dir.join("call_timeout.contract.yaml"),
+        CALL_TIMEOUT_CONTRACT.replace("REACTION", reaction),
+    )
+    .expect("write contract");
+    let run = spawn_launch_file_with(
+        &overlay_root,
+        None,
+        &["--enforce-rules", "warn"],
+        "call_timeout.launch.xml",
+        launch_args,
+        "stock",
+    );
+    let log = run.play_log();
+    let read = || {
+        (
+            std::fs::read_to_string(log.join("play_launch.log")).unwrap_or_default(),
+            std::fs::read_to_string(log.join("runtime_violations.jsonl")).unwrap_or_default(),
+        )
+    };
+    // The client waits for the server before its first call, and discovery
+    // on a loaded host takes as long as it takes: run until the verdict is
+    // in rather than for a fixed time.
+    let deadline = std::time::Instant::now() + Duration::from_secs(40);
+    while std::time::Instant::now() < deadline {
+        let (out, violations) = read();
+        if done(&out, &violations) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let StrictRun { work_dir, proc } = run;
+    drop(proc);
+    std::thread::sleep(Duration::from_millis(800));
+    let texts = read();
+    // Copy the run into the WorkDir, which is kept if the caller's
+    // assertions fail (the run's own TempDir may be on another file system).
+    let _ = Command::new("cp")
+        .arg("-r")
+        .arg(work_dir.path())
+        .arg(work.path().join("run"))
+        .status();
+    texts
+}
+
+/// #187: on a real run, a client's timeout reaction is judged against R,
+/// the route the static walk charged it (`OnTimeoutContract::route_ms`).
+/// The server never answers, so every call times out, and nothing publishes
+/// the `sys.horn` chain's output: `on-timeout-runtime` reports the reaction
+/// violated. A pass is not reachable on a run (nothing links a client's
+/// give-up to a later publish), so this test checks the violation only.
+#[test]
+fn a_timeout_reaction_that_never_comes_is_reported_on_a_real_run() {
+    let (out, violations) = run_call_timeout("{ reaction: sys.horn }", &[], |_, v| {
+        v.contains("on-timeout-runtime")
+    });
+    assert!(
+        violations.contains("on-timeout-runtime"),
+        "no on-timeout-runtime violation; violations:\n{violations}\nlog:\n{out}"
+    );
+    // The message names the reaction, its output and R.
+    assert!(
+        violations.contains("'sys.horn' published nothing on /horn_cmd within"),
+        "{violations}"
+    );
+}
+
+/// The other side of the test above: with the reaction's output published
+/// (`horn:=true`, every 1 ms), each timeout has an output within R, so no
+/// violation is reported; and since nothing links the output to the
+/// timeout, the reaction is unverified, logged once, never passed. Before
+/// #187's fix the client's chain was looked up by its bare name in a model
+/// that keys chains by scope, found no outputs, and reported every reaction
+/// violated whatever was published.
+#[test]
+fn a_timeout_reaction_whose_output_is_published_is_unverified_not_passed() {
+    let (out, violations) = run_call_timeout("{ reaction: sys.horn }", &["horn:=true"], |o, v| {
+        o.contains("on-timeout-unverified") || v.contains("on-timeout-runtime")
+    });
+    assert!(
+        violations.contains("call-timeout"),
+        "no call timed out, so the run shows nothing: {violations}"
+    );
+    assert!(!violations.contains("on-timeout-runtime"), "{violations}");
+    assert!(
+        out.contains("on-timeout-unverified") && out.contains("linked back to the timeout"),
+        "{out}"
+    );
 }

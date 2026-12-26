@@ -259,7 +259,7 @@ note = "A server whose `max_response` is below a path of its own node is a warni
 status = "planned"
 [property.monitor]
 status = "partial"
-note = "Each request a server takes is judged against its `max_response`, from the take to its own response (`max-response-runtime`), paired exactly by sequence number and writer in the server's process; one still unanswered when the bound passes is a violation then. A response whose take was not seen is unverified, never passed. A client's `timeout` passing with no answer is written as an observation (`call-timeout`) naming the server's verdict, not a violation: it is the degraded path the contract declares. What the client then does is judged by ros-contract's K52 definition (`on-timeout-runtime`, #139): a retry sent after an attempt's timeout but before its backoff is a violation. A late retry is unverified without the client path's release jitter, and a reaction chain or a mode is unverified, never passed, since the model carries no reaction route and no output can be linked back to the timeout (#187). Requests left unanswered are also reported on the Health page."
+note = "Each request a server takes is judged against its `max_response`, from the take to its own response (`max-response-runtime`), paired exactly by sequence number and writer in the server's process; one still unanswered when the bound passes is a violation then. A response whose take was not seen is unverified, never passed. A client's `timeout` passing with no answer is written as an observation (`call-timeout`) naming the server's verdict, not a violation: it is the degraded path the contract declares. What the client then does is judged by ros-contract's K52 definition (`on-timeout-runtime`, #139): a retry sent after an attempt's timeout but before its backoff is a violation. A `{ reaction: <chain> }` is judged against R, the route the static walk charged it (`OnTimeoutContract::route_ms`): no publish on the chain's outputs within R of the last attempt's timeout is a violation, shown on a real run. A publish within R does not make the reaction hold, since nothing links a client's give-up to a later publish: that case is unverified, logged, never passed (#187). A late retry is unverified without the client path's release jitter, and `{ enters: <mode> }` is unverified, since no topic carries the mode. Requests left unanswered are also reported on the Health page."
 issues = [187]
 evidence = [
   { kind = "health", ref = "call_unanswered" },
@@ -268,6 +268,7 @@ evidence = [
   { kind = "test", ref = "a_server_answers_each_request_within_its_max_response" },
   { kind = "test", ref = "a_client_timeout_is_an_observation_not_a_violation" },
   { kind = "test", ref = "on_timeout_is_judged_from_a_clients_sends" },
+  { kind = "test", ref = "a_timeout_reaction_that_never_comes_is_reported_on_a_real_run" },
 ]
 
 [[property]]

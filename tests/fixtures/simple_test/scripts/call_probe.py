@@ -12,6 +12,10 @@ host discovery can take longer than any fixed bound, and a request sent
 before the server is matched is lost), then sends a request every 0.5 s
 without waiting for the response (`call_async`), as a send-and-poll client
 does, and takes whatever responses arrive.
+
+`--node <name>` and `--ns <namespace>`, after the other arguments, name the
+node and its namespace (default `<name>_<role>` in `/calls`), so a contract
+can name the node (`call_timeout.launch.xml`, #187).
 """
 
 import os
@@ -24,11 +28,21 @@ from std_srvs.srv import Trigger
 
 
 def main():
-    role, name = sys.argv[1], sys.argv[2]
+    args = sys.argv[1:]
+    opts = {}
+    for flag in ("--node", "--ns"):
+        if flag in args:
+            i = args.index(flag)
+            opts[flag] = args[i + 1]
+            del args[i : i + 2]
+    role, name = args[0], args[1]
     rclpy.init()
-    node = Node(f"{name}_{role}", namespace="/calls")
+    node = Node(
+        opts.get("--node", f"{name}_{role}"),
+        namespace=opts.get("--ns", "/calls"),
+    )
     if role == "server":
-        mode = sys.argv[3]
+        mode = args[2]
 
         def handle(_request, response):
             if mode == "silent":

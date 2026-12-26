@@ -587,6 +587,26 @@ pub fn level_deadlines(m: &model::SystemModel, h: &model::HazardContract) -> Vec
         .collect()
 }
 
+/// The outputs of the event chain a client's `on_timeout` names. The model
+/// keys `event_chains` by scope (`<launch file>/<chain>`) and carries the
+/// reaction as written (`<chain>`), so the chain is the key equal to the
+/// name or the one key ending in `/<name>`. Several scopes with a chain of
+/// that name give no answer (empty), never another scope's outputs (#187).
+pub fn chain_outputs(contracts: &model::Contracts, chain: &str) -> Vec<String> {
+    if let Some(p) = contracts.event_chains.get(chain) {
+        return p.output.clone();
+    }
+    let suffix = format!("/{chain}");
+    let mut found = contracts
+        .event_chains
+        .iter()
+        .filter(|(k, _)| k.ends_with(&suffix));
+    match (found.next(), found.next()) {
+        (Some((_, p)), None) => p.output.clone(),
+        _ => Vec::new(),
+    }
+}
+
 /// The topics a hazard's reaction commands: the outputs of every event
 /// chain of the levels it runs ([`run_levels`]), in order, each once.
 pub fn hazard_sinks(contracts: &model::Contracts, h: &model::HazardContract) -> Vec<String> {
@@ -1116,15 +1136,19 @@ impl ContractView {
                         None => CallReaction::None,
                     };
                     // #187: a chain's outputs, judged within R of the
-                    // last timeout.
+                    // last timeout. The model names the chain as the
+                    // contract wrote it (`sys.horn`), while `event_chains`
+                    // is keyed by scope (`<launch file>/sys.horn`).
                     let outputs = match &reaction {
-                        CallReaction::Chain(c) => m
-                            .contracts
-                            .event_chains
-                            .get(c)
-                            .map(|p| p.output.clone())
-                            .unwrap_or_default(),
+                        CallReaction::Chain(c) => chain_outputs(&m.contracts, c),
                         _ => Vec::new(),
+                    };
+                    // Without the chain's outputs nothing can show the
+                    // reaction missing, so it is not judged: with no R the
+                    // verdict is unverified, never violated.
+                    let route_ms = match &reaction {
+                        CallReaction::Chain(_) if outputs.is_empty() => None,
+                        _ => o.route_ms,
                     };
                     view.cli_on_timeout.insert(
                         ep_ref.clone(),
@@ -1133,7 +1157,7 @@ impl ContractView {
                             attempts,
                             backoff_ms: o.backoff_ms.unwrap_or(0.0),
                             reaction,
-                            route_ms: o.route_ms,
+                            route_ms,
                             outputs,
                         },
                     );
@@ -1675,6 +1699,28 @@ mod tests {
     }
 
     use super::*;
+
+    /// #187: a client's `on_timeout` names its chain as the contract wrote
+    /// it, while the model keys event chains by scope. The one chain of that
+    /// name is found; two scopes with one give nothing, never another
+    /// scope's outputs.
+    #[test]
+    fn a_timeout_reactions_chain_is_found_under_its_scope() {
+        let chain = |out: &str| ros_launch_manifest_model::PathContract {
+            output: vec![out.to_string()],
+            ..Default::default()
+        };
+        let mut c = model::Contracts::default();
+        c.event_chains
+            .insert("a.launch.xml/sys.horn".into(), chain("/horn_cmd"));
+        assert_eq!(chain_outputs(&c, "sys.horn"), vec!["/horn_cmd".to_string()]);
+        assert_eq!(chain_outputs(&c, "horn"), Vec::<String>::new());
+        c.event_chains
+            .insert("b.launch.xml/sys.horn".into(), chain("/other_horn"));
+        assert_eq!(chain_outputs(&c, "sys.horn"), Vec::<String>::new());
+        c.event_chains.insert("sys.horn".into(), chain("/bare"));
+        assert_eq!(chain_outputs(&c, "sys.horn"), vec!["/bare".to_string()]);
+    }
 
     /// The two constructors must agree: a model carrying the same facts as
     /// a manifest index yields the same view the engine rules read.
