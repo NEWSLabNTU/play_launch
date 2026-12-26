@@ -1925,9 +1925,14 @@ fn participant_probe_issues(config: Option<&Path>) -> (Vec<serde_json::Value>, s
         let mut load = std::process::Command::new("ros2");
         fixtures::apply_test_env(&mut load, &env);
         load.env("ROS_DOMAIN_ID", &domain);
+        // `--no-daemon`: each try discovers the container afresh. Through
+        // the ros2 daemon, whose node cache is per domain and can lag a
+        // container just started, a loaded host saw "Unable to find
+        // container node" for the whole wait.
         load.args([
             "component",
             "load",
+            "--no-daemon",
             "/pair/pair_container",
             "composition",
             "composition::Listener",
