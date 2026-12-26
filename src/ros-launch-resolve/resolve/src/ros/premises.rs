@@ -134,6 +134,13 @@ pub fn premises(
                 .into(),
         ),
         p(
+            "a run of a callback publishes at most one message on a topic",
+            Backing::Assumed,
+            "the analysis releases a subscriber once for each run of what publishes to it. A \
+             callback that publishes twice in a run releases it twice, and nothing counts that"
+                .into(),
+        ),
+        p(
             "no callback blocks or sleeps, except where the contract says so",
             Backing::Monitored,
             "a thread that gives up the CPU inside a callback is reported when interception is \

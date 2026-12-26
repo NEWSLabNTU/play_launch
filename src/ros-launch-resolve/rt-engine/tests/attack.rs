@@ -121,9 +121,10 @@ fn attack(
                     assert!(weakened || seen.most_work(window) <= most, "seed {seed}");
                 }
                 for ((v, seen), least) in bounds.iter().zip(seen.longest).zip(seen.shortest) {
-                    let Outcome::Bounded(bound) = v.outcome else {
+                    let Outcome::Bounded(window) = v.outcome else {
                         unreachable!()
                     };
+                    let bound = analysis.shorter(v).map_or(window, |run| run.end);
                     checked += 1;
                     over = over.max(seen.saturating_sub(bound));
                     close += usize::from(seen * 100 >= bound * 98);
@@ -345,10 +346,11 @@ fn charged(core: &Core, cost: Ns) -> Option<Vec<Ns>> {
                 also: vec![],
             })
             .collect();
-        let next: Option<Vec<Ns>> = analyse(&[loaded]).verdicts[0]
+        let analysis = analyse(&[loaded]);
+        let next: Option<Vec<Ns>> = analysis.verdicts[0]
             .iter()
             .map(|v| match v.outcome {
-                Outcome::Bounded(x) => Some(x),
+                Outcome::Bounded(x) => Some(analysis.shorter(v).map_or(x, |run| run.end)),
                 _ => None,
             })
             .collect();
@@ -400,4 +402,77 @@ fn the_wait_of_a_receiving_thread_is_inside_the_bound() {
         over > 0,
         "receiving threads that are not charged went unnoticed"
     );
+}
+
+/// A chain of three below a rare run that outlasts its period, in any order of
+/// priority: the first can fall behind, and its runs then follow each other
+/// while what they send waits or runs in between (#359).
+fn chain_that_falls_behind(r: &mut Random) -> Core {
+    let period = 40 + r.below(60);
+    let node = |name: &str, priority, cost, release| Thread {
+        name: name.into(),
+        priority,
+        dispatch: Dispatch::AnyOrder,
+        callbacks: vec![Callback {
+            name: name.into(),
+            cost: Fact::Known(cost),
+            best: None,
+            rank: 0,
+            releases: vec![release],
+        }],
+        missing: vec![],
+    };
+    let every = |period, jitter| Release::Every(Fact::Known(Arrival { period, jitter }));
+    let after = |callback: &str, r: &mut Random| Release::After {
+        callback: callback.into(),
+        transit: Fact::Known(r.below(3) * r.below(period / 2)),
+    };
+    let mut p = [1, 2, 3];
+    for i in 0..3 {
+        p.swap(i, r.below(3) as usize);
+    }
+    let jitter = r.below(2) * r.below(4 * period);
+    let cost = |r: &mut Random| 1 + r.below(period / 3);
+    let rare = (1 + r.below(3 * period), period * (12 + r.below(12)));
+    let mut threads = vec![
+        node("rare", 4, rare.0, every(rare.1, 0)),
+        node("first", p[0], cost(r), every(period, jitter)),
+        node("second", p[1], cost(r), after("first", r)),
+    ];
+    if r.below(2) == 0 {
+        threads.push(node("third", p[2], cost(r), after("second", r)));
+    }
+    Core {
+        threads,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn no_run_of_a_chain_that_falls_behind_ends_after_its_bound() {
+    let (mut checked, mut near, mut tighter) = (0, 0, 0);
+    for seed in 1..6_000 {
+        let mut r = Random::new(seed);
+        let core = chain_that_falls_behind(&mut r);
+        let analysis = analyse(std::slice::from_ref(&core));
+        for dense in [true, false] {
+            let seen = longest_responses(&core, Picks::Snapshot, dense, 12_000, &mut r);
+            for (v, seen) in analysis.verdicts[0].iter().zip(seen.longest) {
+                let Outcome::Bounded(window) = v.outcome else {
+                    continue;
+                };
+                let bound = analysis.shorter(v).map_or(window, |run| run.end);
+                assert!(
+                    seen <= bound,
+                    "seed {seed}: {} took {seen}, past {bound}: {core:?}",
+                    v.callback
+                );
+                checked += 1;
+                near += usize::from(seen * 50 >= bound * 49 && v.callback != "rare");
+                tighter += usize::from(bound < window);
+            }
+        }
+    }
+    eprintln!("{checked} checked, {near} within 2% of the bound, {tighter} below the window");
+    assert!(checked > 20_000 && near > 2_000 && tighter > 5_000);
 }

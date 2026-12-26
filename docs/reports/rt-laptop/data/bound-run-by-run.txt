@@ -1,0 +1,130 @@
+`just --set ros_distro jazzy --set bound_cpus 4,6 --set duration 120 bound` in
+examples/rt_av_demo, 2026-12-26, the laptop of docs/research/linux-rt-study.md,
+6.8.1-1069-realtime, tuned, no isolcpus, throttling on. Jazzy, Fast DDS on UDPv4. Host terms
+assumed. The more urgent node runs 20 ms at 2.7 Hz. With the calculation of #359.
+
+The recipe ends with an error: the lidar's timer callback gave up the CPU in a few of its runs,
+as it published, for about 40 us. The analysis takes it never to.
+
+the chain alone (5732 chains, ms)
+  detect  observed    8.23   analysed   14.60   ok
+  brake   observed    3.07   analysed   12.20   ok
+  chain   observed   11.29   analysed   26.80   ok
+with a more urgent node (5729 chains, ms)
+  detect  observed   30.38   analysed   59.50   ok
+  brake   observed   25.19   analysed   57.40   ok
+  chain   observed   33.44   analysed  116.90   ok
+the same run against an analysis without that node (5729 chains, ms)
+  detect  observed   30.38   analysed   14.60   EXCEEDED
+  brake   observed   25.19   analysed   12.20   EXCEEDED
+  chain   observed   33.44   analysed   26.80   EXCEEDED
+with a more urgent node: a premise broke, so the bound says nothing: /safety/lidar, timer: gave up the CPU, for up to 2.04 ms
+error: recipe `bound` failed with exit code 1
+
+== All five systems of `just mapper` with the same calculation, 120 s a rule
+
+
+system a: lidar 2 ms, detect 30 ms, plan 5 ms, ctrl 2 ms, on CPU 4
+chain_aware, 120 s, started 2026-12-26 18:27:12
+  lidar     FIFO 38 on CPU 4
+  detect    FIFO 39 on CPU 4
+  plan      FIFO 40 on CPU 4
+  ctrl      FIFO 37 on CPU 4
+  ctrl    limit  10 ms      8680 jobs   p50   2.050  p99  39.285  p99.9  39.430  max  39.472 ms   late 2170   never ran 2170   left out: first 10 s 800, last 1 s 87
+  chain   limit 200 ms      1082 jobs   p50  35.136  p99  35.193  p99.9  35.239  max  35.265 ms   late 0   never ran 0   left out: first 10 s 101, last 1 s 10
+response_time, 120 s, started 2026-12-26 18:29:15
+  lidar     FIFO 38 on CPU 4
+  detect    FIFO 37 on CPU 4
+  plan      FIFO 39 on CPU 4
+  ctrl      FIFO 40 on CPU 4
+  ctrl    limit  10 ms     10849 jobs   p50   2.046  p99   2.070  p99.9   2.076  max   2.095 ms   late 0   never ran 0   left out: first 10 s 1000, last 1 s 104
+  chain   limit 200 ms      1082 jobs   p50  43.205  p99  43.406  p99.9  43.423  max  43.429 ms   late 0   never ran 0   left out: first 10 s 101, last 1 s 10
+system a: missed 4340 with chain_aware, 0 with response_time
+
+system b: lidar 2 ms, detect 20 ms, plan 5 ms, ctrl 12 ms, on CPU 4
+deadline_monotonic, 120 s, started 2026-12-26 18:31:17
+  lidar     FIFO 40 on CPU 4
+  detect    FIFO 10 on CPU 4
+  plan      FIFO 10 on CPU 4
+  ctrl      FIFO 25 on CPU 4
+  ctrl    limit  60 ms      3580 jobs   p50  12.062  p99  14.119  p99.9  14.139  max  14.149 ms   late 0   never ran 0   left out: first 10 s 330, last 1 s 34
+  chain   limit  45 ms      1082 jobs   p50  43.036  p99  49.414  p99.9  49.501  max  49.531 ms   late 534   never ran 0   left out: first 10 s 100, last 1 s 10
+chain_aware, 120 s, started 2026-12-26 18:33:20
+  lidar     FIFO 38 on CPU 4
+  detect    FIFO 39 on CPU 4
+  plan      FIFO 40 on CPU 4
+  ctrl      FIFO 37 on CPU 4
+  ctrl    limit  60 ms      3577 jobs   p50  12.122  p99  39.290  p99.9  39.309  max  39.312 ms   late 0   never ran 0   left out: first 10 s 330, last 1 s 36
+  chain   limit  45 ms      1083 jobs   p50  25.122  p99  25.150  p99.9  25.153  max  25.153 ms   late 0   never ran 0   left out: first 10 s 101, last 1 s 11
+response_time, 120 s, started 2026-12-26 18:35:22
+  lidar     FIFO 40 on CPU 4
+  detect    FIFO 38 on CPU 4
+  plan      FIFO 39 on CPU 4
+  ctrl      FIFO 37 on CPU 4
+  ctrl    limit  60 ms      3578 jobs   p50  13.263  p99  39.401  p99.9  39.421  max  39.427 ms   late 0   never ran 0   left out: first 10 s 330, last 1 s 35
+  chain   limit  45 ms      1083 jobs   p50  25.128  p99  25.292  p99.9  25.298  max  25.300 ms   late 0   never ran 0   left out: first 10 s 100, last 1 s 10
+system b: missed 534 with deadline_monotonic, 0 with chain_aware, 0 with response_time
+
+system c: steer 4.5 ms, brake 4.5 ms, plan 15 ms, on CPU 4, 6
+chain_aware with one set of CPUs, 120 s, started 2026-12-26 18:37:24
+  steer     FIFO 40 on CPU 4,6
+  brake     FIFO 39 on CPU 4,6
+  plan      FIFO 38 on CPU 4,6
+  steer   limit  11 ms      9770 jobs   p50   4.520  p99   4.559  p99.9   4.570  max   4.973 ms   late 0   never ran 0   left out: first 10 s 900, last 1 s 96
+  brake   limit  12 ms      8366 jobs   p50   4.520  p99   4.560  p99.9   4.571  max   4.585 ms   late 0   never ran 0   left out: first 10 s 770, last 1 s 81
+  plan    limit  18 ms      5428 jobs   p50  18.199  p99  22.290  p99.9  22.303  max  22.899 ms   late 2823   never ran 0   left out: first 10 s 500, last 1 s 53
+response_time with CPUs of its own choice, 120 s, started 2026-12-26 18:39:27
+  steer     FIFO 40 on CPU 6
+  brake     FIFO 39 on CPU 6
+  plan      FIFO 38 on CPU 4
+  steer   limit  11 ms      9766 jobs   p50   4.551  p99   4.565  p99.9   4.573  max   4.584 ms   late 0   never ran 0   left out: first 10 s 900, last 1 s 94
+  brake   limit  12 ms      8363 jobs   p50   8.024  p99   9.088  p99.9   9.159  max   9.178 ms   late 0   never ran 0   left out: first 10 s 767, last 1 s 80
+  plan    limit  18 ms      5426 jobs   p50  15.066  p99  15.081  p99.9  15.087  max  15.093 ms   late 0   never ran 0   left out: first 10 s 500, last 1 s 52
+system c: missed 2823 with chain_aware with one set of CPUs, 0 with response_time with CPUs of its own choice
+
+system d: left 2 ms, right 2 ms, see_left 40 ms, see_right 40 ms, plan 15 ms, ctrl 2 ms, on CPU 4, 6, 8
+chain_aware with CPUs by hand, 120 s, started 2026-12-26 18:41:29
+  left      FIFO 39 on CPU 4
+  right     FIFO 37 on CPU 4
+  see_left  FIFO 40 on CPU 4
+  see_right FIFO 38 on CPU 4
+  plan      FIFO 35 on CPU 6
+  ctrl      FIFO 36 on CPU 8
+  left    limit  65 ms      1083 jobs   p50  40.113  p99  40.140  p99.9  40.175  max  40.221 ms   late 0   never ran 0   left out: first 10 s 100, last 1 s 10
+  right   limit  65 ms       975 jobs   p50  40.148  p99  82.459  p99.9  82.658  max  82.658 ms   late 432   never ran 0   left out: first 10 s 90, last 1 s 9
+  plan    limit  60 ms      1085 jobs   p50  15.067  p99  15.082  p99.9  15.090  max  15.094 ms   late 0   never ran 0   left out: first 10 s 100, last 1 s 10
+  ctrl    limit  10 ms     10850 jobs   p50   2.047  p99   2.058  p99.9   2.067  max   2.073 ms   late 0   never ran 0   left out: first 10 s 1000, last 1 s 103
+response_time with CPUs by hand, 120 s, started 2026-12-26 18:43:32
+  left      FIFO 39 on CPU 4
+  right     FIFO 40 on CPU 4
+  see_left  FIFO 37 on CPU 4
+  see_right FIFO 38 on CPU 4
+  plan      FIFO 35 on CPU 6
+  ctrl      FIFO 36 on CPU 8
+  left    limit  65 ms      1081 jobs   p50  73.131  p99  82.540  p99.9  82.549  max  82.551 ms   late 541   never ran 0   left out: first 10 s 100, last 1 s 10
+  right   limit  65 ms       974 jobs   p50  40.166  p99  42.208  p99.9  42.216  max  42.216 ms   late 0   never ran 0   left out: first 10 s 90, last 1 s 9
+  plan    limit  60 ms      1083 jobs   p50  15.067  p99  15.074  p99.9  15.076  max  15.081 ms   late 0   never ran 0   left out: first 10 s 100, last 1 s 10
+  ctrl    limit  10 ms     10844 jobs   p50   2.048  p99   2.060  p99.9   2.065  max   2.071 ms   late 0   never ran 0   left out: first 10 s 1000, last 1 s 105
+response_time with CPUs of its own choice, 120 s, started 2026-12-26 18:45:34
+  left      FIFO 39 on CPU 8
+  right     FIFO 37 on CPU 8
+  see_left  FIFO 39 on CPU 6
+  see_right FIFO 39 on CPU 4
+  plan      FIFO 40 on CPU 4
+  ctrl      FIFO 40 on CPU 6
+  left    limit  65 ms      1082 jobs   p50  50.197  p99  50.364  p99.9  50.380  max  50.385 ms   late 0   never ran 0   left out: first 10 s 100, last 1 s 11
+  right   limit  65 ms       975 jobs   p50  44.996  p99  55.304  p99.9  55.330  max  55.330 ms   late 0   never ran 0   left out: first 10 s 91, last 1 s 9
+  plan    limit  60 ms      1084 jobs   p50  15.063  p99  15.076  p99.9  15.082  max  15.083 ms   late 0   never ran 0   left out: first 10 s 100, last 1 s 10
+  ctrl    limit  10 ms     10833 jobs   p50   2.016  p99   2.059  p99.9   2.065  max   2.068 ms   late 0   never ran 0   left out: first 10 s 1000, last 1 s 108
+system d: missed 432 with chain_aware with CPUs by hand, 541 with response_time with CPUs by hand, 0 with response_time with CPUs of its own choice
+
+system e: steer 3 ms, brake 3 ms, plan 9 ms, on CPU 4, 6
+chain_aware with one set of CPUs, 120 s, started 2026-12-26 18:47:37
+  steer     FIFO 40 on CPU 4,6
+  brake     FIFO 39 on CPU 4,6
+  plan      FIFO 38 on CPU 4,6
+  steer   limit  11 ms      9777 jobs   p50   3.048  p99   3.066  p99.9   3.070  max   3.080 ms   late 0   never ran 0   left out: first 10 s 900, last 1 s 96
+  brake   limit  12 ms      8359 jobs   p50   3.048  p99   3.067  p99.9   3.073  max   3.084 ms   late 0   never ran 0   left out: first 10 s 771, last 1 s 81
+  plan    limit  19 ms      5426 jobs   p50   9.082  p99  12.064  p99.9  12.071  max  12.080 ms   late 0   never ran 0   left out: first 10 s 500, last 1 s 53
+system e: missed 0 with chain_aware with one set of CPUs
+
