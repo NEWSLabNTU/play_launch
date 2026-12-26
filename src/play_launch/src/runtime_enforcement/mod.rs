@@ -3999,12 +3999,15 @@ impl RuleEngine {
     /// measured on carried stamps alone is judged (`loop-latency-runtime`).
     fn emit_creation(&mut self, f: creation::Finding, ts: u64) {
         match f {
-            creation::Finding::Violation { ep_ref, message } => self.emit(
+            // Decided at the event that breaks the count (a creation over
+            // it, or the first spin under it): that is the breach (#32).
+            creation::Finding::Violation { ep_ref, message } => self.emit_breach(
                 "endpoint-count-runtime".to_string(),
                 Severity::Error,
                 ep_ref,
                 message,
                 ts,
+                Some(ts),
             ),
             creation::Finding::Unverified { node, message } => {
                 let key = ("endpoint-count-unverified".to_string(), node);
@@ -9872,6 +9875,136 @@ mod tests {
         played
     }
 
+    /// A K36 creations trace (rlm `TraceCheck::Creations`), replayed:
+    /// `created_at_ms` creations of the subscriber `/s/in`, and its node's
+    /// first spin. Returns whether the count was left unverified.
+    fn creations_played(
+        count: u32,
+        deferred: bool,
+        created_at_ms: &[u64],
+        first_spin_ms: Option<u64>,
+        tag: &str,
+        cadence: Option<u64>,
+    ) -> (Played, bool) {
+        use crate::interception::EventKind::{EndpointOwner, FirstSpin, SubscriptionInit};
+        let mut v = sub_view(transmission(None, None), false);
+        v.creation
+            .insert("/s/in".into(), view::Creation { count, deferred });
+        let (mut re, tmp) = trace_engine(v, tag);
+        let mut acts = Vec::new();
+        for (k, &t) in created_at_ms.iter().enumerate() {
+            let handle = 9 + k as u64;
+            let mut owner = ev(EndpointOwner, "/s", handle, t, 0);
+            owner.topic_hash = fnv1a(b"/s");
+            acts.push((t * 1_000_000, Act::Observe(owner)));
+            acts.push((
+                t * 1_000_000,
+                Act::Observe(ev(SubscriptionInit, "/t", handle, t, 0)),
+            ));
+        }
+        if let Some(t) = first_spin_ms {
+            let mut spin = ev(FirstSpin, "/s", 0, t, 0);
+            spin.topic_hash = fnv1a(b"/s");
+            acts.push((t * 1_000_000, Act::Observe(spin)));
+        }
+        acts.sort_by_key(|(at, _)| *at);
+        let last = created_at_ms
+            .iter()
+            .copied()
+            .chain(first_spin_ms)
+            .max()
+            .unwrap_or(0);
+        let end = (last + 100) * 1_000_000;
+        let mut played = play(&mut re, &tmp, acts, Close::Finish(end), cadence);
+        re.judge_unspun(end);
+        let before = played.known.len();
+        re.flush();
+        let all = std::fs::read_to_string(tmp.join("runtime_violations.jsonl")).unwrap_or_default();
+        for line in all.lines().skip(before) {
+            played
+                .known
+                .push((serde_json::from_str(line).unwrap_or_default(), end));
+        }
+        played.out = all;
+        let unverified = re
+            .seen
+            .keys()
+            .any(|(r, _)| r == "endpoint-count-unverified");
+        let _ = std::fs::remove_dir_all(&tmp);
+        (played, unverified)
+    }
+
+    /// A K52 call trace (rlm `TraceCheck::CallTimeout`) replayed through the
+    /// engine's `on-timeout-runtime`: the client's sends and the responses
+    /// it takes (each paired with the latest send before it), and the
+    /// reaction chain's output publishes on `/stop`. `None` where the trace
+    /// needs what the engine does not take from a trace: outputs that carry
+    /// provenance (`traced_ms`).
+    #[allow(clippy::too_many_arguments)]
+    fn call_timeout_played(
+        timeout_ms: f64,
+        attempts: u32,
+        backoff_ms: f64,
+        reaction: &ros_launch_manifest_check::conformance::CallReaction,
+        route_ms: Option<f64>,
+        sends_ms: &[u64],
+        responses_ms: &[u64],
+        outputs_ms: &[u64],
+        traced_ms: &[u64],
+        end_ms: u64,
+        tag: &str,
+        cadence: Option<u64>,
+    ) -> Option<Played> {
+        use crate::interception::EventKind::{
+            Publish, ServiceRequestSent as Sent, ServiceResponseTaken as Got,
+        };
+        if !traced_ms.is_empty() {
+            return None;
+        }
+        let mut view = call_view();
+        view.srv_max_response_ms.clear();
+        view.cli_on_timeout.insert(
+            "/c/cli".into(),
+            call_timeout::OnTimeoutWatch {
+                timeout_ms,
+                attempts,
+                backoff_ms,
+                reaction: reaction.clone(),
+                route_ms,
+                outputs: vec!["/stop".into()],
+            },
+        );
+        view.topics
+            .insert("/stop".into(), view::TopicView::default());
+        let (mut re, tmp) = trace_engine(view, tag);
+        let mut acts = Vec::new();
+        for (k, &t) in sends_ms.iter().enumerate() {
+            acts.push((
+                t * 1_000_000,
+                Act::Observe(sev(Sent, 4, k as u64 + 1, 0, t)),
+            ));
+        }
+        for &t in responses_ms {
+            let seq = sends_ms.iter().filter(|&&s| s <= t).count() as u64;
+            acts.push((t * 1_000_000, Act::Observe(sev(Got, 4, seq, 0, t))));
+        }
+        for &t in outputs_ms {
+            let mut e = sev(Publish, 7, 0, 0, t);
+            e.topic_hash = fnv1a(b"/stop");
+            acts.push((t * 1_000_000, Act::Observe(e)));
+        }
+        acts.sort_by_key(|(at, _)| *at);
+        let played = play(
+            &mut re,
+            &tmp,
+            acts,
+            Close::Finish(end_ms * 1_000_000),
+            cadence,
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+        Some(played)
+    }
+
     /// The shared trace table's point 3 (play_launch #32,
     /// `docs/design/runtime-check-definitions.md` section 4): each rlm case
     /// that states its breach, replayed at a sweep every `cadence` ns, is
@@ -9881,6 +10014,13 @@ mod tests {
     /// replay does not cover yet, by family.
     fn detection_delays(cadence: u64) -> (Vec<String>, usize, Vec<String>) {
         use ros_launch_manifest_check::conformance::{TraceCheck, trace_cases};
+        // Cases the engine does not yet judge as rlm does, each with its
+        // issue. Such a case must still fail; once it passes, its entry goes.
+        const KNOWN_GAPS: &[(&str, u32)] = &[
+            // The engine passes no release jitter, so a late retry is
+            // unverified, never violated.
+            ("k52-retry-late", 346),
+        ];
         let mut failures = Vec::new();
         let mut checked = 0;
         let mut not_checked = Vec::new();
@@ -9982,6 +10122,59 @@ mod tests {
                         Some(cadence),
                     ),
                 ),
+                TraceCheck::Creations {
+                    count,
+                    deferred,
+                    created_at_ms,
+                    first_spin_ms,
+                    ..
+                } => (
+                    "endpoint-count-runtime",
+                    creations_played(
+                        *count,
+                        *deferred,
+                        created_at_ms,
+                        *first_spin_ms,
+                        &tag,
+                        Some(cadence),
+                    )
+                    .0,
+                ),
+                TraceCheck::CallTimeout {
+                    timeout_ms,
+                    attempts,
+                    backoff_ms,
+                    reaction,
+                    sends_ms,
+                    responses_ms,
+                    outputs_ms,
+                    traced_ms,
+                    route_ms,
+                    end_ms,
+                    ..
+                } => match call_timeout_played(
+                    *timeout_ms,
+                    *attempts,
+                    *backoff_ms,
+                    reaction,
+                    *route_ms,
+                    sends_ms,
+                    responses_ms,
+                    outputs_ms,
+                    traced_ms,
+                    *end_ms,
+                    &tag,
+                    Some(cadence),
+                ) {
+                    Some(p) => ("on-timeout-runtime", p),
+                    None => {
+                        not_checked.push(format!(
+                            "{} (CallTimeout with traced outputs)",
+                            case.dir.file_name().unwrap_or_default().display()
+                        ));
+                        continue;
+                    }
+                },
                 other => {
                     let family = format!("{other:?}");
                     not_checked.push(format!(
@@ -9998,6 +10191,18 @@ mod tests {
                 v["rule_id"].as_str().is_some_and(|r| r.starts_with(rule))
                     && v["breach_ns"].as_u64() == Some(want_ns)
             });
+            let name = case.dir.file_name().unwrap_or_default().to_string_lossy();
+            if let Some((_, issue)) = KNOWN_GAPS.iter().find(|(n, _)| *n == name) {
+                if first.is_some() {
+                    failures.push(format!(
+                        "{name} now gives rlm's breach: #{issue} is fixed, so remove its \
+                         KNOWN_GAPS entry"
+                    ));
+                } else {
+                    not_checked.push(format!("{name} (engine gap #{issue})"));
+                }
+                continue;
+            }
             let Some((v, known_ns)) = first else {
                 failures.push(format!(
                     "[{}] {}: no {rule} carries rlm's breach at {want_ms} ms (the breach \
@@ -10085,9 +10290,29 @@ mod tests {
             let tag = format!("conf{i}");
             LAST_VIOLATIONS.with(|l| l.borrow_mut().clear());
             let got = match &case.check {
-                TraceCheck::Creations { .. } => {
-                    not_realized.push(case.dir.display().to_string());
-                    continue;
+                TraceCheck::Creations {
+                    count,
+                    deferred,
+                    created_at_ms,
+                    first_spin_ms,
+                    ..
+                } => {
+                    let (played, unverified) = creations_played(
+                        *count,
+                        *deferred,
+                        created_at_ms,
+                        *first_spin_ms,
+                        &tag,
+                        None,
+                    );
+                    LAST_VIOLATIONS.with(|l| l.borrow_mut().clone_from(&played.out));
+                    if played.out.contains("endpoint-count-runtime") {
+                        Verdict::Violated
+                    } else if unverified {
+                        Verdict::Unverified
+                    } else {
+                        Verdict::Holds
+                    }
                 }
                 TraceCheck::SourceLatencyExternal {
                     source_latency_ms,
@@ -10354,6 +10579,7 @@ mod tests {
                 TraceCheck::MinRate { .. } => "rate-hierarchy-runtime",
                 TraceCheck::SubMinRate { .. } => "sub-rate-runtime",
                 TraceCheck::Miss { .. } => "miss-",
+                TraceCheck::Creations { .. } => "endpoint-count-runtime",
                 _ => continue,
             };
             if let Some(want) = case.breach_ms {
