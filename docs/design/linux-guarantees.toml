@@ -722,15 +722,19 @@ title = "A crash takes down no node outside its own process"
 status = "n/a"
 [property.static]
 status = "partial"
-note = "Nodes the contract requires to be independent but that share a process are reported, for the container mode given to the check."
+note = "Nodes the contract requires to be independent but that share a process are reported, for the container mode and the `container.isolation` policy given to the check (`--config`)."
 evidence = [
   { kind = "rule", ref = "independence-violated" },
   { kind = "rule", ref = "interference-shared-process" },
 ]
 [property.runtime]
 status = "partial"
-note = "Plain nodes, and composables under `--container-mode isolated`, each have a process. Under the default `observable`, the composables of one container share a process and a crash takes all of them."
-evidence = [{ kind = "test", ref = "test_crash_detection" }]
+note = "Plain nodes, composables under `--container-mode isolated`, and the composables `container.isolation` names each have a process; the other composables of a container share its process, and a crash there takes all of them. With delegated cgroups an isolated composable also has its own cgroup leaf, so its memory limit kills it alone; without delegation a memory kill is the kernel's choice, as before."
+evidence = [
+  { kind = "test", ref = "test_crash_detection" },
+  { kind = "test", ref = "container_isolation_gives_one_composable_a_process" },
+  { kind = "test", ref = "an_oom_in_an_isolated_composables_leaf_is_its_alone" },
+]
 [property.monitor]
 status = "partial"
 note = "Exits, crash loops and members that stay down are reported. A composable that hangs without exiting is seen only through its silent topics."

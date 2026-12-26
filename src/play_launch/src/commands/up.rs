@@ -1069,12 +1069,20 @@ pub(crate) async fn play(
     }
 
     // Prepare LoadNode request execution contexts
-    let ComposableNodeContextSet { load_node_contexts } =
-        prepare_composable_node_contexts_from_model(
-            &system_model,
-            &load_node_log_dir,
-            &composable_processes,
-        )?;
+    let ComposableNodeContextSet {
+        mut load_node_contexts,
+    } = prepare_composable_node_contexts_from_model(
+        &system_model,
+        &load_node_log_dir,
+        &composable_processes,
+    )?;
+    // #49: each isolated composable's own cgroup leaf, beside its container.
+    crate::execution::isolation::composable_leaves(
+        &container_contexts,
+        &mut load_node_contexts,
+        &composable_processes,
+        cgroup_limits.as_ref(),
+    );
 
     // Phase 36.7: write the topic-FQN allowlist file when
     // `--block-unauthorized-endpoints` is set. Children's

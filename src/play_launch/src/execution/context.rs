@@ -324,6 +324,12 @@ pub fn prepare_composable_output_dir(owner: &str, name: &str, output_dir: &Path)
 /// container.
 pub struct NodeContainerContext {
     pub node_context: NodeContext,
+    /// #49: the container's own cgroup when it forks composables into leaves
+    /// of their own (`containers/<c>/`). The container itself runs in its
+    /// `.container` leaf, which `node_context.cgroup` names; each isolated
+    /// composable gets a sibling leaf (`isolation::composable_leaves`).
+    /// `None` without grouping, or for a container that forks nothing.
+    pub children_group: Option<PathBuf>,
 }
 
 /// Essential data for a process execution.
@@ -712,6 +718,29 @@ pub fn prepare_container_contexts_from_model(
         let metadata_path = output_dir.join("metadata.json");
         fs::write(metadata_path, serde_json::to_string_pretty(&metadata)?)?;
 
+        let mut cgroup = member_cgroup(
+            cgroups,
+            super::cgroup::GroupKind::Container,
+            dir_name,
+            fqn,
+            limits,
+        );
+        // #49: a container that forks composables is split: it runs in a
+        // leaf of its group, beside a leaf per isolated composable, so an
+        // OOM in one composable's limit is that composable's alone. The
+        // group's limits (applied above) still bound the whole set.
+        let mut children_group = None;
+        let (forks, _) = super::isolation::container_boundaries(system_model, fqn, processes);
+        if forks
+            && let Some(tree) = cgroups
+            && cgroup.is_some()
+            && let Some(group) = tree.group_for(super::cgroup::GroupKind::Container, dir_name)
+            && let Some(leaf) = super::cgroup::CgroupTree::split_for_children(&group)
+        {
+            cgroup = super::cgroup::CgroupHandle::new(&leaf);
+            children_group = Some(group);
+        }
+
         container_contexts.push(NodeContainerContext {
             node_context: NodeContext {
                 screen,
@@ -719,14 +748,9 @@ pub fn prepare_container_contexts_from_model(
                 cmdline,
                 output_dir,
                 model_fqn: Some((*fqn).clone()),
-                cgroup: member_cgroup(
-                    cgroups,
-                    super::cgroup::GroupKind::Container,
-                    dir_name,
-                    fqn,
-                    limits,
-                ),
+                cgroup,
             },
+            children_group,
         });
     }
 

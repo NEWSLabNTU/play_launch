@@ -237,6 +237,49 @@ impl CgroupTree {
         }
     }
 
+    /// Split a container's group so it can hold leaves (#49): create its
+    /// `.container` leaf, where the container runs, and enable the
+    /// controllers for the group's children. Called before anything joins
+    /// the group, since a group holding processes cannot enable controllers
+    /// for children (cgroup v2's no-internal-processes rule). The tree is
+    /// then three deep, and each level is enabled from its parent, as
+    /// `group_for` does for the second. `None`: the container runs in the
+    /// group unsplit, as before.
+    pub fn split_for_children(group: &Path) -> Option<PathBuf> {
+        let leaf = group.join(CONTAINER_LEAF);
+        if let Err(e) = std::fs::create_dir_all(&leaf) {
+            debug!("cgroups: cannot create {}: {e}", leaf.display());
+            return None;
+        }
+        let parent = group.parent()?;
+        let controllers = std::fs::read_to_string(parent.join("cgroup.subtree_control"))
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(|c| format!("+{c}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if let Err(e) = std::fs::write(group.join("cgroup.subtree_control"), &controllers) {
+            debug!(
+                "cgroups: cannot enable {controllers} for {}'s leaves: {e}",
+                group.display()
+            );
+        }
+        Some(leaf)
+    }
+
+    /// The leaf for one isolated composable under a split container group
+    /// (#49), created now; the container's fork path joins it before exec.
+    pub fn composable_leaf(group: &Path, dir_name: &str) -> Option<PathBuf> {
+        let leaf = group.join(sanitize(dir_name));
+        match std::fs::create_dir_all(&leaf) {
+            Ok(()) => Some(leaf),
+            Err(e) => {
+                debug!("cgroups: cannot create {}: {e}", leaf.display());
+                None
+            }
+        }
+    }
+
     /// The group's current memory charge, in bytes.
     ///
     /// This is the number that summing per-process RSS gets wrong: shared pages
@@ -279,6 +322,12 @@ impl CgroupTree {
         let group = PathBuf::from(CGROUP_ROOT).join(rel.trim_start_matches('/'));
         if !group.starts_with(root) || group == root {
             return None;
+        }
+        // A split container (#49) runs in its `.container` leaf; the
+        // container's figure is its group's, which counts the composables it
+        // forked into leaves beside it, as it did unsplit.
+        if group.file_name().is_some_and(|n| n == CONTAINER_LEAF) {
+            return group.parent().map(Path::to_path_buf);
         }
         Some(group)
     }
@@ -370,6 +419,22 @@ impl CgroupTree {
                 } else {
                     info!("cgroups: {} {}: {}", kind.dir(), name, ev.summary());
                 }
+                // A split container's leaves (#49): which of its composables,
+                // or the container itself, the events were in.
+                for leaf in std::fs::read_dir(&path).into_iter().flatten().flatten() {
+                    let Some(ev) = leaf
+                        .path()
+                        .is_dir()
+                        .then(|| MemoryEvents::read(&leaf.path()))
+                        .flatten()
+                    else {
+                        continue;
+                    };
+                    if !ev.is_quiet() {
+                        let leaf_name = leaf.file_name().to_string_lossy().to_string();
+                        info!("cgroups: {} {name}/{leaf_name}: {}", kind.dir(), ev.summary());
+                    }
+                }
             }
         }
     }
@@ -384,6 +449,14 @@ impl CgroupTree {
             let parent = self.root.join(kind.dir());
             if let Ok(entries) = std::fs::read_dir(&parent) {
                 for entry in entries.flatten() {
+                    // A split container's leaves first (#49).
+                    if let Ok(leaves) = std::fs::read_dir(entry.path()) {
+                        for leaf in leaves.flatten() {
+                            if leaf.path().is_dir() {
+                                let _ = std::fs::remove_dir(leaf.path());
+                            }
+                        }
+                    }
                     let _ = std::fs::remove_dir(entry.path());
                 }
             }
@@ -623,6 +696,10 @@ impl MemoryEvents {
         parts.join(", ")
     }
 }
+
+/// The leaf a split container runs in (#49). A member's name is sanitized of
+/// leading dots, so no composable's leaf can take this name.
+pub const CONTAINER_LEAF: &str = ".container";
 
 /// A cgroup path prepared for use after `fork()`.
 ///

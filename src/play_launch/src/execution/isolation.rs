@@ -153,6 +153,62 @@ fn resolve_container<'a>(containers: &[&'a str], target: &str) -> Option<&'a str
         .copied()
 }
 
+/// The extra argument naming the cgroup leaf a composable's process starts
+/// in, read by `play_launch_container`'s fork path.
+pub const CGROUP_ARG: &str = "play_launch.cgroup";
+
+/// Give each isolated composable a cgroup leaf of its own under its split
+/// container's group (#49), with the limits `cgroups.limits` gives its FQN,
+/// and name it in the composable's load (`play_launch.cgroup`). A container
+/// that is not split (no grouping, or one that forks nothing) gives its
+/// composables none: they join the container's group, as before.
+pub fn composable_leaves(
+    containers: &[crate::execution::context::NodeContainerContext],
+    loads: &mut [crate::execution::context::ComposableNodeContext],
+    processes: &ComposableProcesses,
+    limits: Option<&crate::execution::cgroup::LimitRules>,
+) {
+    let keys: Vec<&str> = containers
+        .iter()
+        .filter_map(|c| c.node_context.model_fqn.as_deref())
+        .collect();
+    for load in loads.iter_mut() {
+        let Some(fqn) = load.model_fqn.clone() else {
+            continue;
+        };
+        if !processes.own_process(&fqn) {
+            continue;
+        }
+        let Some(group) = resolve_container(&keys, &load.record.target_container_name)
+            .and_then(|key| {
+                containers
+                    .iter()
+                    .find(|c| c.node_context.model_fqn.as_deref() == Some(key))
+            })
+            .and_then(|c| c.children_group.as_ref())
+        else {
+            continue;
+        };
+        let Some(leaf) = crate::execution::cgroup::CgroupTree::composable_leaf(group, &fqn) else {
+            continue;
+        };
+        if let Some(rules) = limits {
+            let l = rules.for_member(&fqn);
+            if !l.is_empty() {
+                let applied = l.apply(&leaf);
+                if applied.is_empty() {
+                    tracing::warn!("cgroups: no limit could be set for {fqn}");
+                } else {
+                    tracing::info!("cgroups: {fqn}: {}", applied.join(", "));
+                }
+            }
+        }
+        load.record
+            .extra_args
+            .insert(CGROUP_ARG.to_string(), leaf.to_string_lossy().into_owned());
+    }
+}
+
 /// Whether the container a composable targets (relative or absolute, as
 /// written) forks composables under `processes`: then it runs the isolated
 /// manager, whose executor is not the ranked one, for its thread

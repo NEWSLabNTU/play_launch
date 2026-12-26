@@ -335,6 +335,24 @@ A clean failure you can see beats a quiet one you cannot.
 Note this is about **memory** only. A segfault is still contained to one process
 either way; no cgroup setting changes that.
 
+### A container with isolated composables
+
+A container that forks composables (`--container-mode isolated`, or the ones
+`container.isolation` names) is split into leaves:
+
+```
+container/<c>/              the limits a cgroups.limits rule gives the container
+            ├── .container  the container and its thread composables
+            └── _<fqn>      one leaf per forked composable, with its own rule's limits
+```
+
+A rule whose `match` names a forked composable limits its leaf, so that
+composable's memory limit kills it alone, and its siblings and container keep
+running. An `oom_group: true` on the container's own rule still kills the whole
+set when the container's total limit is reached: that is the fault unit you
+asked for. Memory figures for the container (`metrics.csv`, the web UI) are read
+at `container/<c>/`, the container together with what it forked.
+
 ### What it reports
 
 At shutdown, any group whose memory counters moved is named — and only those,

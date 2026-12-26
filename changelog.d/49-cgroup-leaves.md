@@ -1,0 +1,1 @@
+- **Added:** with delegated cgroups, a container that forks composables is split into leaves: the container and its thread composables run in `container/<c>/.container`, and each forked composable in a leaf of its own, which a `cgroups.limits` rule naming it limits. A forked composable's memory limit then kills it alone; the container's own rule still bounds the whole set (#49).

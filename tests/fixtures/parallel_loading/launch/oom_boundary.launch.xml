@@ -1,0 +1,18 @@
+<launch>
+  <!-- play_launch #49: the cgroup leaves. A run's container.isolation gives
+       process_talker a process of its own, and its cgroups.limits a memory
+       limit far below what an rclcpp process needs, so the kernel kills it
+       for running out of memory in its own leaf. The talker and listener
+       loaded as threads, and the container, must outlive it. -->
+  <node_container pkg="play_launch_container" exec="component_container"
+                  name="oom_container" namespace="">
+    <composable_node pkg="composition" plugin="composition::Talker"
+                     name="thread_talker" namespace=""/>
+    <composable_node pkg="composition" plugin="composition::Listener"
+                     name="thread_listener" namespace=""/>
+    <composable_node pkg="composition" plugin="composition::Talker"
+                     name="process_talker" namespace="">
+      <remap from="chatter" to="other_chatter"/>
+    </composable_node>
+  </node_container>
+</launch>
