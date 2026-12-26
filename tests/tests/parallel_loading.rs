@@ -651,6 +651,20 @@ fn container_isolation_gives_one_composable_a_process() {
     );
 }
 
+/// play_launch #49: the same, where the launch file names
+/// `component_container_isolated`. Under `observable` that container gets
+/// `--dedicated-executors`, which the isolated manager refuses beside
+/// `--isolated`; a container that forks is started without it.
+#[test]
+fn container_isolation_starts_a_dedicated_executor_container() {
+    assert_one_composable_forked(
+        "policy_dedicated",
+        "dedicated_container",
+        "observable",
+        Some("container:\n  isolation:\n    isolate: [\"/process_slow\"]\n"),
+    );
+}
+
 /// Run `launch/<fixture>.launch.xml` under `mode` (and `config`, written to
 /// the work directory) and check that in `container` the SlowLoader alone
 /// was forked while the talker and listener ran as threads throughout its

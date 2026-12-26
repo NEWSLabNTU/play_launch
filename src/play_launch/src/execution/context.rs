@@ -617,17 +617,29 @@ pub fn prepare_container_contexts_from_model(
                 // one thread instead, and a starved NVENC encoder beside a
                 // ZED X emitted frames twice (#0082). `isolated` and
                 // `clone-vm` already run each component on its own.
-                if record.executable == "component_container_isolated"
-                    && container_mode == ContainerMode::Observable
-                {
-                    args.push("--dedicated-executors".to_string());
-                }
                 // #49: a container forks a composable when the policy gives
                 // one of its composables a process of its own; where it
                 // holds threads too, a load without a boundary of its own is
                 // a thread (each load names its boundary anyway).
                 let (forks, mixed) =
                     super::isolation::container_boundaries(system_model, fqn, processes);
+                if record.executable == "component_container_isolated"
+                    && container_mode == ContainerMode::Observable
+                {
+                    if forks {
+                        // The isolated manager cannot also give each thread
+                        // composable an executor of its own (the container
+                        // refuses the pair): its forked composables have
+                        // one, its threads share the container's.
+                        warn!(
+                            "{fqn}: component_container_isolated gives each component an \
+                             executor of its own; with container.isolation forking some of \
+                             them, its thread composables share one executor instead"
+                        );
+                    } else {
+                        args.push("--dedicated-executors".to_string());
+                    }
+                }
                 if forks {
                     args.push("--isolated".to_string());
                 }
@@ -780,9 +792,12 @@ pub fn prepare_composable_node_contexts_from_model(
             log_level: None,
             remaps,
             params,
+            // A model built under a per-composable policy records each
+            // boundary (#49); the run's own answer replaces it.
             extra_args: inst
                 .extra_args
                 .iter()
+                .filter(|(k, _)| k.as_str() != super::isolation::BOUNDARY_ARG)
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .chain(super::isolation::boundary_arg(fqn, processes))
                 .collect(),

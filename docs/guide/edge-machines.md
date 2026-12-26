@@ -80,6 +80,19 @@ same file (`--config`), so their per-process findings (`independence`,
 `interference-shared-process`, the scheduler's executors) are about the
 processes the run creates. `stock` containers take no policy.
 
+The globs match the composable's name in the resolved model, the name
+`play_launch context <model> --tree` prints. For a composable the launch file
+names, that is its ROS name (`/perception/lidar/centerpoint`); for one it does
+not name, it is the plugin's executable with a number (`/sensing/imu/imu_corrector_node-1`),
+not the name it registers in `ros2 node list`. A `*` matches across `/` as
+well (`/perception/*` takes `/perception/lidar/centerpoint`).
+
+A model written by `resolve --config` records each composable's boundary, and
+`up <model>` spawns it that way without a configuration of its own; `up` with
+a `container.isolation` of its own uses that, and names the composables it
+moves. `play_launch_container` from an older release cannot take a boundary
+per composable and forks every one; play_launch says so when it starts one.
+
 play_launch reports the cost when a launch would fork more than four processes
 per core, so the trade is visible rather than implicit:
 

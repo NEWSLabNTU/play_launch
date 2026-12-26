@@ -168,5 +168,24 @@ mod tests {
         );
         assert_eq!(delivered(&model(false), false), None, "one end without it");
         assert_eq!(delivered(&model(true), true), None, "isolated");
+        // #49: the listener alone in a process of its own goes through rcl;
+        // a policy naming neither end keeps the delivery in process.
+        let only = |own: &'static str| {
+            let m = model(true);
+            let w = |t: &str| m.structure.topics.get(t).cloned().unwrap_or_default();
+            input_delivered_in_process(
+                &["/ipc/chatter".to_string()],
+                |t| w(t).publishers,
+                |t| w(t).subscribers,
+                &composables(
+                    &m,
+                    &crate::ros::composable_processes::ComposableProcesses::Only(
+                        std::sync::Arc::new(move |n: &str| n == own),
+                    ),
+                ),
+            )
+        };
+        assert_eq!(only("/ipc/listener"), None, "listener in its own process");
+        assert!(only("/elsewhere").is_some(), "neither end named");
     }
 }

@@ -291,6 +291,18 @@ contracts:
     }
 
     fn found(server: &str, cli: &str, isolated: bool) -> Vec<Found> {
+        found_with(
+            server,
+            cli,
+            crate::ros::composable_processes::ComposableProcesses::from_mode(isolated),
+        )
+    }
+
+    fn found_with(
+        server: &str,
+        cli: &str,
+        processes: crate::ros::composable_processes::ComposableProcesses,
+    ) -> Vec<Found> {
         let model =
             SystemModel::from_yaml_str(&MODEL.replace("SERVER", server).replace("CLI", cli))
                 .unwrap();
@@ -300,11 +312,7 @@ contracts:
             ("/map", at(20, 3)),
             ("/box", at(50, 3)),
         ];
-        find(
-            &model,
-            &levels.into(),
-            &crate::ros::composable_processes::ComposableProcesses::from_mode(isolated),
-        )
+        find(&model, &levels.into(), &processes)
     }
 
     fn one(server: &str, cli: &str) -> String {
@@ -343,5 +351,15 @@ contracts:
         assert_eq!(found("/box/get", blocking, false), []);
         let f = found("/in_box/get", blocking, true);
         assert!(f[0].message().contains("not real-time"), "{f:?}");
+        // #49: /in_box alone in a process of its own is as under isolated;
+        // a policy naming another composable leaves it on the box's thread.
+        let only = |own: &'static str| {
+            crate::ros::composable_processes::ComposableProcesses::Only(std::sync::Arc::new(
+                move |n: &str| n == own,
+            ))
+        };
+        let f = found_with("/in_box/get", blocking, only("/in_box"));
+        assert!(f[0].message().contains("not real-time"), "{f:?}");
+        assert_eq!(found_with("/in_box/get", blocking, only("/other")), []);
     }
 }

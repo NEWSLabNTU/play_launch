@@ -153,11 +153,72 @@ fn resolve_container<'a>(containers: &[&'a str], target: &str) -> Option<&'a str
         .copied()
 }
 
+/// Whether the container a composable targets (relative or absolute, as
+/// written) forks composables under `processes`: then it runs the isolated
+/// manager, whose executor is not the ranked one, for its thread
+/// composables too.
+pub fn target_forks(model: &SystemModel, target: &str, processes: &ComposableProcesses) -> bool {
+    let containers: Vec<&str> = model
+        .structure
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.is_container)
+        .map(|(k, _)| k.as_str())
+        .collect();
+    resolve_container(&containers, target)
+        .is_some_and(|c| container_boundaries(model, c, processes).0)
+}
+
+/// The answer a run spawns under, from its own configuration and the one
+/// its model records (`ComposableProcesses::recorded`): a model built under
+/// a per-composable policy and spawned without one keeps that policy, so
+/// `up <model>` spawns what was checked. A run that states its own policy
+/// uses it, and says which composables it moves.
+pub fn reconcile(
+    model: &SystemModel,
+    configured: ComposableProcesses,
+    recorded: Option<ComposableProcesses>,
+    configured_is_default: bool,
+) -> ComposableProcesses {
+    let Some(recorded) = recorded else {
+        return configured;
+    };
+    if configured_is_default {
+        tracing::info!(
+            "container.isolation: spawning each composable with the boundary its model \
+             records"
+        );
+        return recorded;
+    }
+    let moved: Vec<&str> = model
+        .structure
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.plugin.is_some() && n.container.is_some())
+        .map(|(k, _)| k.as_str())
+        .filter(|k| configured.own_process(k) != recorded.own_process(k))
+        .collect();
+    if !moved.is_empty() {
+        tracing::warn!(
+            "container.isolation: this run's configuration gives {} composable(s) another \
+             boundary than the model was checked with, and is used: {}",
+            moved.len(),
+            moved.join(", ")
+        );
+    }
+    configured
+}
+
 /// The policy a configuration file states for `mode`, for the verbs that
 /// read no other part of it (`check`, `resolve`, the model `launch` builds):
 /// `container.isolation` only. No file: the mode alone.
 pub fn from_config_file(mode: ContainerMode, path: Option<&std::path::Path>) -> Result<Isolation> {
-    let settings = match path {
+    Isolation::new(mode, &settings_from_config_file(path)?)
+}
+
+/// `container.isolation` as a configuration file writes it; no file, none.
+pub fn settings_from_config_file(path: Option<&std::path::Path>) -> Result<IsolationSettings> {
+    Ok(match path {
         None => IsolationSettings::default(),
         Some(path) => {
             let text = std::fs::read_to_string(path)
@@ -167,8 +228,7 @@ pub fn from_config_file(mode: ContainerMode, path: Option<&std::path::Path>) -> 
                 .container
                 .isolation
         }
-    };
-    Isolation::new(mode, &settings)
+    })
 }
 
 /// The extra argument naming a composable's boundary in its LoadNode
@@ -188,7 +248,7 @@ pub fn boundary_arg(fqn: &str, processes: &ComposableProcesses) -> Option<(Strin
 }
 
 /// The extra argument `boundary_arg` writes.
-pub const BOUNDARY_ARG: &str = "play_launch.boundary";
+pub use ros_launch_resolve::ros::composable_processes::BOUNDARY_ARG;
 
 /// For the container `container` (a model key): whether it forks any
 /// composable, and whether it may hold threads beside them (under a
@@ -302,6 +362,35 @@ mod tests {
                 (mode == ContainerMode::Isolated, false)
             );
         }
+    }
+
+    #[test]
+    fn a_star_matches_across_slashes() {
+        let p = Isolation::new(
+            ContainerMode::Observable,
+            &settings(None, &["/perception/*"], &[]),
+        )
+        .unwrap();
+        assert_eq!(
+            p.of("/perception/lidar/centerpoint"),
+            Some(Boundary::Process)
+        );
+    }
+
+    #[test]
+    fn a_model_without_a_policy_of_the_run_keeps_its_own() {
+        let m = model();
+        let recorded =
+            || ComposableProcesses::Only(std::sync::Arc::new(|n: &str| n == "/perception/det"));
+        // No policy of the run's own: the model's.
+        let got = reconcile(&m, ComposableProcesses::None, Some(recorded()), true);
+        assert!(got.own_process("/perception/det"));
+        assert!(!got.own_process("/perception/mon"));
+        // The run's own policy wins.
+        let got = reconcile(&m, ComposableProcesses::All, Some(recorded()), false);
+        assert!(got.own_process("/perception/mon"));
+        // A model that records none leaves the run's.
+        assert!(reconcile(&m, ComposableProcesses::None, None, true).none());
     }
 
     #[test]

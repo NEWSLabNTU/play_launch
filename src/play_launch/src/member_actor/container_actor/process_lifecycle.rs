@@ -97,6 +97,23 @@ impl ContainerActor {
             // The container is ours and speaks the protocol: a load waiting
             // for its LoadNode service waits on this, not on a clock (#310).
             self.supervisor.container_alive = Some(channel.alive());
+            // #49: a container started for a per-composable policy that does
+            // not read a load's boundary forks every composable.
+            let mixed = self
+                .context
+                .cmdline
+                .command
+                .iter()
+                .chain(&self.context.cmdline.user_args)
+                .any(|a| a == "--isolation-default");
+            if mixed && !channel.reads_boundaries() {
+                warn!(
+                    "{}: this play_launch_container does not read a composable's boundary \
+                     (container.isolation) and forks every composable into a process of its \
+                     own; install the play_launch_container built with this play_launch",
+                    self.name
+                );
+            }
             if channel.loads_over_socket() {
                 info!(
                     "{}: loading composables over the private control channel \

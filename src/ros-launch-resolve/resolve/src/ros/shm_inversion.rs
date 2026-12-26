@@ -510,6 +510,28 @@ mod tests {
             |_| None,
         );
         assert_eq!(on_one_cpu(&apart[0]).len(), 2);
+        // #49: /y alone in a process of its own is apart from /x too.
+        let only = find(
+            &m,
+            two(),
+            &crate::ros::composable_processes::ComposableProcesses::Only(std::sync::Arc::new(
+                |n: &str| n == "/y",
+            )),
+            |_| None,
+        );
+        assert_eq!(on_one_cpu(&only[0]).len(), 2);
+        // A policy naming neither keeps them in the container's process.
+        assert!(
+            find(
+                &m,
+                two(),
+                &crate::ros::composable_processes::ComposableProcesses::Only(std::sync::Arc::new(
+                    |n: &str| n == "/z"
+                )),
+                |_| None
+            )
+            .is_empty()
+        );
     }
 
     const FOUR: &str = "/send: { scope: s }\n/recv: { scope: s }\n/busy: { scope: s }\n\

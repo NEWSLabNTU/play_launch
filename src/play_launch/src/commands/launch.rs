@@ -62,33 +62,53 @@ pub fn handle_launch(cmd_args: &LaunchCommandArgs) -> Result<()> {
                 .into_iter()
                 .collect();
         // #49: which composables the run forks, so the model's checks reason
-        // about the processes this run creates.
-        let processes = crate::execution::isolation::from_config_file(
-            args.common.containers.container_mode,
-            args.common.config.as_deref(),
-        )?
-        .composable_processes();
-        let (model, accepted) = ros_launch_resolve::model::build_checked_model_accepting(
-            ros_launch_resolve::model::ModelBuildInputs {
-                dump: &dump,
-                launch_path: Some(&launch_path),
-                // `launch` builds the model in memory and never writes it, so
-                // `meta.inputs` portability is moot here; the grandparent
-                // fallback preserves the behavior this path had before the
-                // field existed.
-                bringup_root: None,
-                arg_binding,
-                contracts: &args.common.contract_opts.contracts,
-                no_provider_contracts: args.common.contract_opts.no_provider_contracts,
-                sched: args.common.sched_opts.sched.as_deref(),
-                system: None,
-                target: args.common.sched_opts.target.as_str(),
-                explain: false,
-                composable_processes: processes.clone(),
-                sched_apply: args.common.sched_opts.sched_apply,
-                accept_errors: &args.common.contract_opts.accept_errors,
-            },
-        )?;
+        // about the processes this run creates. Decided from the mode `up`
+        // will run under: `--sched-apply strict` may switch to `isolated`
+        // (#0062), which is known only from the model's plan, so a model
+        // built under the flag's answer is rebuilt under the switched one.
+        let isolation_settings =
+            crate::execution::isolation::settings_from_config_file(args.common.config.as_deref())?;
+        let build =
+            |processes: ros_launch_resolve::ros::composable_processes::ComposableProcesses| {
+                ros_launch_resolve::model::build_checked_model_accepting(
+                    ros_launch_resolve::model::ModelBuildInputs {
+                        dump: &dump,
+                        launch_path: Some(&launch_path),
+                        // `launch` builds the model in memory and never writes it,
+                        // so `meta.inputs` portability is moot here; the
+                        // grandparent fallback preserves the behavior this path
+                        // had before the field existed.
+                        bringup_root: None,
+                        arg_binding: arg_binding.clone(),
+                        contracts: &args.common.contract_opts.contracts,
+                        no_provider_contracts: args.common.contract_opts.no_provider_contracts,
+                        sched: args.common.sched_opts.sched.as_deref(),
+                        system: None,
+                        target: args.common.sched_opts.target.as_str(),
+                        explain: false,
+                        composable_processes: processes,
+                        sched_apply: args.common.sched_opts.sched_apply,
+                        accept_errors: &args.common.contract_opts.accept_errors,
+                    },
+                )
+            };
+        let flag = args.common.containers.container_mode;
+        let mut processes = crate::execution::isolation::Isolation::new(flag, &isolation_settings)?
+            .composable_processes();
+        let (mut model, mut accepted) = build(processes.clone())?;
+        let effective = super::up::effective_container_mode_quiet(
+            flag,
+            args.common.sched_opts.sched_apply,
+            crate::cli::options::container_mode_given_explicitly(),
+            &model,
+            &args.common.sched_opts.target,
+        );
+        if effective != flag {
+            processes =
+                crate::execution::isolation::Isolation::new(effective, &isolation_settings)?
+                    .composable_processes();
+            (model, accepted) = build(processes.clone())?;
+        }
         // play_launch #104: a run made under a failing requirement must never
         // read as a clean one. Each accepted error is a warning here, and
         // `play` records it in run_info.json and on the Health page.

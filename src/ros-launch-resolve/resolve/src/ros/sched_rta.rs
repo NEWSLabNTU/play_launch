@@ -3027,6 +3027,24 @@ overrides:
         isolated: bool,
         stock: bool,
     ) -> Responses {
+        run_with(
+            launch,
+            contract,
+            plan,
+            host,
+            crate::ros::composable_processes::ComposableProcesses::from_mode(isolated),
+            stock,
+        )
+    }
+
+    fn run_with(
+        launch: &str,
+        contract: &str,
+        plan: &str,
+        host: &[&str],
+        processes: crate::ros::composable_processes::ComposableProcesses,
+        stock: bool,
+    ) -> Responses {
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str, text: &str| {
             let p = dir.path().join(name);
@@ -3046,8 +3064,7 @@ overrides:
                 overlays: Vec::new(),
                 provider: true,
                 lock: Default::default(),
-                composable_processes:
-                    crate::ros::composable_processes::ComposableProcesses::from_mode(isolated),
+                composable_processes: processes,
                 supervision: None,
                 realization: None,
             },
@@ -4520,6 +4537,35 @@ topics:
         assert!(missing(&r, "/brake")[0].contains("a single thread"));
         let r = of("component_container_mt", true, false);
         assert_eq!(ms(&r, "/brake"), Some(8.0), "a process of its own");
+        // #49: brake alone in a process of its own; detect stays on the
+        // container's executor. With a multi-threaded container detect is
+        // not bounded, and neither is brake, which shares CPU 2 with it.
+        let only_brake = || {
+            crate::ros::composable_processes::ComposableProcesses::Only(std::sync::Arc::new(
+                |n: &str| n == "/brake",
+            ))
+        };
+        let r = run_with(
+            &launch("component_container_mt"),
+            CONTRACT,
+            &plan,
+            &q,
+            only_brake(),
+            false,
+        );
+        assert!(missing(&r, "/detect")[0].contains("a single thread"));
+        // With one thread, both are bounded, and no longer as one thread.
+        let r = run_with(
+            &launch("component_container"),
+            CONTRACT,
+            &plan,
+            &q,
+            only_brake(),
+            true,
+        );
+        let (brake, detect) = (ms(&r, "/brake"), ms(&r, "/detect"));
+        assert!(brake.is_some() && detect.is_some(), "{brake:?} {detect:?}");
+        assert_ne!(brake, detect, "brake is not on detect's thread");
         // By rank, brake comes before detect: 3 twice, lidar 2, and detect's 8
         // when it is running.
         let r = of("component_container", false, false);

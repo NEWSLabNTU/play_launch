@@ -134,7 +134,7 @@ pub fn build_checked_model_accepting(
         overlays,
         provider: !no_provider_contracts,
         lock: Default::default(),
-        composable_processes,
+        composable_processes: composable_processes.clone(),
         supervision,
         realization,
         target: target_facts,
@@ -504,6 +504,10 @@ pub fn build_checked_model_accepting(
             }
         }
     }
+
+    // play_launch #49: the model says which composables it was checked as
+    // having a process of their own, so `up` spawns what was checked.
+    composable_processes.record(&mut model);
 
     // play_launch #104: the model says which errors it was emitted under, so
     // one written to disk (`resolve`) carries them to every reader.
