@@ -220,9 +220,8 @@ Lossless delivery.
 
 - **Checked before it runs: partly.** Lossless over a link with no loss bound is refused; the retransmission bound is not derived.
   Evidence: `lossless-unbounded-link` (check).
-- **Monitored while it runs: partly.** Each publish is settled per subscription one sweep after its `max_latency` (`lossless-runtime`). Loss is matched by `header.stamp`, so a topic without one is unverified, never judged (#329); a subscription that takes over rclcpp's intra-process transport is unverified too (`intra-process-unverified`, #95).
+- **Monitored while it runs: partly.** Each publish is settled per subscription one sweep after its `max_latency` (`lossless-runtime`). Loss is matched by `header.stamp`, or on a type without one by the writer's GID and publication sequence number, counted from the first sample a subscription took from each writer (#329). Fast DDS and Zenoh give a take that number; on Cyclone DDS, which does not, and through a content filter, such a topic is unverified, never judged. A subscription that takes over rclcpp's intra-process transport is unverified too (`intra-process-unverified`, #95).
   Evidence: `lossless-runtime` (monitor).
-  Open: [#329](https://github.com/nano-ros-project/play_launch/issues/329).
 
 ### P5d
 

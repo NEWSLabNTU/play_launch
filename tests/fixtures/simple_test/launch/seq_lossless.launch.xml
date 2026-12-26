@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<!-- #329: lossless topics of unstamped types, judged by the middleware's
+     sample numbers. Typed, serialized and loaned publishes, a subscriber of
+     each, and one subscriber that drops samples (its own topic). `rmw`
+     picks the middleware for every process here. -->
+<launch>
+  <arg name="rmw" default="rmw_fastrtps_cpp"/>
+  <set_env name="RMW_IMPLEMENTATION" value="$(var rmw)"/>
+  <set_env name="RMW_FASTRTPS_USE_QOS_FROM_XML" value="1"/>
+  <set_env name="FASTRTPS_DEFAULT_PROFILES_FILE" value="$(dirname)/../config/seq_loan_fastdds.xml"/>
+  <executable cmd="python3 $(dirname)/../scripts/seq_probe.py sub seq_typed_sub seq_typed" name="seq_typed_sub" output="screen"/>
+  <executable cmd="python3 $(dirname)/../scripts/seq_probe.py sub seq_raw_sub seq_raw" name="seq_raw_sub" output="screen"/>
+  <executable cmd="python3 $(dirname)/../scripts/seq_probe.py sub seq_pod_sub chatter_pod float64" name="seq_pod_sub" output="screen"/>
+  <executable cmd="python3 $(dirname)/../scripts/seq_probe.py drop seq_drop_sub seq_drop" name="seq_drop_sub" output="screen"/>
+  <executable cmd="python3 $(dirname)/../scripts/seq_probe.py pub seq_typed_pub seq_typed" name="seq_typed_pub" output="screen"/>
+  <executable cmd="python3 $(dirname)/../scripts/seq_probe.py raw seq_raw_pub seq_raw" name="seq_raw_pub" output="screen"/>
+  <executable cmd="python3 $(dirname)/../scripts/seq_probe.py pub seq_drop_pub seq_drop" name="seq_drop_pub" output="screen"/>
+  <node pkg="demo_nodes_cpp" exec="talker_loaned_message" name="loaned_message_talker"/>
+</launch>

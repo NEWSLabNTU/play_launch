@@ -68,6 +68,32 @@ pub(crate) trait InterceptionPlugin: Send + Sync {
         self.on_take(handle, topic_hash, stamp);
     }
 
+    /// [`on_publish_sized`](Self::on_publish_sized) with the sample's
+    /// identity where its type has no stamp (#329, `sample.rs`). Every
+    /// publish path arrives here; the default drops the identity.
+    fn on_publish_tagged(
+        &self,
+        handle: usize,
+        topic_hash: u64,
+        stamp: Option<Stamp>,
+        payload_bytes: u32,
+        _sample: Option<crate::sample::SampleTag>,
+    ) {
+        self.on_publish_sized(handle, topic_hash, stamp, payload_bytes);
+    }
+
+    /// Take-side counterpart of [`on_publish_tagged`](Self::on_publish_tagged).
+    fn on_take_tagged(
+        &self,
+        handle: usize,
+        topic_hash: u64,
+        stamp: Option<Stamp>,
+        payload_bytes: u32,
+        _sample: Option<crate::sample::SampleTag>,
+    ) {
+        self.on_take_sized(handle, topic_hash, stamp, payload_bytes);
+    }
+
     /// Called once per publisher/subscription init (cold path), BEFORE the
     /// init callback, naming the node that created the endpoint. In a
     /// container process several nodes share one ring, so the ring alone

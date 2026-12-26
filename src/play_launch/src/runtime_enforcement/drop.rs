@@ -14,11 +14,17 @@
 //! is lost, it waits [`SETTLE_NS`]. A subscription with no `max_latency` is not
 //! judged at all ([`LateBound`] absent; the caller says
 //! `lossless-unverified`), never given a constant bound. A sample is
-//! identified by its `header.stamp`; a topic whose messages carry none
-//! cannot be monitored this way and says so once rather than reading as
-//! loss-free.
+//! identified by its `header.stamp`. A type without one is identified by
+//! its writer's GID and publication sequence number where the middleware
+//! gives them (#329, `interception::sample`); there a sample counts for a
+//! subscription only from the first one it took from that writer, and a
+//! subscription whose takes carry no number (Cyclone DDS, a content filter)
+//! is judged by nothing. A topic whose samples have neither cannot be
+//! monitored this way and says so once rather than reading as loss-free.
 
 use std::collections::{HashMap, VecDeque};
+
+use crate::interception::sample::{SampleTag, Status};
 
 /// How long a publish waits for its takes over a link whose clocks are not
 /// synced, where no bound says when a take is too late: the ring-drain
@@ -146,8 +152,18 @@ impl LateBound {
 /// Per-topic state of a `lossless` topic.
 #[derive(Debug, Default)]
 pub struct LossMonitor {
-    /// (stamp, publish time, subscriptions already decided), oldest first.
-    pending: VecDeque<(u64, u64, Vec<u64>)>,
+    /// (stamp or sample key, publish time, subscriptions already decided,
+    /// identified by a sample id rather than a stamp), oldest first.
+    pending: VecDeque<(u64, u64, Vec<u64>, bool)>,
+    /// Subscription handle -> writer (`gid32`) -> the first sequence number
+    /// it took from that writer (#329): a sample counts for it from there.
+    first_seq: HashMap<u64, HashMap<u32, u32>>,
+    /// Subscriptions whose takes carry no sample id, and why: judged by
+    /// nothing (#329).
+    blind: HashMap<u64, Status>,
+    /// Writers whose ids stopped being the middleware's (a failed publish
+    /// another had passed, #329): none of their samples is judged.
+    unordered: std::collections::HashSet<u32>,
     /// Subscription handle -> from when it is charged: its creation plus
     /// the target's discovery allowance, or its first take where its
     /// creation was not seen.
@@ -166,12 +182,76 @@ impl LossMonitor {
 
     pub fn publish(&mut self, stamp: Option<u64>, now_ns: u64) {
         match stamp {
-            Some(s) => self.pending.push_back((s, now_ns, Vec::new())),
+            Some(s) => self.pending.push_back((s, now_ns, Vec::new(), false)),
             None => self.unstamped = true,
         }
     }
 
+    /// A publish of an unstamped type, named by its sample id (#329).
+    pub fn publish_sample(&mut self, tag: SampleTag, now_ns: u64) {
+        match tag.status {
+            Status::Identified => self
+                .pending
+                .push_back((tag.key(), now_ns, Vec::new(), true)),
+            // A failed publish another had passed: the middleware gave the
+            // later write this number, so from it on the writer's ids may
+            // name other writes. Judging them could report a loss that did
+            // not happen; dropping them can only miss one.
+            Status::Unordered => {
+                self.pending.retain(|(k, _, _, by)| {
+                    !(*by && (k >> 32) as u32 == tag.gid32 && *k as u32 >= tag.seq)
+                });
+                self.unordered.insert(tag.gid32);
+                self.unstamped = true;
+            }
+            // Its call failed: nothing was written under this id.
+            Status::Withdrawn => {
+                if let Some(i) = self
+                    .pending
+                    .iter()
+                    .rposition(|(k, _, _, by)| *by && *k == tag.key())
+                {
+                    self.pending.remove(i);
+                }
+            }
+            _ => self.unstamped = true,
+        }
+    }
+
+    /// A take of an unstamped type (#329). Returns why the subscription is
+    /// now judged by nothing, the first time its take carries no id.
+    pub fn take_sample(&mut self, sub: u64, tag: SampleTag, now_ns: u64) -> Option<Status> {
+        if self.blind.contains_key(&sub) {
+            return None;
+        }
+        if tag.status != Status::Identified {
+            self.blind.insert(sub, tag.status);
+            self.subs.remove(&sub);
+            self.taken.remove(&sub);
+            self.first_seq.remove(&sub);
+            return Some(tag.status);
+        }
+        self.subs.entry(sub).or_insert(now_ns);
+        if self.unordered.contains(&tag.gid32) {
+            return None;
+        }
+        self.first_seq
+            .entry(sub)
+            .or_default()
+            .entry(tag.gid32)
+            .or_insert(tag.seq);
+        self.taken
+            .entry(sub)
+            .or_default()
+            .entry(tag.key())
+            .or_insert(now_ns);
+        None
+    }
+
     pub fn take(&mut self, sub: u64, stamp: Option<u64>, now_ns: u64) {
+        if self.blind.contains_key(&sub) {
+            return;
+        }
         self.subs.entry(sub).or_insert(now_ns);
         if let Some(s) = stamp {
             self.taken
@@ -226,13 +306,34 @@ impl LossMonitor {
         let mut k = 0;
         while k < self.pending.len() {
             let forced = self.pending.len() > MAX_PENDING && k == 0;
-            let (stamp, pub_ns, ref mut done) = self.pending[k];
+            let (stamp, pub_ns, ref mut done, by_sample) = self.pending[k];
             let mut open = 0;
             let mut any_due = false;
             for (&sub, &from_ns) in &self.subs {
                 // Published before the subscription was charged: not its.
                 if pub_ns < from_ns || done.contains(&sub) {
                     continue;
+                }
+                // By sample id, a writer's samples count for a subscription
+                // from the first it took from that writer (#329): before
+                // that, or from a writer it never took from, not its.
+                if by_sample {
+                    let (gid, seq) = ((stamp >> 32) as u32, stamp as u32);
+                    let first = self.first_seq.get(&sub).and_then(|m| m.get(&gid));
+                    if first.is_none_or(|&f| seq < f) {
+                        if forced
+                            || bounds
+                                .get(&sub)
+                                .copied()
+                                .flatten()
+                                .is_none_or(|b| due_for(&b, pub_ns))
+                        {
+                            done.push(sub);
+                        } else {
+                            open += 1;
+                        }
+                        continue;
+                    }
                 }
                 let Some(bound) = bounds.get(&sub).copied().flatten() else {
                     continue;
@@ -363,6 +464,186 @@ mod tests {
                 (7, 3, Lost::Late { latency_ns: 50 }, Some(70))
             ]
         );
+    }
+
+    fn tag(gid32: u32, seq: u32) -> SampleTag {
+        SampleTag {
+            status: Status::Identified,
+            gid32,
+            seq,
+        }
+    }
+
+    fn lost_seqs(v: &[(u64, u64, Lost, Option<u64>)]) -> Vec<(u64, u32)> {
+        v.iter().map(|(s, k, _, _)| (*s, *k as u32)).collect()
+    }
+
+    /// #329: an unstamped type's samples are named by writer and number,
+    /// and one the subscription never took is lost, as a stamped one is.
+    #[test]
+    fn a_sample_named_by_its_number_and_never_taken_is_lost() {
+        let mut m = LossMonitor::default();
+        m.subscribe(7, 0);
+        for seq in 1..=5 {
+            m.publish_sample(tag(0xA, seq), u64::from(seq) * 10);
+        }
+        for seq in [1, 2, 4, 5] {
+            assert_eq!(
+                m.take_sample(7, tag(0xA, seq), u64::from(seq) * 10 + 5),
+                None
+            );
+        }
+        let v = m.settle(10 * SETTLE_NS, 10 * SETTLE_NS, false, |_| Some(bound(30)));
+        assert_eq!(lost_seqs(&v), vec![(7, 3)]);
+        assert!(!m.unstamped);
+    }
+
+    /// #329: a writer's samples count for a subscription from the first it
+    /// took from that writer; a writer that restarts has a new GID, so a new
+    /// first, never a loss for the samples before it.
+    #[test]
+    fn a_writers_samples_count_from_the_first_taken_and_a_restart_starts_anew() {
+        let mut m = LossMonitor::default();
+        m.subscribe(7, 0);
+        for seq in 1..=4 {
+            m.publish_sample(tag(0xA, seq), u64::from(seq) * 10);
+        }
+        m.take_sample(7, tag(0xA, 3), 35);
+        m.take_sample(7, tag(0xA, 4), 45);
+        // The writer restarts: new GID, numbers from 1 again.
+        for seq in 1..=3 {
+            m.publish_sample(tag(0xB, seq), 100 + u64::from(seq) * 10);
+        }
+        m.take_sample(7, tag(0xB, 2), 125);
+        m.take_sample(7, tag(0xB, 3), 135);
+        let v = m.settle(10 * SETTLE_NS, 10 * SETTLE_NS, false, |_| Some(bound(30)));
+        assert!(v.is_empty(), "{v:?}");
+        // Negative control: the same with a gap after the first take.
+        let mut m = LossMonitor::default();
+        m.subscribe(7, 0);
+        for seq in 1..=4 {
+            m.publish_sample(tag(0xA, seq), u64::from(seq) * 10);
+        }
+        m.take_sample(7, tag(0xA, 1), 15);
+        m.take_sample(7, tag(0xA, 4), 45);
+        let v = m.settle(10 * SETTLE_NS, 10 * SETTLE_NS, false, |_| Some(bound(30)));
+        assert_eq!(lost_seqs(&v), vec![(7, 2), (7, 3)]);
+    }
+
+    /// #329: a take without a number (Cyclone DDS, a content filter, no
+    /// info) leaves its subscription judged by nothing, said once.
+    #[test]
+    fn a_subscription_whose_takes_carry_no_number_is_judged_by_nothing() {
+        for why in [Status::NoSequence, Status::Filtered, Status::NoInfo] {
+            let mut m = LossMonitor::default();
+            m.subscribe(7, 0);
+            m.publish_sample(tag(0xA, 1), 10);
+            m.publish_sample(tag(0xA, 2), 20);
+            assert_eq!(
+                m.take_sample(
+                    7,
+                    SampleTag {
+                        status: why,
+                        gid32: 0,
+                        seq: 0
+                    },
+                    15
+                ),
+                Some(why)
+            );
+            assert_eq!(
+                m.take_sample(
+                    7,
+                    SampleTag {
+                        status: why,
+                        gid32: 0,
+                        seq: 0
+                    },
+                    25
+                ),
+                None
+            );
+            m.take(7, None, 30);
+            let v = m.settle(10 * SETTLE_NS, 10 * SETTLE_NS, true, |_| Some(bound(30)));
+            assert!(v.is_empty(), "{why:?}: {v:?}");
+        }
+    }
+
+    /// #329: a publish whose call failed is withdrawn, and a publisher
+    /// whose middleware numbers nothing leaves the topic unidentified.
+    #[test]
+    fn a_withdrawn_publish_is_none_and_an_unnumbered_one_is_unidentified() {
+        let mut m = LossMonitor::default();
+        m.subscribe(7, 0);
+        m.publish_sample(tag(0xA, 1), 10);
+        m.publish_sample(
+            SampleTag {
+                status: Status::Withdrawn,
+                ..tag(0xA, 1)
+            },
+            11,
+        );
+        m.take_sample(7, tag(0xA, 0), 5);
+        assert!(
+            m.settle(10 * SETTLE_NS, 10 * SETTLE_NS, true, |_| Some(bound(30)))
+                .is_empty()
+        );
+        assert!(!m.unstamped);
+        m.publish_sample(
+            SampleTag {
+                status: Status::NoSequence,
+                gid32: 0,
+                seq: 0,
+            },
+            20,
+        );
+        assert!(m.unstamped);
+    }
+
+    /// #329: a failed publish that another had passed makes the writer's
+    /// later ids unreliable. The publish that took the failed number in
+    /// the middleware (`B`, counted 6, written as 5) must not read as
+    /// lost: from the failed number on, nothing of that writer is judged,
+    /// so the race can only miss a loss.
+    #[test]
+    fn an_unordered_withdrawal_can_only_miss_a_loss() {
+        let mut m = LossMonitor::default();
+        m.subscribe(7, 0);
+        for seq in 1..=6 {
+            m.publish_sample(tag(0xA, seq), u64::from(seq) * 10);
+        }
+        m.publish_sample(
+            SampleTag {
+                status: Status::Unordered,
+                ..tag(0xA, 5)
+            },
+            61,
+        );
+        // The middleware numbered B's write 5; 1..=4 were taken.
+        for seq in 1..=5 {
+            m.take_sample(7, tag(0xA, seq), u64::from(seq) * 10 + 5);
+        }
+        let v = m.settle(10 * SETTLE_NS, 10 * SETTLE_NS, true, |_| Some(bound(30)));
+        assert!(v.is_empty(), "{v:?}");
+        // Negative control: read as an ordinary withdrawal, id 6 (B) is
+        // never taken and reads as lost: the false violation avoided.
+        let mut m = LossMonitor::default();
+        m.subscribe(7, 0);
+        for seq in 1..=6 {
+            m.publish_sample(tag(0xA, seq), u64::from(seq) * 10);
+        }
+        m.publish_sample(
+            SampleTag {
+                status: Status::Withdrawn,
+                ..tag(0xA, 5)
+            },
+            61,
+        );
+        for seq in 1..=5 {
+            m.take_sample(7, tag(0xA, seq), u64::from(seq) * 10 + 5);
+        }
+        let v = m.settle(10 * SETTLE_NS, 10 * SETTLE_NS, true, |_| Some(bound(30)));
+        assert_eq!(lost_seqs(&v), vec![(7, 6)]);
     }
 
     fn bound(ns: u64) -> LateBound {

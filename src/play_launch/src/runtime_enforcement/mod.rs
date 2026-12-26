@@ -489,6 +489,9 @@ pub struct RuleEngine {
     /// rclcpp's intra-process transport in a process it shares
     /// ([`Self::with_intra_process`], #95).
     intra_process: HashMap<u64, String>,
+    /// The sample id of the Publish or Take being observed, for a type
+    /// without a stamp (#329, `interception::sample`).
+    sample: Option<crate::interception::sample::SampleTag>,
     /// (topic hash, subscription handle) whose takes interception cannot
     /// all see: an intra-process publisher of its topic is in its process.
     /// No subscriber rule judges it (#95).
@@ -718,6 +721,7 @@ impl RuleEngine {
             endpoint_owner: HashMap::new(),
             handle_owner: HashMap::new(),
             intra_process: HashMap::new(),
+            sample: None,
             blind_subs: HashSet::new(),
             chain_outage: chain_outage::Book::default(),
             depends: depends_on::Watch::default(),
@@ -862,9 +866,29 @@ impl RuleEngine {
     /// Observe one interception event. Cheap and non-blocking — runs
     /// on the monitor thread.
     pub fn observe(&mut self, event: &InterceptionEvent) {
+        self.observe_tagged(event, None);
+    }
+
+    /// [`Self::observe`] with the sample id the monitor took out of an
+    /// unstamped Publish or Take (#329). A withdrawn publish (its call
+    /// failed) is no publish: it only takes its id back.
+    pub fn observe_tagged(
+        &mut self,
+        event: &InterceptionEvent,
+        sample: Option<crate::interception::sample::SampleTag>,
+    ) {
         if matches!(self.mode, EnforceMode::Off) {
             return;
         }
+        if let Some(tag) = sample
+            && tag.status.withdrawn()
+        {
+            if let Some(st) = self.state.get_mut(&event.topic_hash) {
+                st.loss.publish_sample(tag, event.monotonic_ns);
+            }
+            return;
+        }
+        self.sample = sample;
         // Per-endpoint attribution for `endpoint_stats.json`. These carry a
         // NODE hash in `topic_hash`, which must not create topic state below.
         if matches!(event.kind, EventKind::EndpointOwner) {
@@ -996,11 +1020,14 @@ impl RuleEngine {
         let entry = self.state.entry(event.topic_hash).or_default();
         match event.kind {
             EventKind::Publish => {
-                entry.loss.publish(
-                    (event.stamp_sec != 0 || event.stamp_nanosec != 0)
-                        .then(|| pack_stamp(event.stamp_sec, event.stamp_nanosec)),
-                    event.monotonic_ns,
-                );
+                match self.sample {
+                    Some(tag) => entry.loss.publish_sample(tag, event.monotonic_ns),
+                    None => entry.loss.publish(
+                        (event.stamp_sec != 0 || event.stamp_nanosec != 0)
+                            .then(|| pack_stamp(event.stamp_sec, event.stamp_nanosec)),
+                        event.monotonic_ns,
+                    ),
+                }
                 if event.stamp_sec != 0 || event.stamp_nanosec != 0 {
                     entry.latest_stamp_sec = event.stamp_sec;
                     entry.latest_stamp_nanosec = event.stamp_nanosec;
@@ -1178,12 +1205,20 @@ impl RuleEngine {
                         None
                     }
                 };
-                entry.loss.take(
-                    event.handle,
-                    (event.stamp_sec != 0 || event.stamp_nanosec != 0)
-                        .then(|| pack_stamp(event.stamp_sec, event.stamp_nanosec)),
-                    event.monotonic_ns,
-                );
+                let blind = match self.sample {
+                    Some(tag) => entry
+                        .loss
+                        .take_sample(event.handle, tag, event.monotonic_ns),
+                    None => {
+                        entry.loss.take(
+                            event.handle,
+                            (event.stamp_sec != 0 || event.stamp_nanosec != 0)
+                                .then(|| pack_stamp(event.stamp_sec, event.stamp_nanosec)),
+                            event.monotonic_ns,
+                        );
+                        None
+                    }
+                };
                 let published = (event.stamp_sec != 0 || event.stamp_nanosec != 0).then(|| {
                     let key = pack_stamp(event.stamp_sec, event.stamp_nanosec);
                     (key, entry.last_pub_for_stamp.get(&key).copied())
@@ -1227,6 +1262,9 @@ impl RuleEngine {
 
                 // lossless: settle publishes old enough to have been taken.
                 drop_borrow(&mut self.state);
+                if let Some(why) = blind {
+                    self.note_unidentified(event.topic_hash, event.handle, why, event.monotonic_ns);
+                }
                 self.check_lossless(event.topic_hash, event.monotonic_ns);
             }
             EventKind::QosDeclaredPub => {
@@ -3333,6 +3371,56 @@ impl RuleEngine {
         }
     }
 
+    /// A subscription of a `lossless` topic of an unstamped type whose take
+    /// carried no sample id (#329): it is judged by nothing from now, and
+    /// said once. Not a violation: the bound is unverified there.
+    fn note_unidentified(
+        &mut self,
+        topic_hash: u64,
+        handle: u64,
+        why: crate::interception::sample::Status,
+        ts: u64,
+    ) {
+        use crate::interception::sample::Status;
+        let Some(fqn) = self.topic_hash_to_fqn.get(&topic_hash).cloned() else {
+            return;
+        };
+        let Some(topic) = self.view.topics.get(&fqn) else {
+            return;
+        };
+        if !topic.lossless {
+            return;
+        }
+        let name = refs_of(&self.handle_owner, &topic.subscribers, topic_hash, handle)
+            .first()
+            .map_or_else(
+                || format!("{fqn} (subscription {handle:#x})"),
+                |r| (*r).clone(),
+            );
+        let reason = match why {
+            Status::NoSequence => {
+                "the middleware gives its samples no publication sequence number (Cyclone DDS \
+                 does not; Fast DDS and Zenoh do)"
+            }
+            Status::Filtered => {
+                "it is content-filtered, so a sample it does not take may have been filtered, \
+                 not lost"
+            }
+            _ => "its take was given no message info to read the sample's number from",
+        };
+        if self
+            .seen
+            .insert(("lossless-unverified".to_string(), name.clone()), ts)
+            .is_none()
+        {
+            self.sink.note(Note::Warn(format!(
+                "[runtime] topic '{fqn}' is `lossless` and its type has no header.stamp, and \
+                 for subscriber '{name}' {reason}: its samples are not judged \
+                 (lossless-unverified)"
+            )));
+        }
+    }
+
     /// `lossless-runtime` (rlm v0.3.48): on a `lossless` topic any sample
     /// settled as lost, never taken or taken past the subscriber's
     /// `max_latency`, is a violation. Messages are matched by stamp; a
@@ -3422,8 +3510,10 @@ impl RuleEngine {
         {
             self.sink.note(Note::Warn(format!(
                 "[runtime] topic '{fqn}' is `lossless` but its messages carry no \
-                 header.stamp, so a lost message cannot be told from a delivered one: the \
-                 bound is unverified at run time (lossless-unmonitored)"
+                 header.stamp, and the middleware publishing them numbers no sample (play_launch \
+                 reads Fast DDS's and Zenoh's sequence numbers), so a lost message cannot be \
+                 told from a delivered one: the bound is unverified at run time \
+                 (lossless-unmonitored)"
             )));
         }
         for (_sub, _stamp, how, breach) in found {
