@@ -746,9 +746,16 @@ impl Host {
         out
     }
 
+    /// The sections the kernel keeps a CPU in, preempted by no thread
+    /// (`kernel_blocking`, `interrupts_off_max`): what global analysis counts
+    /// as sections (#134), unlike a lock or the release latency.
+    pub fn sections(&self) -> Vec<Blocking> {
+        self.platform_blocking.clone()
+    }
+
     /// A middleware lock is charged once per job only under a protocol that
     /// bounds it so.
-    fn lock_blocking(&self) -> Blocking {
+    pub fn lock_blocking(&self) -> Blocking {
         const WHAT: &str = "a lock in the middleware";
         let Some(lock) = &self.terms.middleware_locks else {
             return Blocking {
@@ -1097,11 +1104,11 @@ pub(crate) mod tests {
     }
 
     /// The platform file's `measured.posix` (#235), parsed as rlm parses it.
-    fn platform(yaml: &str) -> HostTerms {
+    pub(crate) fn platform(yaml: &str) -> HostTerms {
         serde_yaml_ng::from_str(yaml).expect("host terms")
     }
 
-    fn with_platform(files: &[&str], yaml: &str) -> Host {
+    pub(crate) fn with_platform(files: &[&str], yaml: &str) -> Host {
         let dir = tempfile::tempdir().unwrap();
         let paths: Vec<_> = files
             .iter()

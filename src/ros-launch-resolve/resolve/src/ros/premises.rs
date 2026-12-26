@@ -85,6 +85,18 @@ pub fn premises(
         .map(|t| t.members.len())
         .sum::<usize>();
     let by_rank: Vec<_> = nodes.iter().filter(|n| by_rank(n)).collect();
+    // Threads free on several CPUs, analysed by global fixed priority.
+    let free = real_time
+        .iter()
+        .filter(|t| t.core.is_none() && t.sched_class.as_deref() != Some("SCHED_DEADLINE"))
+        .filter(|t| {
+            matches!(
+                t.posix.as_ref().map(|p| &p.affinity),
+                Some(ros_launch_manifest_sched::posix::PosixAffinity::Cpus { cpus }) if cpus.len() > 1
+            )
+        })
+        .map(|t| t.members.len())
+        .sum::<usize>();
     let p = |claim, backing, by: String| Premise { claim, backing, by };
     let mut out = vec![
         p(
@@ -224,6 +236,20 @@ pub fn premises(
                 .into(),
         ),
     ];
+    if free > 0 {
+        out.push(p(
+            "threads free on several CPUs are scheduled as global fixed priority with eager \
+             preemption, and no kernel section that no thread preempts is longer than stated",
+            Backing::Assumed,
+            format!(
+                "{free} real-time nodes may run on several CPUs. Linux sends a woken thread to \
+                 the CPU running the least urgent work and waits for that CPU's next preemption \
+                 point; a CPU a finished thread frees can first start less urgent work, which \
+                 can enter a new section while a more urgent thread waits (#407). The sections \
+                 are the platform file's `kernel_blocking` and `interrupts_off_max`"
+            ),
+        ));
+    }
     if !reacting.is_empty() {
         let ordinary: Vec<&str> = reacting
             .iter()
@@ -300,6 +326,36 @@ mod tests {
             chain_member_nodes: Default::default(),
             suppressed_contradictions: 0,
         }
+    }
+
+    /// #134, #407: global analysis with sections rests on eager preemption,
+    /// which nothing checks; it is listed only where a thread is free on
+    /// several CPUs.
+    #[test]
+    fn threads_free_on_several_cpus_assume_eager_preemption() {
+        let eager = |plan: &DerivedSchedPlan| {
+            premises(plan, &Costs::default(), &BTreeSet::new(), &|_| false)
+                .into_iter()
+                .find(|p| p.claim.contains("eager preemption"))
+        };
+        let mut plan = derived("posix", &[("/a", "SCHED_FIFO"), ("/b", "SCHED_FIFO")]);
+        assert_eq!(eager(&plan), None, "no CPU set: nothing analysed globally");
+        plan.plan.tasks[0].posix = Some(
+            ros_launch_manifest_sched::posix::PosixPlacement::new(
+                ros_launch_manifest_sched::posix::PosixSched::Fifo { priority: 50 },
+                ros_launch_manifest_sched::posix::PosixAffinity::Cpus { cpus: vec![2, 3] },
+            )
+            .unwrap(),
+        );
+        let p = eager(&plan).expect("listed");
+        assert_eq!(p.backing, Backing::Assumed);
+        assert!(
+            p.by.starts_with("1 real-time nodes") && p.by.contains("#407"),
+            "{}",
+            p.by
+        );
+        plan.plan.tasks[0].core = Some(2);
+        assert_eq!(eager(&plan), None, "pinned");
     }
 
     #[test]

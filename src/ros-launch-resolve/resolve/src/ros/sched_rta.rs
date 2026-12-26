@@ -779,12 +779,26 @@ impl<'a> Builder<'a> {
                     "the CPUs {set:?} to themselves: the set {other:?} overlaps it"
                 ));
             }
+            // Sections no thread preempts are counted (#134). A lock is not
+            // one: on several CPUs a thread can wait for one held on another,
+            // which needs a multiprocessor locking protocol's analysis. The
+            // release latency, where it is missing, is named as before.
+            let lock = self.host.lock_blocking();
+            let sections_list = self.host.sections();
+            let mut sections: Ns = 0;
             for b in self.host.blocking() {
+                let is_section = sections_list.iter().any(|s| s.name == b.name);
                 match b.longest {
                     Fact::Known(0) => {}
+                    Fact::Known(x) if is_section => sections = sections.saturating_add(x),
+                    Fact::Known(_) if b.name == lock.name => shared.push(format!(
+                        "{} under global scheduling: a thread can wait for it while another \
+                         CPU holds it, which needs a multiprocessor locking protocol's \
+                         analysis, not a section's",
+                        b.name
+                    )),
                     Fact::Known(_) => shared.push(format!(
-                        "{} under global scheduling: a section that cannot be preempted is \
-                         not analysed on a cluster",
+                        "{} under global scheduling: not analysed on a cluster",
                         b.name
                     )),
                     Fact::Missing(m) => shared.push(m),
@@ -847,7 +861,7 @@ impl<'a> Builder<'a> {
                     },
                 });
             }
-            let verdicts = cluster::global_fp(m, &tasks);
+            let verdicts = cluster::global_fp_with_sections(m, &tasks, sections);
             for (k, t, mut missing) in own {
                 missing.extend(shared.iter().cloned());
                 missing.retain(|m| !m.is_empty());
@@ -3077,6 +3091,24 @@ overrides:
         processes: crate::ros::composable_processes::ComposableProcesses,
         stock: bool,
     ) -> Responses {
+        run_on(
+            launch,
+            contract,
+            plan,
+            &hosts::host(host).unwrap(),
+            processes,
+            stock,
+        )
+    }
+
+    fn run_on(
+        launch: &str,
+        contract: &str,
+        plan: &str,
+        host: &Host,
+        processes: crate::ros::composable_processes::ComposableProcesses,
+        stock: bool,
+    ) -> Responses {
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str, text: &str| {
             let p = dir.path().join(name);
@@ -3117,7 +3149,7 @@ overrides:
             &index,
             &derived,
             &costs,
-            &hosts::host(host).unwrap(),
+            host,
             &Containers::of(&dump, stock),
             &CallbackRanks::of_model(&super::super::sched_derive::pre_sched_model(
                 &dump,
@@ -3856,8 +3888,9 @@ topics:
 
     /// #98: nodes whose plan gives several CPUs are a cluster, analysed by
     /// global fixed priority, with its premise printed; one that shares a CPU
-    /// of the set with a pinned thread, or a non-preemptible section, is
-    /// named and gets no bound.
+    /// of the set with a pinned thread, or a lock in the middleware, is named
+    /// and gets no bound; a section the kernel keeps a CPU in is counted
+    /// (#134).
     #[test]
     fn a_thread_free_on_several_cpus_is_bounded_by_global_fixed_priority() {
         let cluster = PLAN.replace("core: 2,", "cpus: [2, 3],");
@@ -3911,7 +3944,8 @@ topics:
                 .any(|m| m.contains("free on CPUs [2, 3]"))
         );
 
-        // A lock the middleware holds: not analysed on a cluster.
+        // A lock the middleware holds: a thread can wait for it while another
+        // CPU holds it, which a section's term does not bound (#134).
         let q = [
             hosts::model("6.8.0-rt", true, -1),
             QUIET.replace(
@@ -3922,10 +3956,44 @@ topics:
         let q: Vec<&str> = q.iter().map(String::as_str).collect();
         let r = run(LAUNCH, CONTRACT, &cluster, &q, false);
         assert!(
-            missing(&r, "/detect")
+            missing(&r, "/lidar")
                 .iter()
-                .any(|m| m.contains("cannot be preempted"))
+                .any(|m| m.contains("multiprocessor locking protocol")),
+            "{:?}",
+            missing(&r, "/lidar")
         );
+
+        // A section the kernel keeps a CPU in (#134): counted, not refused.
+        // It comes from the platform file's measured terms, where
+        // `kernel_blocking` is a section (in `--host` terms the same word is
+        // the release latency's old name). lidar, alone at the top of two
+        // CPUs, waits for up to two sections of 1 ms as it becomes ready,
+        // `(2 * 1) / 2 = 1`: 2 ms becomes 3 ms. `interrupts_off_max` counts
+        // the same way.
+        let q = quiet();
+        let q: Vec<&str> = q.iter().map(String::as_str).collect();
+        for (term, want) in [
+            ("kernel_blocking: { max: 1ms, source: stated }", 3.0),
+            ("interrupts_off_max: { max: 2ms, source: stated }", 4.0),
+            ("kernel_blocking: { max: 0us, source: stated }", 2.0),
+        ] {
+            let host = hosts::with_platform(&q, term);
+            assert_eq!(host.sections().len(), 1, "{term}");
+            let r = run_on(
+                LAUNCH,
+                CONTRACT,
+                &cluster,
+                &host,
+                crate::ros::composable_processes::ComposableProcesses::from_mode(false),
+                false,
+            );
+            assert_eq!(
+                ms(&r, "/lidar"),
+                Some(want),
+                "{term}: {:?}",
+                missing(&r, "/lidar")
+            );
+        }
     }
 
     fn kind(r: &Responses, node: &str) -> Kind {
