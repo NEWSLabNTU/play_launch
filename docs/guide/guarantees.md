@@ -154,9 +154,8 @@ Hop latency within max_latency.
 
 - **Checked before it runs: partly.** A link whose stated or measured latency exceeds the hop's bound is reported. The time from delivery to take is not analysed.
   Evidence: `link-exceeds-latency` (check), `link-measured-exceeds` (check).
-- **Monitored while it runs: partly.** A take later than its link's `max_transport` after its publish is reported (`transport-runtime`), across a link whose clocks are synchronised or whose offset the target states; across any other link it is unverified. A take past the subscriber's `max_latency` is not reported by itself: it counts as not on time for `max_outage` and as lost on a `lossless` topic. The Health page reports slow delivery against its own threshold, not the contract's (#327).
-  Evidence: `transport-runtime` (monitor), `outage-runtime` (monitor), `lossless-runtime` (monitor), `delivery_latency` (Health page).
-  Open: [#327](https://github.com/nano-ros-project/play_launch/issues/327).
+- **Monitored while it runs: partly.** A take later than its link's `max_transport` after its publish is reported (`transport-runtime`), across a link whose clocks are synchronised or whose offset the target states; across any other link it is unverified. A take past the subscriber's `max_latency` is no violation by itself, as ros-contract's dynamic.md defines: it counts as not on time for `max_outage` and as lost on a `lossless` topic, and it is noted as information (`late-take`: the first late take per subscription, with its latency, and a count at the end of the run; never a violation, so `--enforce-rules strict` does not fail on it). The Health page reports slow delivery against its own threshold, not the contract's.
+  Evidence: `transport-runtime` (monitor), `outage-runtime` (monitor), `lossless-runtime` (monitor), `late-take` (monitor), `a_late_take_is_noted_never_a_violation` (test), `a_strict_run_with_late_takes_keeps_running` (test), `delivery_latency` (Health page).
 
 ### P4b
 
