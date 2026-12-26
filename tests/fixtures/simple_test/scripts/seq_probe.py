@@ -8,6 +8,8 @@ through rcl_publish_serialized_message.
 `sub <node> <topic> [float64]`: takes every message (depth 100).
 `drop <node> <topic>`: depth 1; on its 20th message it sleeps 0.5 s, so
 the samples that arrive meanwhile overwrite each other and are never taken.
+`slow <node> <topic>`: depth 10, sleeps 150 ms per message, so its takes
+are ~0.5 s old (#349: late against a 100 ms `max_latency`).
 """
 
 import sys
@@ -25,7 +27,7 @@ def main():
     rclpy.init()
     node = Node(name)
     qos = QoSProfile(
-        depth=1 if role == "drop" else 100,
+        depth={"drop": 1, "slow": 10}.get(role, 100),
         history=HistoryPolicy.KEEP_LAST,
         reliability=ReliabilityPolicy.RELIABLE,
     )
@@ -47,6 +49,8 @@ def main():
             seen[0] += 1
             if role == "drop" and seen[0] == 20:
                 time.sleep(0.5)
+            if role == "slow":
+                time.sleep(0.15)
 
         node.create_subscription(kind, topic, take, qos)
     try:

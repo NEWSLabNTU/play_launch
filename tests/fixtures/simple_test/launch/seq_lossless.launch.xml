@@ -15,5 +15,8 @@
   <executable cmd="python3 $(dirname)/../scripts/seq_probe.py pub seq_typed_pub seq_typed" name="seq_typed_pub" output="screen"/>
   <executable cmd="python3 $(dirname)/../scripts/seq_probe.py raw seq_raw_pub seq_raw" name="seq_raw_pub" output="screen"/>
   <executable cmd="python3 $(dirname)/../scripts/seq_probe.py pub seq_drop_pub seq_drop" name="seq_drop_pub" output="screen"/>
+  <!-- #349: a subscriber whose takes are late, on an unstamped type. -->
+  <executable cmd="python3 $(dirname)/../scripts/seq_probe.py slow seq_slow_sub seq_slow" name="seq_slow_sub" output="screen"/>
+  <executable cmd="python3 $(dirname)/../scripts/seq_probe.py pub seq_slow_pub seq_slow" name="seq_slow_pub" output="screen"/>
   <node pkg="demo_nodes_cpp" exec="talker_loaned_message" name="loaned_message_talker"/>
 </launch>

@@ -262,6 +262,12 @@ impl LossMonitor {
         }
     }
 
+    /// Whether a writer's ids stopped being the middleware's (#329): its
+    /// takes cannot be paired with their publishes.
+    pub fn is_unordered(&self, gid32: u32) -> bool {
+        self.unordered.contains(&gid32)
+    }
+
     /// The subscriptions charged on this topic.
     pub fn subscriptions(&self) -> impl Iterator<Item = u64> + '_ {
         self.subs.keys().copied()

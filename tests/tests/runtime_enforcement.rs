@@ -1415,7 +1415,13 @@ const SEQ_LOSSLESS_CONTRACT: &str = "nodes:
   seq_raw_sub: { sub: { seq_raw: { max_latency: 500ms } } }
   seq_pod_sub: { sub: { chatter_pod: { max_latency: 2s } } }
   seq_drop_sub: { sub: { seq_drop: { max_latency: 500ms } } }
+  seq_slow_pub: { pub: { seq_slow: {} } }
+  seq_slow_sub: { sub: { seq_slow: { max_latency: 100ms } } }
 topics:
+  /seq_slow:
+    type: std_msgs/msg/String
+    pub: [seq_slow_pub/seq_slow]
+    sub: [seq_slow_sub/seq_slow]
   /seq_typed:
     type: std_msgs/msg/String
     lossless: true
@@ -1460,7 +1466,7 @@ fn run_seq_lossless(name: &str, rmw: &str) -> (fixtures::WorkDir, String, String
         "stock",
     );
     let play_log = run.play_log();
-    fixtures::wait_for_processes(&play_log, 8, Duration::from_secs(30));
+    fixtures::wait_for_processes(&play_log, 10, Duration::from_secs(30));
     std::thread::sleep(Duration::from_secs(15));
     let log = std::fs::read_to_string(play_log.join("play_launch.log")).unwrap_or_default();
     let violations =
@@ -1515,6 +1521,18 @@ fn a_lossless_topic_without_a_stamp_is_judged_by_sample_numbers() {
         dropped.iter().any(|l| l.contains("lossless-runtime")),
         "the dropping subscriber was not reported lost:\n{violations}\nlog:\n{log}"
     );
+    // #349: the same ids time a take, so the slow subscriber's late takes
+    // are noted, and the subscribers that keep up are timed (no
+    // max-latency-unverified on any of them).
+    assert!(
+        log.lines()
+            .any(|l| l.contains("'/seq_slow_sub/seq_slow'") && l.contains("(late-take)")),
+        "the slow subscriber's late take was not noted:\n{log}"
+    );
+    assert!(
+        !log.contains("(max-latency-unverified)"),
+        "an unstamped take was not timed:\n{log}"
+    );
 }
 
 /// #329: Cyclone DDS gives a take no sample number, so the same run's
@@ -1549,4 +1567,8 @@ fn a_lossless_topic_without_a_stamp_on_cyclone_is_unverified() {
             && (l.contains("(lossless-unmonitored)") || l.contains("(lossless-unverified)"))
     });
     assert!(said, "the run did not say the bound is unverified:\n{log}");
+    // #349: no sample number, so no take is timed: the slow subscriber's
+    // late takes are not noted, and the log says why.
+    assert!(!log.contains("(late-take)"), "{log}");
+    assert!(log.contains("(max-latency-unverified)"), "{log}");
 }
