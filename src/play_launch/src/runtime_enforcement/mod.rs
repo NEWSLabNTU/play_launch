@@ -436,6 +436,13 @@ struct HeldOutput {
 struct ChainDeadlines {
     armed: bool,
     pending: std::collections::VecDeque<(u64, u64)>,
+    /// Per input topic (its hash), the first publish of each stamp no output
+    /// has answered yet (#363): an output carrying the stamp answers every
+    /// publish of it on that input, and meets the earliest, so its latency
+    /// runs from here. Unlike `pending`, an entry stays past its deadline,
+    /// for the late output that answers it, and fan-in chains keep it too:
+    /// a stamp of an input their output never carries only ages out.
+    first_pub: HashMap<u64, StampTimes>,
 }
 
 /// Held chain outputs kept at most; the oldest is dropped beyond it.
@@ -3696,10 +3703,18 @@ impl RuleEngine {
             }
             for input_fqn in &sp.input_topics {
                 let input_hash = fnv1a(input_fqn.as_bytes());
+                // The earliest publish of the stamp on this input that the
+                // chain has not answered (#363); else, for a stamp already
+                // answered, the latest publish of it.
                 let input_pub = self
-                    .state
-                    .get(&input_hash)
-                    .and_then(|st| st.last_pub_for_stamp.get(&stamp_key).copied());
+                    .chain_deadlines
+                    .get(&sp.name)
+                    .and_then(|d| d.first_pub.get(&input_hash)?.get(&stamp_key).copied())
+                    .or_else(|| {
+                        self.state
+                            .get(&input_hash)
+                            .and_then(|st| st.last_pub_for_stamp.get(&stamp_key).copied())
+                    });
                 match input_pub {
                     Some(input_pub_ns) => self.judge_chain_instance(
                         sp,
@@ -3839,18 +3854,27 @@ impl RuleEngine {
             return;
         };
         for sp in &self.view.scope_paths {
-            // One input topic only: a fan-in's output carries the stamp of
-            // one of its inputs (with `sync:`, one per matched set), so the
-            // other inputs' stamps would read as missing outputs.
             if sp.is_loop()
-                || sp.max_latency_ms.is_none()
-                || sp.input_topics.len() != 1
-                || sp.input_topics[0] != *fqn
+                || (sp.max_latency_ms.is_none() && sp.max_jitter_ms.is_none())
+                || !sp.input_topics.iter().any(|i| i == fqn)
             {
                 continue;
             }
+            // Every input, a fan-in's too: its output is timed from the
+            // first unanswered publish of the stamp it carries (#363).
             let d = self.chain_deadlines.entry(sp.name.clone()).or_default();
-            if d.pending.iter().any(|&(s, _)| s == stamp) {
+            let first = d.first_pub.entry(topic_hash).or_default();
+            if !first.contains_key(&stamp) {
+                first.insert(stamp, t);
+            }
+            // The deadline, for one input topic only: a fan-in's output
+            // carries the stamp of one of its inputs (with `sync:`, one per
+            // matched set), so the other inputs' stamps would read as
+            // missing outputs.
+            if sp.max_latency_ms.is_none()
+                || sp.input_topics.len() != 1
+                || d.pending.iter().any(|&(s, _)| s == stamp)
+            {
                 continue;
             }
             if d.pending.len() >= HELD_OUTPUTS_MAX {
@@ -3969,10 +3993,14 @@ impl RuleEngine {
         if ts <= input_pub_ns {
             return;
         }
-        // The input has its output: no deadline to judge (#83).
+        // The input has its output: no deadline to judge (#83), and a later
+        // publish of the stamp starts a new instance (#363).
         let d = self.chain_deadlines.entry(sp.name.clone()).or_default();
         d.armed = true;
         d.pending.retain(|&(s, _)| s != stamp_key);
+        if let Some(first) = d.first_pub.get_mut(&fnv1a(input_fqn.as_bytes())) {
+            first.remove(&stamp_key);
+        }
         // `route: earliest`: only the first output carrying this input's
         // stamp is the chain's.
         if sp.earliest {
@@ -6106,6 +6134,12 @@ impl StampTimes {
 
     fn contains_key(&self, stamp_key: &u64) -> bool {
         self.at.contains_key(stamp_key)
+    }
+
+    fn remove(&mut self, stamp_key: &u64) {
+        if self.at.remove(stamp_key).is_some() {
+            self.order.retain(|k| k != stamp_key);
+        }
     }
 }
 
@@ -11004,6 +11038,83 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
         assert!(out.contains("max-latency-runtime"), "{out}");
         assert!(out.contains("no output carried the stamp"), "{out}");
+    }
+
+    /// #363 (autoware-contract #155, the shape of run M4): an input topic
+    /// publishes one stamp three times, and the chain's first output carries
+    /// it. The output answers every publish of the stamp and must meet the
+    /// first, so its latency runs from the first: 700 ms against a 500 ms
+    /// bound, a violation. Timed from the last publish it read 100 ms and
+    /// passed, and with no earlier output the deadline monitor was not armed
+    /// to catch it. Once answered, a later publish of the stamp is a new
+    /// instance, timed from itself.
+    #[test]
+    fn a_chain_output_is_timed_from_the_first_publish_of_its_stamp() {
+        use crate::interception::EventKind::Publish;
+        let view = |max_ms: f64| {
+            let mut view = ContractView::default();
+            for t in ["/in", "/out"] {
+                view.topics.insert(
+                    t.into(),
+                    view::TopicView {
+                        msg_type: "std_msgs/msg/Header".into(),
+                        ..Default::default()
+                    },
+                );
+            }
+            view.scope_paths.push(view::ScopePathView {
+                earliest: false,
+                name: "c".into(),
+                input_topics: vec!["/in".into()],
+                output_topics: vec!["/out".into()],
+                max_latency_ms: Some(max_ms),
+                max_jitter_ms: None,
+                miss: None,
+            });
+            view
+        };
+        let (mut re, tmp) = trace_engine(view(500.0), "first_pub_m4");
+        for t in [100, 600, 700] {
+            re.observe(&ev(Publish, "/in", 1, t, 1));
+        }
+        re.observe(&ev(Publish, "/out", 2, 800, 1));
+        let out = violations(&mut re, &tmp);
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(out.contains("max-latency-runtime"), "{out}");
+        assert!(out.contains("observed latency 700.00 ms"), "{out}");
+
+        // Answered at 150 (50 ms); the stamp's next publish, at 1000, is
+        // answered at 1020: 20 ms, not 920 ms from the first.
+        let (mut re, tmp) = trace_engine(view(100.0), "first_pub_new_instance");
+        re.observe(&ev(Publish, "/in", 1, 100, 1));
+        re.observe(&ev(Publish, "/out", 2, 150, 1));
+        re.observe(&ev(Publish, "/in", 1, 1000, 1));
+        re.observe(&ev(Publish, "/out", 2, 1020, 1));
+        let out = violations(&mut re, &tmp);
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(!out.contains("max-latency-runtime"), "{out}");
+
+        // A fan-in: the output carries the stamp of one input, and is timed
+        // from that input's first unanswered publish of it, as a single
+        // input's is.
+        let mut fan_in = view(500.0);
+        fan_in.topics.insert(
+            "/b".into(),
+            view::TopicView {
+                msg_type: "std_msgs/msg/Header".into(),
+                ..Default::default()
+            },
+        );
+        fan_in.scope_paths[0].input_topics.push("/b".into());
+        let (mut re, tmp) = trace_engine(fan_in, "first_pub_fan_in");
+        for t in [100, 600, 700] {
+            re.observe(&ev(Publish, "/in", 1, t, 1));
+            re.observe(&ev(Publish, "/b", 3, t, 50 + t as u32));
+        }
+        re.observe(&ev(Publish, "/out", 2, 800, 1));
+        let out = violations(&mut re, &tmp);
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(out.contains("observed latency 700.00 ms"), "{out}");
     }
 
     /// `route: earliest` (rlm v0.3.54): an event chain judged on the first
