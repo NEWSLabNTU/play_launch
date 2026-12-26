@@ -234,20 +234,18 @@ bound:
 
 # Does `priority_assignment: response_time` keep limits a simpler rule misses?
 #
-# Two systems of four nodes on one CPU, each with the rule that breaks it and
-# with `response_time`, and the second with `chain_aware` too
-# (docs/design/linux-rt-mapper.md, section 5). The host must be idle: `just
-# --set bound_cpus 4 --set duration 1200 mapper` is the full comparison: 80
-# minutes, since those two rules give one plan there and it is run once.
+# Systems A and B on one CPU and C, D and E on several, each with what breaks it and
+# with what must not (docs/design/linux-rt-mapper.md, section 5). The host must be idle.
+# `just --set bound_cpus 4,6,8 --set duration 1200 mapper` is all of it: ten runs of 20
+# minutes. `mapper a b` needs one CPU and takes 80 minutes, `mapper c d e` 120.
 mapper *systems:
     #!/usr/bin/env bash
     set -e
     source "/opt/ros/{{ ros_distro }}/setup.bash"
     source "{{ repo }}/install/setup.bash"
     source "{{ justfile_directory() }}/install/setup.bash"
-    cpu="{{ bound_cpus }}"
     python3 "{{ justfile_directory() }}/mapper.py" "{{ play_launch }}" \
-        "{{ justfile_directory() }}/out/mapper" "${cpu%%,*}" {{ duration }} {{ systems }}
+        "{{ justfile_directory() }}/out/mapper" {{ bound_cpus }} {{ duration }} {{ systems }}
 
 # Verify the jitter vocabulary on a RUNNING system (phase 70 W5).
 #

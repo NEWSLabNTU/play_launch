@@ -166,9 +166,12 @@ Built-in mappers:
 Behind this are two systems of four real nodes, each on one CPU of one laptop, 20 minutes
 a run: `chain_aware` missed 47,540 limits in one, `deadline_monotonic` 4,753 in the other,
 and `response_time` none in either
-([study](../research/linux-rt-study.md#which-order)). A search for 30 nodes on three CPUs
-took 2.5 s. **Not tested with real nodes:** several CPUs, larger systems, and any other
-computer, a Jetson Orin included. So read what `check --explain` says of your own plan.
+([study](../research/linux-rt-study.md#which-order)). On two and three CPUs, `response_time`
+with CPUs of its own choice missed none in two more systems, where `chain_aware` with one
+set of CPUs or with CPUs chosen by hand missed 29,727 and 3,564. A search for 30 nodes on
+three CPUs took 2.5 s. **Not tested with real nodes:** larger systems, and any other
+computer, a Jetson Orin included. The search does not count how late a timer can be set
+(`timer_sleep`, §2.10; #344), so read what `check --explain` says of your own plan.
 
 `rate_monotonic`/`deadline_monotonic` rank each node from **its own**
 declared facts in isolation — a good fit when nodes don't need end-to-end

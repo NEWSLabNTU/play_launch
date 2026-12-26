@@ -1,0 +1,157 @@
+Priorities and CPUs on several CPUs (play_launch #294; docs/design/linux-rt-mapper.md, section 5, item 5).
+2026-12-26 09:11 to 11:11 CST, the laptop of docs/research/linux-rt-study.md: 6.8.1-1069-realtime,
+tuned, no isolcpus, SMT off, on AC power, nothing else started. play_launch at 0f3a3d70 (a branch
+on 0.45.0), Jazzy, Fast DDS with UDPv4. Six runs of 20 minutes:
+  just --set ros_distro jazzy --set bound_cpus 4,6,8 --set duration 1200 mapper c d e
+
+steer, brake, plan, ctrl: from the timer's nominal instant to the job's end. left, right: from the
+publication of the chain's first message to its last. late: ran past its limit. Left out in every
+run alike, by release time: the first 10 s and the last 1 s.
+
+READ THIS FIRST. The 10 late jobs of `brake` under "response_time with CPUs of its own choice" in
+system c are an error of the test node, not late jobs. The node took a job's release from two
+readings, the clock and then the time left until the next timer. `steer` ran between the two, so the
+release came out 4.52 to 4.54 ms too early. Timed from the timer's grid, these jobs took 9.07 to
+9.09 ms. The recipe ended with exit code 1 because of them. The node reads both again since then.
+
+== The run's output
+
+system c: steer 4.5 ms, brake 4.5 ms, plan 15 ms, on CPU 4, 6
+chain_aware with one set of CPUs, 1200 s, started 2026-12-26 09:11:21
+  steer     FIFO 40 on CPU 4,6
+  brake     FIFO 39 on CPU 4,6
+  plan      FIFO 38 on CPU 4,6
+  steer   limit  11 ms    106977 jobs   p50   4.520  p99   4.560  p99.9   4.569  max   4.896 ms   late 0   never ran 0   left out: first 10 s 900, last 1 s 94
+  brake   limit  12 ms     91518 jobs   p50   4.520  p99   4.569  p99.9   4.591  max   4.885 ms   late 0   never ran 0   left out: first 10 s 770, last 1 s 82
+  plan    limit  18 ms     59427 jobs   p50  18.058  p99  22.321  p99.9  22.351  max  23.566 ms   late 29727   never ran 0   left out: first 10 s 500, last 1 s 53
+response_time with CPUs of its own choice, 1200 s, started 2026-12-26 09:31:24
+  steer     FIFO 40 on CPU 6
+  brake     FIFO 39 on CPU 6
+  plan      FIFO 38 on CPU 4
+  steer   limit  11 ms    106973 jobs   p50   4.552  p99   4.564  p99.9   4.571  max   4.583 ms   late 0   never ran 0   left out: first 10 s 900, last 1 s 93
+  brake   limit  12 ms     91527 jobs   p50   8.097  p99   9.088  p99.9   9.157  max  13.630 ms   late 10   never ran 0   left out: first 10 s 767, last 1 s 81
+  plan    limit  18 ms     59425 jobs   p50  15.065  p99  15.079  p99.9  15.084  max  15.153 ms   late 0   never ran 0   left out: first 10 s 500, last 1 s 52
+system c: missed 29727 with chain_aware with one set of CPUs, 10 with response_time with CPUs of its own choice
+
+system d: left 2 ms, right 2 ms, see_left 40 ms, see_right 40 ms, plan 15 ms, ctrl 2 ms, on CPU 4, 6, 8
+chain_aware with CPUs by hand, 1200 s, started 2026-12-26 09:51:27
+  left      FIFO 39 on CPU 4
+  right     FIFO 37 on CPU 4
+  see_left  FIFO 40 on CPU 4
+  see_right FIFO 38 on CPU 4
+  plan      FIFO 35 on CPU 6
+  ctrl      FIFO 36 on CPU 8
+  left    limit  65 ms     11882 jobs   p50  40.112  p99  40.135  p99.9  40.149  max  40.195 ms   late 0   never ran 0   left out: first 10 s 101, last 1 s 11
+  right   limit  65 ms     10696 jobs   p50  40.124  p99  82.292  p99.9  82.309  max  82.351 ms   late 3564   never ran 0   left out: first 10 s 90, last 1 s 9
+  plan    limit  60 ms     11885 jobs   p50  15.067  p99  15.079  p99.9  15.085  max  15.096 ms   late 0   never ran 0   left out: first 10 s 100, last 1 s 10
+  ctrl    limit  10 ms    118837 jobs   p50   2.047  p99   2.058  p99.9   2.063  max   2.077 ms   late 0   never ran 0   left out: first 10 s 1000, last 1 s 108
+response_time with CPUs by hand, 1200 s, started 2026-12-26 10:11:30
+  left      FIFO 40 on CPU 4
+  right     FIFO 39 on CPU 4
+  see_left  FIFO 38 on CPU 4
+  see_right FIFO 37 on CPU 4
+  plan      FIFO 35 on CPU 6
+  ctrl      FIFO 36 on CPU 8
+  left    limit  65 ms     11882 jobs   p50  40.133  p99  42.190  p99.9  42.200  max  42.239 ms   late 0   never ran 0   left out: first 10 s 101, last 1 s 11
+  right   limit  65 ms     10693 jobs   p50  74.226  p99  82.487  p99.9  82.500  max  82.513 ms   late 5941   never ran 0   left out: first 10 s 91, last 1 s 10
+  plan    limit  60 ms     11884 jobs   p50  15.067  p99  15.080  p99.9  15.087  max  15.096 ms   late 0   never ran 0   left out: first 10 s 100, last 1 s 11
+  ctrl    limit  10 ms    118827 jobs   p50   2.048  p99   2.061  p99.9   2.066  max   2.147 ms   late 0   never ran 0   left out: first 10 s 1000, last 1 s 108
+response_time with CPUs of its own choice, 1200 s, started 2026-12-26 10:31:33
+  left      FIFO 39 on CPU 8
+  right     FIFO 37 on CPU 8
+  see_left  FIFO 39 on CPU 6
+  see_right FIFO 38 on CPU 4
+  plan      FIFO 35 on CPU 4
+  ctrl      FIFO 40 on CPU 6
+  left    limit  65 ms     11883 jobs   p50  51.720  p99  51.763  p99.9  51.770  max  51.777 ms   late 0   never ran 0   left out: first 10 s 101, last 1 s 10
+  right   limit  65 ms     10693 jobs   p50  40.118  p99  40.137  p99.9  40.143  max  40.153 ms   late 0   never ran 0   left out: first 10 s 91, last 1 s 10
+  plan    limit  60 ms     11882 jobs   p50  16.133  p99  55.177  p99.9  55.190  max  55.198 ms   late 0   never ran 0   left out: first 10 s 100, last 1 s 11
+  ctrl    limit  10 ms    118856 jobs   p50   2.017  p99   2.060  p99.9   2.068  max   2.083 ms   late 0   never ran 0   left out: first 10 s 1000, last 1 s 107
+system d: missed 3564 with chain_aware with CPUs by hand, 5941 with response_time with CPUs by hand, 0 with response_time with CPUs of its own choice
+
+system e: steer 3 ms, brake 3 ms, plan 9 ms, on CPU 4, 6
+chain_aware with one set of CPUs, 1200 s, started 2026-12-26 10:51:35
+  steer     FIFO 40 on CPU 4,6
+  brake     FIFO 39 on CPU 4,6
+  plan      FIFO 38 on CPU 4,6
+  steer   limit  11 ms    106972 jobs   p50   3.048  p99   3.071  p99.9   3.084  max   3.110 ms   late 0   never ran 0   left out: first 10 s 900, last 1 s 95
+  brake   limit  12 ms     91525 jobs   p50   3.049  p99   3.070  p99.9   3.080  max   3.114 ms   late 0   never ran 0   left out: first 10 s 770, last 1 s 81
+  plan    limit  19 ms     59426 jobs   p50   9.079  p99  11.813  p99.9  11.848  max  11.865 ms   late 0   never ran 0   left out: first 10 s 500, last 1 s 53
+system e: missed 0 with chain_aware with one set of CPUs
+
+== The ten jobs, timed from the grid of brake's timer
+   (seconds since the first job, how far the recorded release is off the grid,
+   the recorded response, the response from the grid; ms)
+
+  323.593  -4.524  13.598  9.074
+  330.593  -4.536  13.624  9.088
+  333.593  -4.525  13.602  9.077
+  335.593  -4.531  13.614  9.083
+  380.593  -4.533  13.619  9.086
+  383.593  -4.537  13.628  9.091
+  389.593  -4.535  13.624  9.089
+  399.593  -4.536  13.626  9.090
+  414.593  -4.535  13.626  9.091
+  490.593  -4.539  13.630  9.091
+
+No other job of any run is more than 0.03 ms off its timer's grid.
+
+== Longer than calculated: 36 jobs of `brake` in the same run
+
+Calculated 10.92 ms, longest 11.767 ms, limit 12 ms. In each of the 36 the release of `steer` lies
+between 0.7 us before and 1.5 us after the end of brake's previous job, which is when brake's
+executor works out how long to sleep for its next timer (#336).
+
+== Calculated before the run (2026-12-25), ms
+   With "the host's" from examples/rt_av_demo/mapper-terms-laptop.yaml, without `timer_sleep`, which
+   did not exist. "(no bound)": facts are missing, the middleware's threads and locks everywhere. The
+   analysis of a shared set of CPUs has no term for interrupts, so for those two arms each budget
+   holds them, added by hand: 0.428 ms for every 10 ms the job can last. The planner of system c has
+   no figure there: 20.0 is its period, where the search stopped.
+
+c chain_aware_shared  (interrupts added to each cost by hand)
+  /c/brake/work              4.8  with the host's    5.26  (no bound)
+  /c/steer/work              4.8  with the host's    5.26  (no bound)
+  /p/plan/work              20.0  with the host's    20.0  (no bound)
+c response_time_own
+  /c/brake/work              9.6  with the host's   10.92  (no bound)
+  /c/steer/work              4.8  with the host's    5.69  (no bound)
+  /p/plan/work              15.6  with the host's   16.92  (no bound)
+d chain_aware_by_hand
+  /c/ctrl/work               2.2  with the host's    3.09  (no bound)
+  /p/plan/work              15.6  with the host's   16.92  (no bound)
+  /s/left/work              43.2  with the host's   98.48  (no bound)
+  /s/right/work             87.4  with the host's   555.5  (no bound)
+  /s/see_left/work          41.0  with the host's  181.59  (no bound)
+  /s/see_right/work        295.1  with the host's 2498.81  (no bound)
+  left                      41.5  with the host's  182.09  (no bound)
+  right                    295.6  with the host's 2499.31  (no bound)
+d response_time_by_hand
+  /c/ctrl/work               2.2  with the host's    3.09  (no bound)
+  /p/plan/work              15.6  with the host's   16.92  (no bound)
+  /s/left/work               2.2  with the host's   55.23  (no bound)
+  /s/right/work              4.4  with the host's   57.43  (no bound)
+  /s/see_left/work          45.4  with the host's  148.75  (no bound)
+  /s/see_right/work         86.4  with the host's   555.5  (no bound)
+  left                      45.9  with the host's  149.25  (no bound)
+  right                     86.9  with the host's   556.0  (no bound)
+d response_time_own
+  /c/ctrl/work               2.2  with the host's    3.09  (no bound)
+  /p/plan/work              56.6  with the host's   59.63  (no bound)
+  /s/left/work               2.2  with the host's    3.09  (no bound)
+  /s/right/work              4.4  with the host's    5.29  (no bound)
+  /s/see_left/work          54.2  with the host's   57.23  (no bound)
+  /s/see_right/work         41.0  with the host's    43.6  (no bound)
+  left                      54.7  with the host's   57.73  (no bound)
+  right                     41.5  with the host's    44.1  (no bound)
+e chain_aware_shared  (interrupts added to each cost by hand)
+  /c/brake/work              3.2  with the host's    3.66  (no bound)
+  /c/steer/work              3.2  with the host's    3.66  (no bound)
+  /p/plan/work              12.6  with the host's   17.55  (no bound)
+
+== The host
+
+before: 2026-12-26T09:11:18+08:00 | 6.8.1-1069-realtime | BOOT_IMAGE=/boot/vmlinuz-6.8.1-1069-realtime ro quiet splash irqaffinity=0-3,10-19 rcu_nocbs=4-9 vt.handoff=7 | 09:11:18 up 1 day, 18 min,  2 users,  load average: 0.27, 0.23, 0.37 | ac 1 | rt_runtime 950000 | smt 0 | cpu4 performance 399888 throttle 3 | cpu6 performance 2105739 throttle 67 | cpu8 performance 2281577 throttle 7
+after:  2026-12-26T11:11:36+08:00 | 6.8.1-1069-realtime | BOOT_IMAGE=/boot/vmlinuz-6.8.1-1069-realtime ro quiet splash irqaffinity=0-3,10-19 rcu_nocbs=4-9 vt.handoff=7 | 11:11:36 up 1 day,  2:18,  2 users,  load average: 1.85, 2.03, 2.47 | ac 1 | rt_runtime 950000 | smt 0 | cpu4 performance 400000 throttle 3 | cpu6 performance 400000 throttle 67 | cpu8 performance 400000 throttle 7
+Other programs that ran meanwhile, by the journal: sysstat every 10 minutes, cron, fwupd-refresh at
+10:20 and 11:05, anacron at 10:32 (no job), Ubuntu Pro's timer at 10:52 (1.5 s of CPU time).

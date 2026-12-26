@@ -2538,11 +2538,13 @@ impl Responses {
                             at,
                             format!(
                                 "{}/{} can take {:.2} ms from its release, past its max_latency \
-                                 {max} ms: {}{}",
+                                 {max} ms{}{}",
                                 p.node,
                                 p.path,
                                 *x as f64 / MS,
-                                reasons(),
+                                Some(reasons())
+                                    .filter(|r| !r.is_empty())
+                                    .map_or(String::new(), |r| format!(": {r}")),
                                 if matches!(p.outcome, Outcome::Unbounded { .. }) {
                                     ". Facts are missing, so it can take longer still"
                                 } else {
@@ -3604,6 +3606,18 @@ topics:
         assert_eq!(
             r.paths.iter().find(|p| p.node == "/lidar").unwrap().cpu,
             None
+        );
+        // Past its limit, with no list of what the time is made of: the global
+        // analysis has none (#294).
+        let tight = on_quiet(
+            &CONTRACT.replacen("max_latency: 5ms", "max_latency: 1ms", 1),
+            &cluster,
+        );
+        let late: Vec<String> = tight.diagnostics().into_iter().map(|d| d.message).collect();
+        assert!(
+            late.iter()
+                .any(|m| m.contains("/lidar/") && m.ends_with("past its max_latency 1 ms")),
+            "{late:?}"
         );
         // detect and brake run on a message: no period for global analysis.
         for node in ["/detect", "/brake"] {

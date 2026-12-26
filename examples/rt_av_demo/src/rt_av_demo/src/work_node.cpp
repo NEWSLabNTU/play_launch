@@ -72,7 +72,14 @@ private:
   {
     // The next release minus a period is the latest place on the grid that has
     // passed; the job that runs now is the one after the last that ran.
-    const int64_t latest = now_ns() + timer_->time_until_trigger().count() - period_ns_;
+    // Both are read again when this thread was stopped between them: the time left
+    // would be shorter than the clock says, and the release that much too early.
+    int64_t now, left;
+    do {
+      now = now_ns();
+      left = timer_->time_until_trigger().count();
+    } while (now_ns() - now > 20000);
+    const int64_t latest = now + left - period_ns_;
     const int64_t skipped = last_ ? (latest - last_ + period_ns_ / 2) / period_ns_ - 1 : 0;
     const int64_t release = latest - (skipped > 0 ? skipped : 0) * period_ns_;
     last_ = latest;
