@@ -259,6 +259,53 @@ play_launch resolve -o autoware.yaml --sched system.posix.yaml \
 play_launch up --model autoware.yaml
 ```
 
+### Every missing package in one run (`--missing-packages collect`)
+
+By default `resolve` and `dump` stop at the first package the launch tree
+locates and that is not installed (`Package 'planning_launch' not found`).
+`--missing-packages collect` records every one instead, with where it is
+referenced, and keeps going:
+
+```bash
+play_launch resolve --missing-packages collect -o autoware.yaml \
+    autoware_launch planning_simulator.launch.xml
+```
+
+- Package lookups covered: `$(find-pkg-share x)`, `$(find-pkg-prefix x)`,
+  `$(exec-in-pkg e x)`, and in a `.launch.py` `FindPackageShare('x')`,
+  `FindPackagePrefix`/`FindPackage`, `ExecutableInPackage`,
+  `get_package_share_directory('x')` and `get_package_prefix('x')`.
+- Conditions and launch arguments are evaluated as usual: a lookup inside an
+  `if=` that is false is never made and never reported.
+- An include whose path needs a missing package is skipped (`skipped:
+  include`); a value that needs one (a parameter file path, an argument)
+  holds a placeholder under `/play_launch-unresolved-package/`, never a
+  guessed path (`skipped: value`).
+- A node whose own `pkg` is not installed is not a lookup and is not
+  reported; the model lists it with its `pkg` as always.
+
+When anything is missing, the tree is partial: no model is written (a model
+on disk is always complete, so `up` cannot spawn a partial one), the report
+goes to `autoware.unresolved.yaml` (the output's `.yaml` replaced by
+`.unresolved.yaml`; stdout with `-o -`), a summary goes to stderr, and the
+exit status is 1. When nothing is missing, the model is written exactly as
+without the flag, and a report left by an earlier run is removed.
+
+```yaml
+version: 1
+partial: true
+unresolved_packages:
+- package: planning_launch
+  referenced_by:
+  - origin: {file: launch/bringup.launch.xml, line: 4}   # SourceOrigin
+    scope: bringup/bringup.launch.xml                     # model scope key
+    skipped: include                                      # or: value
+```
+
+`origin.line` is known for XML only. The flag needs the Rust parser:
+`--parser python` runs stock `launch_ros`, which raises at the first missing
+package, and refuses it.
+
 ## Environment Requirements
 
 `play_launch` must be available in PATH (there is no separate `dump_launch`

@@ -51,6 +51,10 @@ pub struct ResolveInputs {
     /// what it would keep (`--explain` is required) and writes no model,
     /// since a model cannot yet record that it is partial.
     pub selection: Option<crate::selection::SelectionSpec>,
+    /// play_launch #386: fail at the first package that is not installed
+    /// (the default), or collect every one. A collect-mode resolve that finds
+    /// any writes the report ([`super::missing_packages`]) and NO model.
+    pub missing_packages: super::MissingPackages,
 }
 
 pub fn run(inputs: ResolveInputs) -> Result<()> {
@@ -71,12 +75,41 @@ pub fn run(inputs: ResolveInputs) -> Result<()> {
         super::reclassify_launch_file_arg(inputs.launch_file.as_deref(), &inputs.launch_arguments);
 
     let runtime = super::build_tokio_runtime()?;
-    let (dump, launch_path) = runtime.block_on(super::parse_to_launch_dump(
+    let super::ParsedLaunch {
+        dump,
+        launch_path,
+        unresolved_packages,
+    } = runtime.block_on(super::parse_to_launch_dump_with(
         &inputs.package_or_path,
         launch_file.as_deref(),
         &launch_arguments,
         inputs.parser,
+        inputs.missing_packages,
     ))?;
+
+    if inputs.missing_packages == super::MissingPackages::Collect {
+        let report_out =
+            (inputs.out != "-").then(|| super::missing_packages::report_path(&inputs.out));
+        if unresolved_packages.is_empty() {
+            // Complete: the model is written below. A report left by an
+            // earlier, partial run would contradict it.
+            if let Some(path) = &report_out {
+                match std::fs::remove_file(path) {
+                    Ok(()) => eprintln!("removed {path}, left by an earlier partial resolve"),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e).wrap_err_with(|| format!("removing stale {path}")),
+                }
+            }
+        } else {
+            return write_unresolved_report(
+                &inputs,
+                &dump,
+                &launch_path,
+                &unresolved_packages,
+                report_out.as_deref(),
+            );
+        }
+    }
 
     let arg_binding: BTreeMap<String, String> = super::parse_launch_arguments(&launch_arguments)
         .into_iter()
@@ -154,4 +187,48 @@ pub fn run(inputs: ResolveInputs) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Collect mode found packages that are not installed (#386): write the
+/// report where the model would have gone, and no model. A model on disk is
+/// one `up` may spawn, and this tree was not fully evaluated; until
+/// ros-contract carries `meta.partial` (v0.3.72), not writing it is what
+/// keeps a partial tree from being run.
+fn write_unresolved_report(
+    inputs: &ResolveInputs,
+    dump: &crate::ros::launch_dump::LaunchDump,
+    launch_path: &std::path::Path,
+    refs: &[super::missing_packages::UnresolvedPackageRef],
+    report_out: Option<&str>,
+) -> Result<()> {
+    use super::missing_packages::{build_report, summary};
+    // `meta.inputs` and node origins are recorded relative to this, so the
+    // report's files are too (see `model::build_checked_model_accepting`).
+    let input_base = inputs
+        .bringup_root
+        .as_deref()
+        .or_else(|| launch_path.parent().and_then(|p| p.parent()));
+    let report = build_report(refs, dump, input_base, launch_path);
+    let yaml =
+        serde_yaml_ng::to_string(&report).wrap_err("serializing the unresolved-package report")?;
+    eprint!("{}", summary(&report));
+    let Some(path) = report_out else {
+        print!("{yaml}");
+        eyre::bail!(
+            "the launch tree is partial: no SystemModel written (--missing-packages collect)"
+        );
+    };
+    std::fs::write(path, &yaml).wrap_err_with(|| format!("writing {path}"))?;
+    // A model from an earlier run is left alone, but named: beside this
+    // report it would read as this tree's.
+    if std::path::Path::new(&inputs.out).exists() {
+        eprintln!(
+            "warning: {} is from an earlier resolve and does not describe this tree",
+            inputs.out
+        );
+    }
+    eyre::bail!(
+        "the launch tree is partial: report written to {path}, no SystemModel written \
+         (--missing-packages collect)"
+    )
 }
