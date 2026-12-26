@@ -19,6 +19,7 @@ mod latency;
 pub(crate) mod live;
 pub mod locks;
 pub mod monitor;
+mod order;
 pub mod run_phase;
 pub mod sample;
 mod tf;
@@ -790,7 +791,7 @@ pub async fn run_interception_task(
     let poll_interval = tokio::time::Duration::from_millis(10);
 
     macro_rules! count {
-        ($child_idx:expr, $event:expr) => {{
+        ($child_idx:expr, $event:expr, $tag:expr) => {{
             let (child_idx, event) = ($child_idx, &$event);
             let node = &members[child_idx];
             total_events += 1;
@@ -808,6 +809,7 @@ pub async fn run_interception_task(
             process_event(event, &config, &mut frontiers, &mut stats);
             names.observe(event);
             endpoints.observe(child_idx, node, event);
+            endpoints.order.observe(child_idx, event, $tag);
             if let Some(t) = tracer.as_mut() {
                 t.observe(node, event, names.name_of(event.topic_hash));
             }
@@ -835,8 +837,15 @@ pub async fn run_interception_task(
                     crate::util::self_cost::Subsystem::Interception,
                 );
                 write_notes(&mut notes);
-                for (child_idx, event) in events.try_iter().take(monitor::QUEUE) {
-                    count!(child_idx as usize, event);
+                for read in events.try_iter().take(monitor::QUEUE) {
+                    match read {
+                        monitor::Forwarded::Event(child_idx, event, tag) => {
+                            count!(child_idx as usize, event, tag);
+                        }
+                        monitor::Forwarded::Swept { began_ns, lost } => {
+                            endpoints.order.swept(began_ns, lost);
+                        }
+                    }
                 }
                 endpoints.settle(crate::runtime_enforcement::monotonic_now_ns());
                 endpoints
@@ -896,7 +905,12 @@ pub async fn run_interception_task(
     shared.stop();
     loop {
         match events.try_recv() {
-            Ok((child_idx, event)) => count!(child_idx as usize, event),
+            Ok(monitor::Forwarded::Event(child_idx, event, tag)) => {
+                count!(child_idx as usize, event, tag)
+            }
+            Ok(monitor::Forwarded::Swept { began_ns, lost }) => {
+                endpoints.order.swept(began_ns, lost);
+            }
             Err(std::sync::mpsc::TryRecvError::Empty) => {
                 tokio::time::sleep(tokio::time::Duration::from_millis(1)).await;
             }

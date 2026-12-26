@@ -65,7 +65,8 @@ pub enum Status {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Premise {
-    /// `priorities`, `throttling`, `suspension` or `single_publish`.
+    /// `priorities`, `throttling`, `suspension`, `single_publish` or
+    /// `message_order`.
     pub premise: &'static str,
     pub status: Status,
     /// What was read, in a sentence.
@@ -105,6 +106,7 @@ pub fn judge(
         throttling(host),
         suspension(rows, expected),
         single_publish(rows, expected),
+        message_order(rows, expected),
     ]
 }
 
@@ -302,6 +304,86 @@ fn single_publish(rows: &[CallbackUse], expected: Option<&[String]>) -> Premise 
     )
 }
 
+const MESSAGE_ORDER: &str = "message_order";
+
+/// A subscription takes a sender's messages in the order they were sent (#359).
+/// No proof needs it: the figures that count runs one by one do.
+fn message_order(rows: &[CallbackUse], expected: Option<&[String]>) -> Premise {
+    let make = |status, detail| Premise {
+        premise: MESSAGE_ORDER,
+        status,
+        detail,
+    };
+    if expected.is_none() {
+        return make(
+            Status::Unknown,
+            "the interceptor reports no callbacks (interception is off), so in which order \
+             messages were taken is not known"
+                .to_string(),
+        );
+    }
+    let of_messages = || {
+        rows.iter()
+            .filter(|r| r.callback.starts_with("message on ") && r.runs > 0)
+    };
+    let names = |rows: Vec<&CallbackUse>| {
+        let names: Vec<String> = rows
+            .iter()
+            .map(|r| format!("{} {}", r.node, r.callback))
+            .collect();
+        names.join(", ")
+    };
+    let out: Vec<_> = of_messages().filter(|r| r.out_of_order > 0).collect();
+    if !out.is_empty() {
+        return make(
+            Status::Failed,
+            format!("messages were taken after later ones: {}", names(out)),
+        );
+    }
+    let lost: Vec<_> = of_messages().filter(|r| r.order_lost).collect();
+    if !lost.is_empty() {
+        return make(
+            Status::Unknown,
+            format!(
+                "events of the run were lost, so the order is not known for {}",
+                names(lost)
+            ),
+        );
+    }
+    let forgotten: Vec<_> = of_messages().filter(|r| r.order_forgotten > 0).collect();
+    if !forgotten.is_empty() {
+        return make(
+            Status::Unknown,
+            format!(
+                "more senders started than play_launch remembers, so the order is not known for {}",
+                names(forgotten)
+            ),
+        );
+    }
+    let unjudged: Vec<_> = of_messages().filter(|r| r.order_judged == 0).collect();
+    if !unjudged.is_empty() {
+        return make(
+            Status::Unknown,
+            format!("no message could be judged for {}", names(unjudged)),
+        );
+    }
+    let judged: u64 = rows.iter().map(|r| r.order_judged).sum();
+    if judged == 0 {
+        return make(
+            Status::Unknown,
+            "no message of a real-time callback was judged".to_string(),
+        );
+    }
+    let left: u64 = rows.iter().map(|r| r.order_unjudged).sum();
+    make(
+        Status::Held,
+        format!(
+            "{judged} messages were taken in the order their senders sent them; {left} could not \
+             be judged"
+        ),
+    )
+}
+
 /// One Health issue per premise not held.
 pub fn conditions(premises: &[Premise]) -> Vec<Condition> {
     premises
@@ -312,6 +394,11 @@ pub fn conditions(premises: &[Premise]) -> Vec<Condition> {
                 Status::Failed => ("premise_failed", Severity::Warning, "does not hold"),
                 _ => ("premise_unknown", Severity::Info, "is not shown"),
             };
+            let effect = if p.premise == MESSAGE_ORDER {
+                "Response times that count runs one by one are not backed by this run"
+            } else {
+                "A bound `check --explain` calls proved is only bounded for this run"
+            };
             Condition {
                 key: format!("{kind}:{}", p.premise),
                 kind,
@@ -321,12 +408,11 @@ pub fn conditions(premises: &[Premise]) -> Vec<Condition> {
                     name: "host".to_string(),
                 },
                 title: format!(
-                    "a premise of the response-time proof {verb} on this run: {}",
+                    "a premise of the response times {verb} on this run: {}",
                     p.premise
                 ),
                 detail: format!(
-                    "{}. A bound `check --explain` calls proved is only bounded for this run \
-                     (`check --explain --against` names it)",
+                    "{}. {effect} (`check --explain --against` names it)",
                     p.detail
                 ),
                 link: None,
@@ -390,7 +476,14 @@ mod tests {
             &[],
             1,
             Some(&host("6.8.0-rt", -1)),
-            &[row("/lidar", 10, Some(0))],
+            &[
+                row("/lidar", 10, Some(0)),
+                CallbackUse {
+                    callback: "message on /scan".into(),
+                    order_judged: 10,
+                    ..row("/lidar", 10, Some(0))
+                },
+            ],
             Some(&nodes),
         );
         assert!(ok.iter().all(|p| p.status == Status::Held), "{ok:?}");
@@ -399,7 +492,7 @@ mod tests {
         // Nothing read: every premise unknown, none held.
         let none = judge(&[], 0, None, &[], None);
         assert!(none.iter().all(|p| p.status == Status::Unknown), "{none:?}");
-        assert_eq!(conditions(&none).len(), 4);
+        assert_eq!(conditions(&none).len(), 5);
 
         // Throttling: on, the fair server, and a runtime of the whole period.
         let on = |h: HostReads| status(&judge(&[], 1, Some(&h), &[], None), "throttling");
@@ -440,6 +533,38 @@ mod tests {
         assert_eq!(status(&p, "suspension"), Status::Held);
         let p = judge(&[], 1, None, &[row("/lidar", 0, Some(0))], Some(&nodes));
         assert_eq!(status(&p, "single_publish"), Status::Unknown);
+
+        // The order of messages: judged, out of order, lost, and never judged.
+        let took = |judged, out, lost| CallbackUse {
+            callback: "message on /scan".into(),
+            order_judged: judged,
+            out_of_order: out,
+            order_unjudged: 1,
+            order_lost: lost,
+            ..row("/lidar", 10, Some(0))
+        };
+        for (row, want) in [
+            (took(9, 0, false), Status::Held),
+            (took(9, 1, false), Status::Failed),
+            (took(0, 0, true), Status::Unknown),
+            // By number, some are known all the same.
+            (took(9, 0, true), Status::Unknown),
+            (took(0, 0, false), Status::Unknown),
+            (
+                CallbackUse {
+                    order_forgotten: 1,
+                    ..took(9, 0, false)
+                },
+                Status::Unknown,
+            ),
+        ] {
+            let p = judge(&[], 1, None, std::slice::from_ref(&row), Some(&nodes));
+            assert_eq!(status(&p, "message_order"), want, "{row:?}");
+            assert_eq!(status(&p, "suspension"), Status::Held);
+        }
+        // Timers only.
+        let p = judge(&[], 1, None, &[row("/lidar", 10, Some(0))], Some(&nodes));
+        assert_eq!(status(&p, "message_order"), Status::Unknown);
 
         // A process that lost its schedule.
         let lost = Finding {

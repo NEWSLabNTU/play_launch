@@ -1706,6 +1706,23 @@ fn a_real_time_callback_that_publishes_twice_in_a_run_is_reported() {
     };
     assert_eq!((&sent["topic"], &sent["most"]), (&"/x".into(), &2.into()));
     assert_eq!(sent["runs"], row["runs"]);
+    // #359: each took the other's messages in the order sent. They have no
+    // stamp, and Cyclone DDS numbers none.
+    if std::env::var("RMW_IMPLEMENTATION").is_ok_and(|r| r.contains("cyclone")) {
+        return;
+    }
+    for (node, topic) in [("/twice", "/y"), ("/once", "/x")] {
+        let callback = format!("message on {topic}");
+        let row = rows
+            .iter()
+            .find(|r| r["node"] == node && r["callback"] == callback.as_str())
+            .unwrap_or_else(|| panic!("no {callback} of {node} in {rows:#?}"));
+        assert!(
+            row["order_judged"].as_u64().is_some_and(|n| n > 10),
+            "{row:#}"
+        );
+        assert!(row.get("out_of_order").is_none(), "{row:#}");
+    }
     let _ = proc.try_wait();
 }
 

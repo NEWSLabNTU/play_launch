@@ -334,8 +334,16 @@ pub fn placement(
     }
 }
 
-/// One event and the index of the child it came from.
-pub type Forwarded = (u32, InterceptionEvent);
+/// What the ordinary task gets, in the order it was read.
+#[derive(Debug, Clone, Copy)]
+pub enum Forwarded {
+    /// One event of a child's ring, with its sample id where it has one.
+    Event(u32, InterceptionEvent, Option<super::sample::SampleTag>),
+    /// Every ring was read since `began_ns`, so whatever happened before it is
+    /// in the queue ahead of this, but for the run's `lost` events: those that
+    /// found their ring full, and those that did not fit in this queue.
+    Swept { began_ns: u64, lost: u64 },
+}
 
 /// What the thread hands back when it stops.
 pub struct Finished {
@@ -434,9 +442,14 @@ impl Monitor {
                     continue;
                 }
                 // The ordinary task reads until this side is closed.
-                let _ = self.to.send((child as u32, event));
+                let _ = self.to.send(Forwarded::Event(child as u32, event, tag));
             }
         }
+        // Whatever a child lost since the last sweep.
+        let _ = self.to.send(Forwarded::Swept {
+            began_ns: 0,
+            lost: self.lost(),
+        });
         // Everything is read: judge what the run's end decides (#81).
         if let Some(re) = self.engine.as_mut() {
             re.finish(monotonic_now_ns());
@@ -480,6 +493,12 @@ impl Monitor {
         }
     }
 
+    /// Events of the run so far that the ordinary task never gets.
+    fn lost(&self) -> u64 {
+        let rings = self.consumers.iter().map(|c| c.consumer.lost());
+        rings.sum::<u64>() + self.progress.uncounted
+    }
+
     /// Read every ring once, going on where the last period stopped. False
     /// when `spent` ended it early.
     fn sweep(&mut self, spent: impl Fn() -> bool) -> bool {
@@ -513,7 +532,10 @@ impl Monitor {
                     read += 1;
                     continue;
                 }
-                if let Err(TrySendError::Full(_)) = self.to.try_send((self.ring as u32, event)) {
+                if let Err(TrySendError::Full(_)) =
+                    self.to
+                        .try_send(Forwarded::Event(self.ring as u32, event, tag))
+                {
                     self.progress.uncounted += 1;
                 }
                 read += 1;
@@ -526,6 +548,11 @@ impl Monitor {
         }
         self.ring = 0;
         self.began_ns = None;
+        // Where this does not fit, the next sweep's says as much.
+        let _ = self.to.try_send(Forwarded::Swept {
+            began_ns: began,
+            lost: self.lost(),
+        });
         // Silence is judged only once every ring was read, and only up to the
         // time that began: an event later than that can still be unread.
         if let Some(re) = self.engine.as_mut() {
@@ -622,11 +649,33 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         assert!(m.sweep(|| false));
         assert_eq!((m.progress.events, m.progress.sweeps), (201, 1));
-        let last = events.try_iter().last().unwrap();
-        assert_eq!(last.0, 1, "the second child was read last");
+        let all: Vec<_> = events.try_iter().collect();
+        let [
+            ..,
+            Forwarded::Event(last, ..),
+            Forwarded::Swept { began_ns, .. },
+        ] = all[..]
+        else {
+            panic!("one sweep, told once and last: {all:?}")
+        };
+        assert_eq!(last, 1, "the second child was read last");
+        assert_eq!(all.len(), 202);
+        assert_eq!(began_ns, m.progress.judged_to_ns);
         assert!(m.progress.delay.max_ms().unwrap() >= 20.0);
         let judged_to = m.progress.judged_to_ns;
         assert!(judged_to > began && judged_to < monotonic_now_ns() - 20_000_000);
+
+        // The ring holds 1024. What finds it full is told by the next sweep,
+        // though the child reports nothing.
+        for _ in 0..1027 {
+            let _ = p[0].push(&event());
+        }
+        assert!(m.sweep(|| false));
+        let last = events.try_iter().last();
+        assert!(
+            matches!(last, Some(Forwarded::Swept { lost: 3, .. })),
+            "{last:?}"
+        );
     }
 
     /// The thread judges the end of the run after its last drain (#81).
@@ -791,12 +840,16 @@ mod tests {
         let shared = m.shared.clone();
         let thread = m.spawn().unwrap();
         p[0].push(&event()).unwrap();
-        assert_eq!(events.recv_timeout(Duration::from_secs(5)).unwrap().0, 0);
+        let mut read = std::iter::repeat_with(|| events.recv_timeout(Duration::from_secs(5)));
+        assert!(read.any(|e| matches!(e.unwrap(), Forwarded::Event(0, ..))));
         shared.stop();
         for _ in 0..10 {
             p[0].push(&event()).unwrap();
         }
-        let left = events.iter().count();
+        let left = events
+            .iter()
+            .filter(|e| matches!(e, Forwarded::Event(..)))
+            .count();
         assert_eq!(left, 10);
         assert_eq!(thread.join().unwrap().consumers.len(), 1);
     }

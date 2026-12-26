@@ -1290,6 +1290,15 @@ one. No privilege is needed. The Health page reports:
   subscriber once for each run, so its response times can be too short then. Not
   seen: messages that another thread published, and those rclcpp hands over inside
   one process.
+- `rt_out_of_order`: a callback took a message after one that the same sender
+  published later. `check --explain` counts a callback's runs in the order their
+  messages were sent, so a response time below its busy window can be too short then.
+  `callbacks.json` has how many messages were judged (`order_judged`) and how many were
+  not (`order_unjudged`): a stamp that was published twice or by a program play_launch does
+  not see, the last ones of a run, and every stamped message once play_launch lost events
+  (`order_lost`; `interception.ring_capacity` makes room). A
+  message without a stamp is not judged on Cyclone DDS, which gives no sequence number, nor is
+  one that rclcpp hands over inside a process.
 
 `play_log/<run>/interception/callbacks.json` lists every such callback with its
 runs, CPU time, elapsed time and longest wait. The CPU time includes the take
@@ -1856,7 +1865,8 @@ them to `play_log/<run>/premises.json`, with the time window they were read
 over: the kernel holds the planned priorities, no budget limits real-time work
 (`sched_rt_runtime_us = -1` before 6.12), no real-time callback gave up the
 CPU partway through, and none published several messages in a run on a topic that
-releases a real-time node. Each is held, failed or unknown, and the Health page opens
+releases a real-time node. A fifth, `message_order`, backs no proof: the times that count
+a callback's runs one by one need it. Each is held, failed or unknown, and the Health page opens
 `premise_failed` or `premise_unknown` for each one that is not held. Unknown is
 not held: a run without interception cannot show that no callback suspended.
 

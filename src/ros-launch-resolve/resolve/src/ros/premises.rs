@@ -135,10 +135,12 @@ pub fn premises(
         ),
         p(
             "the runs of a callback start in the order they were released",
-            Backing::Assumed,
+            Backing::Monitored,
             "a figure below the busy window counts them one by one. An executor keeps this with \
              one thread: a timer has at most one run waiting, and a subscription takes its \
-             oldest message. DDS hands over each writer's messages in the order they were sent"
+             oldest message. DDS hands over each writer's messages in the order they were sent. \
+             With interception on, a message taken after a later one of its sender is reported; \
+             not seen are those inside one process, and without a stamp those of Cyclone DDS"
                 .into(),
         ),
         p(

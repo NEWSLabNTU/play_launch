@@ -115,6 +115,23 @@ pub fn callback_conditions(rows: &[CallbackUse]) -> Vec<Condition> {
                 ),
             ));
         }
+        if let Some(r) = of_node()
+            .filter(|r| r.out_of_order > 0)
+            .max_by_key(|r| r.out_of_order)
+        {
+            out.push(condition(
+                node,
+                "rt_out_of_order",
+                Severity::Warning,
+                "a real-time callback ran for an older message after a newer one",
+                format!(
+                    "{}: {} of {} messages came after one that the same sender published later. \
+                     Response times shorter than the busy window are analysed as if this never \
+                     happens",
+                    r.callback, r.out_of_order, r.order_judged
+                ),
+            ));
+        }
         if let Some((r, s)) = of_node()
             .flat_map(|r| r.sent_several.iter().map(move |s| (r, s)))
             .max_by_key(|(_, s)| s.runs)
