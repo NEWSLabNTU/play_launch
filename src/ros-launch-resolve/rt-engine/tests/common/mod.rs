@@ -3,6 +3,8 @@
 
 #![allow(dead_code)]
 
+pub mod systems;
+
 use ros_launch_rt_engine::{
     Arrival, Blocking, Callback, Core, Dispatch, Fact, Ns, Release, Thread,
 };
