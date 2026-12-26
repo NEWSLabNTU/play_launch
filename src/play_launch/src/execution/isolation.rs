@@ -153,6 +153,93 @@ fn resolve_container<'a>(containers: &[&'a str], target: &str) -> Option<&'a str
         .copied()
 }
 
+/// The extra argument naming the cgroup leaf a composable's process starts
+/// in, read by `play_launch_container`'s fork path.
+pub const CGROUP_ARG: &str = "play_launch.cgroup";
+
+/// Give each isolated composable a cgroup leaf of its own under its split
+/// container's group (#49), with the limits `cgroups.limits` gives its FQN,
+/// and name it in the composable's load (`play_launch.cgroup`). A container
+/// that is not split (no grouping, or one that forks nothing) gives its
+/// composables none: they join the container's group, as before.
+pub fn composable_leaves(
+    containers: &[crate::execution::context::NodeContainerContext],
+    loads: &mut [crate::execution::context::ComposableNodeContext],
+    processes: &ComposableProcesses,
+    limits: Option<&crate::execution::cgroup::LimitRules>,
+) {
+    let keys: Vec<&str> = containers
+        .iter()
+        .filter_map(|c| c.node_context.model_fqn.as_deref())
+        .collect();
+    // Which composable has each leaf: two names that sanitize alike
+    // (`/a/b`, `/a_b`) would share one, and one's limit the other's.
+    let mut taken: std::collections::HashMap<std::path::PathBuf, String> = Default::default();
+    for load in loads.iter_mut() {
+        let Some(fqn) = load.model_fqn.clone() else {
+            continue;
+        };
+        if !processes.own_process(&fqn) {
+            continue;
+        }
+        let Some(group) = resolve_container(&keys, &load.record.target_container_name)
+            .and_then(|key| {
+                containers
+                    .iter()
+                    .find(|c| c.node_context.model_fqn.as_deref() == Some(key))
+            })
+            .and_then(|c| c.children_group.as_ref())
+        else {
+            // No split group: no cgroups here (the default), or a split that
+            // failed and said so. A limit configured for it is not applied.
+            if limits.is_some_and(|r| !r.for_member(&fqn).is_empty())
+                && containers.iter().any(|c| c.children_group.is_some())
+            {
+                tracing::warn!(
+                    "cgroups: {fqn}: its container has no group of its own for isolated \
+                     composables; the limit configured for it is not applied"
+                );
+            }
+            continue;
+        };
+        let path = crate::execution::cgroup::CgroupTree::composable_leaf_path(group, &fqn);
+        if let Some(other) = taken.get(&path) {
+            tracing::warn!(
+                "cgroups: {fqn} and {other} would share the cgroup leaf {}; {fqn} runs in \
+                 its container's group, without a limit of its own",
+                path.display()
+            );
+            continue;
+        }
+        let leaf = match crate::execution::cgroup::CgroupTree::composable_leaf(group, &fqn) {
+            Ok(leaf) => leaf,
+            Err(e) => {
+                tracing::warn!(
+                    "cgroups: {fqn}: cannot create its leaf {}: {e}; it runs in its \
+                     container's group, without a limit of its own",
+                    path.display()
+                );
+                continue;
+            }
+        };
+        taken.insert(leaf.clone(), fqn.clone());
+        if let Some(rules) = limits {
+            let l = rules.for_member(&fqn);
+            if !l.is_empty() {
+                let applied = l.apply(&leaf);
+                if applied.is_empty() {
+                    tracing::warn!("cgroups: no limit could be set for {fqn}");
+                } else {
+                    tracing::info!("cgroups: {fqn}: {}", applied.join(", "));
+                }
+            }
+        }
+        load.record
+            .extra_args
+            .insert(CGROUP_ARG.to_string(), leaf.to_string_lossy().into_owned());
+    }
+}
+
 /// Whether the container a composable targets (relative or absolute, as
 /// written) forks composables under `processes`: then it runs the isolated
 /// manager, whose executor is not the ranked one, for its thread

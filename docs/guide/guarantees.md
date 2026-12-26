@@ -417,9 +417,9 @@ A node group stays within its stated memory and task limits.
 
 A crash takes down no node outside its own process.
 
-- **Checked before it runs: partly.** Nodes the contract requires to be independent but that share a process are reported, for the container mode given to the check.
+- **Checked before it runs: partly.** Nodes the contract requires to be independent but that share a process are reported, for the container mode and the `container.isolation` policy given to the check (`--config`).
   Evidence: `independence-violated` (check), `interference-shared-process` (check).
-- **Enforced while it runs: partly.** Plain nodes, and composables under `--container-mode isolated`, each have a process. Under the default `observable`, the composables of one container share a process and a crash takes all of them.
-  Evidence: `test_crash_detection` (test).
+- **Enforced while it runs: partly.** Plain nodes, composables under `--container-mode isolated`, and the composables `container.isolation` names each have a process; the other composables of a container share its process, and a crash there takes all of them. With delegated cgroups an isolated composable also has its own cgroup leaf, so reaching its memory limit kills it alone once it cannot page out (no swap, or swap full); without delegation a memory kill is the kernel's choice, as before.
+  Evidence: `test_crash_detection` (test), `container_isolation_gives_one_composable_a_process` (test), `an_oom_in_an_isolated_composables_leaf_is_its_alone` (test).
 - **Monitored while it runs: partly.** Exits, crash loops and members that stay down are reported. A composable that hangs without exiting is seen only through its silent topics.
   Evidence: `crash_loop` (Health page), `down` (Health page).

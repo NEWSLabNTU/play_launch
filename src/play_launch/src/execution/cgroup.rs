@@ -237,6 +237,67 @@ impl CgroupTree {
         }
     }
 
+    /// Split a container's group so it can hold leaves (#49): create its
+    /// `.container` leaf, where the container runs, and enable the
+    /// controllers for the group's children. Called before anything joins
+    /// the group, since a group holding processes cannot enable controllers
+    /// for children (cgroup v2's no-internal-processes rule). The tree is
+    /// then three deep, and each level is enabled from its parent, as
+    /// `group_for` does for the second. `None`: the container runs in the
+    /// group unsplit, as before.
+    pub fn split_for_children(group: &Path) -> Option<PathBuf> {
+        let leaf = group.join(CONTAINER_LEAF);
+        if let Err(e) = std::fs::create_dir_all(&leaf) {
+            warn!(
+                "cgroups: cannot split {} for its isolated composables (create {}: {e}); \
+                 they share the container's group and its limits",
+                group.display(),
+                leaf.display()
+            );
+            return None;
+        }
+        let parent = group.parent()?;
+        let controllers = std::fs::read_to_string(parent.join("cgroup.subtree_control"))
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(|c| format!("+{c}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if let Err(e) = std::fs::write(group.join("cgroup.subtree_control"), &controllers) {
+            // Leaves without the controllers take no limit and report no
+            // charge: run unsplit, as before, and say so.
+            warn!(
+                "cgroups: cannot enable {controllers} for {}'s leaves: {e}; its isolated \
+                 composables share the container's group and its limits",
+                group.display()
+            );
+            let _ = std::fs::remove_dir(&leaf);
+            return None;
+        }
+        // The container and its thread composables are one process: an OOM
+        // there ends all of them, and `oom.group` says so to the kernel, so
+        // anything else the container started in its leaf goes with it.
+        if let Err(e) = std::fs::write(leaf.join("memory.oom.group"), "1") {
+            warn!(
+                "cgroups: cannot set memory.oom.group=1 on {}: {e}",
+                leaf.display()
+            );
+        }
+        Some(leaf)
+    }
+
+    /// The leaf for one isolated composable under a split container group
+    /// (#49), created now; the container's fork path joins it before exec.
+    pub fn composable_leaf(group: &Path, dir_name: &str) -> std::io::Result<PathBuf> {
+        let leaf = Self::composable_leaf_path(group, dir_name);
+        std::fs::create_dir_all(&leaf).map(|()| leaf)
+    }
+
+    /// Where `composable_leaf` puts a composable's leaf, created or not.
+    pub fn composable_leaf_path(group: &Path, dir_name: &str) -> PathBuf {
+        group.join(sanitize(dir_name))
+    }
+
     /// The group's current memory charge, in bytes.
     ///
     /// This is the number that summing per-process RSS gets wrong: shared pages
@@ -279,6 +340,12 @@ impl CgroupTree {
         let group = PathBuf::from(CGROUP_ROOT).join(rel.trim_start_matches('/'));
         if !group.starts_with(root) || group == root {
             return None;
+        }
+        // A split container (#49) runs in its `.container` leaf; the
+        // container's figure is its group's, which counts the composables it
+        // forked into leaves beside it, as it did unsplit.
+        if group.file_name().is_some_and(|n| n == CONTAINER_LEAF) {
+            return group.parent().map(Path::to_path_buf);
         }
         Some(group)
     }
@@ -370,6 +437,26 @@ impl CgroupTree {
                 } else {
                     info!("cgroups: {} {}: {}", kind.dir(), name, ev.summary());
                 }
+                // A split container's leaves (#49): which of its composables,
+                // or the container itself, the events were in.
+                for leaf in std::fs::read_dir(&path).into_iter().flatten().flatten() {
+                    let Some(ev) = leaf
+                        .path()
+                        .is_dir()
+                        .then(|| MemoryEvents::read(&leaf.path()))
+                        .flatten()
+                    else {
+                        continue;
+                    };
+                    if !ev.is_quiet() {
+                        let leaf_name = leaf.file_name().to_string_lossy().to_string();
+                        info!(
+                            "cgroups: {} {name}/{leaf_name}: {}",
+                            kind.dir(),
+                            ev.summary()
+                        );
+                    }
+                }
             }
         }
     }
@@ -384,6 +471,14 @@ impl CgroupTree {
             let parent = self.root.join(kind.dir());
             if let Ok(entries) = std::fs::read_dir(&parent) {
                 for entry in entries.flatten() {
+                    // A split container's leaves first (#49).
+                    if let Ok(leaves) = std::fs::read_dir(entry.path()) {
+                        for leaf in leaves.flatten() {
+                            if leaf.path().is_dir() {
+                                let _ = std::fs::remove_dir(leaf.path());
+                            }
+                        }
+                    }
                     let _ = std::fs::remove_dir(entry.path());
                 }
             }
@@ -624,6 +719,10 @@ impl MemoryEvents {
     }
 }
 
+/// The leaf a split container runs in (#49). A member's name is sanitized of
+/// leading dots, so no composable's leaf can take this name.
+pub const CONTAINER_LEAF: &str = ".container";
+
 /// A cgroup path prepared for use after `fork()`.
 ///
 /// The `CString` is built **before** the fork so the child does no allocation
@@ -676,7 +775,14 @@ impl CgroupHandle {
     /// (no memory controller delegated).
     pub fn oom_kills(&self) -> Option<u64> {
         let procs = Path::new(std::ffi::OsStr::from_bytes(self.0.as_bytes()));
-        MemoryEvents::read(procs.parent()?).map(|e| e.oom_kill)
+        let mut group = procs.parent()?;
+        // A split container (#49) is counted at its group, whose
+        // `memory.events` includes its leaves: an isolated composable's OOM
+        // kill is the container's, as it was before the split.
+        if group.file_name() == Some(std::ffi::OsStr::new(CONTAINER_LEAF)) {
+            group = group.parent()?;
+        }
+        MemoryEvents::read(group).map(|e| e.oom_kill)
     }
 
     /// The `cgroup.procs` path this handle writes, for the failure report.
@@ -707,6 +813,21 @@ mod tests {
         assert!(!sanitize("/a/b").contains('/'));
         // A leading dot would collide with the probe directory's naming.
         assert!(!sanitize("..evil").starts_with('.'));
+    }
+
+    /// A split container's OOM kills are read at its group, whose
+    /// `memory.events` includes its leaves (#49).
+    #[test]
+    fn a_split_containers_oom_kills_are_its_groups() {
+        let dir = tempfile::tempdir().unwrap();
+        let group = dir.path().join("oom_container");
+        let leaf = group.join(CONTAINER_LEAF);
+        std::fs::create_dir_all(&leaf).unwrap();
+        std::fs::write(group.join("memory.events"), "oom 1\noom_kill 2\n").unwrap();
+        std::fs::write(leaf.join("memory.events"), "oom 0\noom_kill 0\n").unwrap();
+        assert_eq!(CgroupHandle::new(&leaf).unwrap().oom_kills(), Some(2));
+        // An unsplit group reads its own.
+        assert_eq!(CgroupHandle::new(&group).unwrap().oom_kills(), Some(2));
     }
 
     /// The path layout is part of the contract: it is what makes a group in

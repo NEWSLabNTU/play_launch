@@ -336,3 +336,20 @@ runqueue depth, and phase 61 measured process count as the driver of the
 startup storm. This recovers *semantics* — grouped limits, a chosen failure
 model, atomic teardown — for a design that had given them up. Any performance
 effect is unmeasured and should be treated as absent until it is not.
+
+## A container with isolated composables (#49)
+
+A container that forks composables is split before anything joins it:
+`container/<c>/` holds no process and carries the container's rule,
+`.container` holds the container and its thread composables with
+`memory.oom.group=1`, and each forked composable has a leaf named after it,
+created before its load and joined by the forked child before exec
+(`play_launch.cgroup`). Controllers are enabled one level at a time down the
+three levels. A split that cannot enable them is undone, with a warning, and
+the container runs unsplit as before. The container's memory figure and its
+OOM-kill count are read at `container/<c>/`, so they include its leaves.
+
+Leaves are removed only at shutdown, with the rest of the tree, not when a
+composable is unloaded: a reload or respawn joins the same leaf, and an empty
+cgroup costs nothing but its directory.
+
