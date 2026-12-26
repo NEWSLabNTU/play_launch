@@ -1517,6 +1517,14 @@ fn test_triggered_edges_form_a_chain_and_an_old_stamp_is_reported() {
         if (chained && stale && fused >= 2 && aged == 3 && pathed)
             || std::time::Instant::now() > deadline
         {
+            if !(chained && stale && fused >= 2 && aged == 3 && pathed) {
+                // Whether the probes ever matched (#330).
+                fixtures::record_discovery(
+                    work_dir.path(),
+                    &cmd,
+                    &["/chain/raw", "/chain/cmd", "/chain/actuated"],
+                );
+            }
             break (chains, issues, answer);
         }
     };

@@ -690,8 +690,9 @@ fn test_isolated_data_delivery() {
     let env = fixtures::install_env();
     let launch = isolated_launch_file();
 
-    let work_tmp = tempfile::TempDir::new().expect("failed to create tempdir");
-    let work_dir = work_tmp.path();
+    // Kept under tmp/test-failures/ when the test fails (#356).
+    let work = fixtures::WorkDir::new("container_events-isolated_data_delivery");
+    let work_dir = work.path();
     let output_path = work_dir.join("stdout.log");
     let stderr_path = work_dir.join("stderr.log");
     let output_file = std::fs::File::create(&output_path).expect("failed to create output file");
@@ -730,6 +731,8 @@ fn test_isolated_data_delivery() {
 
     // Collect diagnostics on failure
     if result.is_none() {
+        // Whether the talker and the listener ever matched (#356).
+        fixtures::record_discovery(work_dir, &cmd, &["/chatter"]);
         eprintln!("--- Log files ---");
         for subdir in ["node", "load_node"] {
             let dir = play_log.join(subdir);

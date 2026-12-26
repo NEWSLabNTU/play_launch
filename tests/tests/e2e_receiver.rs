@@ -211,6 +211,14 @@ fn run(rmw: Option<&str>) {
             break failures;
         }
     };
+    if !failures.is_empty() {
+        // Whether the companions and listeners ever matched (#310).
+        fixtures::record_discovery(
+            work.path(),
+            &cmd,
+            &["/diag", "/chatter", "/si/e2e/diag", "/si/e2e/chatter"],
+        );
+    }
     proc.terminate(Duration::from_secs(30));
     assert!(
         failures.is_empty(),
