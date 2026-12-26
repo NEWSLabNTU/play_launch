@@ -624,3 +624,129 @@ fn test_unload_during_construction() {
         "fast_talker should not have crashed when slow_node was unloaded"
     );
 }
+
+/// play_launch #49: one `--isolated --isolation-default thread` container
+/// with a boundary per composable. The SlowLoader names
+/// `play_launch.boundary:=process` and is the container's only child; the
+/// talker and listener are threads of the container, and the listener hears
+/// the talker while the SlowLoader is still constructing in its own process.
+#[test]
+fn a_mixed_container_isolates_only_the_composables_that_ask() {
+    let env = fixtures::install_env();
+    let launch =
+        fixtures::test_workspace_path("parallel_loading").join("launch/mixed_boundary.launch.xml");
+    let work = fixtures::WorkDir::new("parallel_loading-mixed_boundary");
+    let work_dir = work.path();
+    let output_path = work_dir.join("stdout.log");
+    let mut cmd = fixtures::play_launch_cmd(&env);
+    cmd.current_dir(work_dir);
+    cmd.args([
+        "launch",
+        // As written: `stock` keeps the launch file's container and args.
+        "--container-mode",
+        "stock",
+        "--disable-web-ui",
+        "--disable-monitoring",
+        "--disable-diagnostics",
+    ]);
+    cmd.arg(&launch);
+    cmd.stdout(Stdio::from(
+        std::fs::File::create(&output_path).expect("stdout file"),
+    ));
+    cmd.stderr(Stdio::from(
+        std::fs::File::create(work_dir.join("stderr.log")).expect("stderr file"),
+    ));
+    cmd.env("RUST_LOG", "play_launch=debug");
+    let _proc = ManagedProcess::spawn(&mut cmd).expect("failed to spawn play_launch");
+
+    let play_log = work_dir.join("play_log/latest");
+    fixtures::wait_for_processes(&play_log, 1, Duration::from_secs(30));
+    let read = |p: std::path::PathBuf| std::fs::read_to_string(p).unwrap_or_default();
+    let container = || {
+        read(play_log.join("node/boundary_container/out"))
+            + &read(play_log.join("node/boundary_container/err"))
+    };
+    // The SlowLoader's own process logs into its `load_node` directory.
+    let slow = || {
+        read(play_log.join("load_node/process_slow/out"))
+            + &read(play_log.join("load_node/process_slow/err"))
+    };
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(40) && !slow().contains("construction complete") {
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    // A ROS log line's time: `[INFO] [<seconds>.<nanos>] [<node>]: ...`.
+    let stamp =
+        |line: &str| -> Option<f64> { line.split("] [").nth(1).and_then(|t| t.parse().ok()) };
+    let slow_text = slow();
+    let when = |marker: &str| {
+        slow_text
+            .lines()
+            .find(|l| l.contains(marker))
+            .and_then(stamp)
+            .unwrap_or_else(|| panic!("no '{marker}' from the SlowLoader:\n{slow_text}"))
+    };
+    let (constructing, complete) = (
+        when("SlowLoader: sleeping"),
+        when("SlowLoader: construction complete"),
+    );
+    let text = container();
+    // While it constructed in its own process, the threads ran on the
+    // container's executor: the listener heard the talker.
+    let heard_while_constructing = text
+        .lines()
+        .filter(|l| l.contains("I heard"))
+        .filter_map(stamp)
+        .filter(|t| (constructing..complete).contains(t))
+        .count();
+    assert!(
+        heard_while_constructing >= 3,
+        "the thread composables stopped while a process sibling constructed \
+         ({heard_while_constructing} messages heard in {:.1} s):\n{text}",
+        complete - constructing
+    );
+    assert!(
+        text.contains("Loaded '/thread_talker' as a thread of this container")
+            && text.contains("Loaded '/thread_listener' as a thread of this container"),
+        "{text}"
+    );
+    // Exactly one child process: the SlowLoader's.
+    // The container: the only process named `boundary_container` started
+    // with an isolation default (no other test uses the name).
+    let pid = std::fs::read_dir("/proc")
+        .expect("/proc")
+        .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<i32>().ok())
+        .find(|pid| {
+            let cmdline = std::fs::read_to_string(format!("/proc/{pid}/cmdline"))
+                .unwrap_or_default()
+                .replace('\0', " ");
+            cmdline.contains("component_container")
+                && cmdline.contains("--isolation-default")
+                && cmdline.contains("boundary_container")
+        })
+        .expect("the container process");
+    // A child is listed under the thread that forked it, so read every
+    // thread's list.
+    let cmdline_of = |pid: &str| {
+        std::fs::read_to_string(format!("/proc/{pid}/cmdline"))
+            .unwrap_or_default()
+            .replace('\0', " ")
+    };
+    let children: Vec<String> = std::fs::read_dir(format!("/proc/{pid}/task"))
+        .expect("the container's threads")
+        .filter_map(|t| std::fs::read_to_string(t.ok()?.path().join("children")).ok())
+        .flat_map(|list| {
+            list.split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>()
+        })
+        .map(|child| cmdline_of(&child))
+        .collect();
+    assert_eq!(
+        children.len(),
+        1,
+        "one child process, the SlowLoader's: {children:#?}"
+    );
+    let cmdline = &children[0];
+    assert!(cmdline.contains("component_node"), "{cmdline}");
+}
