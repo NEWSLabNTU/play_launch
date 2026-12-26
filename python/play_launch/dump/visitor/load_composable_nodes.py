@@ -68,6 +68,7 @@ def visit_load_composable_nodes(
     for node_description in load._LoadComposableNodes__composable_node_descriptions:
         request = get_composable_node_load_request(node_description, context)
         load_node_requests.append(request)
+        params = [param_to_kv(param) for param in request.parameters]
 
         record = LoadNodeRecord(
             package=request.package_name,
@@ -77,9 +78,10 @@ def visit_load_composable_nodes(
             namespace=request.node_namespace,
             log_level=log_level_code_to_text(request.log_level),
             remaps=[text_to_kv(expr) for expr in request.remap_rules],
-            params=[param_to_kv(param) for param in request.parameters],
+            params=params,
             extra_args=dict(param_to_kv(param) for param in request.extra_arguments),
             scope=dump.current_scope_id,
+            global_param_names=global_only_names(context, params),
         )
         dump.load_node.append(record)
 
@@ -88,6 +90,23 @@ def visit_load_composable_nodes(
     #         None, load_in_sequence, load, load_node_requests, context
     #     )
     # )
+
+
+def global_only_names(context: LaunchContext, params: list[tuple[str, str]]) -> list[str]:
+    """The global parameters (SetParameter) the node does not set itself (#373).
+
+    `get_composable_node_load_request` puts the globals ahead of the node's own
+    parameters and keeps both, so a global the node also sets appears twice.
+    A global whose name appears once is a broadcast, not addressed to the node.
+    """
+    names = [name for name, _ in params]
+    out = []
+    for param in context.launch_configurations.get("global_params", []):
+        if isinstance(param, tuple):
+            name = param[0]
+            if names.count(name) == 1 and name not in out:
+                out.append(name)
+    return out
 
 
 def load_node(
