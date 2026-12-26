@@ -793,11 +793,15 @@ pub fn prepare_composable_node_contexts_from_model(
             remaps,
             params,
             // A model built under a per-composable policy records each
-            // boundary (#49); the run's own answer replaces it.
+            // boundary (#49); where the run forks, its own answer replaces
+            // it. Where it forks nothing (`None`: our container is the
+            // observable manager, which reads no boundary, or `stock`,
+            // which runs the launch file as written) a boundary stays as
+            // written.
             extra_args: inst
                 .extra_args
                 .iter()
-                .filter(|(k, _)| k.as_str() != super::isolation::BOUNDARY_ARG)
+                .filter(|(k, _)| processes.none() || k.as_str() != super::isolation::BOUNDARY_ARG)
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .chain(super::isolation::boundary_arg(fqn, processes))
                 .collect(),

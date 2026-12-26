@@ -19,6 +19,11 @@ use std::{collections::BTreeSet, sync::Arc};
 /// composable, so it is spawned as it was checked.
 pub const BOUNDARY_ARG: &str = "play_launch.boundary";
 
+/// The line `record` adds to the model's `meta.diagnostics`, so a boundary
+/// a launch file wrote itself is not read as a recorded policy.
+pub const RECORDED_NOTE: &str =
+    "container.isolation: each composable's boundary is recorded as play_launch.boundary";
+
 /// The decision for one composable (a model key): a process of its own?
 pub type Decide = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
@@ -81,6 +86,7 @@ impl ComposableProcesses {
         if !matches!(self, Self::Only(_)) {
             return;
         }
+        model.meta.diagnostics.push(RECORDED_NOTE.into());
         for (key, node) in model.structure.nodes.iter_mut() {
             if node.container.is_some() && node.plugin.is_some() {
                 let boundary = if self.own_process(key) {
@@ -97,6 +103,9 @@ impl ComposableProcesses {
     /// `Only` the composables marked `process`. `None` when no composable
     /// carries the mark.
     pub fn recorded(model: &SystemModel) -> Option<Self> {
+        if !model.meta.diagnostics.iter().any(|d| d == RECORDED_NOTE) {
+            return None;
+        }
         let mut marked = false;
         let own: BTreeSet<String> = model
             .structure
@@ -144,6 +153,16 @@ mod tests {
                 .contains_key(BOUNDARY_ARG)
         );
         let back = ComposableProcesses::recorded(&m).expect("recorded");
+        // A boundary a launch file wrote itself is no recorded policy.
+        let mut written = model();
+        written
+            .structure
+            .nodes
+            .get_mut("/a")
+            .unwrap()
+            .extra_args
+            .insert(BOUNDARY_ARG.into(), "process".into());
+        assert!(ComposableProcesses::recorded(&written).is_none());
         assert!(back.own_process("/a") && !back.own_process("/b"));
     }
 
