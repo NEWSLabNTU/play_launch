@@ -1097,7 +1097,7 @@ pub fn derive_sched_plan(
                     &sched_search::Facts {
                         index,
                         target: &file.target,
-                        budgets: &budgets,
+                        costs: &Costs::of(&file),
                         containers: &Containers::of(dump, false),
                         ranks: &super::callback_ranks::CallbackRanks::of_model(&model),
                         band: *band,
@@ -1835,6 +1835,49 @@ pub(crate) fn budget_for(
     })
 }
 
+/// What the platform file's `overrides:` say a node's executor and callbacks
+/// cost, keyed as [`posix_budgets`] keys them.
+#[derive(Debug, Clone, Default)]
+pub struct Costs {
+    /// `budget`, in microseconds.
+    pub budgets: std::collections::BTreeMap<String, u64>,
+    /// `sleep_setup`, in nanoseconds: 0 where the executor sleeps until a point
+    /// in time.
+    sleep: std::collections::BTreeMap<String, u64>,
+}
+
+impl Costs {
+    pub(crate) fn of(file: &ros_launch_manifest_sched::PlatformFile) -> Self {
+        let sleep = |ov: &ros_launch_manifest_sched::PosixOverride| {
+            ov.sleep_setup.map(|d| d.as_nanos().max(0) as u64)
+        };
+        Self {
+            budgets: posix_budgets(file),
+            sleep: stated_by_node(file, sleep),
+        }
+    }
+
+    pub(crate) fn budget(&self, node: &str) -> Option<u64> {
+        budget_for(&self.budgets, node)
+    }
+
+    pub(crate) fn sleep_setup(&self, node: &str) -> Option<u64> {
+        budget_for(&self.sleep, node)
+    }
+
+    /// For a test about something else: every node of `nodes` that states no
+    /// `sleep_setup` sleeps until a point in time.
+    #[cfg(test)]
+    pub(crate) fn punctual<'a>(mut self, nodes: impl Iterator<Item = &'a String>) -> Self {
+        for n in nodes {
+            if self.sleep_setup(n).is_none() {
+                self.sleep.insert(n.clone(), 0);
+            }
+        }
+        self
+    }
+}
+
 /// Collect declared `budget_us` values from a platform file's `posix`
 /// overrides, keyed by the override's node selector.
 ///
@@ -1844,25 +1887,30 @@ pub(crate) fn budget_for(
 pub(crate) fn posix_budgets(
     file: &ros_launch_manifest_sched::PlatformFile,
 ) -> std::collections::BTreeMap<String, u64> {
+    // Phase 63: the platform file spells this `budget: 8000us`. Microseconds
+    // are what the reservation derivation speaks, so convert once here.
+    stated_by_node(file, |ov| ov.budget.map(|d| d.as_micros()))
+}
+
+fn stated_by_node(
+    file: &ros_launch_manifest_sched::PlatformFile,
+    value: impl Fn(&ros_launch_manifest_sched::PosixOverride) -> Option<u64>,
+) -> std::collections::BTreeMap<String, u64> {
     let mut out = std::collections::BTreeMap::new();
     for (selector, entry) in &file.overrides {
         let ros_launch_manifest_sched::PlatformOverrideEntry::Posix(ov) = entry else {
             continue;
         };
-        // Phase 63: the platform file spells this `budget: 8000us`, with
-        // `budget_us: 8000` still accepted. Microseconds are what the rest of
-        // this function and the reservation derivation speak, so convert once
-        // here rather than threading a `Duration` through.
-        let Some(budget_us) = ov.budget.map(|d| d.as_micros()) else {
+        let Some(value) = value(ov) else {
             continue;
         };
-        out.insert(selector.clone(), budget_us);
+        out.insert(selector.clone(), value);
         if !selector.starts_with('/') {
-            out.insert(format!("/{selector}"), budget_us);
+            out.insert(format!("/{selector}"), value);
         } else if let Some(bare) = selector.rsplit('/').next()
             && !bare.is_empty()
         {
-            out.insert(bare.to_string(), budget_us);
+            out.insert(bare.to_string(), value);
         }
     }
     out

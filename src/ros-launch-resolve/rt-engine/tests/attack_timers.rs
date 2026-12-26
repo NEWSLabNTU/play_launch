@@ -10,7 +10,7 @@ use ros_launch_rt_engine::{
     cluster::{Task, global_fp},
     simulate::Random,
 };
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// A thread: its priority and its timers, `(cost, period)`. A run's cost holds
 /// the `section` that may follow it.
@@ -253,6 +253,12 @@ enum Told {
     Alone,
 }
 
+/// Each of `timers` set by an executor with that section.
+fn all(timers: &BTreeSet<String>, section: Fact<Ns>) -> BTreeMap<String, Fact<Ns>> {
+    let timers = timers.iter().cloned();
+    timers.map(|t| (t, section.clone())).collect()
+}
+
 /// The bound of each timer's callback from its own time.
 fn bounds(s: &System, told: Told) -> Vec<Vec<Option<Ns>>> {
     let bounded = |o: &Outcome| match o {
@@ -339,8 +345,12 @@ fn bounds(s: &System, told: Told) -> Vec<Vec<Option<Ns>>> {
         .filter(|c| matches!(c.releases[0], Release::Every(_)))
         .map(|c| c.name.clone())
         .collect();
-    let timed = (told == Told::All)
-        .then(|| analyse_timers(std::slice::from_ref(&core), &names, &Fact::Known(s.section)));
+    let timed = (told == Told::All).then(|| {
+        analyse_timers(
+            std::slice::from_ref(&core),
+            &all(&names, Fact::Known(s.section)),
+        )
+    });
     let verdicts = match &timed {
         Some(t) => t.analysis.verdicts.clone(),
         None => analyse(&[core]).verdicts,
@@ -353,7 +363,7 @@ fn bounds(s: &System, told: Told) -> Vec<Vec<Option<Ns>>> {
                 .map(|_| {
                     let v = v.next().unwrap();
                     bounded(&v.outcome).map(|x| match &timed {
-                        Some(timed) => timed.from_timer(v, x).0,
+                        Some(timed) => timed.from_timer(v, x).end,
                         None if t.after.is_none() => x + extra,
                         None => x,
                     })
@@ -445,7 +455,10 @@ fn brake_and_steer() {
         ..Default::default()
     };
     let timers = ["steer", "brake"].map(String::from).into();
-    let t = analyse_timers(std::slice::from_ref(&core), &timers, &Fact::Known(20 * US));
+    let t = analyse_timers(
+        std::slice::from_ref(&core),
+        &all(&timers, Fact::Known(20 * US)),
+    );
     assert_eq!(t.late["steer"], 20 * US);
     assert_eq!(t.late["brake"], 4_820 * US);
     // `brake`'s next run can start in the window of the last, so the window
@@ -454,22 +467,24 @@ fn brake_and_steer() {
         panic!()
     };
     assert_eq!(window, 19_200 * US);
-    let (end, shares) = t.from_timer(&t.analysis.verdicts[0][1], window);
-    assert_eq!(end, 14_420 * US);
-    let shares: Vec<_> = shares
+    let end = t.from_timer(&t.analysis.verdicts[0][1], window);
+    assert_eq!(end.end, 14_420 * US);
+    assert!(!end.holds_late);
+    let shares: Vec<_> = end
+        .shares
         .iter()
         .map(|s| (&*s.name, s.times, s.total))
         .collect();
     assert_eq!(shares, [("brake", 1, 4_800 * US), ("steer", 1, 4_800 * US)]);
 
     // An executor that waits until a point in time.
-    let t = analyse_timers(std::slice::from_ref(&core), &timers, &Fact::Known(0));
+    let t = analyse_timers(std::slice::from_ref(&core), &all(&timers, Fact::Known(0)));
     assert!(t.late.is_empty());
     assert_eq!(t.analysis, analyse(std::slice::from_ref(&core)));
 
     // Nothing stated: named for both, since `steer`'s lateness delays `brake`.
     let what = "the section".to_string();
-    let t = analyse_timers(&[core], &timers, &Fact::Missing(what.clone()));
+    let t = analyse_timers(&[core], &all(&timers, Fact::Missing(what.clone())));
     for v in &t.analysis.verdicts[0] {
         let Outcome::Unbounded { missing, known } = &v.outcome else {
             panic!("{v:?}")
@@ -511,7 +526,7 @@ fn a_node_below_what_its_message_releases() {
         ..Default::default()
     };
     let timers = ["lidar", "ctrl"].map(String::from).into();
-    let t = analyse_timers(&[core], &timers, &Fact::Known(1));
+    let t = analyse_timers(&[core], &all(&timers, Fact::Known(1)));
     // The section and one run of `detect`.
     assert_eq!(t.late["lidar"], 31);
     let [_, lidar, ctrl] = &t.analysis.verdicts[0][..] else {
@@ -581,7 +596,10 @@ fn a_chain_below_a_rare_node_that_outlasts_its_period() {
     };
     let timers = BTreeSet::from(["other".to_string(), "sample".to_string()]);
     let of = |limit, detect| {
-        let t = analyse_timers(&[system(limit, detect)], &timers, &Fact::Known(100 * US));
+        let t = analyse_timers(
+            &[system(limit, detect)],
+            &all(&timers, Fact::Known(100 * US)),
+        );
         (t.late["sample"] / US, t.analysis.verdicts[0].clone())
     };
     let bounded = |v: &Verdict| matches!(v.outcome, Outcome::Bounded(_));

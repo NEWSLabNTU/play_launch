@@ -338,9 +338,12 @@ only the building of that is Linux's.
 
    So on D the placement decides and not the order. **36 jobs in C took longer than
    calculated**, 11.77 ms against 10.92, and none longer than its limit. The analysis did not
-   count how late a timer can be set (#336). It does now. The search does not yet (#344), so
-   `check` reports two of these plans as past a limit: C's `brake` (21.5 ms, limit 12) and
-   D's `plan` (103 ms, limit 60).
+   count how late a timer can be set (#336). It does now, and so does the search where each
+   node states `sleep_setup` (#344). With it, all five systems were run again for 2 minutes
+   each: `response_time` with its own order and CPUs missed nothing in A to D. D gets another
+   plan, in which every limit holds with the host's terms too. For C no plan was found that
+   meets `brake`'s limit in the calculation: 21.5 ms with the host's terms, limit 12, and
+   11.76 ms measured.
 6. **Certificates.** Each new form is run through `rta-check` with a case that must
    be refused beside each that must pass.
 

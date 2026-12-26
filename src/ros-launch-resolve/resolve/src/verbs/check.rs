@@ -371,12 +371,12 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
             if !note.is_empty() {
                 crate::say_raw!("{note}");
             }
-            let budgets = ros_launch_manifest_sched::parse_platform_file(&resolved.path)
-                .map(|f| crate::ros::sched_loader::posix_budgets(&f))
+            let costs = ros_launch_manifest_sched::parse_platform_file(&resolved.path)
+                .map(|f| crate::ros::sched_loader::Costs::of(&f))
                 .unwrap_or_default();
             let premises = crate::ros::premises::render(&crate::ros::premises::premises(
                 &derived,
-                &budgets,
+                &costs.budgets,
                 &crate::ros::premises::reacting_nodes(&index),
                 &|node| containers.run_by_rank(node, &index),
             ));
@@ -384,8 +384,8 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
                 crate::say_raw!("{premises}");
             }
         }
-        let budgets = ros_launch_manifest_sched::parse_platform_file(&resolved.path)
-            .map(|f| crate::ros::sched_loader::posix_budgets(&f))
+        let costs = ros_launch_manifest_sched::parse_platform_file(&resolved.path)
+            .map(|f| crate::ros::sched_loader::Costs::of(&f))
             .unwrap_or_default();
         // #235: the platform file's `measured.<target>` states the host
         // terms for the target the plan is made for; `--host` wins term by
@@ -423,7 +423,7 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
         let mut responses = crate::ros::sched_rta::responses(
             &index,
             &derived,
-            &budgets,
+            &costs,
             &host,
             &containers,
             &crate::ros::callback_ranks::CallbackRanks::of_model(

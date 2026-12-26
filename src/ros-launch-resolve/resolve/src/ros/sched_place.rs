@@ -15,7 +15,6 @@
 //! never put on one CPU (`shm_inversion`, play_launch #245).
 
 use super::{
-    sched_loader::budget_for,
     sched_rta::cpu_of,
     sched_search::{
         Effort, FULL, Facts, Found, Miss, NAME, Search, better, misses, rooms, search_with,
@@ -231,7 +230,7 @@ pub fn search(
         let nodes = tasks.iter().flat_map(|&t| &start.tasks[t].members);
         nodes
             .map(|n| {
-                let cost = budget_for(facts.budgets, n).unwrap_or(0) as f64 / 1e3;
+                let cost = facts.costs.budget(n).unwrap_or(0) as f64 / 1e3;
                 let mine = limits.iter().filter(|(hop, _)| hop.0 == *n);
                 mine.map(|(_, limit)| cost / limit.max(1e-6))
                     .fold(0.0, f64::max)

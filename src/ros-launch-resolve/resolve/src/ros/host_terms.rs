@@ -106,9 +106,6 @@ struct Terms {
     /// The same, under the name every file used before it was charged as
     /// release jitter: what those files recorded is timerlat's maximum.
     kernel_blocking: Option<Longest>,
-    /// The most CPU time an executor takes from reading the clock to the wait
-    /// for its next timer (#336). 0: it waits until a point in time.
-    timer_sleep: Option<Longest>,
     interrupts: Option<Work>,
     middleware_threads: Option<Work>,
     middleware_locks: Option<Lock>,
@@ -266,7 +263,6 @@ impl Host {
                 for (key, stated) in [
                     ("kernel_release_latency", t.kernel_release_latency.is_some()),
                     ("kernel_release_latency", t.kernel_blocking.is_some()),
-                    ("timer_sleep", t.timer_sleep.is_some()),
                     ("interrupts", t.interrupts.is_some()),
                     ("middleware_threads", t.middleware_threads.is_some()),
                     ("middleware_locks", t.middleware_locks.is_some()),
@@ -281,7 +277,6 @@ impl Host {
                 o.kernel_blocking = t.kernel_blocking.or(o.kernel_blocking.take());
                 o.kernel_release_latency =
                     t.kernel_release_latency.or(o.kernel_release_latency.take());
-                o.timer_sleep = t.timer_sleep.or(o.timer_sleep.take());
                 o.interrupts = t.interrupts.or(o.interrupts.take());
                 o.middleware_threads = t.middleware_threads.or(o.middleware_threads.take());
                 o.middleware_locks = t.middleware_locks.or(o.middleware_locks.take());
@@ -506,7 +501,6 @@ impl Host {
                 },
             ),
             kernel_blocking: mine.kernel_blocking,
-            timer_sleep: mine.timer_sleep,
             interrupts: mine.interrupts,
             middleware_threads: mine.middleware_threads.or(theirs.middleware_threads),
             middleware_locks: mine.middleware_locks.or(theirs.middleware_locks),
@@ -735,25 +729,6 @@ impl Host {
     /// Where the release latency was stated, for the reader.
     pub fn release_latency_name(&self) -> String {
         name("waking the thread (the kernel)", self.latency_term())
-    }
-
-    /// The most CPU time an executor takes from reading the clock to the wait
-    /// for its next timer. More urgent work in between makes the timer that
-    /// much later (#336). 0 is an executor that waits until a point in time.
-    pub fn timer_section(&self) -> Fact<Ns> {
-        longest(
-            &self.terms.timer_sleep,
-            "how long an executor takes to go to sleep until its next timer: what runs in \
-             between makes the timer late. State `terms.timer_sleep` (`--host`)",
-        )
-    }
-
-    /// Where that was stated, for the reader.
-    pub fn timer_section_name(&self) -> String {
-        name(
-            "a timer set late by more urgent work",
-            &self.terms.timer_sleep,
-        )
     }
 
     /// What delays a thread once, each. A kernel without a known release
@@ -1014,7 +989,6 @@ pub(crate) mod tests {
 
     pub(crate) const TERMS: &str = "terms:\n  \
          kernel_blocking: { longest: 100us, source: rtla timerlat }\n  \
-         timer_sleep: { longest: 0us, source: measured }\n  \
          interrupts: { cost: 50us, period: 10ms, source: rtla osnoise }\n  \
          middleware_threads: { cost: 100us, period: 10ms, source: measured }\n  \
          middleware_locks: { longest: 20us, source: measured, protocol: ceiling }\n";
