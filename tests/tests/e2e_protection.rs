@@ -14,7 +14,6 @@
 use play_launch_tests::{fixtures, process::ManagedProcess};
 use std::{
     path::{Path, PathBuf},
-    process::Stdio,
     time::Duration,
 };
 
@@ -102,10 +101,11 @@ enum Source {
     Contract,
 }
 
-fn run(container_mode: &str, source: Source) -> tempfile::TempDir {
+fn run(container_mode: &str, source: Source) -> fixtures::WorkDir {
     let env = fixtures::install_env();
     let verify = fixtures::test_workspace_path("simple_test").join("scripts/e2e_verify.py");
-    let work = tempfile::TempDir::new().unwrap();
+    // Kept under tmp/test-failures/ when the test fails (#310).
+    let work = fixtures::WorkDir::new(&format!("e2e_protection-{container_mode}"));
 
     let mut cmd = fixtures::play_launch_cmd(&env);
     cmd.current_dir(work.path());
@@ -134,8 +134,9 @@ fn run(container_mode: &str, source: Source) -> tempfile::TempDir {
     };
     cmd.arg(launch.to_str().unwrap());
     cmd.env("PLAY_LAUNCH_INTERCEPTION_SO", interception_so());
-    cmd.stdout(Stdio::null());
-    cmd.stderr(Stdio::null());
+    // play_launch's own output, kept with the work dir on a failure.
+    cmd.stdout(std::fs::File::create(work.path().join("play_launch.stdout")).unwrap());
+    cmd.stderr(std::fs::File::create(work.path().join("play_launch.stderr")).unwrap());
     let domain = cmd
         .get_envs()
         .find(|(k, _)| *k == "ROS_DOMAIN_ID")
@@ -230,7 +231,7 @@ fn the_contract_alone_protects_its_topics() {
 #[test]
 fn a_native_carrier_refuses_the_launch() {
     let env = fixtures::install_env();
-    let work = tempfile::TempDir::new().unwrap();
+    let work = fixtures::WorkDir::new("e2e_protection-native_carrier");
     let (launch, platform) = write_contract(work.path(), "native");
     let mut cmd = fixtures::play_launch_cmd(&env);
     cmd.current_dir(work.path());
@@ -257,7 +258,7 @@ fn a_configured_e2e_without_its_library_refuses_the_launch() {
     let env = fixtures::install_env();
     let launch =
         fixtures::test_workspace_path("simple_test").join("launch/e2e_protection.launch.xml");
-    let work = tempfile::TempDir::new().unwrap();
+    let work = fixtures::WorkDir::new("e2e_protection-no_library");
     let config = write_configs(work.path(), false, &work.path().join("absent.so"));
     let mut cmd = fixtures::play_launch_cmd(&env);
     cmd.current_dir(work.path());

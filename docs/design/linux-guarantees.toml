@@ -228,10 +228,13 @@ note = "Judged by `play_launch check`, not when a launch starts."
 status = "planned"
 [property.monitor]
 status = "partial"
-note = "Each span is judged on its own. The publish age at each take (`publish-age-runtime`: the sample's publish minus its stamp, against the subscriber's `max_publish_age`), with no stamp, a stamp that is not wall-clock time, or a publish never observed reported unverified, never passed; `max_outage` (`outage-runtime`), which also counts a take past `max_latency` as not on time. The data age at the take, their sum, is recorded in `interception/chains.json` and not judged."
+note = "Each span is judged on its own. At an origin, each publish against its `source_latency` (`source-latency-runtime`). An external producer has no publish to time, so each in-tree take of its topic is judged against `source_latency + max_latency + ε`, ε the target's clock offset bound for the link (`source-latency-external-runtime`), and is unverified without a `max_latency`, a stated ε or a wall-clock stamp. The publish age at each take (`publish-age-runtime`: the sample's publish minus its stamp, against the subscriber's `max_publish_age`), with no stamp, a stamp that is not wall-clock time, or a publish never observed reported unverified, never passed; `max_outage` (`outage-runtime`), which also counts a take past `max_latency` as not on time. The data age at the take, their sum, is recorded in `interception/chains.json` and not judged."
 evidence = [
+  { kind = "monitor-key", ref = "source-latency-runtime" },
+  { kind = "monitor-key", ref = "source-latency-external-runtime" },
   { kind = "monitor-key", ref = "publish-age-runtime" },
   { kind = "monitor-key", ref = "outage-runtime" },
+  { kind = "test", ref = "an_external_producers_source_latency_is_judged_at_the_take" },
   { kind = "test", ref = "a_take_is_judged_by_the_publish_age_of_its_sample" },
 ]
 
@@ -355,7 +358,7 @@ evidence = [
 id = "P7"
 [property.static]
 status = "partial"
-note = "With `reservations: required`, a node in the real-time band with no stated budget is refused. The partition's reservations are checked by a density test (Goossens, Funk and Baruah) with the stated interrupts taken out of what its CPUs serve; until 2026-12-26 they were left out, which could give a bound too low (#314). The proof of that test is requested in ros-contract #146; until then a bound that rests on it is bounded, not proved. A run that is released late, or less than a period after the one before, ends that much after the reservation's deadline (#263). No bound is given where the interrupts or the kernel's release latency are not stated, on a kernel without PREEMPT_RT, or on 6.12 and later, whose server for ordinary work the test does not count. Each reservation's interference on fixed-priority threads is charged as its runtime per period."
+note = "With `reservations: required`, a node in the real-time band with no stated budget is refused. The partition's reservations are checked by a density test (Goossens, Funk and Baruah) with the stated interrupts taken out of what its CPUs serve; until 2026-12-26 they were left out, which could give a bound too low (#314). The proof of that test is requested in ros-contract #146; until then a bound that rests on it is bounded, not proved. A run that is released late, or less than a period after the one before, ends that much after the reservation's deadline (#263). No bound is given where a middleware lock can make a reserved thread wait, or none is stated, since the test counts no such wait (until 2026-12-26 nothing said so, #320). Nor is one given where the interrupts or the kernel's release latency are not stated, on a kernel without PREEMPT_RT, or on 6.12 and later, whose server for ordinary work the test does not count. Each reservation's interference on fixed-priority threads is charged as its runtime per period."
 evidence = [{ kind = "symbol", ref = "sched_loader::derive_reservations" }, { kind = "test", ref = "reservations_that_fit_end_by_their_deadline" }, { kind = "test", ref = "no_simulated_reservation_ends_after_its_bound" }, { kind = "test", ref = "the_attack_on_reservations_notices_every_term_left_out" }]
 issues = [35]
 [property.runtime]

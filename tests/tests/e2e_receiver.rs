@@ -145,7 +145,8 @@ fn the_first_valid_frame_after_a_refusal_measures_no_gap() {
 
 fn run(rmw: Option<&str>) {
     let env = fixtures::install_env();
-    let work = tempfile::TempDir::new().unwrap();
+    // Kept under tmp/test-failures/ when the test fails (#310).
+    let work = fixtures::WorkDir::new(&format!("e2e_receiver-{}", rmw.unwrap_or("default")));
     std::fs::write(
         work.path().join("e2e_topics.yaml"),
         "topics:\n  /diag: { data_id: 0x0201, max_latency: 500ms }\n  /chatter: { data_id: 0x0202, max_latency: 500ms }\nmatch_wait: 20ms\n",
@@ -193,8 +194,9 @@ fn run(rmw: Option<&str>) {
     if let Some(r) = rmw {
         cmd.env("RMW_IMPLEMENTATION", r);
     }
-    cmd.stdout(Stdio::null());
-    cmd.stderr(Stdio::null());
+    // play_launch's own output, kept with the work dir on a failure.
+    cmd.stdout(std::fs::File::create(work.path().join("play_launch.stdout")).unwrap());
+    cmd.stderr(std::fs::File::create(work.path().join("play_launch.stderr")).unwrap());
     let mut proc = ManagedProcess::spawn(&mut cmd).expect("spawn play_launch");
     let log = work.path().join("play_log/latest");
     // Judge what the receivers have written so far, until every one has

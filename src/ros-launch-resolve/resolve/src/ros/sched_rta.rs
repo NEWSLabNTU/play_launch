@@ -1350,6 +1350,21 @@ impl<'a> Builder<'a> {
                 FAIR_SERVER_NAME
             ));
         }
+        // A reserved thread that waits for a lock is ready and not running,
+        // which the test does not count.
+        for b in self.host.blocking() {
+            match b.longest {
+                Fact::Known(0) => {}
+                Fact::Known(_) => host.push(format!(
+                    "how long a reserved thread waits for {}: the partition's test counts no \
+                     such wait",
+                    b.name
+                )),
+                Fact::Missing(what) => host.push(what),
+            }
+        }
+        host.sort();
+        host.dedup();
         for (node, r) in &reserved {
             let callbacks = &self.callbacks[node];
             let names: Vec<String> = callbacks
@@ -2972,6 +2987,8 @@ overrides:
         };
         let line = "  interrupts: { cost: 0us, period: 10ms, source: test }\n";
         let busy = "  interrupts: { cost: 9ms, period: 10ms, source: test }\n";
+        let locks = "middleware_locks: { longest: 0us, source: test, protocol: ceiling }";
+        assert!(QUIET.contains(&format!("  {locks}\n")));
         let light = "  interrupts: { cost: 20us, period: 10ms, source: test }\n";
         assert!(QUIET.contains(line));
         let r = with("6.8.0-rt", true, QUIET.replace(line, light));
@@ -3001,6 +3018,27 @@ overrides:
             ),
             ("6.8.0", false, QUIET.to_string(), "is not PREEMPT_RT"),
             ("6.12.0-rt", true, QUIET.to_string(), FAIR_SERVER_NAME),
+            (
+                "6.8.0-rt",
+                true,
+                QUIET.replace(
+                    locks,
+                    "middleware_locks: { longest: 5us, source: test, protocol: ceiling }",
+                ),
+                "waits for a lock in the middleware",
+            ),
+            (
+                "6.8.0-rt",
+                true,
+                QUIET.replace("protocol: ceiling", "protocol: none"),
+                "no locking protocol",
+            ),
+            (
+                "6.8.0-rt",
+                true,
+                QUIET.replace(&format!("  {locks}\n"), ""),
+                "how long the middleware holds a lock",
+            ),
         ] {
             let r = with(release, preempt, quiet);
             assert_eq!(ms(&r, "/lidar"), None, "{what}");

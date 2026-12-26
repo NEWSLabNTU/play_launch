@@ -152,6 +152,18 @@ Also **not CLI flags** — fields of the `container_readiness` section in the
 - `service_ready_timeout_secs` (default: 120, 0=unlimited): Max wait time for container services
 - `service_poll_interval_ms` (default: 500): Polling interval for service discovery
 
+### Health
+The `health` section of the `--config` YAML (`HealthSettings`):
+- `known_nodes` (default: empty): glob patterns over node FQNs (`*` also
+  matches `/`) for nodes a launched process creates itself that the run
+  cannot otherwise attribute without `--interception on`, such as Nav2's
+  `'*/global_costmap/global_costmap'` or `'/vehicle/*_controller'`. A match
+  excuses the Health page's `foreign_node` only; `duplicate_node` still
+  reports a second launch.
+
+A top-level key that is no setting is named in a warning when the file is
+loaded, and ignored.
+
 See `tests/fixtures/autoware/autoware_config.yaml` for a full config YAML example.
 
 ## Workflow Explanation

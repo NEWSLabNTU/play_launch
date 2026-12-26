@@ -326,8 +326,6 @@ struct HeaderFigures {
     issue_counts: Option<String>,
     diagnostic_counts: Option<String>,
     recording: Option<String>,
-    /// Each member's stderr `(modified, size)` as last sent.
-    activity: std::collections::HashMap<String, (Option<u64>, u64)>,
 }
 
 impl HeaderFigures {
@@ -372,15 +370,31 @@ impl HeaderFigures {
             serde_json::to_string(&recording),
         );
 
-        // Only the members whose stderr moved: on connect every one, then
-        // the few that log. Was a 3 s poll of /api/nodes, and only while
-        // the node list was sorted by activity.
-        let activity = state
-            .member_handle
-            .stderr_activity(&mut self.activity)
-            .await;
-        if !activity.is_empty() {
-            let rows: Vec<_> = activity
+        out
+    }
+}
+
+/// Each member's stderr activity, `[{id, stderr_last_modified, stderr_size,
+/// stderr_preview}]` for the members whose stderr changed (all on connect),
+/// re-read every [`HEADER_TICK`]. Only the Nodes and Launch pages show it
+/// (the activity icon, its stderr preview, the "Last Activity" sort), and
+/// they open this stream while they are shown (#272). It was a named event
+/// on the global stream, which sent every logging member's preview to every
+/// page: 29 kB/s with 60 nodes that log once a second. Before that, a 3 s
+/// poll of `/api/nodes` under the activity sort.
+pub async fn stream_activity(State(state): State<Arc<WebState>>) -> Response {
+    let stream = async_stream::stream! {
+        let mut last: std::collections::HashMap<String, (Option<u64>, u64)> =
+            std::collections::HashMap::new();
+        let mut tick = tokio::time::interval(HEADER_TICK);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            let rows = state.member_handle.stderr_activity(&mut last).await;
+            if rows.is_empty() {
+                continue;
+            }
+            let rows: Vec<_> = rows
                 .into_iter()
                 .map(|(id, modified, size, preview)| {
                     serde_json::json!({
@@ -392,12 +406,14 @@ impl HeaderFigures {
                 })
                 .collect();
             match serde_json::to_string(&rows) {
-                Ok(json) => out.push(Event::default().event("activity").data(json)),
-                Err(e) => error!("Failed to serialize the header's activity: {e}"),
+                Ok(json) => yield Ok::<_, Infallible>(Event::default().data(json)),
+                Err(e) => error!("Failed to serialize stderr activity: {e}"),
             }
         }
-        out
-    }
+    };
+    Sse::new(stream)
+        .keep_alive(axum::response::sse::KeepAlive::new().interval(SSE_KEEPALIVE_INTERVAL))
+        .into_response()
 }
 
 /// The web UI's one global stream (phase 105 W3).
@@ -414,9 +430,8 @@ impl HeaderFigures {
 /// - `diagnostic_counts`: was only known while the Diagnostics page was
 ///   open.
 /// - `recording`: the events.jsonl switch. Was a 5 s poll.
-/// - `activity`: `[{id, stderr_last_modified, stderr_size,
-///   stderr_preview}]` for the members whose stderr changed (all on
-///   connect). Was a 3 s poll of `/api/nodes` under the activity sort.
+/// - Not `activity`, which is on [`stream_activity`] since #272: only the
+///   Nodes and Launch pages show it.
 /// - `metrics`: the system metrics, which used to need a second
 ///   EventSource (`/api/metrics/system`, kept for other clients).
 ///
@@ -616,26 +631,37 @@ pub async fn stream_entities(
     };
     let mut rx = rx.clone();
     let all = q.all();
+    // #272: the snapshot on connect, then only what changed (`delta`). The
+    // rows go out in `id` order, so an index names the same endpoint from
+    // one event to the next; the page sorts and groups them itself, and the
+    // snapshot's own order (busiest first) moved every second.
     let stream = async_stream::stream! {
+        let mut last: Option<serde_json::Value> = None;
         loop {
-            let json = {
+            let next = {
                 let _cost = crate::util::self_cost::section(crate::util::self_cost::Subsystem::Web);
                 let snap = rx.borrow_and_update().clone();
-                let body = if all {
-                    serde_json::to_string(&*snap)
+                let value = if all {
+                    serde_json::to_value(&*snap)
                 } else {
-                    serde_json::to_string(&snap.trimmed(super::handlers::ENTITIES_TOP_ROWS))
+                    serde_json::to_value(snap.trimmed(super::handlers::ENTITIES_TOP_ROWS))
                 };
-                match body {
-                    Ok(json) => json,
-                    Err(e) => {
-                        error!("Failed to serialize EntitySnapshot: {}", e);
-                        String::new()
+                value.and_then(|mut v| {
+                    if let Some(rows) = v.get_mut("rows").and_then(|r| r.as_array_mut()) {
+                        rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
                     }
-                }
+                    super::delta::next(&mut last, v)
+                })
             };
-            if !json.is_empty() {
-                yield Ok::<_, Infallible>(Event::default().data(json));
+            match next {
+                Ok(Some(super::delta::Next::Full(json))) => {
+                    yield Ok::<_, Infallible>(Event::default().data(json));
+                }
+                Ok(Some(super::delta::Next::Patch(json))) => {
+                    yield Ok::<_, Infallible>(Event::default().event("patch").data(json));
+                }
+                Ok(None) => {}
+                Err(e) => error!("Failed to serialize EntitySnapshot: {}", e),
             }
             if rx.changed().await.is_err() {
                 break;
@@ -679,26 +705,34 @@ pub async fn stream_diagnostics(State(state): State<Arc<WebState>>) -> Response 
     let stream = async_stream::stream! {
         let mut tick = tokio::time::interval(DIAGNOSTICS_TICK);
         // The table as last sent: a tick that finds it unchanged sends
-        // nothing (phase 105 W4). It used to re-send the whole table every
-        // second whether or not anything had moved; the keep-alive covers
-        // a quiet stream.
-        let mut last: Option<String> = None;
+        // nothing (phase 105 W4), and one that finds it changed sends only
+        // what changed, as a `patch` (`delta`, #272). It used to re-send the
+        // whole table every second whether or not anything had moved, then
+        // the whole table on every change; the keep-alive covers a quiet
+        // stream. Rows are in key order, so an index names the same
+        // diagnostic from one event to the next (the registry's own order
+        // moves when one is added).
+        let mut last: Option<serde_json::Value> = None;
 
         loop {
-            let json = {
+            let next = {
                 let _cost = crate::util::self_cost::section(crate::util::self_cost::Subsystem::Web);
+                let mut rows = registry.list_all();
+                rows.sort_by(|a, b| (&a.hardware_id, &a.name).cmp(&(&b.hardware_id, &b.name)));
                 let payload = serde_json::json!({
-                    "diagnostics": registry.list_all(),
+                    "diagnostics": rows,
                     "counts": registry.get_counts(),
                 });
-                serde_json::to_string(&payload)
+                super::delta::next(&mut last, payload)
             };
-            match json {
-                Ok(json) if last.as_deref() != Some(json.as_str()) => {
-                    yield Ok::<_, Infallible>(Event::default().data(&json));
-                    last = Some(json);
+            match next {
+                Ok(Some(super::delta::Next::Full(json))) => {
+                    yield Ok::<_, Infallible>(Event::default().data(json));
                 }
-                Ok(_) => {}
+                Ok(Some(super::delta::Next::Patch(json))) => {
+                    yield Ok::<_, Infallible>(Event::default().event("patch").data(json));
+                }
+                Ok(None) => {}
                 Err(e) => error!("Failed to serialize diagnostics snapshot: {}", e),
             }
 

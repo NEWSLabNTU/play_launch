@@ -1525,7 +1525,10 @@ check:
 
     step_tool "C++ (cpplint)" ament_cpplint ament_cpplint {{cpp_packages}}
 
-    step_tool "C++ (clang-format check)" ament_clang_format ament_clang_format {{cpp_packages}}
+    # The style is the repository's (scripts/clang-format.yaml), not the
+    # installed distribution's: Jazzy's ament_clang_format wraps braces after
+    # an enum, Humble's does not (#145).
+    step_tool "C++ (clang-format check)" ament_clang_format ament_clang_format --config scripts/clang-format.yaml {{cpp_packages}}
 
     step "Web UI (html/css/js lint + TypeScript)" just check-web-ui
 
@@ -1830,7 +1833,7 @@ format:
     (cd src/ros-launch-resolve/parser && cargo +nightly fmt)
     (cd src/ros-launch-resolve && cargo +nightly fmt)
     ruff format python/
-    ament_clang_format --reformat {{cpp_packages}}
+    ament_clang_format --reformat --config scripts/clang-format.yaml {{cpp_packages}}
 
 # Run format and check
 quality:
