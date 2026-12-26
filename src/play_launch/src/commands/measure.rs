@@ -1048,14 +1048,20 @@ fn woken_for_nothing(events_path: &Path) -> String {
         .collect()
 }
 
+/// The container whose executor ran `node` in this run; `None` when the node had
+/// a process of its own.
+fn container_of<'a>(run: &Run, model: &'a SystemModel, node: &str) -> Option<&'a str> {
+    // A composable with a process of its own has a ring of its own.
+    let own = run.events.iter().any(|e| e.n == node);
+    let of = model.structure.nodes.get(node)?;
+    of.container.as_deref().filter(|_| !own)
+}
+
 /// The executor that ran `node` in this run: how the fragment names it, and
 /// what it held (#280). Its work between callbacks grows with that.
 fn executor_of(run: &Run, model: &SystemModel, node: &str) -> String {
     let nodes = &model.structure.nodes;
-    // A composable with a process of its own has a ring of its own.
-    let own = run.events.iter().any(|e| e.n == node);
-    let container = nodes.get(node).and_then(|n| n.container.as_deref());
-    match container.filter(|_| !own) {
+    match container_of(run, model, node) {
         Some(c) => format!(
             "container {c} as it was (nodes: {}, callbacks seen: {})",
             nodes
@@ -1189,6 +1195,15 @@ fn render(
         // deprecated name would keep seeding new files with the form the
         // deprecation lint then flags.
         body.push_str(&format!("    budget: {budget_us}us\n"));
+        let ring = container_of(run, model, node).unwrap_or(node);
+        if let Some(ns) = measure::longest_wait_work(run, ring).filter(|ns| *ns > 0) {
+            body.push_str(&format!(
+                "    # The most its executor used from the start of a wait to the next callback: \
+                 going to\n    # sleep is part of that. Every node of one executor has the same.\n    \
+                 sleep_setup: {}us\n",
+                ns.div_ceil(1000)
+            ));
+        }
     }
 
     if measured_any {

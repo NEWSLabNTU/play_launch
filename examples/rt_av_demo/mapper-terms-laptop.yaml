@@ -2,10 +2,6 @@
 # `check --explain --host` on the systems of `just mapper`. Each is the worst measured on
 # CPUs 4, 6 and 8 before the runs it is compared with.
 terms:
-  # An executor's whole work between two callbacks, one node in the process, which holds
-  # its reading of the clock and its going to sleep (study, section 5). The runs of
-  # 2026-12-26 were compared without it: it did not exist (#336).
-  timer_sleep: { longest: 88us, source: "docs/research/linux-rt-study.md section 5" }
   # cyclictest, four hours in four runs (study, section 4).
   kernel_release_latency: { longest: 34us, source: "cyclictest, docs/research/linux-rt-study.md section 4" }
   # rtla osnoise, 15 minutes: the most of any 10 ms, on CPU 6 (study, section 3).

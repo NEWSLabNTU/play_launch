@@ -26,7 +26,7 @@ use super::{
         subtree_scope_ids,
     },
     manifest_loader::ManifestIndex,
-    sched_loader::{Containers, DerivedSchedPlan, budget_for},
+    sched_loader::{Containers, Costs, DerivedSchedPlan},
 };
 use ros_launch_manifest_check::{Diagnostic, Severity};
 use ros_launch_manifest_sched::{ResolvedTask, ResolvedTaskTable, posix::PosixAffinity};
@@ -428,7 +428,7 @@ struct Builder<'a> {
     graph: &'a GlobalDataflowGraph,
     index: &'a ManifestIndex,
     placed: BTreeMap<&'a str, Placed<'a>>,
-    budgets: &'a BTreeMap<String, u64>,
+    costs: &'a Costs,
     host: &'a Host,
     containers: &'a Containers,
     ranks: &'a CallbackRanks,
@@ -453,7 +453,7 @@ impl<'a> Builder<'a> {
         graph: &'a GlobalDataflowGraph,
         index: &'a ManifestIndex,
         plan: &'a ResolvedTaskTable,
-        budgets: &'a BTreeMap<String, u64>,
+        costs: &'a Costs,
         host: &'a Host,
         containers: &'a Containers,
         ranks: &'a CallbackRanks,
@@ -491,7 +491,7 @@ impl<'a> Builder<'a> {
             graph,
             index,
             placed,
-            budgets,
+            costs,
             host,
             containers,
             ranks,
@@ -650,7 +650,7 @@ impl<'a> Builder<'a> {
         });
         let by_timer = late.map(|name| {
             format!(
-                "the timer of {name} can be set late (`terms.timer_sleep`), and no proof shows \
+                "the timer of {name} can be set late (`sleep_setup`), and no proof shows \
                  yet that it is no later than calculated"
             )
         });
@@ -839,7 +839,7 @@ impl<'a> Builder<'a> {
                     cost,
                     arrival,
                     section: match t.callbacks.as_slice() {
-                        [cb] if timers.contains(&cb.name) => Some(self.host.timer_section()),
+                        [cb] => timers.get(&cb.name).cloned(),
                         _ => None,
                     },
                 });
@@ -1075,7 +1075,7 @@ impl<'a> Builder<'a> {
             if place.reserved && !shared {
                 continue;
             }
-            let cost = match budget_for(self.budgets, node) {
+            let cost = match self.costs.budget(node) {
                 Some(us) => Fact::Known(us * 1_000),
                 None => Fact::Missing(format!(
                     "the execution time of {node}'s callbacks: `overrides.{node}.budget` in the \
@@ -1266,15 +1266,49 @@ impl<'a> Builder<'a> {
     }
 
     /// The callbacks a timer releases, on threads with a fixed priority.
-    fn timers(&self) -> BTreeSet<String> {
+    /// With each, how long its executor takes from reading the clock to its sleep.
+    fn timers(&self) -> BTreeMap<String, Fact<Ns>> {
         self.callbacks
             .iter()
             .flat_map(|(node, cs)| {
                 cs.iter()
                     .filter(|c| matches!(c.by, By::Timer(_)))
-                    .map(move |c| format!("{node}/{}", c.name))
+                    .map(move |c| (format!("{node}/{}", c.name), self.sleep_setup(node)))
             })
             .collect()
+    }
+
+    /// The `sleep_setup` of the executor that runs `node`, which every node on it
+    /// has (#344).
+    fn sleep_setup(&self, node: &str) -> Fact<Ns> {
+        let executor = (!self.index.process_per_composable)
+            .then(|| self.index.executor_of.get(node))
+            .flatten();
+        let on_it = self
+            .index
+            .executor_of
+            .iter()
+            .filter(|(_, e)| Some(*e) == executor)
+            .map(|(n, _)| n.as_str())
+            .chain(executor.map(String::as_str))
+            .chain([node]);
+        let stated: BTreeMap<Ns, &str> = on_it
+            .filter_map(|n| Some((self.costs.sleep_setup(n)?, n)))
+            .collect();
+        let mut each = stated.iter();
+        match (each.next(), each.next_back()) {
+            (Some((s, _)), None) => Fact::Known(*s),
+            (Some((least, a)), Some((most, b))) => Fact::Missing(format!(
+                "one `sleep_setup` for the executor of {}: it is one executor, and {a} states \
+                 {least} ns, {b} {most} ns",
+                executor.map_or(node, String::as_str)
+            )),
+            (None, _) => Fact::Missing(format!(
+                "how long {node}'s executor takes to go to sleep until its next timer: what runs \
+                 in between makes the timer late. State `overrides.{node}.sleep_setup` in the \
+                 platform file (`0us`: it sleeps until a point in time)"
+            )),
+        }
     }
 
     /// The kernel's release latency, where it is known.
@@ -1462,7 +1496,7 @@ impl<'a> Builder<'a> {
                 runtime,
                 deadline,
                 period,
-                cost: match budget_for(self.budgets, node) {
+                cost: match self.costs.budget(node) {
                     Some(us) => Fact::Known(us * 1_000),
                     None => Fact::Missing(format!(
                         "the execution time of {node}'s callbacks: `overrides.{node}.budget`"
@@ -1473,7 +1507,7 @@ impl<'a> Builder<'a> {
             };
             let mut set_late = 0;
             // Its executor sets the next timer inside the reservation (#336).
-            let section = match self.host.timer_section() {
+            let section = match self.sleep_setup(node) {
                 Fact::Known(s) => Some(s),
                 // Part of a run, which has to fit the runtime.
                 Fact::Missing(_) => None,
@@ -1485,7 +1519,7 @@ impl<'a> Builder<'a> {
                     set_late = l;
                 } else if let Some(s) = section.filter(|s| r.is_some() && *s > runtime) {
                     missing.push(format!(
-                        "a runtime for {node} of at least `terms.timer_sleep`, {s} ns: going to \
+                        "a runtime for {node} of at least its `sleep_setup`, {s} ns: going to \
                          sleep is part of a run, and one longer than its budget has no end"
                     ));
                 }
@@ -1653,9 +1687,8 @@ impl<'a> Builder<'a> {
         let (cpus, mut cores): (Vec<_>, Vec<_>) = self.cores().into_iter().unzip();
         let mut limited = BTreeSet::new();
         let timers = self.timers();
-        let section = self.host.timer_section();
         let timed = loop {
-            let timed = analyse_timers(&cores, &timers, &section);
+            let timed = analyse_timers(&cores, &timers);
             let found = &timed.analysis;
             let Some((runtime, period)) = self.host.throttle() else {
                 break timed;
@@ -1793,18 +1826,24 @@ impl<'a> Builder<'a> {
                 Outcome::Overloaded | Outcome::Unsettled => None,
             };
             let Some(x) = known else { continue };
-            let (x, shares) = timed.from_timer(v, x);
+            let ros_launch_rt_engine::End {
+                end: x,
+                shares,
+                holds_late,
+            } = timed.from_timer(v, x);
             v.shares = shares;
             match &mut v.outcome {
                 Outcome::Bounded(b) => *b = x,
                 Outcome::Unbounded { known, .. } => *known = Some(x),
                 Outcome::Overloaded | Outcome::Unsettled => {}
             }
-            v.shares.push(Share {
-                name: self.host.timer_section_name(),
-                times: 1,
-                total: *late,
-            });
+            if !holds_late {
+                v.shares.push(Share {
+                    name: "a timer set late by more urgent work".into(),
+                    times: 1,
+                    total: *late,
+                });
+            }
         }
         let pinned: BTreeSet<u32> = cpus.iter().flatten().copied().collect();
         out.extend(
@@ -1944,7 +1983,7 @@ fn released(graph: &GlobalDataflowGraph, node: &str) -> Vec<Released> {
 pub fn responses(
     index: &ManifestIndex,
     plan: &DerivedSchedPlan,
-    budgets: &BTreeMap<String, u64>,
+    costs: &Costs,
     host: &Host,
     containers: &Containers,
     ranks: &CallbackRanks,
@@ -1952,7 +1991,7 @@ pub fn responses(
     let graph = build_global_graph(index);
     let of = |index: &ManifestIndex, graph: &GlobalDataflowGraph| {
         let (plan, target) = (&plan.plan, &plan.target);
-        responses_of(index, graph, plan, target, budgets, host, containers, ranks)
+        responses_of(index, graph, plan, target, costs, host, containers, ranks)
     };
     let mut out = of(index, &graph);
     let (index, graph, unstated) = as_if_waiting(index, graph);
@@ -2001,7 +2040,7 @@ pub(super) fn responses_of(
     graph: &GlobalDataflowGraph,
     plan: &ResolvedTaskTable,
     target: &str,
-    budgets: &BTreeMap<String, u64>,
+    costs: &Costs,
     host: &Host,
     containers: &Containers,
     ranks: &CallbackRanks,
@@ -2009,7 +2048,7 @@ pub(super) fn responses_of(
     if !matches!(target, "posix" | "native") || real_time(plan).is_empty() {
         return Responses::default();
     }
-    let builder = Builder::new(graph, index, plan, budgets, host, containers, ranks);
+    let builder = Builder::new(graph, index, plan, costs, host, containers, ranks);
     let verdicts = builder.solve();
     let mut out = Responses::default();
     for (&node, callbacks) in &builder.callbacks {
@@ -2965,7 +3004,6 @@ overrides:
     /// A PREEMPT_RT host with nothing else to charge.
     const QUIET: &str = "terms:\n  \
          kernel_blocking: { longest: 0us, source: test }\n  \
-         timer_sleep: { longest: 0us, source: test }\n  \
          interrupts: { cost: 0us, period: 10ms, source: test }\n  \
          middleware_threads: { cost: 0us, period: 10ms, source: test }\n  \
          middleware_locks: { longest: 0us, source: test, protocol: ceiling }\n";
@@ -3013,13 +3051,15 @@ overrides:
             index.load_diagnostics
         );
         let derived = sched_loader::check_sched(&dump, Some(&index), &platform, "posix").unwrap();
-        let budgets = sched_loader::posix_budgets(
-            &ros_launch_manifest_sched::parse_platform_file(&platform).unwrap(),
-        );
+        let mut costs =
+            Costs::of(&ros_launch_manifest_sched::parse_platform_file(&platform).unwrap());
+        if !plan.contains("sleep_setup") {
+            costs = costs.punctual(build_global_graph(&index).nodes.keys());
+        }
         responses(
             &index,
             &derived,
-            &budgets,
+            &costs,
             &hosts::host(host).unwrap(),
             &Containers::of(&dump, stock),
             &CallbackRanks::of_model(&super::super::sched_derive::pre_sched_model(
@@ -3296,10 +3336,18 @@ overrides:
         }
         // #336: the executor sets lidar's timer inside the reservation, up to
         // its period and deadline too late, whatever that takes.
-        let zero = "  timer_sleep: { longest: 0us, source: test }\n";
-        assert!(QUIET.contains(zero));
-        for term in ["", "  timer_sleep: { longest: 20us, source: test }\n"] {
-            let r = with("6.8.0-rt", true, QUIET.replace(zero, term), CONTRACT);
+        let sleeps = |setup: &str| {
+            // The comment: no default for the nodes that state none.
+            let plan =
+                RESERVED.replace("lidar: { ", &format!("lidar: {{ {setup}")) + "  # sleep_setup\n";
+            let partition =
+                format!("{QUIET}  reservation_partition: {{ cpus: 2, source: test }}\n");
+            let host = [hosts::model("6.8.0-rt", true, -1), partition];
+            let host: Vec<&str> = host.iter().map(String::as_str).collect();
+            run(LAUNCH, CONTRACT, &plan, &host, false)
+        };
+        for setup in ["sleep_setup: 20us, ", ""] {
+            let r = sleeps(setup);
             assert_eq!(ms(&r, "/lidar"), Some(5.0 + 20.0 + 5.0));
             assert!(
                 r.render()
@@ -3307,11 +3355,10 @@ overrides:
             );
         }
         // Longer than the budget of 2 ms.
-        let term = "  timer_sleep: { longest: 3ms, source: test }\n";
-        let r = with("6.8.0-rt", true, QUIET.replace(zero, term), CONTRACT);
+        let r = sleeps("sleep_setup: 3ms, ");
         let m = missing(&r, "/lidar");
         assert!(
-            m.iter().any(|m| m.contains("at least `terms.timer_sleep`")),
+            m.iter().any(|m| m.contains("at least its `sleep_setup`")),
             "{m:?}"
         );
         // Released by another node's message, with no stream stated.
@@ -3346,25 +3393,21 @@ topics:
   steer: { type: std_msgs/msg/Header, pub: [steer/steer] }
   brake: { type: std_msgs/msg/Header, pub: [brake/brake] }
 "#;
-        let plan = |place: &str| {
+        let plan = |sleep: &str, place: &str| {
             format!(
                 "target: posix\npriority_assignment: manual\n\
                  resources: {{ rt_priority_band: {{ min: 10, max: 40 }} }}\noverrides:\n  \
-                 steer: {{ sched_class: SCHED_FIFO, priority: 40, {place}, budget: 4.8ms }}\n  \
-                 brake: {{ sched_class: SCHED_FIFO, priority: 39, {place}, budget: 4.8ms }}\n"
+                 steer: {{ sched_class: SCHED_FIFO, priority: 40, {place}, budget: 4.8ms{sleep} }}\n  \
+                 brake: {{ sched_class: SCHED_FIFO, priority: 39, {place}, budget: 4.8ms{sleep} }}\n  \
+                 # sleep_setup\n"
             )
         };
-        let zero = "  timer_sleep: { longest: 0us, source: test }\n";
-        let with = |term: &str, place: &str| {
-            assert!(QUIET.contains(zero));
-            let host = [
-                hosts::model("6.8.0-rt", true, -1),
-                QUIET.replace(zero, term),
-            ];
-            let host: Vec<&str> = host.iter().map(String::as_str).collect();
-            run(launch, contract, &plan(place), &host, false)
-        };
-        let stated = "  timer_sleep: { longest: 20us, source: measured }\n";
+        let host = [hosts::model("6.8.0-rt", true, -1), QUIET.into()];
+        let host: Vec<&str> = host.iter().map(String::as_str).collect();
+        let with =
+            |sleep: &str, place: &str| run(launch, contract, &plan(sleep, place), &host, false);
+        let zero = ", sleep_setup: 0us";
+        let stated = ", sleep_setup: 20us";
         let near = |r: &Responses, n: &str, want: f64| {
             let got = ms(r, n).unwrap();
             assert!((got - want).abs() < 1e-6, "{n}: {got}, not {want}");
@@ -3385,7 +3428,7 @@ topics:
         near(&r, "/brake", 14.42);
         let text = r.render();
         assert!(
-            text.contains("a timer set late by more urgent work (measured) 4.82 ms"),
+            text.contains("a timer set late by more urgent work 4.82 ms"),
             "{text}"
         );
         assert!(
@@ -3400,7 +3443,11 @@ topics:
         let r = with("", "core: 2");
         for n in ["/steer", "/brake"] {
             let m = missing(&r, n);
-            assert!(m.iter().any(|m| m.contains("terms.timer_sleep")), "{m:?}");
+            assert!(
+                m.iter()
+                    .any(|m| m.contains("State `overrides./steer.sleep_setup`")),
+                "{m:?}"
+            );
         }
 
         // On a set of CPUs of their own: `steer` alone never fills both.
@@ -3408,7 +3455,55 @@ topics:
         near(&with(stated, "cpus: [1, 2]"), "/brake", 4.82);
         let unstated = with("", "cpus: [1, 2]");
         let m = missing(&unstated, "/brake");
-        assert!(m.iter().any(|m| m.contains("terms.timer_sleep")), "{m:?}");
+        assert!(m.iter().any(|m| m.contains("sleep_setup")), "{m:?}");
+    }
+
+    /// #344: composables on one executor have one `sleep_setup`. One that states
+    /// it states it for all, and two that differ are named.
+    #[test]
+    fn nodes_of_one_executor_have_one_sleep_setup() {
+        let launch = r#"<launch>
+  <node_container pkg="rclcpp_components" exec="component_container" name="box" namespace="/">
+    <composable_node pkg="p" plugin="A" name="a"/>
+    <composable_node pkg="p" plugin="B" name="b"/>
+  </node_container>
+</launch>"#;
+        let contract = r#"
+nodes:
+  a:
+    pub: { x: {} }
+    paths: { tick: { trigger: { timer: { rate: 10Hz } }, output: [x], max_latency: 50ms } }
+  b:
+    pub: { y: {} }
+    paths: { tick: { trigger: { timer: { rate: 20Hz } }, output: [y], max_latency: 50ms } }
+topics:
+  x: { type: std_msgs/msg/Header, pub: [a/x] }
+  y: { type: std_msgs/msg/Header, pub: [b/y] }
+"#;
+        let with = |a: &str, b: &str| {
+            let plan = format!(
+                "target: posix\npriority_assignment: manual\n\
+                 resources: {{ rt_priority_band: {{ min: 10, max: 40 }} }}\noverrides:\n  \
+                 a: {{ sched_class: SCHED_FIFO, priority: 20, core: 2, budget: 2ms{a} }}\n  \
+                 b: {{ sched_class: SCHED_FIFO, priority: 20, core: 2, budget: 3ms{b} }}\n  \
+                 box: {{ sched_class: SCHED_FIFO, priority: 20, core: 2 }}\n  \
+                 # sleep_setup\n"
+            );
+            let host = [hosts::model("6.8.0-rt", true, -1), QUIET.into()];
+            let host: Vec<&str> = host.iter().map(String::as_str).collect();
+            run(launch, contract, &plan, &host, false)
+        };
+        let one = with(", sleep_setup: 40us", "");
+        assert!(ms(&one, "/a").is_some(), "{:?}", missing(&one, "/a"));
+        let same = with(", sleep_setup: 40us", ", sleep_setup: 40us");
+        assert_eq!(ms(&one, "/a"), ms(&same, "/a"));
+        let differ = with(", sleep_setup: 40us", ", sleep_setup: 50us");
+        let m = missing(&differ, "/a");
+        assert!(
+            m.iter()
+                .any(|m| m.contains("one `sleep_setup` for the executor of /box")),
+            "{m:?}"
+        );
     }
 
     /// The kernel's release latency (timerlat) is release jitter, not blocking:

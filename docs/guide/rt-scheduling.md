@@ -170,8 +170,9 @@ and `response_time` none in either
 with CPUs of its own choice missed none in two more systems, where `chain_aware` with one
 set of CPUs or with CPUs chosen by hand missed 29,727 and 3,564. A search for 30 nodes on
 three CPUs took 2.5 s. **Not tested with real nodes:** larger systems, and any other
-computer, a Jetson Orin included. The search does not count how late a timer can be set
-(`timer_sleep`, §2.10; #344), so read what `check --explain` says of your own plan.
+computer, a Jetson Orin included. State each node's `sleep_setup` (§2.10): without it the
+search does not count how late a timer can be set, and can choose a plan that `check
+--explain` then finds too slow.
 
 `rate_monotonic`/`deadline_monotonic` rank each node from **its own**
 declared facts in isolation — a good fit when nodes don't need end-to-end
@@ -1377,7 +1378,6 @@ work (6.12 and later). The second holds what has to be measured there:
 ```yaml
 terms:
   kernel_release_latency: { longest: 80us, source: "rtla timerlat, 24 h" }
-  timer_sleep:        { longest: 90us, source: "measured on the target" }
   interrupts:         { cost: 60us, period: 10ms, source: "rtla osnoise" }
   middleware_threads: { cost: 200us, period: 10ms, source: "measured on the target" }
   # Charged once per job only under `protocol: ceiling` or `stack`:
@@ -1461,7 +1461,15 @@ come that much closer together. Files that state it as `kernel_blocking`, its
 name before, are read the same way. (Charged once as blocking, as it was until
 2026-12-23, it missed the second part, so a bound could come out too low.)
 
-`timer_sleep` is about how a node waits for its next timer (#336). Its executor reads the
+`overrides.<node>.sleep_setup` in the platform file is about how a node waits for its next
+timer (#336, #344):
+
+```yaml
+overrides:
+  /control/brake: { budget: 4.8ms, sleep_setup: 88us }
+```
+
+The node's executor reads the
 clock, works out how much time is left, and then sleeps for that long. When a more urgent
 node runs between the reading and the sleep, the timer fires late by as long as that took.
 This holds for every executor that waits through `rcl_wait`: rclcpp's, rclpy's and
@@ -1475,6 +1483,10 @@ nodes as release jitter.
 - The executor's whole work between two callbacks is a safe value, since it holds the
   reading and the sleep. The [study](../research/linux-rt-study.md#what-an-executor-costs-between-two-callbacks)
   has figures for one laptop: 88 us with one node in the process, more with more nodes.
+- `play_launch measure` prints such a value for each node it measured.
+- It is stated for each node, because it grows with what the executor holds. Nodes in one
+  container share an executor, so they have the same value: state it for one of them or
+  for all. Two that differ leave their callbacks NOT BOUNDED.
 - `0us` says that the executor sleeps until a point in time and not for a length of time.
   Then there is no such delay. None of the three executors above does that.
 - A node that its own message can interrupt is late the same way: in a chain on one CPU, the
@@ -1482,8 +1494,7 @@ nodes as release jitter.
   one sleeps.
 - A timer that could be set more than four of its periods late has no bound.
 - Not stated, no timer's callback has a bound, and nor does any callback below it.
-- It can be given only with `--host` for now. The platform file's `measured` section has no
-  key for it, so the plan that `response_time` chooses does not count this delay.
+- `priority_assignment: response_time` counts it when it chooses a plan.
 - A bound that holds this delay is *bounded, not proved*.
 
 `middleware_threads` is the CPU time of the nodes' own middleware threads (DDS
@@ -1676,7 +1687,7 @@ runtime would not fit the shorter deadline. (Until 2026-12-26 such a node had no
 all, #263.)
 
 A timer's callback can start later still, since its executor sets the next timer inside
-the reservation (`timer_sleep` above). An earlier deadline can take the CPU in between, or
+the reservation (`sleep_setup` above). An earlier deadline can take the CPU in between, or
 the budget can run out. The timer is then late by at most
 
 ```text
@@ -1688,7 +1699,7 @@ and that is a release delay in the sum above. The first line needs a timer whose
 is longer than the reservation's by the deadline, twice the release latency and the
 timer's jitter. A reservation derived from the timer has the timer's own period, so it gets
 the second, and its response time is past the node's `max_latency` in nearly every plan.
-This needs no measured value and applies unless `timer_sleep` is stated as `0us`. One
+This needs no measured value and applies unless the node's `sleep_setup` is `0us`. One
 stated longer than the reservation's runtime leaves no bound. A timer's
 node that needs a tight bound is better off with `SCHED_FIFO`.
 
