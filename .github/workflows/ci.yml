@@ -401,6 +401,69 @@ jobs:
         df -h /dev/shm
         echo "fastrtps files: $(ls /dev/shm | grep -c '^fastrtps_' || true)"
 
+  # `just check` on Jazzy (#145), in the :jazzy builder image: the lint,
+  # clippy, clang-format, ledger and web UI checks against Jazzy's ROS
+  # crates. NOT under `gate`'s needs yet: it joins them after a week of
+  # green runs on main, as the `jazzy` job did. The same steps as `check`.
+  jazzy-check:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: read
+    container:
+      image: ghcr.io/${{ vars.PLAY_LAUNCH_IMAGE_OWNER || 'nano-ros-project' }}/play-launch-builder:jazzy
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
+      CARGO_INCREMENTAL: "0"
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v5
+      with:
+        submodules: recursive
+
+    - name: Build
+      uses: ./.github/actions/workspace
+
+    - name: Set up Node.js
+      uses: actions/setup-node@v5
+      with:
+        node-version: '22'
+
+    - name: Cache web UI dependencies
+      uses: actions/cache@v4
+      with:
+        path: node_modules
+        key: node-modules-${{ runner.os }}-node22-${{ hashFiles('package-lock.json') }}
+
+    - name: Check out nano-ros (a consumer the field census must see)
+      uses: actions/checkout@v5
+      with:
+        repository: ${{ vars.NANO_ROS_REPOSITORY || 'NEWSLabNTU/nano-ros' }}
+        path: external/nano-ros
+
+    - name: Trust the checkout for git
+      run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+    - name: Install llvm-objdump if the image lacks it
+      run: |
+        command -v llvm-objdump >/dev/null || {
+          apt-get update -q && apt-get install -y -q --no-install-recommends llvm
+        }
+
+    - name: Run checks
+      env:
+        PLAY_LAUNCH_FIELD_CENSUS_NANO_ROS: external/nano-ros
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        source /opt/ros/$ROS_DISTRO/setup.bash
+        just check
+
   # The one required check (repository ruleset `main-rules`). Branch
   # protection names this job and nothing else, so adding or renaming a job
   # above needs no ruleset change; add it to `needs` instead. It runs even
