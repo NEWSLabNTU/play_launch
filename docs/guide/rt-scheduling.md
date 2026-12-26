@@ -200,7 +200,10 @@ beside a slow chain can miss its limit although another order serves both. With
   memory ([2.10](#210-response-times-before-a-run)). With too few CPUs for that, the rest
   get none, with a warning; `--sched-apply strict` refuses to start. With
   `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` or Cyclone DDS there is no such limit. So `check` in
-  the same environment as `launch`, or the two can choose different CPUs.
+  the same environment as `launch`, or the two can choose different CPUs. A model records both
+  variables (`meta.middleware_env`), and `play_launch up` warns with
+  `middleware-env-differs` where one means something else than it did when the model was
+  made.
 - It moves only nodes with a `budget`, one CPU and no priority or policy in `overrides:`
   to another priority. It never changes an override.
 - Composables that share a container's thread are not moved. The container has one priority.
