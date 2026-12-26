@@ -1538,6 +1538,11 @@ fn derive_reservations(
         return Ok(());
     }
 
+    let late_us =
+        match super::host_terms::Host::for_search(&file.target, &file.measured).release_latency() {
+            ros_launch_rt_engine::Fact::Known(ns) => ns.div_ceil(1_000),
+            ros_launch_rt_engine::Fact::Missing(_) => 0,
+        };
     let mut eligible: Vec<(usize, u64, u64, u64)> = Vec::new(); // idx, runtime, deadline, period
     let mut missing_budget: Vec<String> = Vec::new();
     let mut exempt_containers: Vec<String> = Vec::new();
@@ -1599,7 +1604,19 @@ fn derive_reservations(
             continue;
         };
 
-        let deadline_us = node_deadline_us(input, node).unwrap_or(period_us);
+        // The response runs past the reservation's deadline by the release
+        // latency, once for the wake-up and once more for a budget that comes
+        // late, since the reservation's period is its timer's (#263). A limit
+        // on the response leaves that much less for the reservation. Where
+        // the runtime then no longer fits, the limit cannot be met and the
+        // deadline is left as it is: `check` reports the response time.
+        let deadline_us = match node_deadline_us(input, node) {
+            Some(limit) => limit
+                .checked_sub(2 * late_us)
+                .filter(|&d| d >= runtime_us)
+                .unwrap_or(limit),
+            None => period_us,
+        };
         eligible.push((idx, runtime_us, deadline_us, period_us));
     }
 
@@ -1765,7 +1782,9 @@ fn node_period_us(input: &ros_launch_manifest_sched::MapperInput, node: &str) ->
         && let Some(hz) = n.rate_hz
         && hz > 0.0
     {
-        return Some((1_000_000.0 / hz).round() as u64);
+        // Down, never up: a reservation period longer than the timer's, 16667
+        // us for 60 Hz, gives budgets more slowly than the runs come.
+        return Some((1_000_000.0 / hz).floor() as u64);
     }
 
     // Chain propagation: a chain has ONE triggering rate by construction, so a
@@ -1786,7 +1805,8 @@ fn node_period_us(input: &ros_launch_manifest_sched::MapperInput, node: &str) ->
             ros_launch_manifest_sched::ChainElement::Boundary { period_ms, .. } => Some(*period_ms),
             _ => None,
         }) {
-            return Some((period_ms * 1000.0).round() as u64);
+            // Down as above, past what the division to milliseconds rounds off.
+            return Some((period_ms * 1000.0 + 1e-6).floor() as u64);
         }
     }
 
@@ -3875,6 +3895,60 @@ overrides:
         )
         .expect("off is never an error");
         assert_eq!(plan.tasks[0].sched_class.as_deref(), Some("SCHED_FIFO"));
+    }
+
+    /// #263: the response ends after the reservation's deadline by up to twice
+    /// the release latency, so a limit leaves the reservation that much less.
+    /// A period is never rounded above the timer's.
+    #[test]
+    fn a_reservation_ends_early_enough_for_the_nodes_limit() {
+        let derive = |rate, limit: Option<u64>, latency: Option<&str>| {
+            let mut plan = ResolvedTaskTable {
+                tasks: vec![rt_task("/a", 40)],
+            };
+            let mut node = mapper_node("/a", Some(rate));
+            node.deadline_us = limit;
+            let input = ros_launch_manifest_sched::MapperInput {
+                nodes: vec![node],
+                ..Default::default()
+            };
+            let mut file = platform(ros_launch_manifest_sched::ReservationMode::Required);
+            if let Some(max) = latency {
+                file.measured = serde_yaml_ng::from_str(&format!(
+                    "posix: {{ kernel_release_latency: {{ max: {max}, source: measured, n: 1000, \
+                     run: timerlat }} }}"
+                ))
+                .unwrap();
+            }
+            derive_reservations(
+                &mut plan,
+                &file,
+                &input,
+                &BTreeSet::new(),
+                &BTreeMap::from([("/a".to_string(), 8_000u64)]),
+                &mut Vec::new(),
+            )
+            .unwrap();
+            (plan.tasks[0].deadline_us, plan.tasks[0].period_us)
+        };
+        assert_eq!(
+            derive(60.0, Some(10_000), None),
+            (Some(10_000), Some(16_666))
+        );
+        assert_eq!(
+            derive(50.0, Some(10_000), Some("34us")),
+            (Some(9_932), Some(20_000))
+        );
+        // No limit: the period, which nothing has to end before.
+        assert_eq!(
+            derive(50.0, None, Some("34us")),
+            (Some(20_000), Some(20_000))
+        );
+        // A runtime that would no longer fit leaves the limit.
+        assert_eq!(
+            derive(50.0, Some(8_060), Some("34us")),
+            (Some(8_060), Some(20_000))
+        );
     }
 
     #[test]

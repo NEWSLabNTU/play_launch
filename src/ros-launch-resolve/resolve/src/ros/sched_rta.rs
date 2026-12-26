@@ -3003,6 +3003,20 @@ overrides:
             QUIET.replace(wake, &wake.replace("0us", "34us")),
         );
         assert_eq!(ms(&r, "/lidar"), Some(5.068));
+        // Stated in the platform file, the plan leaves room for both, and
+        // the response time is the node's max_latency.
+        let plan = format!(
+            "{RESERVED}measured:\n  posix:\n    kernel_release_latency: {{ max: 34us, source: \
+             measured, n: 1000, run: test }}\n"
+        );
+        let partition = format!(
+            "{}  reservation_partition: {{ cpus: 2, source: test }}\n",
+            QUIET.replace(wake, &wake.replace("0us", "34us"))
+        );
+        let host = [hosts::model("6.8.0-rt", true, -1), partition];
+        let host: Vec<&str> = host.iter().map(String::as_str).collect();
+        let r = run(LAUNCH, CONTRACT, &plan, &host, false);
+        assert_eq!(ms(&r, "/lidar"), Some(5.0));
         for (release, preempt, quiet, what) in [
             (
                 "6.8.0-rt",
