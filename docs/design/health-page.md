@@ -323,10 +323,20 @@ As built (W6), and where it departs from the above:
   `foreign_node`, and nothing else: `duplicate_node` and `missing_node` are
   judged as before. A `foreign_node` that still fires in a namespace names
   the nodes the globs excused there, so a pattern that hides a real stranger
-  is visible. Grouping nodes by DDS participant (endpoint GID prefix) would
-  attribute most of these without a declaration and is planned; the key
-  stays for rmw_zenoh, whose GIDs carry no participant, and for a process
-  with no node the launch names (`gz sim`'s `gz_ros_control`).
+  is visible. The key remains for what participant grouping (below) cannot
+  attribute: rmw_zenoh, whose GIDs carry no participant, and a process with
+  no node the launch names (`gz sim`'s `gz_ros_control`).
+- **Participant grouping (#271).** Each graph read keeps, per node, the
+  first 12 bytes of its endpoints' GIDs: the RTPS GUID prefix, which Fast DDS
+  and Cyclone DDS share across every endpoint of one participant, that is
+  one process. An unclaimed node sharing a prefix with a node the run claims
+  (a named member, a loaded composable, an announced node) is in one of our
+  processes and is claimed too, for `foreign_node` and for judging its
+  subscriptions. A node in another process is still foreign, in the same
+  namespace or not. An all-zero GID names no participant, so an rmw that
+  fills in none groups nothing; rmw_zenoh's GIDs share no prefix, so it
+  groups nothing either. The vendored rclrs keeps the GID
+  (`TopicEndpointInfo::endpoint_gid`) for this.
 - **Unknown `--config` keys** are named in a warning at load; before, a
   mistyped section (`health:` before it existed) was ignored silently.
 - **DuplicateNode** was added: one FQN listed twice. Cheap from the same read,

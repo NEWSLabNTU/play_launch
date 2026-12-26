@@ -1875,6 +1875,113 @@ fn test_health_counts_unnamed_nodes_by_namespace_without_interception() {
     );
 }
 
+/// Nodes grouped by DDS participant (#271): a composable loaded into the
+/// run's container from outside the launch is in no record of the run, but
+/// it shares the container's participant, so only the stranger started in
+/// `/pair` outside the launch is foreign. Without the grouping the issue
+/// would read `/pair (2 unaccounted)`.
+#[test]
+fn test_health_groups_a_process_nodes_by_participant() {
+    let env = fixtures::install_env();
+    let launch =
+        fixtures::test_workspace_path("simple_test").join("launch/graph_participant.launch.xml");
+    let script = fixtures::test_workspace_path("simple_test").join("scripts/graph_probe.py");
+    let work_dir = tempfile::TempDir::new().expect("failed to create work dir");
+    let mut cmd = fixtures::play_launch_cmd(&env);
+    let port = fixtures::web_port(&cmd);
+    cmd.current_dir(work_dir.path());
+    cmd.args([
+        "launch",
+        "--interception",
+        "off",
+        "--web-addr",
+        &format!("127.0.0.1:{port}"),
+        "--disable-monitoring",
+        "--disable-diagnostics",
+        launch.to_str().unwrap(),
+    ]);
+    cmd.stdout(Stdio::null());
+    cmd.stderr(Stdio::null());
+    let domain = cmd
+        .get_envs()
+        .find(|(k, _)| *k == "ROS_DOMAIN_ID")
+        .and_then(|(_, v)| v)
+        .unwrap()
+        .to_owned();
+    let proc = ManagedProcess::spawn(&mut cmd).expect("failed to spawn play_launch");
+
+    // Load the sidecar once the container answers.
+    let started = std::time::Instant::now();
+    loop {
+        let mut load = std::process::Command::new("ros2");
+        fixtures::apply_test_env(&mut load, &env);
+        load.env("ROS_DOMAIN_ID", &domain);
+        load.args([
+            "component",
+            "load",
+            "/pair/pair_container",
+            "composition",
+            "composition::Listener",
+            "--node-name",
+            "sidecar",
+            "--node-namespace",
+            "/pair",
+        ]);
+        let out = load.output().expect("failed to run ros2 component load");
+        if out.status.success() {
+            break;
+        }
+        assert!(
+            started.elapsed() < POLL_DEADLINE,
+            "ros2 component load never succeeded: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        std::thread::sleep(Duration::from_millis(1000));
+    }
+
+    let mut stranger = std::process::Command::new("python3");
+    fixtures::apply_test_env(&mut stranger, &env);
+    stranger.env("ROS_DOMAIN_ID", &domain);
+    stranger.args([script.to_str().unwrap(), "pair_stranger"]);
+    stranger.stdout(Stdio::null());
+    stranger.stderr(Stdio::null());
+    let stranger = ManagedProcess::spawn(&mut stranger).expect("failed to spawn stranger");
+
+    // Counted in graph reads, as in graph_probe_issues (#198): the stranger
+    // and the sidecar are both in the graph within a few reads.
+    const GRAPH_READS_ENOUGH: u64 = 6;
+    const GRAPH_STALL_DEADLINE: Duration = Duration::from_secs(300);
+    let started = std::time::Instant::now();
+    let mut reads_from: Option<u64> = None;
+    let (issues, graph) = loop {
+        std::thread::sleep(Duration::from_millis(1000));
+        let (status, body) = http(port, "GET", "/api/health/issues", None);
+        if status != 200 {
+            assert!(
+                started.elapsed() < POLL_DEADLINE,
+                "the web UI on port {port} stopped answering"
+            );
+            continue;
+        }
+        let snap: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let open: Vec<serde_json::Value> = snap["open"].as_array().cloned().unwrap_or_default();
+        let graph = snap["graph"].clone();
+        let completed = graph["completed"].as_u64().unwrap_or(0);
+        let from = *reads_from.get_or_insert(completed);
+        if completed >= from + GRAPH_READS_ENOUGH || started.elapsed() > GRAPH_STALL_DEADLINE {
+            break (open, graph);
+        }
+    };
+    drop(stranger);
+    drop(proc);
+    let foreign = issues_of(&issues, "foreign_node");
+    assert_eq!(foreign.len(), 1, "{issues:?}\n--- graph reads: {graph} ---");
+    assert_eq!(
+        foreign[0]["subject"]["name"], "/pair/stranger",
+        "{foreign:?}"
+    );
+}
+
 /// The startup timeline (W7): in a container loading a composable whose
 /// constructor takes 3 s beside one that loads at once, the slow one is the
 /// last ready — the member that set the startup time — and the timeline is

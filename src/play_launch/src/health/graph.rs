@@ -40,6 +40,26 @@ pub struct GraphFacts {
     pub nodes: Vec<String>,
     /// Topic name → node FQNs publishing and subscribing.
     pub topics: Vec<TopicFacts>,
+    /// Node FQN → the DDS participants its endpoints belong to: the first
+    /// [`PARTICIPANT_PREFIX`] bytes of each endpoint GID. Fast DDS and
+    /// Cyclone DDS give every endpoint of one participant (one process) the
+    /// same prefix; an rmw that does not (rmw_zenoh) yields prefixes no other
+    /// node shares, so nothing is grouped. A set, since two nodes may share
+    /// one name.
+    pub participants: HashMap<String, HashSet<Participant>>,
+}
+
+/// Bytes of an endpoint GID that name its DDS participant (the RTPS GUID
+/// prefix).
+pub const PARTICIPANT_PREFIX: usize = 12;
+pub type Participant = [u8; PARTICIPANT_PREFIX];
+
+/// The participant an endpoint GID names, unless the GID is too short or
+/// all zero (an rmw that fills in no GID would otherwise put every node in
+/// one participant).
+fn participant_of(gid: &[u8]) -> Option<Participant> {
+    let p: Participant = gid.get(..PARTICIPANT_PREFIX)?.try_into().ok()?;
+    (p != [0; PARTICIPANT_PREFIX]).then_some(p)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -66,11 +86,18 @@ pub fn read_graph(node: &rclrs::Node) -> eyre::Result<GraphFacts> {
         .map(|n| fqn(&n.namespace, &n.name))
         .collect();
     let mut topics = Vec::new();
+    let mut participants: HashMap<String, HashSet<Participant>> = HashMap::new();
     for name in node.get_topic_names_and_types()?.into_keys() {
-        let names = |infos: Vec<rclrs::TopicEndpointInfo>| -> Vec<String> {
+        let mut names = |infos: Vec<rclrs::TopicEndpointInfo>| -> Vec<String> {
             infos
                 .iter()
-                .map(|i| fqn(&i.node_namespace, &i.node_name))
+                .map(|i| {
+                    let n = fqn(&i.node_namespace, &i.node_name);
+                    if let Some(p) = participant_of(&i.endpoint_gid) {
+                        participants.entry(n.clone()).or_default().insert(p);
+                    }
+                    n
+                })
                 .collect()
         };
         let pubs = names(node.get_publishers_info_by_topic(&name).unwrap_or_default());
@@ -80,7 +107,11 @@ pub fn read_graph(node: &rclrs::Node) -> eyre::Result<GraphFacts> {
         );
         topics.push(TopicFacts { name, pubs, subs });
     }
-    Ok(GraphFacts { nodes, topics })
+    Ok(GraphFacts {
+        nodes,
+        topics,
+        participants,
+    })
 }
 
 /// A member's part in the comparison.
@@ -202,11 +233,28 @@ pub fn graph_conditions(
     }
 
     // Foreign: graph nodes nothing of ours accounts for.
-    let claimed: HashSet<&str> = members
+    let mut claimed: HashSet<&str> = members
         .iter()
         .filter_map(|m| m.fqn.as_deref())
         .chain(ours.announced.iter().map(String::as_str))
         .collect();
+    // A node in the same DDS participant as a node of ours lives in one of
+    // our processes: a controller ros2_control's manager spawns, a node an
+    // executable creates beside the one the launch named (#271).
+    let our_participants: HashSet<&Participant> = claimed
+        .iter()
+        .filter_map(|n| facts.participants.get(*n))
+        .flatten()
+        .collect();
+    let same_process: Vec<&str> = facts
+        .participants
+        .iter()
+        .filter(|(n, ps)| {
+            !claimed.contains(n.as_str()) && ps.iter().any(|p| our_participants.contains(p))
+        })
+        .map(|(n, _)| n.as_str())
+        .collect();
+    claimed.extend(same_process);
     let mut slack: HashMap<&str, usize> = HashMap::new();
     for m in members {
         if let Some(ns) = &m.unnamed_ns {
@@ -497,7 +545,7 @@ mod tests {
     fn graph(nodes: &[&str]) -> GraphFacts {
         GraphFacts {
             nodes: nodes.iter().map(|s| s.to_string()).collect(),
-            topics: Vec::new(),
+            ..GraphFacts::default()
         }
     }
 
@@ -605,6 +653,59 @@ mod tests {
         );
     }
 
+    fn in_participant(g: &mut GraphFacts, node: &str, gid: &[u8]) {
+        g.participants
+            .entry(node.to_string())
+            .or_default()
+            .insert(participant_of(gid).expect("a participant"));
+    }
+
+    /// A node in the same DDS participant as a node of ours is in one of
+    /// our processes and is not foreign; a node in another participant
+    /// still is, even in the same namespace (#271).
+    #[test]
+    fn a_node_sharing_a_participant_with_ours_is_not_foreign() {
+        let ours_gid = |entity: u8| {
+            let mut g = vec![1u8; PARTICIPANT_PREFIX];
+            g.extend([0, 0, 0, entity]);
+            g
+        };
+        let mut stranger_gid = vec![2u8; PARTICIPANT_PREFIX];
+        stranger_gid.extend([0, 0, 0, 1]);
+        let mut g = graph(&[
+            "/vehicle/controller_manager",
+            "/vehicle/diff_drive_controller",
+            "/vehicle/stranger",
+        ]);
+        in_participant(&mut g, "/vehicle/controller_manager", &ours_gid(1));
+        in_participant(&mut g, "/vehicle/diff_drive_controller", &ours_gid(2));
+        in_participant(&mut g, "/vehicle/stranger", &stranger_gid);
+        let members = vec![named("cm", "/vehicle/controller_manager", Some(60))];
+        let c = graph_conditions(&g, &members, &Ours::default(), &HashSet::new());
+        assert_eq!(kinds(&c, "foreign_node"), vec!["/vehicle/stranger"]);
+
+        // Without the GIDs both are foreign, as before.
+        let c = graph_conditions(
+            &GraphFacts {
+                participants: HashMap::new(),
+                ..g.clone()
+            },
+            &members,
+            &Ours::default(),
+            &HashSet::new(),
+        );
+        assert_eq!(kinds(&c, "foreign_node"), vec!["/vehicle (2 unaccounted)"]);
+    }
+
+    /// A GID that is all zero names no participant: an rmw that fills in
+    /// none would otherwise group every node with ours.
+    #[test]
+    fn a_zero_or_short_gid_names_no_participant() {
+        assert_eq!(participant_of(&[0; 16]), None);
+        assert_eq!(participant_of(&[1; 8]), None);
+        assert_eq!(participant_of(&[3; 24]), Some([3; PARTICIPANT_PREFIX]));
+    }
+
     #[test]
     fn unnamed_members_excuse_as_many_nodes_in_their_namespace() {
         // Two unnamed members in /s; three unclaimed nodes there.
@@ -643,6 +744,7 @@ mod tests {
                 topic("/unrelated/thing", &["/lidar"], &[]),
                 topic("/optional/input", &[], &["/filter"]),
             ],
+            ..GraphFacts::default()
         };
         let members = [
             named("lidar", "/lidar", Some(1)),
@@ -690,6 +792,7 @@ mod tests {
             let g = GraphFacts {
                 nodes: vec!["/me".into(), "/p".into()],
                 topics,
+                ..GraphFacts::default()
             };
             let d = dangling_subscribed(&g);
             graph_conditions(&g, &members, &Ours::default(), &d)
@@ -723,6 +826,7 @@ mod tests {
                 topic("/points", &["/lidar"], &[]),
                 topic("/pointz", &[], &["/someone"]),
             ],
+            ..GraphFacts::default()
         };
         let dangling = dangling_subscribed(&g);
         let c = graph_conditions(

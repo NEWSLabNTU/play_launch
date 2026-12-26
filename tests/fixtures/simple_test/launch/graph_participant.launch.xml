@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<!-- Nodes grouped by DDS participant on the Health page (#271). The test
+     loads a composable into this container from outside the launch, so the
+     run has no record of it, and starts a stranger in /pair. The loaded node
+     shares the container's participant and is not foreign; the stranger
+     is. -->
+<launch>
+  <node_container pkg="rclcpp_components" exec="component_container" name="pair_container" namespace="/pair"/>
+</launch>

@@ -159,7 +159,9 @@ The `health` section of the `--config` YAML (`HealthSettings`):
   cannot otherwise attribute without `--interception on`, such as Nav2's
   `'*/global_costmap/global_costmap'` or `'/vehicle/*_controller'`. A match
   excuses the Health page's `foreign_node` only; `duplicate_node` still
-  reports a second launch.
+  reports a second launch. On Fast DDS and Cyclone DDS a node in the same
+  process as one of the run's needs no entry: the Health page groups nodes
+  by DDS participant.
 
 A top-level key that is no setting is named in a warning when the file is
 loaded, and ignored.
