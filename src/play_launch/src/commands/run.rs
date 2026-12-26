@@ -168,6 +168,7 @@ pub fn handle_run(args: &cli::options::RunArgs) -> eyre::Result<()> {
         // No launch file, so no `<timer>` to have enclosed this node.
         start_delay_secs: None,
         scope: None,
+        source_line: None,
     };
 
     let launch_dump = LaunchDump {
