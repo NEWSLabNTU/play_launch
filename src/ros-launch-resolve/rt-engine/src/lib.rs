@@ -802,8 +802,12 @@ impl<'a> System<'a> {
     }
 
     /// The longest from its timer's time to the end of a run of the thread's one
-    /// callback, whose timer it can set `late` too late: run by run. `None`
-    /// where the thread has more, or a run does not end in its `window`.
+    /// callback, whose timer it can set `late` too late: run by run. A response
+    /// counts from the instant the timer was due, not from when the thread was
+    /// released, and the first run is released as the window starts. So it was
+    /// due at most `late` before that, and run `q` no earlier than `q` periods
+    /// less the other jitter after the first. The textbook form counts from the
+    /// nominal release and takes `q * T - J` off with no floor. `None` where the thread has more, or a run does not end in its `window`.
     fn run_by_run(
         &self,
         core: usize,

@@ -742,7 +742,7 @@ fn no_reservation_that_sets_its_timer_late_ends_after_its_bound() {
     let told = |p: &Partition| {
         let mut p = p.clone();
         for s in &mut p.set {
-            s.release_delay += s.set_late(p.late).unwrap();
+            s.release_delay += s.set_late(Some(p.section), p.late).unwrap();
         }
         Some(p)
     };

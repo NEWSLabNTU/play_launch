@@ -1682,7 +1682,8 @@ and that is a release delay in the sum above. The first line needs a timer whose
 is longer than the reservation's by the deadline, twice the release latency and the
 timer's jitter. A reservation derived from the timer has the timer's own period, so it gets
 the second, and its response time is past the node's `max_latency` in nearly every plan.
-This needs no measured value and applies unless `timer_sleep` is stated as `0us`. A timer's
+This needs no measured value and applies unless `timer_sleep` is stated as `0us`. One
+stated longer than the reservation's runtime leaves no bound. A timer's
 node that needs a tight bound is better off with `SCHED_FIFO`.
 
 Interrupts run above every reservation, so
