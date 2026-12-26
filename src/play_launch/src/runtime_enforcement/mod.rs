@@ -2287,7 +2287,9 @@ impl RuleEngine {
         let key = ("late-take".to_string(), t.sub_ref.clone());
         if self.seen.insert(key, ts).is_none() {
             self.sink.note(Note::Info(format!(
-                "[runtime] subscriber '{}' on '{}' took a message {:.2} ms after its publish,                  past its max_latency {:.2} ms{}: not a violation by itself, it counts as not                  on time for max_outage and as lost on a lossless topic (late-take)",
+                "[runtime] subscriber '{}' on '{}' took a message {:.2} ms after its publish, \
+                 past its max_latency {:.2} ms{}: not a violation by itself, it counts as not \
+                 on time for max_outage and as lost on a lossless topic (late-take)",
                 t.sub_ref,
                 t.topic,
                 ns as f64 / 1e6,
@@ -2315,7 +2317,8 @@ impl RuleEngine {
                 (
                     t.sub_ref.clone(),
                     format!(
-                        "[runtime] subscriber '{}' on '{}': {} of {} timed take(s) past its                          max_latency {:.2} ms{}, the worst {:.2} ms (late-take)",
+                        "[runtime] subscriber '{}' on '{}': {} of {} timed take(s) past its \
+                         max_latency {:.2} ms{}, the worst {:.2} ms (late-take)",
                         t.sub_ref,
                         t.topic,
                         t.over,
