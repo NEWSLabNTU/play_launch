@@ -94,6 +94,7 @@ impl LaunchTraverser {
                 let mut record = CommandGenerator::generate_node_record(&node, &self.context)
                     .map_err(ParseError::from)?;
                 record.scope = Some(self.current_scope_id);
+                record.source_line = u32::try_from(entity.line_number()).ok();
                 self.records.push(record);
             }
             // Autoware 2.1.0's `<autoware_node>` (#0095): a component or a
@@ -109,6 +110,7 @@ impl LaunchTraverser {
                 let mut record = CommandGenerator::generate_executable_record(&exec, &self.context)
                     .map_err(|e| ParseError::IoError(std::io::Error::other(e.to_string())))?;
                 record.scope = Some(self.current_scope_id);
+                record.source_line = u32::try_from(entity.line_number()).ok();
                 self.records.push(record);
             }
             "include" => {
@@ -253,6 +255,7 @@ impl LaunchTraverser {
                 // Add container record
                 let mut container_rec = container_action.to_container_record(&self.context)?;
                 container_rec.scope = Some(self.current_scope_id);
+                container_rec.source_line = u32::try_from(entity.line_number()).ok();
                 self.containers.push(container_rec);
 
                 // Add load_node records for each composable node

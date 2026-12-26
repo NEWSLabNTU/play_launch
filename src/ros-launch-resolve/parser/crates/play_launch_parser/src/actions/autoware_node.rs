@@ -241,6 +241,7 @@ impl AutowareNodeAction {
                 parameters,
                 remappings,
                 extra_args,
+                line: None,
             }],
         })
     }

@@ -561,6 +561,103 @@ mod tests {
         let paths: Vec<&str> = model.meta.inputs.iter().map(|i| i.path.as_str()).collect();
         assert!(paths.contains(&"config/talker.param.yaml"), "{paths:?}");
     }
+    /// #220: every node, container, composable, include and include
+    /// argument carries where it was written: its file, relative to the
+    /// bringup root, and the line of its element. A YAML include gives the
+    /// file with no line, never a guess.
+    #[test]
+    fn each_element_carries_its_source_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        let launch_dir = dir.path().join("launch");
+        std::fs::create_dir_all(&launch_dir).unwrap();
+        let bringup = launch_dir.join("bringup.launch.xml");
+        std::fs::write(
+            &bringup,
+            r#"<launch>
+  <node pkg="p" exec="a" name="a"/>
+  <include file="$(dirname)/sub.launch.xml">
+    <arg name="mode" value="fast"/>
+    <arg name="rate" value="10"/>
+  </include>
+  <node_container pkg="rclcpp_components" exec="component_container" name="c" namespace="/">
+    <composable_node pkg="p" plugin="p::One" name="one"/>
+  </node_container>
+  <load_composable_node target="/c">
+    <composable_node pkg="p" plugin="p::Two" name="two"/>
+  </load_composable_node>
+  <include file="$(dirname)/side.launch.yaml"/>
+</launch>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            launch_dir.join("sub.launch.xml"),
+            r#"<launch>
+  <arg name="mode"/>
+  <arg name="rate"/>
+  <node pkg="p" exec="b" name="b"/>
+</launch>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            launch_dir.join("side.launch.yaml"),
+            "launch:\n- node: { pkg: p, exec: y, name: y }\n",
+        )
+        .unwrap();
+        let record = crate::verbs::parse_launch_file(&bringup, Default::default()).unwrap();
+        let dump: LaunchDump =
+            serde_json::from_str(&serde_json::to_string(&record).unwrap()).unwrap();
+        let model = build_checked_model(ModelBuildInputs {
+            dump: &dump,
+            launch_path: Some(&bringup),
+            bringup_root: Some(dir.path()),
+            arg_binding: BTreeMap::new(),
+            contracts: &[],
+            no_provider_contracts: true,
+            sched: None,
+            system: None,
+            target: "posix",
+            explain: false,
+            process_per_composable: false,
+            sched_apply: crate::config::SchedApplyMode::Warn,
+            accept_errors: &[],
+        })
+        .expect("model builds");
+        let at = |file: &str, line: Option<u32>| {
+            Some(ros_launch_manifest_model::SourceOrigin {
+                file: file.to_string(),
+                line,
+                key: None,
+            })
+        };
+        let node = |fqn: &str| model.structure.nodes[fqn].origin.clone();
+        assert_eq!(node("/a"), at("launch/bringup.launch.xml", Some(2)));
+        assert_eq!(node("/b"), at("launch/sub.launch.xml", Some(4)));
+        assert_eq!(node("/c"), at("launch/bringup.launch.xml", Some(7)));
+        assert_eq!(node("/one"), at("launch/bringup.launch.xml", Some(8)));
+        assert_eq!(node("/two"), at("launch/bringup.launch.xml", Some(11)));
+        // YAML: the file, and no line.
+        assert_eq!(node("/y"), at("launch/side.launch.yaml", None));
+        let scopes = &model.structure.scopes;
+        let root = scopes
+            .values()
+            .find(|s| s.parent.is_none())
+            .expect("a root scope");
+        assert_eq!(root.origin, None, "the root has no include");
+        let sub = scopes
+            .values()
+            .find(|s| s.file.as_deref() == Some("sub.launch.xml"))
+            .expect("the included scope");
+        assert_eq!(sub.origin, at("launch/bringup.launch.xml", Some(3)));
+        assert_eq!(
+            sub.arg_origins.get("mode").cloned(),
+            at("launch/bringup.launch.xml", Some(4))
+        );
+        assert_eq!(
+            sub.arg_origins.get("rate").cloned(),
+            at("launch/bringup.launch.xml", Some(5))
+        );
+    }
+
     /// Two nodes, and a topic that `depends_on` one the contract never
     /// declares, so the checker reports `depends-on-unknown` as an error.
     fn build_failing(

@@ -198,6 +198,31 @@ between the Linux runtime and an embedded image built from the same model.
   on a launch construct, the resolved model is wrong for that construct —
   fix the parser, add a regression test, and note it here.
 
+## Source origins (#220)
+
+Each node, container and composable (`NodeInstance::origin`), each include
+(`ScopeInfo::origin`) and each argument an include passes
+(`ScopeInfo::arg_origins`) records where it was written, as ros-contract's
+`SourceOrigin { file, line, key }` (v0.3.70, for nano-ros #7730's design
+viewer).
+
+- `file` is the file scope's `ScopeOrigin.path`, the canonical path with
+  symlinks resolved, written relative to the bringup root as `meta.inputs`
+  is (`model::input_path_string`). Under `colcon build --symlink-install` it
+  is therefore the `src/` file a reader opens, never the `$(dirname)`
+  spelling in `install/`. An include's and an argument's file is the
+  INCLUDING file's.
+- `line` is the 1-based line of the element's opening tag. Only the XML
+  frontend records it (`source_line` on the parser's records,
+  `include_line` and `arg_lines` on a scope). YAML, a `.launch.py` (which
+  is executed) and `--parser python` (stock `launch`) give the file with no
+  line, never a guessed one.
+- `key` is for contract origins and stays absent here.
+
+Because the file comes from the scope table, which both parsers write, the
+two parsers agree on it. `scripts/compare_models.py` compares origins with
+an absent line matching any line.
+
 ## Non-goals
 
 - Variables or conditions inside the model (early binding).
