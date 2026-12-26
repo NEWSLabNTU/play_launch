@@ -376,7 +376,7 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
                 .unwrap_or_default();
             let premises = crate::ros::premises::render(&crate::ros::premises::premises(
                 &derived,
-                &costs.budgets,
+                &costs,
                 &crate::ros::premises::reacting_nodes(&index),
                 &|node| containers.run_by_rank(node, &index),
             ));

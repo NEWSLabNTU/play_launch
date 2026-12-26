@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ros_launch_manifest_derive::{DeriveFacts, DeriveReport, mapper_input_from_model};
 use ros_launch_manifest_sched::{Criticality, MapperInput};
 
-use crate::ros::{launch_dump::LaunchDump, manifest_loader::ManifestIndex};
+use crate::ros::{launch_dump::LaunchDump, manifest_loader::ManifestIndex, sched_loader::Costs};
 
 /// Build the mapper's input the way both consumers do since phase 78
 /// (design issue #52): resolve the model of `dump` plus `index` and hand
@@ -31,10 +31,20 @@ use crate::ros::{launch_dump::LaunchDump, manifest_loader::ManifestIndex};
 pub fn mapper_input_via_model(
     dump: &LaunchDump,
     index: Option<&ManifestIndex>,
-    budgets: &BTreeMap<String, u64>,
+    costs: &Costs,
 ) -> (MapperInput, DeriveReport) {
     let model = pre_sched_model(dump, index);
-    mapper_input_from_model(&model, &derive_facts_from_budgets(budgets))
+    let mut facts = derive_facts_from_budgets(&costs.budgets);
+    // The platform file's `budgets`, a cost for each path (#291).
+    for key in model.contracts.node_paths.keys() {
+        if let Some((node, path)) = key.rsplit_once('/')
+            && costs.own_paths(node).any(|p| p == path)
+            && let Some(us) = costs.path(node, path)
+        {
+            facts.path_exec_ms.insert(key.clone(), us as f64 / 1000.0);
+        }
+    }
+    mapper_input_from_model(&model, &facts)
 }
 
 /// The model the derivation reads: structure and contracts of `dump` under
@@ -70,8 +80,8 @@ pub fn pre_sched_model(
 /// milliseconds. `budgets` already carries every spelling a selector may
 /// take (`posix_budgets`: the selector, its slashed form and its bare name),
 /// and the crate looks a node up by FQN and then by bare name, the fallback
-/// `[[assign]].nodes` selectors have always had. No per-path fact exists
-/// here: a platform file speaks of nodes.
+/// `[[assign]].nodes` selectors have always had. A path's own cost is added by
+/// [`mapper_input_via_model`].
 pub fn derive_facts_from_budgets(budgets: &BTreeMap<String, u64>) -> DeriveFacts {
     DeriveFacts {
         path_exec_ms: BTreeMap::new(),
@@ -189,7 +199,7 @@ mod tests {
     #[test]
     fn no_index_gives_bare_records() {
         let dump = dump_with_two_nodes();
-        let (input, _) = mapper_input_via_model(&dump, None, &BTreeMap::new());
+        let (input, _) = mapper_input_via_model(&dump, None, &Costs::default());
         assert_eq!(input.nodes.len(), 2);
         for n in &input.nodes {
             assert_eq!(n.rate_hz, None);
@@ -355,7 +365,7 @@ mod tests {
             scope_id: 0,
         });
 
-        let (input, _) = mapper_input_via_model(&dump, Some(&index), &BTreeMap::new());
+        let (input, _) = mapper_input_via_model(&dump, Some(&index), &Costs::default());
         let talker = input.nodes.iter().find(|n| n.name == "/talker").unwrap();
         assert_eq!(talker.path_budget_ms, Some(10.0));
         assert_eq!(talker.deadline_us, Some(10_000));
@@ -395,7 +405,7 @@ mod tests {
             .manifests
             .insert(0, empty_resolved_manifest(0, manifest));
 
-        let (input, _) = mapper_input_via_model(&dump, Some(&index), &BTreeMap::new());
+        let (input, _) = mapper_input_via_model(&dump, Some(&index), &Costs::default());
         let talker = input.nodes.iter().find(|n| n.name == "/talker").unwrap();
         assert_eq!(talker.criticality, Some(Criticality::High));
 
@@ -454,7 +464,7 @@ mod tests {
             });
         }
 
-        let (input, _) = mapper_input_via_model(&dump, Some(&index), &budgets);
+        let (input, _) = mapper_input_via_model(&dump, Some(&index), &budgets.into());
 
         let talker = input.nodes.iter().find(|n| n.name == "/talker").unwrap();
         assert_eq!(
@@ -511,7 +521,7 @@ mod tests {
             scope_id: 0,
         });
 
-        let (input, _) = mapper_input_via_model(&dump, Some(&index), &BTreeMap::new());
+        let (input, _) = mapper_input_via_model(&dump, Some(&index), &Costs::default());
         let talker = input.nodes.iter().find(|n| n.name == "/talker").unwrap();
         assert_eq!(talker.paths.len(), 2);
 
@@ -676,7 +686,7 @@ mod tests {
     /// The chains the crate resolves over this file's two-node dump under
     /// `index`, as `derive_sched_plan` sees them.
     fn chains_of(index: &ManifestIndex, budgets: &BTreeMap<String, u64>) -> Vec<ResolvedChain> {
-        mapper_input_via_model(&dump_with_two_nodes(), Some(index), budgets)
+        mapper_input_via_model(&dump_with_two_nodes(), Some(index), &budgets.clone().into())
             .0
             .chains
     }
@@ -833,7 +843,8 @@ mod tests {
         let name = fixture_name(&launch);
         let dump = dump_of(&launch);
         let index = index_of(&dump, &name);
-        let (input, report) = mapper_input_via_model(&dump, Some(&index), &budgets_of(&launch));
+        let (input, report) =
+            mapper_input_via_model(&dump, Some(&index), &budgets_of(&launch).into());
         assert!(input.chains.is_empty());
         let cycle = vec![vec!["/g/back/main".to_string(), "/g/fwd/main".to_string()]];
         let skipped = &report.chains_skipped[0];
@@ -1080,7 +1091,7 @@ mod tests {
         index: &ManifestIndex,
         budgets: &BTreeMap<String, u64>,
     ) -> (MapperInput, String) {
-        let (input, report) = mapper_input_via_model(dump, Some(index), budgets);
+        let (input, report) = mapper_input_via_model(dump, Some(index), &budgets.clone().into());
         assert!(
             report.paths_without_trigger.is_empty(),
             "{name}: the model built in-process carries a trigger on every path: {:?}",

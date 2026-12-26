@@ -373,7 +373,7 @@ note = "`SCHED_DEADLINE` throttles a node at its budget, only with `reservations
 evidence = [{ kind = "symbol", ref = "sched::apply_reservation" }]
 [property.monitor]
 status = "partial"
-note = "A callback of a real-time node that uses more CPU time than the node's `budget` is reported, with interception on. A reservation's own overrun is not: where a reserved node's path states `miss:`, the kernel sends the node SIGXCPU on an overrun; play_launch does not record it, and the signal's default action ends the process."
+note = "A callback of a real-time node that uses more CPU time than the node states is reported (the longest of its `budget` and `budgets`, so a shorter callback that overruns is missed: ros-contract #153), with interception on. A reservation's own overrun is not: where a reserved node's path states `miss:`, the kernel sends the node SIGXCPU on an overrun; play_launch does not record it, and the signal's default action ends the process."
 evidence = [
   { kind = "health", ref = "rt_budget_exceeded" },
   { kind = "test", ref = "a_real_time_callback_that_blocks_or_overruns_is_reported" },

@@ -208,7 +208,7 @@ impl<'a> Search<'a> {
             Some("it is not SCHED_FIFO")
         } else if container || shares {
             Some("its container's thread runs it")
-        } else if f.costs.budget(node).is_none() {
+        } else if f.costs.longest(node).is_none() {
             Some("its execution time is not stated (`budget`)")
         } else {
             None
@@ -216,8 +216,12 @@ impl<'a> Search<'a> {
     }
 
     /// What tells a unit from another at its priority: its least limit, its
-    /// cost and its timers' rates.
-    fn facts_of(&self, task: &ResolvedTask, limits: &BTreeMap<Hop, f64>) -> (u64, u64, Vec<u64>) {
+    /// costs and its timers' rates.
+    fn facts_of(
+        &self,
+        task: &ResolvedTask,
+        limits: &BTreeMap<Hop, f64>,
+    ) -> (u64, Vec<u64>, Vec<u64>) {
         let us = |ms: f64| (ms.max(0.0) * 1e3).round() as u64;
         let mine = |n: &String| task.members.contains(n);
         let limit = limits
@@ -229,8 +233,8 @@ impl<'a> Search<'a> {
         let cost = task
             .members
             .iter()
-            .filter_map(|n| self.facts.costs.budget(n))
-            .sum();
+            .flat_map(|n| self.facts.costs.all(n))
+            .collect();
         let mut rates: Vec<u64> = task
             .members
             .iter()
@@ -252,7 +256,7 @@ impl<'a> Search<'a> {
         table: &ResolvedTaskTable,
         limits: &BTreeMap<Hop, f64>,
     ) -> BTreeMap<u32, Vec<Level>> {
-        type Key = (i64, bool, std::cmp::Reverse<(u64, u64, Vec<u64>)>);
+        type Key = (i64, bool, std::cmp::Reverse<(u64, Vec<u64>, Vec<u64>)>);
         let mut at: BTreeMap<u32, BTreeMap<Key, Level>> = BTreeMap::new();
         for (i, task) in table.tasks.iter().enumerate() {
             if !matches!(task.sched_class.as_deref(), Some("SCHED_FIFO" | "SCHED_RR")) {
@@ -316,7 +320,7 @@ impl<'a> Search<'a> {
                 .iter()
                 .filter(|h| windows.contains_key(*h))
                 .map(|h| {
-                    let us = self.facts.costs.budget(&h.0).unwrap_or(0);
+                    let us = self.facts.costs.path(&h.0, &h.1).unwrap_or(0);
                     (h, (us as f64).max(1.0))
                 })
                 .collect();

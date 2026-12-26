@@ -1,0 +1,72 @@
+A cost for each path of a node (play_launch #291), 2026-12-26, examples/rt_av_demo, the laptop of
+docs/research/linux-rt-study.md, 6.8.1-1069-realtime.
+
+== `just fault`, then `play_launch measure`: the costs of brake_controller's two callbacks
+   (RT priorities off, no CPU set; the recipe's own run)
+
+  /safety/brake_controller:
+    # brake: cost p50 3.03 p99 3.07 max 3.17 ms   n=390 callbacks
+    #   of which up to the publish: p50 3.00 p99 3.02 max 3.05 ms; the rest is what the callback and
+    #   its executor do after it
+    #   plus its executor's work before it: p50 50 p99 80 max 83 us, in its own process as it was (callbacks seen: 3)
+    #   response min 3.01 p50 3.02 p99 3.04 max 3.07 ms (cost + preemption + wakeup)
+    # emergency_stop: cost p50 0.01 p99 0.02 max 0.05 ms   n=1381 timer callbacks, 1 published one of its outputs
+    #   plus its executor's work before it: p50 50 p99 73 max 85 us, in its own process as it was (callbacks seen: 3)
+    #   response min 0.02 p50 0.02 p99 0.02 max 0.02 ms (cost + preemption + wakeup)
+    # budget is the SUM over this node's callbacks: a reservation needs it, since a
+    # trace cannot say whether they run in the same period. It is also what a
+    # callback counts that no path below names, such as a service's.
+    budget: 3393us
+    # The longest of the callback that each path runs in.
+    budgets:
+      brake: 3256us
+      emergency_stop: 137us
+    # The most its executor used from the start of a wait to the next callback: going to
+    # sleep is part of that. Every node of one executor has the same.
+    sleep_setup: 85us
+
+== check --explain with budget: 3393us only
+   brake_controller on CPU 4, lidar_driver on 6, obstacle_detector on 8; the host's terms from
+   mapper-terms-laptop.yaml. "over": facts are missing, so a lower limit of the calculation
+  /safety/brake_controller/brake  [CPU 4, priority 40]
+             over 14.89 ms  NOT BOUNDED: missing 1, 2, 3, 4
+             = /safety/brake_controller/emergency_stop 6.79 ms in 2 runs + /safety/brake_controller/obstacles 6.79 ms in 2 runs + interrupts (rtla osnoise, docs/research/linux-rt-study.md section 3) 1.28 ms in 3 runs + waking the thread (the kernel) (cyclictest, docs/research/linux-rt-study.md section 4) 0.03 ms
+  /safety/brake_controller/emergency_stop  [CPU 4, priority 40]
+             over 15.83 ms  NOT BOUNDED: missing 1, 2, 3, 4
+             = /safety/brake_controller/emergency_stop 6.79 ms in 2 runs + /safety/brake_controller/obstacles 6.79 ms in 2 runs + interrupts (rtla osnoise, docs/research/linux-rt-study.md section 3) 1.28 ms in 3 runs + a timer set late by more urgent work 0.94 ms + waking the thread (the kernel) (cyclictest, docs/research/linux-rt-study.md section 4) 0.03 ms
+  /safety/lidar_driver/sample  [CPU 6, priority 38]
+             over 4.07 ms  NOT BOUNDED: missing 1, 4
+             = /safety/lidar_driver/sample 2.23 ms + interrupts (rtla osnoise, docs/research/linux-rt-study.md section 3) 0.86 ms in 2 runs + a timer set late by more urgent work 0.94 ms + waking the thread (the kernel) (cyclictest, docs/research/linux-rt-study.md section 4) 0.03 ms
+  /safety/obstacle_detector/declare_lost  [CPU 8, priority 39]
+             over 9.09 ms  NOT BOUNDED: missing 1, 3, 4
+             = /safety/obstacle_detector/scan 8.20 ms + interrupts (rtla osnoise, docs/research/linux-rt-study.md section 3) 0.86 ms in 2 runs + waking the thread (the kernel) (cyclictest, docs/research/linux-rt-study.md section 4) 0.03 ms
+  /safety/obstacle_detector/detect  [CPU 8, priority 39]
+             over 9.09 ms  NOT BOUNDED: missing 1, 3, 4
+             = /safety/obstacle_detector/scan 8.20 ms + interrupts (rtla osnoise, docs/research/linux-rt-study.md section 3) 0.86 ms in 2 runs + waking the thread (the kernel) (cyclictest, docs/research/linux-rt-study.md section 4) 0.03 ms
+  event chain lidar_to_brake
+             over 23.98 ms  NOT BOUNDED: missing 1, 2, 3, 4
+  event chain safety.stop
+             over 23.98 ms  NOT BOUNDED: missing 1, 2, 3, 4
+
+== check --explain with budget: 3393us and budgets: { brake: 3256us, emergency_stop: 137us }
+   brake_controller on CPU 4, lidar_driver on 6, obstacle_detector on 8; the host's terms from
+   mapper-terms-laptop.yaml. "over": facts are missing, so a lower limit of the calculation
+  /safety/brake_controller/brake  [CPU 4, priority 40]
+             over 4.28 ms  NOT BOUNDED: missing 1, 2, 3, 4
+             = /safety/brake_controller/obstacles 3.26 ms + interrupts (rtla osnoise, docs/research/linux-rt-study.md section 3) 0.86 ms in 2 runs + /safety/brake_controller/emergency_stop 0.14 ms + waking the thread (the kernel) (cyclictest, docs/research/linux-rt-study.md section 4) 0.03 ms
+  /safety/brake_controller/emergency_stop  [CPU 4, priority 40]
+             over 5.22 ms  NOT BOUNDED: missing 1, 2, 3, 4
+             = /safety/brake_controller/obstacles 3.26 ms + interrupts (rtla osnoise, docs/research/linux-rt-study.md section 3) 0.86 ms in 2 runs + /safety/brake_controller/emergency_stop 0.14 ms + a timer set late by more urgent work 0.94 ms + waking the thread (the kernel) (cyclictest, docs/research/linux-rt-study.md section 4) 0.03 ms
+  /safety/lidar_driver/sample  [CPU 6, priority 38]
+             over 4.07 ms  NOT BOUNDED: missing 1, 4
+             = /safety/lidar_driver/sample 2.23 ms + interrupts (rtla osnoise, docs/research/linux-rt-study.md section 3) 0.86 ms in 2 runs + a timer set late by more urgent work 0.94 ms + waking the thread (the kernel) (cyclictest, docs/research/linux-rt-study.md section 4) 0.03 ms
+  /safety/obstacle_detector/declare_lost  [CPU 8, priority 39]
+             over 9.09 ms  NOT BOUNDED: missing 1, 3, 4
+             = /safety/obstacle_detector/scan 8.20 ms + interrupts (rtla osnoise, docs/research/linux-rt-study.md section 3) 0.86 ms in 2 runs + waking the thread (the kernel) (cyclictest, docs/research/linux-rt-study.md section 4) 0.03 ms
+  /safety/obstacle_detector/detect  [CPU 8, priority 39]
+             over 9.09 ms  NOT BOUNDED: missing 1, 3, 4
+             = /safety/obstacle_detector/scan 8.20 ms + interrupts (rtla osnoise, docs/research/linux-rt-study.md section 3) 0.86 ms in 2 runs + waking the thread (the kernel) (cyclictest, docs/research/linux-rt-study.md section 4) 0.03 ms
+  event chain lidar_to_brake
+             over 13.37 ms  NOT BOUNDED: missing 1, 2, 3, 4
+  event chain safety.stop
+             over 13.37 ms  NOT BOUNDED: missing 1, 2, 3, 4

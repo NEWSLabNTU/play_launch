@@ -105,7 +105,7 @@ pub fn callback_conditions(rows: &[CallbackUse]) -> Vec<Condition> {
                 Severity::Warning,
                 "a real-time callback ran longer than its stated execution time",
                 format!(
-                    "{}: {} of {} runs used more CPU time than `budget` ({:.0} us), at most \
+                    "{}: {} of {} runs used more CPU time than stated ({:.0} us, the longest of its `budget` and `budgets`), at most \
                      {:.0} us with the executor's work before them",
                     r.callback,
                     r.over_budget,
