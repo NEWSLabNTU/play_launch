@@ -280,7 +280,7 @@ impl SchedPlan {
     pub fn shared_memory_inversions(
         &self,
         model: &ros_launch_manifest_model::SystemModel,
-        process_per_composable: bool,
+        processes: &ros_launch_resolve::ros::composable_processes::ComposableProcesses,
     ) -> Vec<ros_launch_resolve::ros::shm_inversion::Inversion> {
         use ros_launch_resolve::ros::shm_inversion::{Placed, find};
         let placed = self.real_time_nodes().map(|(node, t)| {
@@ -294,9 +294,7 @@ impl SchedPlan {
                 priority: (!reserved).then_some(t.priority.into()),
             }
         });
-        find(model, placed, process_per_composable, |k| {
-            std::env::var(k).ok()
-        })
+        find(model, placed, processes, |k| std::env::var(k).ok())
     }
 
     /// Real-time nodes that wait for a service of a less urgent one, or of one
@@ -304,7 +302,7 @@ impl SchedPlan {
     pub fn servers_below_clients(
         &self,
         model: &ros_launch_manifest_model::SystemModel,
-        process_per_composable: bool,
+        processes: &ros_launch_resolve::ros::composable_processes::ComposableProcesses,
     ) -> Vec<ros_launch_resolve::ros::server_below_client::Found> {
         use ros_launch_resolve::ros::server_below_client::{Level, find};
         let levels = self.real_time_nodes().map(|(node, t)| {
@@ -318,7 +316,7 @@ impl SchedPlan {
             };
             (node, level)
         });
-        let mut found = find(model, &levels.collect(), process_per_composable);
+        let mut found = find(model, &levels.collect(), processes);
         found.retain(|f| f.blocking);
         found
     }
@@ -510,9 +508,23 @@ impl SchedPlan {
 pub fn chain_colocation_warnings_for_plan(
     dump: &LaunchDump,
     container_mode: ContainerMode,
+    processes: &ros_launch_resolve::ros::composable_processes::ComposableProcesses,
     plan: &SchedPlan,
 ) -> Vec<String> {
-    chain_container_colocation_warnings(dump, container_mode, &plan.chain_member_nodes)
+    // #49: a member with a process of its own shares no executor.
+    let shared: BTreeSet<String> = plan
+        .chain_member_nodes
+        .iter()
+        .filter(|n| !processes.own_process(n))
+        .cloned()
+        .collect();
+    // Under `isolated` with no policy every member is its own process, and
+    // `shared` is empty; with `default: thread` they are threads, and warned
+    // of, whatever the mode is called.
+    if shared.is_empty() {
+        return Vec::new();
+    }
+    chain_container_colocation_warnings_of(dump, container_mode, &shared)
 }
 
 /// Chain members co-located in a non-isolated container share one OS
@@ -548,7 +560,20 @@ pub fn chain_container_colocation_warnings(
     container_mode: ContainerMode,
     chain_member_nodes: &BTreeSet<String>,
 ) -> Vec<String> {
-    if container_mode == ContainerMode::Isolated || chain_member_nodes.is_empty() {
+    if container_mode == ContainerMode::Isolated {
+        return Vec::new();
+    }
+    chain_container_colocation_warnings_of(dump, container_mode, chain_member_nodes)
+}
+
+/// The warnings for `chain_member_nodes`, every one of them a thread of its
+/// container.
+fn chain_container_colocation_warnings_of(
+    dump: &LaunchDump,
+    container_mode: ContainerMode,
+    chain_member_nodes: &BTreeSet<String>,
+) -> Vec<String> {
+    if chain_member_nodes.is_empty() {
         return Vec::new();
     }
 
@@ -674,20 +699,23 @@ impl UnappliedComposableTask {
 pub fn composable_tasks_not_applied(
     plan: &SchedPlan,
     container_mode: ContainerMode,
+    processes: &ros_launch_resolve::ros::composable_processes::ComposableProcesses,
     composables: &[(String, String)],
     container_fqns: &[String],
 ) -> Vec<UnappliedComposableTask> {
-    // `isolated` fork+execs every composable into its own process, so every
-    // task reaches a pid. Nothing to report.
-    if container_mode == ContainerMode::Isolated {
-        return Vec::new();
-    }
+    // A composable with a process of its own (`isolated`, or the policy's)
+    // reaches a pid; `processes`, not the mode's name, says which (#49: with
+    // `isolated` and `default: thread` they are threads).
 
     let mut out = Vec::new();
     for (fqn, target) in composables {
         let Some(task) = plan.for_fqn(fqn) else {
             continue;
         };
+        // #49: a composable with a process of its own reaches a pid.
+        if processes.own_process(fqn) {
+            continue;
+        }
         let target = target.trim();
         let suffix = format!("/{}", target.trim_start_matches('/'));
         let container = container_fqns
@@ -1139,7 +1167,12 @@ mod model_tests {
             plan.chain_member_nodes.is_empty(),
             "model path carries no chain membership since Phase 45.10"
         );
-        let warnings = chain_colocation_warnings_for_plan(&dump, ContainerMode::Stock, &plan);
+        let warnings = chain_colocation_warnings_for_plan(
+            &dump,
+            ContainerMode::Stock,
+            &Default::default(),
+            &plan,
+        );
         assert!(
             warnings.is_empty(),
             "co-location warning degrades to empty on the model path: {warnings:?}"
@@ -1214,8 +1247,13 @@ mod model_tests {
         )
         .expect("plan");
         let containers = vec!["/perception/shared_container".to_string()];
-        let mut got =
-            composable_tasks_not_applied(&plan, ContainerMode::Stock, &composables(), &containers);
+        let mut got = composable_tasks_not_applied(
+            &plan,
+            ContainerMode::Stock,
+            &Default::default(),
+            &composables(),
+            &containers,
+        );
         got.sort_by(|a, b| a.node.cmp(&b.node));
         assert_eq!(got.len(), 2, "got: {got:?}");
         assert_eq!(got[0].node, "/perception/chain_a");
@@ -1247,6 +1285,7 @@ mod model_tests {
         let got = composable_tasks_not_applied(
             &plan,
             ContainerMode::Observable,
+            &Default::default(),
             &composables()[..1],
             &["/perception/shared_container".to_string()],
         );
@@ -1269,10 +1308,54 @@ mod model_tests {
         let got = composable_tasks_not_applied(
             &plan,
             ContainerMode::Isolated,
+            &ros_launch_resolve::ros::composable_processes::ComposableProcesses::All,
             &composables(),
             &["/perception/shared_container".to_string()],
         );
         assert!(got.is_empty(), "got: {got:?}");
+        // #49: `isolated` with `default: thread` forks nothing: every task
+        // is a thread's, and reported.
+        let threads = composable_tasks_not_applied(
+            &plan,
+            ContainerMode::Isolated,
+            &ros_launch_resolve::ros::composable_processes::ComposableProcesses::None,
+            &composables(),
+            &["/perception/shared_container".to_string()],
+        );
+        assert!(!threads.is_empty());
+    }
+
+    /// #49: under `observable` with a policy, a composable given a process
+    /// of its own gets its task, and only the threads are reported.
+    #[test]
+    fn unapplied_composable_tasks_skip_a_composable_with_its_own_process() {
+        let plan = SchedPlan::from_model(
+            &model_with_composable_bindings(),
+            "posix",
+            SchedApplyMode::Warn,
+        )
+        .expect("plan");
+        let all = composable_tasks_not_applied(
+            &plan,
+            ContainerMode::Observable,
+            &Default::default(),
+            &composables(),
+            &["/perception/shared_container".to_string()],
+        );
+        assert!(!all.is_empty());
+        let isolated = all[0].node.clone();
+        let decide = isolated.clone();
+        let got = composable_tasks_not_applied(
+            &plan,
+            ContainerMode::Observable,
+            &ros_launch_resolve::ros::composable_processes::ComposableProcesses::Only(
+                std::sync::Arc::new(move |n: &str| n == decide),
+            ),
+            &composables(),
+            &["/perception/shared_container".to_string()],
+        );
+        assert_eq!(got.len(), all.len() - 1);
+        assert!(got.iter().all(|t| t.node != isolated), "got: {got:?}");
     }
 
     /// A target that resolves to no container is still reported — the task is
@@ -1285,7 +1368,13 @@ mod model_tests {
             SchedApplyMode::Warn,
         )
         .expect("plan");
-        let got = composable_tasks_not_applied(&plan, ContainerMode::Stock, &composables(), &[]);
+        let got = composable_tasks_not_applied(
+            &plan,
+            ContainerMode::Stock,
+            &Default::default(),
+            &composables(),
+            &[],
+        );
         assert_eq!(got.len(), 2, "got: {got:?}");
         assert_eq!(got[0].container, "shared_container");
     }

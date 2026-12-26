@@ -187,6 +187,11 @@ pub enum ContainerMsg {
         /// and a socket-thread load would race the manager's own bookkeeping;
         /// there the socket carries status only and LoadNode stays in charge.
         loads_over_socket: bool,
+        /// Whether the container reads a load's `play_launch.boundary` and
+        /// `play_launch.cgroup` (#49). Absent from an older container, which
+        /// forks every composable under `--isolated` whatever its load says.
+        #[serde(default)]
+        boundaries: bool,
     },
     /// The load request was accepted and `unique_id` pre-assigned. This is the
     /// exact information the LoadNode response carried, delivered without it.
@@ -439,6 +444,7 @@ mod tests {
                 protocol: 1,
                 pid: 4,
                 loads_over_socket: true,
+                boundaries: true,
             },
             ContainerMsg::Accepted {
                 seq: 1,

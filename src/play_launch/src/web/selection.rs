@@ -49,7 +49,8 @@ pub struct LaunchSource {
     pub no_provider_contracts: bool,
     pub sched: Option<PathBuf>,
     pub target: String,
-    pub isolated: bool,
+    /// Which composables run in a process of their own (#49).
+    pub processes: ros_launch_resolve::ros::composable_processes::ComposableProcesses,
     /// `--sched-apply`, which decides whether a plan that cannot be made as
     /// asked is refused.
     pub sched_apply: crate::execution::sched_apply::SchedApplyMode,
@@ -90,7 +91,7 @@ impl LaunchSource {
                 system: None,
                 target: self.target.as_str(),
                 explain: false,
-                process_per_composable: self.isolated,
+                composable_processes: self.processes.clone(),
                 sched_apply: self.sched_apply,
                 accept_errors: &self.accept_errors,
             },
@@ -160,9 +161,9 @@ pub struct SelectionState {
     /// The resource monitor's latest snapshot, for each step's totals;
     /// absent with monitoring off.
     pub resources: Option<ResourceWatch>,
-    /// `--container-mode isolated`: a composable is its own process, which
-    /// cannot take a prefix.
-    pub isolated: bool,
+    /// Which composables are a process of their own (`isolated`, or
+    /// `container.isolation`, #49), which cannot take a prefix.
+    pub processes: ros_launch_resolve::ros::composable_processes::ComposableProcesses,
 }
 
 pub type ResourceWatch =
@@ -179,7 +180,7 @@ impl SelectionState {
         grow: Option<GrowFn>,
         absent_topics: crate::runtime_enforcement::AbsentTopics,
         resources: Option<ResourceWatch>,
-        isolated: bool,
+        processes: ros_launch_resolve::ros::composable_processes::ComposableProcesses,
     ) -> Self {
         let key_of: HashMap<String, String> = members.iter().cloned().collect();
         let id_of = members
@@ -200,7 +201,7 @@ impl SelectionState {
             busy: Mutex::new(()),
             absent_topics,
             resources,
-            isolated,
+            processes,
         }
     }
 
@@ -942,7 +943,7 @@ pub async fn export(State(web): State<Arc<WebState>>, Json(body): Json<ExportBod
         no_provider_contracts: source.no_provider_contracts,
         sched: source.sched.clone(),
         target: source.target.clone(),
-        process_per_composable: source.isolated,
+        composable_processes: source.processes.clone(),
         model: None,
         selection: spec,
         form,
@@ -1175,7 +1176,7 @@ pub async fn restart_with(
             match crate::commands::run_control::apply_prefixes(
                 &mut model,
                 &[(selector, p.clone())],
-                sel.isolated,
+                &sel.processes,
             ) {
                 Ok(applied) => match applied.into_iter().next() {
                     Some((target, _)) => target,
@@ -1197,7 +1198,7 @@ pub async fn restart_with(
             .get(&key)
             .and_then(|n| n.container.clone())
         {
-            Some(container) if !sel.isolated => container,
+            Some(container) if !sel.processes.own_process(&key) => container,
             _ => key.clone(),
         },
     };

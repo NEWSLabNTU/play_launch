@@ -90,13 +90,43 @@ impl ContainerActor {
     /// leaves the LoadNode path exactly as it was.
     pub(super) async fn negotiate_control_channel(&mut self) {
         let timeout = self.supervisor.timings.control_hello_timeout;
+        // #49: started for a per-composable policy, the container must say it
+        // reads a load's boundary; without a hello nothing can, so the run
+        // says so rather than assume.
+        let mixed = self
+            .context
+            .cmdline
+            .command
+            .iter()
+            .chain(&self.context.cmdline.user_args)
+            .any(|a| a == "--isolation-default");
+        let unverified = |name: &str, why: &str| {
+            warn!(
+                "{name}: cannot verify that this play_launch_container reads a composable's \
+                 boundary (container.isolation): {why}. An older one forks every composable \
+                 into a process of its own"
+            );
+        };
         let Some(channel) = self.control.as_mut() else {
+            if mixed {
+                unverified(&self.name, "the control channel is off");
+            }
             return;
         };
         if channel.await_hello(timeout).await {
             // The container is ours and speaks the protocol: a load waiting
             // for its LoadNode service waits on this, not on a clock (#310).
             self.supervisor.container_alive = Some(channel.alive());
+            // #49: a container started for a per-composable policy that does
+            // not read a load's boundary forks every composable.
+            if mixed && !channel.reads_boundaries() {
+                warn!(
+                    "{}: this play_launch_container does not read a composable's boundary \
+                     (container.isolation) and forks every composable into a process of its \
+                     own; install the play_launch_container built with this play_launch",
+                    self.name
+                );
+            }
             if channel.loads_over_socket() {
                 info!(
                     "{}: loading composables over the private control channel \
@@ -116,6 +146,9 @@ impl ContainerActor {
                 self.name,
                 timeout.as_secs()
             );
+            if mixed {
+                unverified(&self.name, "it did not answer the control channel");
+            }
             self.control = None;
         }
     }

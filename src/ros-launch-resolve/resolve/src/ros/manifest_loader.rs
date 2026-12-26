@@ -64,7 +64,7 @@ pub struct ContractSources {
     /// (`--container-mode isolated`), so composables in one container share
     /// no process (`independence`'s `process`, phase 102 M2). `false`, the
     /// default, assumes the shared case of `observable` and `stock`.
-    pub process_per_composable: bool,
+    pub composable_processes: crate::ros::composable_processes::ComposableProcesses,
     /// The platform file's `supervision: { tick, switch }` (rlm v0.3.22),
     /// resolved for the target being checked: the terms of a supervised
     /// budget's detection delay. `None`: no platform file states them, and a
@@ -579,8 +579,8 @@ fn walk_keys(index: &ManifestIndex, w: &ReactionWalk, after_deadline: bool) -> V
 /// The complete resolved manifest index for the launch tree.
 #[derive(Debug, Default, Clone)]
 pub struct ManifestIndex {
-    /// Copied from [`ContractSources::process_per_composable`].
-    pub process_per_composable: bool,
+    /// Copied from [`ContractSources::composable_processes`].
+    pub composable_processes: crate::ros::composable_processes::ComposableProcesses,
     /// Copied from [`ContractSources::supervision`].
     pub platform_supervision: Option<ros_launch_manifest_types::SupervisionPlatform>,
     /// Every node's resolved launch parameter values, keyed by node FQN
@@ -799,7 +799,7 @@ pub fn load_manifests(
 ) -> eyre::Result<ManifestIndex> {
     let mut index = ManifestIndex {
         lock_mode: sources.lock,
-        process_per_composable: sources.process_per_composable,
+        composable_processes: sources.composable_processes.clone(),
         platform_supervision: sources.supervision.clone(),
         measured: sources.target.measured.clone(),
         measured_target: sources
@@ -9685,7 +9685,7 @@ mod tests {
             overlays: vec![tmp.path().to_path_buf()],
             provider: false,
             lock: Default::default(),
-            process_per_composable: false,
+            composable_processes: Default::default(),
             supervision: None,
             realization: None,
         };
@@ -11438,7 +11438,7 @@ mod tests {
             overlays: vec![tmp.path().to_path_buf()],
             provider: false,
             lock: Default::default(),
-            process_per_composable: false,
+            composable_processes: Default::default(),
             supervision: None,
             realization: None,
         };
@@ -12101,7 +12101,7 @@ mod tests {
             overlays: vec![overlay_root.clone()],
             provider: true,
             lock: Default::default(),
-            process_per_composable: false,
+            composable_processes: Default::default(),
             supervision: None,
             realization: None,
         };
@@ -12115,7 +12115,7 @@ mod tests {
             overlays: Vec::new(),
             provider: true,
             lock: Default::default(),
-            process_per_composable: false,
+            composable_processes: Default::default(),
             supervision: None,
             realization: None,
         };
@@ -12142,7 +12142,7 @@ mod tests {
             overlays: Vec::new(),
             provider: true,
             lock: Default::default(),
-            process_per_composable: false,
+            composable_processes: Default::default(),
             supervision: None,
             realization: None,
         };
@@ -12169,7 +12169,7 @@ mod tests {
             overlays: Vec::new(),
             provider: false,
             lock: Default::default(),
-            process_per_composable: false,
+            composable_processes: Default::default(),
             supervision: None,
             realization: None,
         };
@@ -12194,7 +12194,7 @@ mod tests {
             overlays: vec![overlay_root],
             provider: false,
             lock: Default::default(),
-            process_per_composable: false,
+            composable_processes: Default::default(),
             supervision: None,
             realization: None,
         };
@@ -12462,7 +12462,7 @@ event_chains:
             overlays: vec![tmp.path().to_path_buf()],
             provider: false,
             lock: Default::default(),
-            process_per_composable: false,
+            composable_processes: Default::default(),
             supervision: None,
             realization: None,
         };

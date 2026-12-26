@@ -776,7 +776,7 @@ mod tests {
                 overlays: Vec::new(),
                 provider: true,
                 lock: Default::default(),
-                process_per_composable: false,
+                composable_processes: Default::default(),
                 supervision: None,
                 // Phase 107 C: the fixture's mechanisms are its platform
                 // file's.

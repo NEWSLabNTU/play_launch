@@ -67,7 +67,7 @@ pub fn run(inputs: DumpInputs) -> Result<()> {
         explain: false,
         // `dump` keeps the shared-process assumption; `resolve
         // --container-mode isolated` states the other.
-        process_per_composable: false,
+        composable_processes: Default::default(),
         accept_errors: Vec::new(),
         selection: None,
         missing_packages: inputs.missing_packages,

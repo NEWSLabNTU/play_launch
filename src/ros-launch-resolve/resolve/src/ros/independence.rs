@@ -9,7 +9,7 @@
 //!   process under `observable` and `stock`. The model does not carry the
 //!   container mode; `check` and `resolve` assume the shared case and say
 //!   so, `--container-mode isolated` states the other, and `launch` passes
-//!   the mode it runs (`ContractSources::process_per_composable`).
+//!   the mode it runs (`ContractSources::composable_processes`).
 //! - `cpus`: overlapping CPU sets in the scheduling platform file. Checked
 //!   only where a platform file resolved (`check_cpus`); without one the
 //!   fact is reported unchecked, never passed.
@@ -64,7 +64,7 @@ fn nodes_of(
 /// The process a node runs in, on the shared-container assumption: its
 /// container's, else its own.
 fn process_of<'a>(index: &'a ManifestIndex, node: &'a str) -> &'a str {
-    if index.process_per_composable {
+    if index.composable_processes.own_process(node) {
         return node;
     }
     index
@@ -200,13 +200,17 @@ pub(crate) fn check_independence(
 /// `interference-shared-process`, derived: nodes of different derived
 /// integrity in one container. Called once criticality is derived.
 pub(crate) fn check_interference(index: &mut ManifestIndex) {
-    // Under `isolated` a container shares no process with its composables.
-    if index.process_per_composable {
+    // Under `isolated` a container shares no process with its composables;
+    // under a per-composable policy (#49) only those it runs as threads.
+    if index.composable_processes.all() {
         return;
     }
     let mut diags = Vec::new();
     let mut by_container: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (node, container) in &index.executor_of {
+        if index.composable_processes.own_process(node) {
+            continue;
+        }
         by_container
             .entry(container.as_str())
             .or_default()

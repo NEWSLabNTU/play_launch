@@ -43,7 +43,7 @@ pub struct ResolveInputs {
     pub explain: bool,
     /// Every composable runs in its own process (`--container-mode
     /// isolated`).
-    pub process_per_composable: bool,
+    pub composable_processes: crate::ros::composable_processes::ComposableProcesses,
     /// play_launch #104: the rules whose contract errors are accepted
     /// (`ModelBuildInputs::accept_errors`).
     pub accept_errors: Vec<String>,
@@ -134,7 +134,7 @@ pub(crate) fn run_to(inputs: ResolveInputs, stdout: &mut dyn std::io::Write) -> 
         // With a selection, --explain is the selection's report, not the
         // scheduling plan's.
         explain: inputs.explain && inputs.selection.as_ref().is_none_or(|s| s.is_whole()),
-        process_per_composable: inputs.process_per_composable,
+        composable_processes: inputs.composable_processes,
         sched_apply: crate::config::SchedApplyMode::Warn,
         accept_errors: &inputs.accept_errors,
     })?;
