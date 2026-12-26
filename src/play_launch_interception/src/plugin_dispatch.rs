@@ -41,9 +41,10 @@ pub(crate) fn dispatch_publish(
     topic_hash: u64,
     stamp: Option<Stamp>,
     payload_bytes: u32,
+    sample: Option<crate::sample::SampleTag>,
 ) {
     for p in plugins {
-        p.on_publish_sized(handle, topic_hash, stamp, payload_bytes);
+        p.on_publish_tagged(handle, topic_hash, stamp, payload_bytes, sample);
     }
 }
 
@@ -55,9 +56,10 @@ pub(crate) fn dispatch_take(
     topic_hash: u64,
     stamp: Option<Stamp>,
     payload_bytes: u32,
+    sample: Option<crate::sample::SampleTag>,
 ) {
     for p in plugins {
-        p.on_take_sized(handle, topic_hash, stamp, payload_bytes);
+        p.on_take_tagged(handle, topic_hash, stamp, payload_bytes, sample);
     }
 }
 

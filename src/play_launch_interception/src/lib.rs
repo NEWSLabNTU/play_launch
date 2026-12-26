@@ -42,6 +42,7 @@ mod plugin;
 mod plugin_dispatch;
 mod plugins;
 mod registry;
+mod sample;
 mod spin;
 mod tf;
 
@@ -101,6 +102,12 @@ struct Originals {
     uint8_array_init: Option<ffi_ext::FnRcutilsUint8ArrayInit>,
     uint8_array_fini: Option<ffi_ext::FnRcutilsUint8ArrayFini>,
     sample_allocator: Option<FnRcutilsGetDefaultAllocator>,
+    /// Sample identity for unstamped types (#329). Optional each: without
+    /// them a sample is reported as unidentified, never guessed.
+    publisher_get_rmw_handle: Option<ffi_ext::FnRclPublisherGetRmwHandle>,
+    get_gid_for_publisher: Option<ffi_ext::FnRmwGetGidForPublisher>,
+    get_implementation_identifier: Option<ffi_ext::FnRmwGetImplementationIdentifier>,
+    subscription_is_cft_enabled: Option<ffi_ext::FnRclSubscriptionIsCftEnabled>,
     /// The QoS each endpoint actually got, for the live QoS check.
     publisher_get_actual_qos: Option<ffi_ext::FnRclPublisherGetActualQos>,
     subscription_get_actual_qos: Option<ffi_ext::FnRclSubscriptionGetActualQos>,
@@ -334,6 +341,22 @@ unsafe fn resolve_from(source: *mut c_void) -> Option<Originals> {
     let take_response_with_info = opt!(c"rcl_take_response_with_info", ffi_ext::FnRclTakeWithInfo);
 
     Some(Originals {
+        publisher_get_rmw_handle: opt!(
+            c"rcl_publisher_get_rmw_handle",
+            ffi_ext::FnRclPublisherGetRmwHandle
+        ),
+        get_gid_for_publisher: opt!(
+            c"rmw_get_gid_for_publisher",
+            ffi_ext::FnRmwGetGidForPublisher
+        ),
+        get_implementation_identifier: opt!(
+            c"rmw_get_implementation_identifier",
+            ffi_ext::FnRmwGetImplementationIdentifier
+        ),
+        subscription_is_cft_enabled: opt!(
+            c"rcl_subscription_is_cft_enabled",
+            ffi_ext::FnRclSubscriptionIsCftEnabled
+        ),
         wait: opt!(c"rcl_wait", ffi_ext::FnRclWait),
         timer_call: opt!(c"rcl_timer_call", ffi_ext::FnRclTimerCall),
         timer_call_with_info: opt!(c"rcl_timer_call_with_info", ffi_ext::FnRclTimerCallWithInfo),
@@ -578,12 +601,69 @@ unsafe fn read_stamp(ros_message: *const c_void, offset: Option<usize>) -> Optio
     })
 }
 
+/// The identity of a publish on a type without a stamp (#329): the
+/// writer's GID and this publish's number, counted here. `None` for a
+/// stamped type, whose stamp names the sample.
+fn publish_tag(publisher: usize, entry: &registry::MsgEntry) -> Option<sample::SampleTag> {
+    if entry.stamp_offset.is_some() {
+        return None;
+    }
+    Some(match registry::claim_publish_seq(publisher) {
+        Some((gid32, seq)) => sample::SampleTag {
+            status: sample::Status::Identified,
+            gid32,
+            seq: seq as u32,
+        },
+        None => sample::SampleTag::without(sample::Status::NoSequence),
+    })
+}
+
+/// After a publish whose call failed (`ret != 0`): the middleware wrote
+/// nothing, so the number claimed for it is given back and the id sent for
+/// it withdrawn (`play_launch` reads a withdrawn publish as no publish).
+fn publish_returned(
+    rt: &Runtime,
+    publisher: usize,
+    sent: Option<(u64, sample::SampleTag)>,
+    ret: rcl_ret_t,
+) {
+    if ret == 0 {
+        return;
+    }
+    if let Some((topic_hash, tag)) = sent
+        && tag.status == sample::Status::Identified
+    {
+        let in_order = registry::withdraw_publish_seq(publisher, tag.seq);
+        plugin_dispatch::dispatch_publish(
+            &rt.plugins,
+            publisher,
+            topic_hash,
+            None,
+            0,
+            Some(sample::SampleTag {
+                status: if in_order {
+                    sample::Status::Withdrawn
+                } else {
+                    sample::Status::Unordered
+                },
+                ..tag
+            }),
+        );
+    }
+}
+
 /// Dispatch one published TYPED message (`rcl_publish` and the loaned path).
+/// Returns the topic and the sample identity it sent, for
+/// [`publish_returned`].
 ///
 /// # Safety
 ///
 /// `ros_message` must be the message being published on `publisher`.
-unsafe fn on_typed_publish(rt: &Runtime, publisher: usize, ros_message: *const c_void) {
+unsafe fn on_typed_publish(
+    rt: &Runtime,
+    publisher: usize,
+    ros_message: *const c_void,
+) -> Option<(u64, sample::SampleTag)> {
     if let Some(layout) = tf::lookup_transition(publisher) {
         let (start, goal) = unsafe { tf::transition_states(&layout, ros_message) };
         for p in &rt.plugins {
@@ -613,8 +693,18 @@ unsafe fn on_typed_publish(rt: &Runtime, publisher: usize, ros_message: *const c
             .sample_with
             .map(|ts| unsafe { sample_payload_bytes(&rt.originals, ros_message, ts) })
             .unwrap_or(0);
-        plugin_dispatch::dispatch_publish(&rt.plugins, publisher, entry.topic_hash, stamp, bytes);
+        let tag = publish_tag(publisher, &entry);
+        plugin_dispatch::dispatch_publish(
+            &rt.plugins,
+            publisher,
+            entry.topic_hash,
+            stamp,
+            bytes,
+            tag,
+        );
+        return tag.map(|t| (entry.topic_hash, t));
     }
+    None
 }
 
 /// Take-side counterpart of [`on_typed_publish`]; call only after a take
@@ -623,15 +713,78 @@ unsafe fn on_typed_publish(rt: &Runtime, publisher: usize, ros_message: *const c
 /// # Safety
 ///
 /// `ros_message` must be the message just taken from `subscription`.
-unsafe fn on_typed_take(rt: &Runtime, subscription: usize, ros_message: *const c_void) {
-    if let Some(entry) = registry::lookup_subscription(subscription, monotonic_ns()) {
+unsafe fn on_typed_take(
+    rt: &Runtime,
+    subscription: *const rcl_subscription_t,
+    ros_message: *const c_void,
+    message_info: *const rmw_message_info_t,
+) {
+    let id = rcl_id(subscription);
+    if let Some(entry) = registry::lookup_subscription(id, monotonic_ns()) {
         let stamp = unsafe { read_stamp(ros_message, entry.stamp_offset) };
         let bytes = entry
             .sample_with
             .map(|ts| unsafe { sample_payload_bytes(&rt.originals, ros_message, ts) })
             .unwrap_or(0);
-        plugin_dispatch::dispatch_take(&rt.plugins, subscription, entry.topic_hash, stamp, bytes);
+        let tag = unsafe { take_tag(rt, subscription, &entry, message_info) };
+        plugin_dispatch::dispatch_take(&rt.plugins, id, entry.topic_hash, stamp, bytes, tag);
     }
+}
+
+/// The identity of a sample taken on a type without a stamp (#329), read
+/// from the message info the take filled. `None` for a stamped type.
+///
+/// # Safety
+///
+/// `subscription` is the subscription just taken from, `message_info` null
+/// or what that take filled.
+unsafe fn take_tag(
+    rt: &Runtime,
+    subscription: *const rcl_subscription_t,
+    entry: &registry::MsgEntry,
+    message_info: *const rmw_message_info_t,
+) -> Option<sample::SampleTag> {
+    if entry.stamp_offset.is_some() {
+        return None;
+    }
+    let filtered = rt
+        .originals
+        .subscription_is_cft_enabled
+        .is_some_and(|f| unsafe { f(subscription) });
+    Some(unsafe { sample::of_take(message_info, filtered) })
+}
+
+/// The 32-bit hash of a new publisher's writer GID (#329), where its
+/// middleware numbers its writes (`sample::fills_sequence`); `None` where
+/// it does not, or a symbol is missing, so its samples stay unidentified.
+///
+/// # Safety
+///
+/// `publisher` was just initialized successfully.
+unsafe fn writer_gid32(originals: &Originals, publisher: *const rcl_publisher_t) -> Option<u32> {
+    static FILLS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let fills = *FILLS.get_or_init(|| {
+        originals
+            .get_implementation_identifier
+            .and_then(|f| unsafe { sample::identifier(f()) })
+            .is_some_and(|id| sample::fills_sequence(&id))
+    });
+    if !fills {
+        return None;
+    }
+    let rmw = unsafe { (originals.publisher_get_rmw_handle?)(publisher) };
+    if rmw.is_null() {
+        return None;
+    }
+    // `rmw_gid_t` is a pointer and 24 bytes of data on Humble, 16 on Jazzy
+    // (#132): room for either.
+    let mut gid = [0u64; 8];
+    let ret = unsafe { (originals.get_gid_for_publisher?)(rmw, gid.as_mut_ptr() as *mut c_void) };
+    if ret != 0 {
+        return None;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts((gid.as_ptr() as *const u8).add(8), 16) };
+    Some(sample::gid32(bytes))
 }
 
 /// Size of a serialized message, every message: it is already in hand.
@@ -1110,6 +1263,11 @@ pub unsafe extern "C" fn rcl_publisher_init(
             type_support as usize,
         );
         dispatch_owner(rt, node, rcl_id(publisher));
+        if stamp_offset.is_none()
+            && let Some(gid32) = unsafe { writer_gid32(&rt.originals, publisher) }
+        {
+            registry::set_publisher_gid(rcl_id(publisher), gid32);
+        }
 
         let topic_hash = registry::fnv1a(topic.as_bytes());
         if let Some(get) = rt.originals.publisher_get_actual_qos {
@@ -1166,11 +1324,15 @@ pub unsafe extern "C" fn rcl_publish(
         return 1;
     };
 
-    if !rt.plugins.is_empty() {
-        unsafe { on_typed_publish(rt, rcl_id(publisher), ros_message) };
-    }
+    let sent = if !rt.plugins.is_empty() {
+        unsafe { on_typed_publish(rt, rcl_id(publisher), ros_message) }
+    } else {
+        None
+    };
 
-    unsafe { (rt.originals.publish)(publisher, ros_message, allocation) }
+    let ret = unsafe { (rt.originals.publish)(publisher, ros_message, allocation) };
+    publish_returned(rt, rcl_id(publisher), sent, ret);
+    ret
 }
 
 /// # Safety
@@ -1283,7 +1445,7 @@ pub unsafe extern "C" fn rcl_take(
     });
 
     if ret == 0 && !rt.plugins.is_empty() {
-        unsafe { on_typed_take(rt, rcl_id(subscription), ros_message) };
+        unsafe { on_typed_take(rt, subscription, ros_message, message_info) };
     }
 
     ret
@@ -1318,20 +1480,28 @@ pub unsafe extern "C" fn rcl_publish_serialized_message(
     let Some(original) = rt.originals.publish_serialized else {
         return RCL_RET_ERROR;
     };
+    let mut sent = None;
     if !rt.plugins.is_empty()
         // `now_ns` 0 never claims a size sample: this path has the exact size.
         && let Some(entry) = registry::lookup_publisher(rcl_id(publisher), 0)
     {
-        // Already serialized: no stamp to read without deserializing.
+        // Already serialized: no stamp to read without deserializing. A
+        // stamped type published this way stays unidentified, as before;
+        // an unstamped one is counted like any publish (#329).
+        let tag = publish_tag(rcl_id(publisher), &entry);
         plugin_dispatch::dispatch_publish(
             &rt.plugins,
             rcl_id(publisher),
             entry.topic_hash,
             None,
             serialized_len(serialized_message),
+            tag,
         );
+        sent = tag.map(|t| (entry.topic_hash, t));
     }
-    unsafe { original(publisher, serialized_message, allocation) }
+    let ret = unsafe { original(publisher, serialized_message, allocation) };
+    publish_returned(rt, rcl_id(publisher), sent, ret);
+    ret
 }
 
 /// # Safety
@@ -1352,10 +1522,14 @@ pub unsafe extern "C" fn rcl_publish_loaned_message(
     };
     // Before the original: publishing hands the loan back to the
     // middleware, after which the message may no longer be read.
-    if !rt.plugins.is_empty() {
-        unsafe { on_typed_publish(rt, rcl_id(publisher), ros_message) };
-    }
-    unsafe { original(publisher, ros_message, allocation) }
+    let sent = if !rt.plugins.is_empty() {
+        unsafe { on_typed_publish(rt, rcl_id(publisher), ros_message) }
+    } else {
+        None
+    };
+    let ret = unsafe { original(publisher, ros_message, allocation) };
+    publish_returned(rt, rcl_id(publisher), sent, ret);
+    ret
 }
 
 /// # Safety
@@ -1383,12 +1557,14 @@ pub unsafe extern "C" fn rcl_take_serialized_message(
         // `now_ns` 0: see `rcl_publish_serialized_message`.
         && let Some(entry) = registry::lookup_subscription(rcl_id(subscription), 0)
     {
+        let tag = unsafe { take_tag(rt, subscription, &entry, message_info) };
         plugin_dispatch::dispatch_take(
             &rt.plugins,
             rcl_id(subscription),
             entry.topic_hash,
             None,
             serialized_len(serialized_message),
+            tag,
         );
     }
     ret
@@ -1415,7 +1591,7 @@ pub unsafe extern "C" fn rcl_take_loaned_message(
     });
     if ret == 0 && !rt.plugins.is_empty() && !loaned_message.is_null() {
         let msg = unsafe { *loaned_message };
-        unsafe { on_typed_take(rt, rcl_id(subscription), msg) };
+        unsafe { on_typed_take(rt, subscription, msg, message_info) };
     }
     ret
 }

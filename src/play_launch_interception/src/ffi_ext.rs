@@ -174,3 +174,18 @@ pub type FnRclTimerCallWithInfo =
     unsafe extern "C" fn(timer: *mut c_void, info: *mut c_void) -> i32;
 /// `rcl_timer_get_time_until_next_call(timer, ns)`: negative once it is due.
 pub type FnRclTimerUntilNextCall = unsafe extern "C" fn(timer: *const c_void, ns: *mut i64) -> i32;
+
+/// `rcl_publisher_get_rmw_handle(publisher) -> rmw_publisher_t *` (#329).
+pub type FnRclPublisherGetRmwHandle = unsafe extern "C" fn(*const rcl_publisher_t) -> *mut c_void;
+
+/// `rmw_get_gid_for_publisher(publisher, gid) -> rmw_ret_t` (#329). `gid`
+/// is an `rmw_gid_t`, whose size differs by distribution (#132): the caller
+/// passes a buffer large enough for any.
+pub type FnRmwGetGidForPublisher = unsafe extern "C" fn(*const c_void, *mut c_void) -> rcl_ret_t;
+
+/// `rmw_get_implementation_identifier() -> const char *` (#329).
+pub type FnRmwGetImplementationIdentifier = unsafe extern "C" fn() -> *const std::ffi::c_char;
+
+/// `rcl_subscription_is_cft_enabled(subscription) -> bool` (#329, Humble
+/// on).
+pub type FnRclSubscriptionIsCftEnabled = unsafe extern "C" fn(*const rcl_subscription_t) -> bool;

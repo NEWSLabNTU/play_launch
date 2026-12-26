@@ -1403,3 +1403,150 @@ topics:
         "late takes ended a strict run:\n{output}"
     );
 }
+
+/// The contract for `seq_lossless.launch.xml` (#329): every topic is
+/// `lossless`, and of a type without a stamp.
+const SEQ_LOSSLESS_CONTRACT: &str = "nodes:
+  seq_typed_pub: { pub: { seq_typed: {} } }
+  seq_raw_pub: { pub: { seq_raw: {} } }
+  seq_drop_pub: { pub: { seq_drop: {} } }
+  loaned_message_talker: { pub: { chatter_pod: {} } }
+  seq_typed_sub: { sub: { seq_typed: { max_latency: 500ms } } }
+  seq_raw_sub: { sub: { seq_raw: { max_latency: 500ms } } }
+  seq_pod_sub: { sub: { chatter_pod: { max_latency: 2s } } }
+  seq_drop_sub: { sub: { seq_drop: { max_latency: 500ms } } }
+topics:
+  /seq_typed:
+    type: std_msgs/msg/String
+    lossless: true
+    pub: [seq_typed_pub/seq_typed]
+    sub: [seq_typed_sub/seq_typed]
+  /seq_raw:
+    type: std_msgs/msg/String
+    lossless: true
+    pub: [seq_raw_pub/seq_raw]
+    sub: [seq_raw_sub/seq_raw]
+  /seq_drop:
+    type: std_msgs/msg/String
+    lossless: true
+    pub: [seq_drop_pub/seq_drop]
+    sub: [seq_drop_sub/seq_drop]
+  /chatter_pod:
+    type: std_msgs/msg/Float64
+    lossless: true
+    pub: [loaned_message_talker/chatter_pod]
+    sub: [seq_pod_sub/chatter_pod]
+";
+
+/// Run `seq_lossless.launch.xml` under `rmw` for about 15 s: the work dir
+/// (kept if the caller then fails), the log and the violations.
+fn run_seq_lossless(name: &str, rmw: &str) -> (fixtures::WorkDir, String, String) {
+    let work = fixtures::WorkDir::new(name);
+    let overlay_root = work.path().join("contracts");
+    let launch_dir = overlay_root.join("_/launch");
+    std::fs::create_dir_all(&launch_dir).expect("create overlay launch dir");
+    std::fs::write(
+        launch_dir.join("seq_lossless.contract.yaml"),
+        SEQ_LOSSLESS_CONTRACT,
+    )
+    .expect("write contract");
+    let rmw_arg = format!("rmw:={rmw}");
+    let run = spawn_launch_file_with(
+        &overlay_root,
+        None,
+        &["--interception", "on"],
+        "seq_lossless.launch.xml",
+        &[&rmw_arg],
+        "stock",
+    );
+    let play_log = run.play_log();
+    fixtures::wait_for_processes(&play_log, 8, Duration::from_secs(30));
+    std::thread::sleep(Duration::from_secs(15));
+    let log = std::fs::read_to_string(play_log.join("play_launch.log")).unwrap_or_default();
+    let violations =
+        std::fs::read_to_string(play_log.join("runtime_violations.jsonl")).unwrap_or_default();
+    let StrictRun { work_dir, proc } = run;
+    drop(proc);
+    let _ = Command::new("cp")
+        .arg("-r")
+        .arg(work_dir.path())
+        .arg(work.path().join("run"))
+        .status();
+    (work, log, violations)
+}
+
+/// The lines of `violations` naming `topic`.
+fn violations_on<'a>(violations: &'a str, topic: &str) -> Vec<&'a str> {
+    violations
+        .lines()
+        .filter(|l| l.contains(&format!("'{topic}'")))
+        .collect()
+}
+
+/// #329: a lossless topic of a type without a stamp is judged by the
+/// middleware's sample numbers. On Fast DDS, typed, serialized and loaned
+/// publishes all match their takes (the publisher's count of publishes is
+/// the number the take reports), so a subscriber that takes everything
+/// is judged and passes; and a subscriber that drops samples is reported
+/// lost: the negative control, in the same run.
+#[test]
+fn a_lossless_topic_without_a_stamp_is_judged_by_sample_numbers() {
+    if fixtures::install_env().is_empty() {
+        eprintln!("skip: ROS env not available");
+        return;
+    }
+    let (_work, log, violations) =
+        run_seq_lossless("runtime_enforcement-seq_lossless", "rmw_fastrtps_cpp");
+    for topic in ["/seq_typed", "/seq_raw", "/chatter_pod"] {
+        let on = violations_on(&violations, topic);
+        assert!(on.is_empty(), "{topic}: {on:?}\nlog:\n{log}");
+        let unjudged: Vec<&str> = log
+            .lines()
+            .filter(|l| {
+                l.contains("[runtime]")
+                    && l.contains(&format!("'{topic}'"))
+                    && (l.contains("(lossless-unmonitored)") || l.contains("(lossless-unverified)"))
+            })
+            .collect();
+        assert!(unjudged.is_empty(), "{topic} was not judged: {unjudged:?}");
+    }
+    let dropped = violations_on(&violations, "/seq_drop");
+    assert!(
+        dropped.iter().any(|l| l.contains("lossless-runtime")),
+        "the dropping subscriber was not reported lost:\n{violations}\nlog:\n{log}"
+    );
+}
+
+/// #329: Cyclone DDS gives a take no sample number, so the same run's
+/// lossless topics are unverified, never judged: no loss is reported, not
+/// even the dropping subscriber's, and the log says why.
+#[test]
+fn a_lossless_topic_without_a_stamp_on_cyclone_is_unverified() {
+    if fixtures::install_env().is_empty() {
+        eprintln!("skip: ROS env not available");
+        return;
+    }
+    if !std::path::Path::new("/opt/ros")
+        .read_dir()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|d| d.path().join("lib/librmw_cyclonedds_cpp.so").exists())
+    {
+        eprintln!("skip: rmw_cyclonedds_cpp not installed");
+        return;
+    }
+    let (_work, log, violations) = run_seq_lossless(
+        "runtime_enforcement-seq_lossless_cyclone",
+        "rmw_cyclonedds_cpp",
+    );
+    assert!(
+        !violations.contains("lossless-runtime"),
+        "a loss was judged on Cyclone DDS:\n{violations}"
+    );
+    let said = log.lines().any(|l| {
+        l.contains("[runtime]")
+            && (l.contains("(lossless-unmonitored)") || l.contains("(lossless-unverified)"))
+    });
+    assert!(said, "the run did not say the bound is unverified:\n{log}");
+}

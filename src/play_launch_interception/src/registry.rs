@@ -55,6 +55,16 @@ struct EndpointRecord {
     type_support: usize,
     /// Monotonic time before which no further size sample is taken.
     next_sample_ns: AtomicU64,
+    /// A publisher of an unstamped type whose middleware numbers its
+    /// writes (#329): its writer's GID hash. `None` otherwise.
+    gid32: Option<u32>,
+    /// Publishes so far, the number the middleware gives the last write
+    /// (`sample.rs`). Counted only where `gid32` is set.
+    published: AtomicU64,
+    /// A failed publish gave back a number another publish had already
+    /// passed (#329): from then the count may not be the middleware's, so
+    /// this publisher's samples are no longer named.
+    unordered: std::sync::atomic::AtomicBool,
 }
 
 static PUB_REGISTRY: LazyLock<RwLock<HashMap<usize, EndpointRecord>>> =
@@ -92,6 +102,9 @@ fn register(
             stamp_offset,
             type_support,
             next_sample_ns: AtomicU64::new(0),
+            gid32: None,
+            published: AtomicU64::new(0),
+            unordered: std::sync::atomic::AtomicBool::new(false),
         },
     );
 }
@@ -138,6 +151,50 @@ pub fn register_publisher(
 /// due at `now_ns`. `None` when the publisher was never registered.
 pub fn lookup_publisher(ptr: usize, now_ns: u64) -> Option<MsgEntry> {
     lookup(&PUB_REGISTRY, ptr, now_ns)
+}
+
+/// Name a registered publisher's writer (#329), after it is registered.
+pub fn set_publisher_gid(ptr: usize, gid32: u32) {
+    if let Some(r) = PUB_REGISTRY.write().get_mut(&ptr) {
+        r.gid32 = Some(gid32);
+    }
+}
+
+/// The next publish's sequence number on a publisher whose writer is
+/// named, counting it: `(gid32, seq)`. `None` for any other publisher.
+pub fn claim_publish_seq(ptr: usize) -> Option<(u32, u64)> {
+    let map = PUB_REGISTRY.read();
+    let r = map.get(&ptr)?;
+    let gid = r.gid32?;
+    if r.unordered.load(Ordering::Relaxed) {
+        return None;
+    }
+    Some((gid, r.published.fetch_add(1, Ordering::AcqRel) + 1))
+}
+
+/// Un-count a publish whose call failed, which claimed `seq`: the
+/// middleware wrote nothing, so the next write takes that number. Returns
+/// whether `seq` was still the last one claimed. If another publish
+/// claimed a later number meanwhile, the middleware will give that write
+/// `seq`, so the count no longer names this publisher's samples: it is
+/// marked, and claims nothing more (#329).
+/// `seq` is the number's low 32 bits, as the event carries it.
+pub fn withdraw_publish_seq(ptr: usize, seq: u32) -> bool {
+    let Some(r) = PUB_REGISTRY.read().get(&ptr).map(|r| {
+        let current = r.published.load(Ordering::Acquire);
+        let in_order = current as u32 == seq
+            && current > 0
+            && r.published
+                .compare_exchange(current, current - 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok();
+        if !in_order {
+            r.unordered.store(true, Ordering::Relaxed);
+        }
+        in_order
+    }) else {
+        return true;
+    };
+    r
 }
 
 /// Register a subscription. Called from `rcl_subscription_init` hook (cold path).
@@ -341,5 +398,29 @@ mod tests {
     fn an_endpoint_without_type_support_is_never_sampled() {
         register_subscription(0x6000, "/untyped", None, 0);
         assert_eq!(lookup_subscription(0x6000, 10).unwrap().sample_with, None);
+    }
+}
+
+#[cfg(test)]
+mod sample_seq_tests {
+    use super::*;
+
+    /// #329: a failed publish that was the last claimed gives its number
+    /// back; one that another publish had passed marks the publisher, which
+    /// then names no more samples.
+    #[test]
+    fn a_withdrawn_number_is_given_back_only_while_it_is_the_last() {
+        let p = 0xDEAD_0001;
+        register_publisher(p, "/w", None, 0);
+        set_publisher_gid(p, 7);
+        assert_eq!(claim_publish_seq(p), Some((7, 1)));
+        assert_eq!(claim_publish_seq(p), Some((7, 2)));
+        assert!(withdraw_publish_seq(p, 2));
+        assert_eq!(claim_publish_seq(p), Some((7, 2)));
+        // 3 claimed, then 4; 3 fails: 4 has passed it.
+        assert_eq!(claim_publish_seq(p), Some((7, 3)));
+        assert_eq!(claim_publish_seq(p), Some((7, 4)));
+        assert!(!withdraw_publish_seq(p, 3));
+        assert_eq!(claim_publish_seq(p), None);
     }
 }
