@@ -569,6 +569,21 @@ brackets, without the host's terms:
   none. The two effects are counted together now, `ctrl` gets 69.5 ms under `chain_aware`,
   and the search finds an order that meets every limit.
 
+**One cost for a node, or one for each callback** (#291, 2026-12-26,
+[output](../reports/rt-laptop/data/budgets-per-path.txt)). `brake_controller` of the demo
+has two callbacks: one for each message, and a watchdog's timer. In `just fault` they took
+at most 3.26 and 0.14 ms. Each node has a CPU of its own here, and some facts of the
+middleware are not stated, so the calculated figures are lower limits, in ms:
+
+| | One `budget` of 3.39 | `budgets` for each path |
+|---|---|---|
+| `brake` | 14.9 | 4.3 |
+| `emergency_stop` | 15.8 | 5.2 |
+| chain, limit 20 | **24.0** | 13.4 |
+
+With one figure the watchdog counts as 3.39 ms at each of its ticks, and the chain is past
+its limit on paper although nothing is wrong with it.
+
 ### How many processes start at once
 
 Autoware on an AGX Orin (12 cores, 64 GiB), 84 composables, 2026-08-16

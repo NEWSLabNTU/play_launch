@@ -879,14 +879,32 @@ pub fn derive_sched_plan(
     // file's `posix` overrides. This is the ONLY legitimate source for a cost:
     // before it existed, chain resolution substituted a path's declared
     // deadline, which made every feasibility verdict silently optimistic.
-    let budgets = posix_budgets(&file);
+    let costs = Costs::of(&file);
+    let budgets = &costs.budgets;
     // One derivation, two consumers (phase 78 W2): the mapper's input is read
     // off the resolved model by `ros-launch-manifest-derive`, the same
     // function nano-ros hands its realizer. The report names what the model
     // could not say; on a model this resolver built in-process every path
     // carries a trigger, and a scope path without a budget is skipped by
     // design, so neither is a warning here.
-    let (input, report) = mapper_input_via_model(dump, index, &budgets);
+    let (input, report) = mapper_input_via_model(dump, index, &costs);
+    for node in &input.nodes {
+        let has: BTreeSet<&str> = node.paths.iter().map(|p| p.name.as_str()).collect();
+        for path in costs.own_paths(&node.name) {
+            eyre::ensure!(
+                has.contains(path.as_str()),
+                "{}: `overrides` states `budgets.{path}` for {}, and its contract has no such \
+                 path (it has: {})",
+                platform_path.display(),
+                node.name,
+                if has.is_empty() {
+                    "none".to_string()
+                } else {
+                    has.iter().copied().collect::<Vec<_>>().join(", ")
+                }
+            );
+        }
+    }
     debug!(
         "sched: derived {} node(s), {} chain(s) from the model; {} path(s) without a trigger, \
          {} event chain(s) without a chain",
@@ -1031,7 +1049,7 @@ pub fn derive_sched_plan(
         &file,
         &input,
         &container_fqns,
-        &budgets,
+        budgets,
         &mut warnings,
     )?;
     // A stated cost rides on a fixed-priority task too, where it schedules
@@ -1040,7 +1058,9 @@ pub fn derive_sched_plan(
         if task.budget_us.is_none()
             && let [node] = &task.members[..]
         {
-            task.budget_us = budget_for(&budgets, node);
+            // The run knows one figure for a node. One callback may take as long as
+            // the longest of them.
+            task.budget_us = costs.budget(node).max(costs.longest(node));
         }
     }
     report_jitter_placement(&plan, &input, &mut warnings);
@@ -1097,7 +1117,7 @@ pub fn derive_sched_plan(
                     &sched_search::Facts {
                         index,
                         target: &file.target,
-                        costs: &Costs::of(&file),
+                        costs: &costs,
                         containers: &Containers::of(dump, false),
                         ranks: &super::callback_ranks::CallbackRanks::of_model(&model),
                         band: *band,
@@ -1827,11 +1847,15 @@ pub(crate) fn budget_for(
     budgets: &std::collections::BTreeMap<String, u64>,
     node: &str,
 ) -> Option<u64> {
-    budgets.get(node).copied().or_else(|| {
+    stated_for(budgets, node).copied()
+}
+
+fn stated_for<'a, T>(stated: &'a BTreeMap<String, T>, node: &str) -> Option<&'a T> {
+    stated.get(node).or_else(|| {
         node.rsplit('/')
             .next()
             .filter(|b| !b.is_empty())
-            .and_then(|bare| budgets.get(bare).copied())
+            .and_then(|bare| stated.get(bare))
     })
 }
 
@@ -1841,9 +1865,21 @@ pub(crate) fn budget_for(
 pub struct Costs {
     /// `budget`, in microseconds.
     pub budgets: std::collections::BTreeMap<String, u64>,
+    /// `budgets`, in microseconds: each path's own (#291).
+    paths: std::collections::BTreeMap<String, BTreeMap<String, u64>>,
     /// `sleep_setup`, in nanoseconds: 0 where the executor sleeps until a point
     /// in time.
     sleep: std::collections::BTreeMap<String, u64>,
+}
+
+#[cfg(test)]
+impl From<BTreeMap<String, u64>> for Costs {
+    fn from(budgets: BTreeMap<String, u64>) -> Self {
+        Self {
+            budgets,
+            ..Default::default()
+        }
+    }
 }
 
 impl Costs {
@@ -1853,12 +1889,59 @@ impl Costs {
         };
         Self {
             budgets: posix_budgets(file),
+            paths: stated_by_node(file, |ov| {
+                let us = |d: &ros_launch_manifest_types::duration::Duration| {
+                    (d.as_nanos().max(0) as u64).div_ceil(1_000)
+                };
+                (!ov.budgets.is_empty())
+                    .then(|| ov.budgets.iter().map(|(p, d)| (p.clone(), us(d))).collect())
+            }),
             sleep: stated_by_node(file, sleep),
         }
     }
 
+    /// The node's `budget`: what a reservation gets.
     pub(crate) fn budget(&self, node: &str) -> Option<u64> {
         budget_for(&self.budgets, node)
+    }
+
+    /// The cost of the callback that `path` runs in: its own, else the node's.
+    pub(crate) fn path(&self, node: &str, path: &str) -> Option<u64> {
+        let own = stated_for(&self.paths, node).and_then(|p| p.get(path));
+        own.copied().or_else(|| self.budget(node))
+    }
+
+    /// The cost of a callback that runs `paths`. One that no contract states a
+    /// path for has the node's.
+    pub(crate) fn callback(&self, node: &str, paths: &[String]) -> Option<u64> {
+        if paths.is_empty() {
+            return self.budget(node);
+        }
+        let mut costs = paths.iter().map(|p| self.path(node, p));
+        costs.try_fold(0, |most, c| Some(most.max(c?)))
+    }
+
+    /// The most that any one callback of the node costs, as far as stated.
+    pub(crate) fn longest(&self, node: &str) -> Option<u64> {
+        let paths = stated_for(&self.paths, node);
+        paths
+            .and_then(|p| p.values().copied().max())
+            .or_else(|| self.budget(node))
+    }
+
+    /// Every cost stated for the node, each once.
+    pub(crate) fn all(&self, node: &str) -> BTreeSet<u64> {
+        let own = stated_for(&self.paths, node)
+            .into_iter()
+            .flat_map(|p| p.values());
+        own.copied().chain(self.budget(node)).collect()
+    }
+
+    /// The paths of `node` that have a cost of their own here.
+    pub(crate) fn own_paths(&self, node: &str) -> impl Iterator<Item = &String> {
+        stated_for(&self.paths, node)
+            .into_iter()
+            .flat_map(|p| p.keys())
     }
 
     pub(crate) fn sleep_setup(&self, node: &str) -> Option<u64> {
@@ -1892,10 +1975,10 @@ pub(crate) fn posix_budgets(
     stated_by_node(file, |ov| ov.budget.map(|d| d.as_micros()))
 }
 
-fn stated_by_node(
+fn stated_by_node<T: Clone>(
     file: &ros_launch_manifest_sched::PlatformFile,
-    value: impl Fn(&ros_launch_manifest_sched::PosixOverride) -> Option<u64>,
-) -> std::collections::BTreeMap<String, u64> {
+    value: impl Fn(&ros_launch_manifest_sched::PosixOverride) -> Option<T>,
+) -> std::collections::BTreeMap<String, T> {
     let mut out = std::collections::BTreeMap::new();
     for (selector, entry) in &file.overrides {
         let ros_launch_manifest_sched::PlatformOverrideEntry::Posix(ov) = entry else {
@@ -1904,7 +1987,7 @@ fn stated_by_node(
         let Some(value) = value(ov) else {
             continue;
         };
-        out.insert(selector.clone(), value);
+        out.insert(selector.clone(), value.clone());
         if !selector.starts_with('/') {
             out.insert(format!("/{selector}"), value);
         } else if let Some(bare) = selector.rsplit('/').next()
@@ -4526,7 +4609,7 @@ overrides:
         let (reaching, _) = crate::ros::sched_derive::mapper_input_via_model(
             &dump,
             Some(&index),
-            &std::collections::BTreeMap::new(),
+            &Costs::default(),
         );
         assert_eq!(
             reaching.chains.len(),

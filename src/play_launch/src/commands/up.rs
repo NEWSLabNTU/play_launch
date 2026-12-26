@@ -983,6 +983,16 @@ pub(crate) async fn play(
     for split in crate::health::discovery::dds_env_splits(&system_model) {
         warn!("dds-env-split: {}", split.message());
     }
+    // play_launch #249: a plan is for the middleware it was made with.
+    if model_plan
+        .as_ref()
+        .is_some_and(|p| p.real_time_nodes().next().is_some())
+    {
+        use ros_launch_resolve::ros::middleware_env::differences;
+        for found in differences(&system_model, |v| std::env::var(v).ok()) {
+            warn!("middleware-env-differs: {found}");
+        }
+    }
     // play_launch #245: the same rule as `check`, on the plan applied here and
     // in the environment the nodes inherit. Strict means the plan or no start,
     // and priorities that a shared lock inverts are not the plan. A

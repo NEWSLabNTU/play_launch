@@ -1186,8 +1186,9 @@ fn render(
         }
         if callbacks.len() > 1 {
             body.push_str(
-                "    # budget is the SUM over this node's callbacks: a trace cannot say whether they\n\
-                 \x20   # run in the same period. Conservative; split it if you know better.\n",
+                "    # budget is the SUM over this node's callbacks: a reservation needs it, since a\n\
+                 \x20   # trace cannot say whether they run in the same period. It is also what a\n\
+                 \x20   # callback counts that no path below names, such as a service's.\n",
             );
         }
         // Phase 59: emit the canonical spelling. `measure` writes a fragment
@@ -1195,6 +1196,15 @@ fn render(
         // deprecated name would keep seeding new files with the form the
         // deprecation lint then flags.
         body.push_str(&format!("    budget: {budget_us}us\n"));
+        let each = measure::path_budgets_us(paths);
+        if !each.is_empty() {
+            body.push_str(
+                "    # The longest of the callback that each path runs in.\n    budgets:\n",
+            );
+            for (path, us) in each {
+                body.push_str(&format!("      {path}: {us}us\n"));
+            }
+        }
         let ring = container_of(run, model, node).unwrap_or(node);
         if let Some(ns) = measure::longest_wait_work(run, ring).filter(|ns| *ns > 0) {
             body.push_str(&format!(
@@ -1747,6 +1757,32 @@ mod tests {
             v["overrides"]["/detector"]["budget"].as_str(),
             Some("9100us")
         );
+    }
+
+    /// #291: a node with two callbacks gets a figure for each path too, and the
+    /// file reads them back.
+    #[test]
+    fn a_node_with_two_callbacks_gets_a_figure_for_each_path() {
+        let out = render_of(&[
+            measured("/detector", "detect", 9_100_000),
+            measured("/detector", "report", 400_000),
+        ]);
+        let text = format!("target: posix\npriority_assignment: manual\n{out}");
+        let file = ros_launch_manifest_sched::parse_platform_file_yaml(&text).unwrap();
+        let ros_launch_manifest_sched::PlatformOverrideEntry::Posix(ov) =
+            &file.overrides["/detector"]
+        else {
+            panic!("posix override");
+        };
+        assert_eq!(ov.budget.map(|d| d.as_micros()), Some(9500), "{out}");
+        let each: Vec<_> = ov
+            .budgets
+            .iter()
+            .map(|(p, d)| (p.as_str(), d.as_micros()))
+            .collect();
+        assert_eq!(each, [("detect", 9100), ("report", 400)], "{out}");
+        let one = render_of(&[measured("/detector", "detect", 9_100_000)]);
+        assert!(!one.contains("budgets:"), "{one}");
     }
 
     #[test]

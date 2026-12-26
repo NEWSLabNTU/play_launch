@@ -1075,7 +1075,9 @@ impl<'a> Builder<'a> {
             if place.reserved && !shared {
                 continue;
             }
-            let cost = match self.costs.budget(node) {
+            // Of one callback: its paths' own, else the node's (#291). One that no
+            // path names, such as a service's, has the node's.
+            let cost = |paths: &[String]| match self.costs.callback(node, paths) {
                 Some(us) => Fact::Known(us * 1_000),
                 None => Fact::Missing(format!(
                     "the execution time of {node}'s callbacks: `overrides.{node}.budget` in the \
@@ -1129,7 +1131,7 @@ impl<'a> Builder<'a> {
                 .iter()
                 .map(|c| Callback {
                     name: format!("{node}/{}", c.name),
-                    cost: cost.clone(),
+                    cost: cost(&c.paths),
                     best: self.best(node, c),
                     rank: self.rank(node, c),
                     releases: match &c.by {
@@ -1155,7 +1157,7 @@ impl<'a> Builder<'a> {
             }
             mine.extend(servers.into_iter().flatten().map(|(ep, s)| Callback {
                 name: format!("{node}/{ep}"),
-                cost: cost.clone(),
+                cost: cost(&[]),
                 best: None,
                 rank: UNRANKED,
                 releases: vec![Release::Every(
@@ -1174,7 +1176,7 @@ impl<'a> Builder<'a> {
             // callback (or completes its future) there (GitHub #35).
             mine.extend(clients.into_iter().flatten().map(|(ep, props)| Callback {
                 name: format!("{node}/{ep} response"),
-                cost: cost.clone(),
+                cost: cost(&[]),
                 best: None,
                 rank: UNRANKED,
                 releases: self.responses(node, ep, props),
@@ -1498,7 +1500,10 @@ impl<'a> Builder<'a> {
                 runtime,
                 deadline,
                 period,
-                cost: match self.costs.budget(node) {
+                cost: match self
+                    .costs
+                    .callback(node, callbacks.first().map_or(&[], |c| &c.paths))
+                {
                     Some(us) => Fact::Known(us * 1_000),
                     None => Fact::Missing(format!(
                         "the execution time of {node}'s callbacks: `overrides.{node}.budget`"
@@ -3458,6 +3463,64 @@ topics:
         let unstated = with("", "cpus: [1, 2]");
         let m = missing(&unstated, "/brake");
         assert!(m.iter().any(|m| m.contains("sleep_setup")), "{m:?}");
+    }
+
+    /// #291: a node's two callbacks, 2 ms and 8 ms, each wait for the other
+    /// once. With one figure for the node, both have to be 8 ms.
+    #[test]
+    fn each_callback_has_the_cost_of_its_own_paths() {
+        let launch = r#"<launch><node pkg="p" exec="n" name="n"/></launch>"#;
+        let contract = r#"
+nodes:
+  n:
+    pub: { x: {}, y: {} }
+    paths:
+      quick: { trigger: { timer: { rate: 20Hz } }, output: [x], max_latency: 20ms }
+      slow: { trigger: { timer: { rate: 10Hz } }, output: [y], max_latency: 20ms }
+topics:
+  x: { type: std_msgs/msg/Header, pub: [n/x] }
+  y: { type: std_msgs/msg/Header, pub: [n/y] }
+"#;
+        let with = |cost: &str| {
+            let plan = format!(
+                "target: posix\npriority_assignment: manual\n\
+                 resources: {{ rt_priority_band: {{ min: 10, max: 40 }} }}\noverrides:\n  \
+                 n: {{ sched_class: SCHED_FIFO, priority: 20, core: 2, {cost} }}\n"
+            );
+            let q = quiet();
+            let q: Vec<&str> = q.iter().map(String::as_str).collect();
+            let r = run(launch, contract, &plan, &q, false);
+            let of = |path: &str| {
+                let p = r.paths.iter().find(|p| p.path == path).unwrap();
+                match &p.outcome {
+                    Outcome::Bounded(x) => Ok(*x as f64 / MS),
+                    o => Err(format!("{o:?}")),
+                }
+            };
+            (of("quick"), of("slow"))
+        };
+        assert_eq!(with("budget: 8ms"), (Ok(16.0), Ok(16.0)));
+        assert_eq!(
+            with("budgets: { quick: 2ms, slow: 8ms }"),
+            (Ok(10.0), Ok(10.0))
+        );
+        // A path without a figure of its own has the node's.
+        assert_eq!(
+            with("budget: 8ms, budgets: { quick: 2ms }"),
+            (Ok(10.0), Ok(10.0))
+        );
+        let (quick, _) = with("budgets: { quick: 2ms }");
+        assert!(quick.unwrap_err().contains("overrides./n.budget"));
+    }
+
+    /// A typing error in a path's name would leave its cost unused.
+    #[test]
+    #[should_panic(expected = "states `budgets.detct` for /detect")]
+    fn a_cost_for_a_path_the_contract_has_not_is_refused() {
+        on_quiet(
+            CONTRACT,
+            &PLAN.replace("budget: 8ms", "budgets: { detct: 8ms }"),
+        );
     }
 
     /// #344: composables on one executor have one `sleep_setup`. One that states

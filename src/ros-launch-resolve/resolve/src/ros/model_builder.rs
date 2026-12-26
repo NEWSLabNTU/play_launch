@@ -2532,9 +2532,7 @@ pub fn build_system_model(
     model::SystemModel {
         meta: model::Meta {
             version: model::SCHEMA_VERSION,
-            // Not recorded yet (v0.3.70): absent says nothing about the
-            // variables.
-            middleware_env: Default::default(),
+            middleware_env: super::middleware_env::record(&structure, |v| std::env::var(v).ok()),
             args,
             inputs,
             resolver: Some({

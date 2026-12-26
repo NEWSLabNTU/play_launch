@@ -10277,7 +10277,7 @@ mod tests {
         let (input, _) = crate::ros::sched_derive::mapper_input_via_model(
             &dump,
             Some(&index),
-            &std::collections::BTreeMap::new(),
+            &Default::default(),
         );
         let node = input
             .nodes
@@ -10397,7 +10397,7 @@ mod tests {
         let (input, _) = crate::ros::sched_derive::mapper_input_via_model(
             &dump,
             Some(&index),
-            &std::collections::BTreeMap::new(),
+            &Default::default(),
         );
         let node = input
             .nodes

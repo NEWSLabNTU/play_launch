@@ -15,9 +15,9 @@
 //!
 //! It reports; it never changes a transport.
 
-use super::dds_env;
+use super::{dds_env, middleware_env::declared};
 use ros_launch_manifest_check::{Diagnostic, Severity};
-use ros_launch_manifest_model::{NodeInstance, SystemModel};
+use ros_launch_manifest_model::SystemModel;
 use ros_launch_manifest_sched::ResolvedTaskTable;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -286,15 +286,6 @@ const PROFILE_FILES: [&str; 2] = [
     "FASTRTPS_DEFAULT_PROFILES_FILE",
     "FASTDDS_DEFAULT_PROFILES_FILE",
 ];
-
-/// What the launch file makes of `var` for this process: `Some(None)` where
-/// it unsets it, `None` where it says nothing.
-fn declared(node: &NodeInstance, var: &str) -> Option<Option<String>> {
-    if let Some(e) = node.env.iter().rfind(|e| e.name == var) {
-        return Some(Some(e.value.clone()));
-    }
-    node.env_unset.iter().any(|v| v == var).then_some(None)
-}
 
 /// The first few of `items`, and how many more.
 fn few(items: impl IntoIterator<Item = String>, most: usize) -> String {
