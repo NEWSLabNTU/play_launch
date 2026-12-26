@@ -778,7 +778,9 @@ fn pressure_conditions(p: Option<&Pressure>) -> Vec<Condition> {
                 "tasks waited for memory {:.0}% of the time, all of them at once {:.0}%",
                 m.some, m.full
             ),
-            "a task that waits for reclaim (page cache, swap, a cgroup's memory.high)              stalls wherever it allocates or touches a page, so latency rises everywhere              while the memory figures may still look fine (/proc/pressure/memory)"
+            "a task that waits for reclaim (page cache, swap, a cgroup's memory.high) \
+             stalls wherever it allocates or touches a page, so latency rises everywhere \
+             while the memory figures may still look fine (/proc/pressure/memory)"
                 .to_string(),
         ));
     }
@@ -794,7 +796,9 @@ fn pressure_conditions(p: Option<&Pressure>) -> Vec<Condition> {
                 io.full
             ),
             format!(
-                "some task waited {:.0}% of the time. A node that writes its log or a                  file synchronously blocks for as long as the disk takes; a real-time                  callback doing so is reported as rt_callback_blocked (/proc/pressure/io)",
+                "some task waited {:.0}% of the time. A node that writes its log or a \
+                 file synchronously blocks for as long as the disk takes; a real-time \
+                 callback doing so is reported as rt_callback_blocked (/proc/pressure/io)",
                 io.some
             ),
         ));
@@ -806,8 +810,12 @@ fn pressure_conditions(p: Option<&Pressure>) -> Vec<Condition> {
             "cpu_pressure",
             "cpu_pressure",
             Severity::Info,
-            format!("runnable tasks waited for a CPU {:.0}% of the time", cpu.some),
-            "more work is ready than the CPUs run; ordinary nodes fall behind first              (/proc/pressure/cpu)"
+            format!(
+                "runnable tasks waited for a CPU {:.0}% of the time",
+                cpu.some
+            ),
+            "more work is ready than the CPUs run; ordinary nodes fall behind first \
+             (/proc/pressure/cpu)"
                 .to_string(),
         ));
     }

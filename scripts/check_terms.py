@@ -26,8 +26,15 @@ issues, CLAUDE.md and the CHANGELOG are not scanned at all. A file that
 must name an old word (one that maps it to the new one) goes in
 `ALLOWED_FILES`; a single line may carry `terms: allow` in a comment.
 
+It also fails on a run of eight or more spaces between two words of a
+Rust string literal (#187): what a string continued onto the next source
+line without a trailing `\` prints, the next line's indentation in the
+middle of a sentence. A run after an escaped `\n` is indentation and is
+allowed, as is one in a raw string, which spans lines with real newlines.
+
 `--self-test` injects one old word into a copy of every scanned kind and
-requires each to be reported: a negative control, run by `just check`.
+requires each to be reported, and does the same for a space run: a
+negative control, run by `just check`.
 """
 
 from __future__ import annotations
@@ -124,10 +131,11 @@ ALLOWED_FILES: set[str] = set()
 ALLOW_MARK = "terms: allow"
 
 
-def rust_literals(text: str) -> list[tuple[int, str]]:
+def rust_literals(text: str, with_kind: bool = False) -> list:
     """(1-based line of the literal's start, body) for each string literal,
-    stopping at the first `#[cfg(test)]`."""
-    out: list[tuple[int, str]] = []
+    stopping at the first `#[cfg(test)]`; with `with_kind`, (line, body,
+    is_raw)."""
+    out: list = []
     i, n, line = 0, len(text), 1
     while i < n:
         c = text[i]
@@ -151,14 +159,14 @@ def rust_literals(text: str) -> list[tuple[int, str]]:
             start = i + 2 + len(hashes)
             end = text.find('"' + hashes, start)
             end = n if end < 0 else end
-            out.append((line, text[start:end]))
+            out.append((line, text[start:end], True))
             line += text.count("\n", i, end)
             i = end + 1 + len(hashes)
         elif c == '"':
             j = i + 1
             while j < n and text[j] != '"':
                 j += 2 if text[j] == "\\" else 1
-            out.append((line, text[i + 1 : j]))
+            out.append((line, text[i + 1 : j], False))
             line += text.count("\n", i, j)
             i = j + 1
         elif c == "'":
@@ -167,7 +175,7 @@ def rust_literals(text: str) -> list[tuple[int, str]]:
             i += len(m.group(0)) if m else 1
         else:
             i += 1
-    return out
+    return out if with_kind else [(k, b) for k, b, _ in out]
 
 
 def strip_placeholders(body: str) -> str:
@@ -217,6 +225,27 @@ def scan_body(rel: str, lines: list[str], start: int, body: str, patterns, hits:
             hits.append(f"{rel}:{lineno}: retired word '{m.group(0).strip()}' -- write {new}")
 
 
+# Eight, not three: aligned columns and `#   run:   {}` headers use runs
+# of three to six on purpose, and every continuation found so far printed
+# fourteen or more (a continuation line's indentation).
+SPACE_RUN = re.compile(r"(\S)( {8,})(?=\S)")
+
+
+def space_runs(rel: str, lines: list[str], start: int, body: str, hits: list[str]) -> None:
+    """A run of 8+ spaces between two non-blank characters of a literal,
+    unless it follows an escaped newline (`\\n   indented`)."""
+    for m in SPACE_RUN.finditer(body):
+        if body[m.start() - 1 : m.start() + 1] == "\\n":
+            continue
+        lineno = start + body.count("\n", 0, m.start())
+        if line_allowed(lines, lineno):
+            continue
+        hits.append(
+            f"{rel}:{lineno}: {len(m.group(2))} spaces in the middle of a string literal "
+            "-- a string continued onto the next line needs a trailing `\\`"
+        )
+
+
 def scan(root: Path) -> list[str]:
     hits: list[str] = []
 
@@ -237,8 +266,10 @@ def scan(root: Path) -> list[str]:
                 continue
             text = p.read_text()
             lines = text.splitlines()
-            for start, body in rust_literals(text):
+            for start, body, raw in rust_literals(text, with_kind=True):
                 scan_body(rel(p), lines, start, strip_placeholders(body), COMPILED, hits)
+                if not raw:
+                    space_runs(rel(p), lines, start, body, hits)
 
     for d in HELP_DIRS:
         for p in sorted((root / d).rglob("*.rs")):
@@ -311,6 +342,13 @@ def self_test() -> int:
             "// terms: allow\n/// Rewrites\n/// `on_violation:`.\nstruct A;\n",
         ),
         "src/play_launch/src/cli/c.rs": ("/// Print each scope path.\nstruct A;\n", "/// Print each event chain.\nstruct A;\n"),
+        # #187: a string continued without `\` prints the indentation.
+        "src/play_launch/src/sp.rs": (
+            'const M: &str = "a timeout of {:.2} ms and                      backoff";\n',
+            'const M: &str = "a timeout of {:.2} ms and \\\n                 backoff";\n'
+            'const N: &str = "nodes:\\n  a:\\n    params: x";\n'
+            'const R: &str = r#"a:\n    b: 1"#;\n',
+        ),
         "src/play_launch/src/web/assets/js/d.js": (
             "const t = html`<div title=${'Contract scope path ' + name}>x</div>`;\n",
             "const t = `Contract event chain ${name}`; const rung = 1;\n",
@@ -337,7 +375,7 @@ def self_test() -> int:
             print("check-terms self-test: a #[cfg(test)] module was scanned", file=sys.stderr)
     if failed:
         return 1
-    print("check-terms self-test: every injected word reported, no false hit")
+    print("check-terms self-test: every injected word and space run reported, no false hit")
     return 0
 
 
@@ -352,7 +390,10 @@ def main() -> int:
     for h in hits:
         print(h)
     if hits:
-        print(f"check-terms: {len(hits)} retired word(s) in user-facing text (phases 98-107)", file=sys.stderr)
+        print(
+            f"check-terms: {len(hits)} retired word(s) or space run(s) in user-facing text (phases 98-107, #187)",
+            file=sys.stderr,
+        )
         return 1
     print("check-terms: no retired word in user-facing text")
     return 0
