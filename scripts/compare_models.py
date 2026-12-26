@@ -385,6 +385,29 @@ def process_diffs(rust: Dict, python: Dict) -> List[str]:
     return diffs
 
 
+def same_file(a: str, b: str) -> bool:
+    """Two spellings of one source file (#220): equal, or one relative to a
+    root the other spells out absolutely."""
+    if a == b:
+        return True
+    return a.endswith('/' + b) or b.endswith('/' + a)
+
+
+def origin_diffs(rust: Optional[Dict], python: Optional[Dict], what: str) -> List[str]:
+    """`SourceOrigin` (#220, ros-contract): the files must agree where both
+    say one; a line counts only where both record one, since a parser that
+    executes a file (stock `launch`) records none and two models that
+    differ only in that describe the same system."""
+    if not rust or not python:
+        return []
+    if not same_file(rust.get('file', ''), python.get('file', '')):
+        return [f"{what} origin file: rust={rust.get('file')!r} python={python.get('file')!r}"]
+    if rust.get('line') is not None and python.get('line') is not None \
+            and rust['line'] != python['line']:
+        return [f"{what} origin line: rust={rust['line']} python={python['line']}"]
+    return []
+
+
 def node_diffs(rust: Dict, python: Dict, fqn: Optional[str] = None) -> List[str]:
     """Check if two NodeInstance dicts (same FQN key) are functionally
     equivalent. Returns list of difference descriptions (empty = equivalent).
@@ -398,6 +421,7 @@ def node_diffs(rust: Dict, python: Dict, fqn: Optional[str] = None) -> List[str]
     if node_kind(rust) == 'node':
         diffs.extend(spawn_input_diffs(rust, python, fqn))
     diffs.extend(process_diffs(rust, python))
+    diffs.extend(origin_diffs(rust.get('origin'), python.get('origin'), 'node'))
     return diffs
 
 
@@ -653,6 +677,14 @@ def self_test() -> None:
     assert merged == {"rate": 0.999}, merged
     merged, _ = effective_params({"params_files": [glob, other]}, "/sim/pub")
     assert merged == {"rate": 0.8, "/sim/other.rate": 0.999}, merged
+    # #220: an absent line matches any; a file relative to a root matches
+    # its absolute spelling; different files or lines do not.
+    a = {"file": "launch/b.launch.xml", "line": 4}
+    assert origin_diffs(a, {"file": "/ws/launch/b.launch.xml"}, "n") == []
+    assert origin_diffs(a, {"file": "launch/b.launch.xml", "line": 4}, "n") == []
+    assert origin_diffs(a, {"file": "launch/b.launch.xml", "line": 5}, "n") != []
+    assert origin_diffs(a, {"file": "launch/c.launch.xml"}, "n") != []
+    assert origin_diffs(a, None, "n") == []
     print("compare_models self-test: ok")
 
 

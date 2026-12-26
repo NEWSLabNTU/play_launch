@@ -64,6 +64,15 @@ pub struct ScopeEntry {
     /// Python dumper.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_context: Option<EntryContext>,
+    /// The line of the `<include>` that made this file scope, in its
+    /// parent file (#220); absent for the root and for an include whose
+    /// line is not known (YAML, Python).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_line: Option<u32>,
+    /// Each argument the include passed, by name, and the line of its
+    /// `<arg>` (#220). Only arguments whose line is known.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub arg_lines: std::collections::BTreeMap<String, u32>,
 }
 
 impl ScopeEntry {
@@ -263,6 +272,10 @@ pub struct NodeContainerRecord {
     /// Scope ID referencing the scopes table (launch file origin)
     #[serde(default)]
     pub scope: Option<usize>,
+    /// The 1-based line of the element that made this record, when known
+    /// (#220): XML only. YAML and Python leave it absent, never a guess.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_line: Option<u32>,
     /// `<timer period="N">` — seconds after launch start before this member
     /// is spawned, accumulated across nested timers. Mirrors the parser's
     /// `record::NodeRecord::start_delay_secs`; absent on records dumped
@@ -371,6 +384,10 @@ pub struct NodeRecord {
     /// Scope ID referencing the scopes table (launch file origin)
     #[serde(default)]
     pub scope: Option<usize>,
+    /// The 1-based line of the element that made this record, when known
+    /// (#220): XML only. YAML and Python leave it absent, never a guess.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_line: Option<u32>,
     /// `<timer period="N">` — seconds after launch start before this member
     /// is spawned, accumulated across nested timers. Mirrors the parser's
     /// `record::NodeRecord::start_delay_secs`; absent on records dumped
@@ -416,6 +433,10 @@ pub struct ComposableNodeRecord {
     /// Scope ID referencing the scopes table (launch file origin)
     #[serde(default)]
     pub scope: Option<usize>,
+    /// The 1-based line of the element that made this record, when known
+    /// (#220): XML only. YAML and Python leave it absent, never a guess.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_line: Option<u32>,
     /// `<timer period="N">` — seconds after launch start before this member
     /// is spawned, accumulated across nested timers. Mirrors the parser's
     /// `record::NodeRecord::start_delay_secs`; absent on records dumped

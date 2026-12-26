@@ -131,6 +131,15 @@ pub struct ScopeEntry {
     /// Python dumper.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_context: Option<EntryContext>,
+    /// The line of the `<include>` that made this file scope, in its
+    /// parent file (#220); absent for the root and for an include whose
+    /// line is not known (YAML, Python).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_line: Option<u32>,
+    /// Each argument the include passed, by name, and the line of its
+    /// `<arg>` (#220). Only arguments whose line is known.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub arg_lines: std::collections::BTreeMap<String, u32>,
 }
 
 impl ScopeEntry {
@@ -199,6 +208,8 @@ impl ScopeTable {
             parent,
             config_span: None,
             entry_context: None,
+            include_line: None,
+            arg_lines: Default::default(),
         });
         id
     }
@@ -214,8 +225,24 @@ impl ScopeTable {
             parent,
             config_span: None,
             entry_context: None,
+            include_line: None,
+            arg_lines: Default::default(),
         });
         id
+    }
+
+    /// Record where an include was written (#220): its line in the parent
+    /// file and each argument's line.
+    pub fn set_include_origin(
+        &mut self,
+        id: usize,
+        line: Option<u32>,
+        arg_lines: std::collections::BTreeMap<String, u32>,
+    ) {
+        if let Some(entry) = self.entries.get_mut(id) {
+            entry.include_line = line;
+            entry.arg_lines = arg_lines;
+        }
     }
 
     /// Record what an include saw where it was included (phase 106).
@@ -620,6 +647,10 @@ pub struct NodeRecord {
     /// Scope ID referencing the scopes table (launch file origin)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<usize>,
+    /// The 1-based line of the element that made this record, when known
+    /// (#220): XML only. YAML and Python leave it absent, never a guess.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_line: Option<u32>,
     /// `<timer period="N">` — seconds to wait after launch start before this
     /// member is spawned (ROS 2's `TimerAction`, frontend tag `timer`).
     /// Nested timers ADD: a `<timer period="2">` inside a `<timer period="3">`
@@ -675,6 +706,10 @@ pub struct ComposableNodeContainerRecord {
     /// Scope ID referencing the scopes table (launch file origin)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<usize>,
+    /// The 1-based line of the element that made this record, when known
+    /// (#220): XML only. YAML and Python leave it absent, never a guess.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_line: Option<u32>,
     /// `<timer period="N">` — seconds to wait after launch start before this
     /// member is spawned (ROS 2's `TimerAction`, frontend tag `timer`).
     /// Nested timers ADD: a `<timer period="2">` inside a `<timer period="3">`
@@ -710,6 +745,10 @@ pub struct LoadNodeRecord {
     /// Scope ID referencing the scopes table (launch file origin)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<usize>,
+    /// The 1-based line of the element that made this record, when known
+    /// (#220): XML only. YAML and Python leave it absent, never a guess.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_line: Option<u32>,
     /// `<timer period="N">` — seconds to wait after launch start before this
     /// member is spawned (ROS 2's `TimerAction`, frontend tag `timer`).
     /// Nested timers ADD: a `<timer period="2">` inside a `<timer period="3">`
@@ -800,6 +839,7 @@ mod tests {
             ros_args: None,
             scope: None,
             spawn: Default::default(),
+            source_line: None,
         };
 
         let json = serde_json::to_string(&node).unwrap();
@@ -838,6 +878,7 @@ mod tests {
             ros_args: None,
             scope: None,
             spawn: Default::default(),
+            source_line: None,
         };
 
         let json = serde_json::to_string(&node).unwrap();

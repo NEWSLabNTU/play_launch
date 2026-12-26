@@ -1070,6 +1070,32 @@ pub fn build_system_model(
 
     let mut diagnostics: Vec<String> = Vec::new();
 
+    // Where each element was written (#220, ros-contract `SourceOrigin`):
+    // its file scope's canonical path (`ScopeOrigin.path`), relative to
+    // `input_base` as `meta.inputs` records it, and the line the frontend
+    // knew. The file comes from the scope table, which both parsers write,
+    // so `--parser python` gives the file with no line, as stock `launch`
+    // executes a file rather than reading it.
+    let scope_file = |id: Option<usize>| -> Option<String> {
+        let fid = id.and_then(|i| nearest_file_scope(dump, i))?;
+        let path = dump
+            .scopes
+            .iter()
+            .find(|s| s.id == fid)?
+            .origin
+            .as_ref()?
+            .path
+            .as_deref()?;
+        Some(model::input_path_string(Path::new(path), input_base))
+    };
+    let origin_at = |id: Option<usize>, line: Option<u32>| {
+        scope_file(id).map(|file| model::SourceOrigin {
+            file,
+            line,
+            key: None,
+        })
+    };
+
     // --- structure -------------------------------------------------------
     let mut structure = model::Structure::default();
 
@@ -1083,9 +1109,19 @@ pub fn build_system_model(
         structure.scopes.insert(
             keys[&s.id].clone(),
             model::ScopeInfo {
-                // Recorded by the SourceOrigin work on top of v0.3.70.
-                origin: None,
-                arg_origins: Default::default(),
+                // The `<include>` in the parent file; none for the root.
+                origin: s.parent.and_then(|p| origin_at(Some(p), s.include_line)),
+                arg_origins: s
+                    .parent
+                    .map(|p| {
+                        s.arg_lines
+                            .iter()
+                            .filter_map(|(name, line)| {
+                                Some((name.clone(), origin_at(Some(p), Some(*line))?))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
                 parent: s
                     .parent
                     .and_then(|p| nearest_file_scope(dump, p))
@@ -1343,8 +1379,7 @@ pub fn build_system_model(
             node_fqn,
             model::NodeInstance {
                 scope: scope_key(n.scope),
-                // Recorded by the SourceOrigin work on top of v0.3.70.
-                origin: None,
+                origin: origin_at(n.scope, n.source_line),
                 pkg: n.package.clone(),
                 exec: Some(n.executable.clone()),
                 plugin: None,
@@ -1438,8 +1473,7 @@ pub fn build_system_model(
             node_fqn,
             model::NodeInstance {
                 scope: scope_key(c.scope),
-                // Recorded by the SourceOrigin work on top of v0.3.70.
-                origin: None,
+                origin: origin_at(c.scope, c.source_line),
                 pkg: Some(c.package.clone()),
                 exec: Some(c.executable.clone()),
                 plugin: None,
@@ -1505,8 +1539,7 @@ pub fn build_system_model(
             node_fqn,
             model::NodeInstance {
                 scope: scope_key(l.scope),
-                // Recorded by the SourceOrigin work on top of v0.3.70.
-                origin: None,
+                origin: origin_at(l.scope, l.source_line),
                 pkg: Some(l.package.clone()),
                 exec: None,
                 plugin: Some(l.plugin.clone()),

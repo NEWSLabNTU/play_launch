@@ -125,6 +125,7 @@ impl LoadComposableNodeAction {
                     scope_id: None,
                     config_seq: None,
                     start_delay_secs: None,
+                    source_line: node.line,
                 }
             })
             .collect();
@@ -206,6 +207,7 @@ impl LoadComposableNodeAction {
                     extra_args: node.extra_args.clone(),
                     env: None,
                     scope: None,
+                    source_line: None,
                 }
             })
             .collect();

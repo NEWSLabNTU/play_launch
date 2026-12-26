@@ -286,6 +286,7 @@ impl LaunchTraverser {
             file,
             args,
             line: None,
+            arg_lines: Vec::new(),
         };
         self.process_include(&include)
     }
@@ -1132,6 +1133,8 @@ fn parse_yaml_composable_node(
         parameters,
         remappings,
         extra_args,
+        // YAML gives no line (#220).
+        line: None,
     })
 }
 

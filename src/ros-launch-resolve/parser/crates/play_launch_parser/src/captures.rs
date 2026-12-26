@@ -169,6 +169,10 @@ pub struct LoadNodeCapture {
     /// timer body has been walked — see `traverser::delay`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_delay_secs: Option<f64>,
+    /// The line of the `<load_composable_node>`'s `<composable_node>`
+    /// (#220). `None` from YAML and Python, never a guess.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_line: Option<u32>,
 }
 
 /// A `DeclareLaunchArgument` a `.launch.py` constructed (issue 0030).

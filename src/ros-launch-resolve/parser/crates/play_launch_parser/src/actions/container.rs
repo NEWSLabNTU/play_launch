@@ -100,6 +100,8 @@ pub struct ComposableNodeAction {
     pub parameters: Vec<(String, String)>,
     pub remappings: Vec<(String, String)>,
     pub extra_args: HashMap<String, String>,
+    /// The `<composable_node>`'s line (#220); `None` where not known.
+    pub line: Option<u32>,
 }
 
 /// A composable node's fully qualified name, from its `name` and own
@@ -431,6 +433,7 @@ impl ContainerAction {
             ros_args: ros_arguments,
             scope: None,
             spawn: self.spawn(&exec_path, context)?,
+            source_line: None,
         })
     }
 
@@ -528,6 +531,7 @@ impl ContainerAction {
             ros_args: ros_arguments,
             scope: None,
             spawn: self.spawn(&exec_path, context)?,
+            source_line: None,
         })
     }
 }
@@ -728,6 +732,7 @@ impl ComposableNodeAction {
             parameters,
             remappings,
             extra_args,
+            line: u32::try_from(entity.line_number()).ok(),
         })
     }
 
@@ -826,6 +831,7 @@ impl ComposableNodeAction {
             extra_args: self.extra_args.clone(),
             env: None,
             scope: None,
+            source_line: self.line,
         }
     }
 }

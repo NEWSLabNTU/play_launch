@@ -474,6 +474,7 @@ pub fn node_record_from_instance(fqn: &str, inst: &model::NodeInstance) -> NodeR
         // directly (`NodeContext::model_fqn`), not this numeric scope id —
         // there is no equivalent to recover from the model alone.
         scope: None,
+        source_line: None,
     }
 }
 
@@ -533,6 +534,8 @@ impl NodeCommandLine {
             lifecycle: _,
             lifecycle_autostart: _,
             lifecycle_configure_only: _,
+            // Where the record was written (#220): the model's, not argv's.
+            source_line: _,
             params,
             params_files: params_file_contents,
             remaps,

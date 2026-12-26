@@ -780,6 +780,7 @@ pub fn prepare_composable_node_contexts_from_model(
             // before a spawn — a composable has no process of its own.
             start_delay_secs: inst.start_delay_secs,
             scope: None,
+            source_line: None,
         };
 
         let output_dir = load_node_log_dir.join(dir_name);

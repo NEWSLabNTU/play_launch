@@ -91,6 +91,10 @@ pub struct LaunchTraverser {
     pub(crate) dropped_actions: Vec<record::DroppedAction>,
     /// The line of the `<include>` whose arguments are being set (phase 94).
     pub(crate) include_line: Option<usize>,
+    /// Where the next include was written (#220): the `<include>`'s line
+    /// and its `<arg>`s' lines. Taken by the include it belongs to.
+    pub(crate) pending_include_origin:
+        Option<(Option<u32>, std::collections::BTreeMap<String, u32>)>,
 }
 
 impl LaunchTraverser {
@@ -117,6 +121,7 @@ impl LaunchTraverser {
             current_scope_id: 0,
             dropped_actions: Vec::new(),
             include_line: None,
+            pending_include_origin: None,
         }
     }
 

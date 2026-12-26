@@ -9703,6 +9703,8 @@ mod tests {
             ns: ns.to_string(),
             args: HashMap::new(),
             parent,
+            include_line: None,
+            arg_lines: Default::default(),
         }
     }
 
@@ -9844,6 +9846,8 @@ mod tests {
                 ns: "/system".to_string(),
                 args: HashMap::new(),
                 parent: Some(0),
+                include_line: None,
+                arg_lines: Default::default(),
             },
             // File scope with no matching manifest
             scope(
@@ -9949,6 +9953,8 @@ mod tests {
                 ns: "/system".to_string(),
                 args: HashMap::new(),
                 parent: Some(0),
+                include_line: None,
+                arg_lines: Default::default(),
             },
             scope(
                 2,
@@ -9966,6 +9972,8 @@ mod tests {
                 ns: "/perception".to_string(),
                 args: HashMap::new(),
                 parent: Some(0),
+                include_line: None,
+                arg_lines: Default::default(),
             },
             scope(
                 4,
@@ -10004,6 +10012,8 @@ mod tests {
                 ns: "/".to_string(),
                 args: HashMap::new(),
                 parent: Some(0),
+                include_line: None,
+                arg_lines: Default::default(),
             },
             scope(2, "nonexistent", "tier1.launch.xml", "/", Some(1)),
             ScopeEntry {
@@ -10014,6 +10024,8 @@ mod tests {
                 ns: "/planning".to_string(),
                 args: HashMap::new(),
                 parent: Some(2),
+                include_line: None,
+                arg_lines: Default::default(),
             },
             scope(4, "nonexistent", "tier2.launch.xml", "/planning", Some(3)),
             ScopeEntry {
@@ -10024,6 +10036,8 @@ mod tests {
                 ns: "/planning/scenario".to_string(),
                 args: HashMap::new(),
                 parent: Some(4),
+                include_line: None,
+                arg_lines: Default::default(),
             },
             scope(
                 6,
@@ -10040,6 +10054,8 @@ mod tests {
                 ns: "/planning/scenario/lane".to_string(),
                 args: HashMap::new(),
                 parent: Some(6),
+                include_line: None,
+                arg_lines: Default::default(),
             },
             scope(
                 8,
@@ -10056,6 +10072,8 @@ mod tests {
                 ns: "/planning/scenario/lane/motion".to_string(),
                 args: HashMap::new(),
                 parent: Some(8),
+                include_line: None,
+                arg_lines: Default::default(),
             },
             // Deep leaf scope — this is the one that has a manifest
             scope(
@@ -10132,6 +10150,7 @@ mod tests {
             respawn_delay: None,
             global_params: None,
             scope: Some(0),
+            source_line: None,
         });
 
         let index = overlay_index(&dump);
@@ -10191,6 +10210,7 @@ mod tests {
             respawn_delay: None,
             global_params: None,
             scope: Some(0),
+            source_line: None,
         });
 
         let index = overlay_index(&dump);
@@ -10285,6 +10305,8 @@ mod tests {
                 ns: "/perception/inner".to_string(),
                 args: HashMap::new(),
                 parent: Some(0),
+                include_line: None,
+                arg_lines: Default::default(),
             },
         ]);
         dump.node.push(NodeRecord {
@@ -10322,6 +10344,7 @@ mod tests {
             respawn_delay: None,
             global_params: None,
             scope: Some(1),
+            source_line: None,
         });
 
         let index = overlay_index(&dump);
@@ -12005,6 +12028,8 @@ mod tests {
             ns: "".to_string(),
             args: HashMap::new(),
             parent: None,
+            include_line: None,
+            arg_lines: Default::default(),
         }
     }
 
@@ -12369,6 +12394,8 @@ event_chains:
                 ns: "/perception".to_string(),
                 args: Default::default(),
                 parent: None,
+                include_line: None,
+                arg_lines: Default::default(),
             };
             let mut index = ManifestIndex::default();
             resolve_scope_paths(&manifest, &scope, &mut index);
@@ -12475,6 +12502,7 @@ event_chains:
                 respawn_delay: None,
                 global_params: None,
                 scope: Some(0),
+                source_line: None,
             });
         }
         dump
