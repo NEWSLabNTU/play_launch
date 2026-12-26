@@ -1295,7 +1295,8 @@ one. No privilege is needed. The Health page reports:
   messages were sent, so a response time below its busy window can be too short then.
   `callbacks.json` has how many messages were judged (`order_judged`) and how many were
   not (`order_unjudged`): a stamp that was published twice or by a program play_launch does
-  not see, the last ones of a run, and every stamped message once play_launch lost events. A
+  not see, the last ones of a run, and every stamped message once play_launch lost events
+  (`order_lost`; `interception.ring_capacity` makes room). A
   message without a stamp is not judged on Cyclone DDS, which gives no sequence number, nor is
   one that rclcpp hands over inside a process.
 

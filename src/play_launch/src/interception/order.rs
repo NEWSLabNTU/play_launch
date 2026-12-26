@@ -11,9 +11,12 @@
 //! The rings are read one after another, so a publish can be read after the take
 //! of a message sent later. The interceptor reports a publish before it makes it.
 //! So once every ring has been read by a sweep that began after a take, whatever
-//! was published before that take is known, and only then is it judged. Events
-//! that were lost on the way could be such publishes: from then on no stamped
-//! take is judged, and none of those before counts.
+//! was published before that take is known, and only then is it judged. A stamp
+//! published again later is another message, and from then on neither is judged.
+//!
+//! An event that was lost on the way could be such a publish. Each ring counts
+//! what it lost, before the publish it is about, so a sweep knows it in time:
+//! from then on no stamped take is judged. What was judged before stands.
 //!
 //! Not seen: a message whose publish play_launch did not see (another program's),
 //! one of a middleware that gives no sequence number (Cyclone DDS) without a
@@ -29,8 +32,9 @@ use std::collections::{HashMap, VecDeque};
 
 /// Stamps kept for each topic.
 const STAMPS: usize = 2048;
-/// Takes of one sender's messages that a later-read one is compared with.
-const RECENT: usize = 32;
+/// Senders remembered. A writer that starts again is another one, so the half
+/// that was quiet longest is forgotten here, with what it sent last.
+const SENDERS: usize = 8192;
 /// Takes waiting to be judged.
 const WAITING: usize = 16384;
 /// An endpoint: its ring and its handle.
@@ -55,8 +59,6 @@ struct Waiting {
     sub: Endpoint,
     topic: u64,
     stamp: u64,
-    /// The place among the subscription's takes.
-    take: u64,
     at_ns: u64,
 }
 
@@ -68,23 +70,22 @@ pub(super) struct Order {
     pub out: u64,
     /// Takes of a stamped message whose place among those sent is not known.
     pub unjudged: u64,
-    /// Because events were lost.
+    /// Events of the run were lost, so there may be more of each.
     pub lost: bool,
 }
 
 #[derive(Debug, Default)]
 pub(super) struct OrderBook {
     topics: HashMap<u64, Stamps>,
-    published: HashMap<Endpoint, u64>,
-    takes: HashMap<Endpoint, u64>,
+    /// Publishes read so far, of all publishers: one publisher's are read in
+    /// order, so this places each among its own.
+    published: u64,
     waiting: VecDeque<Waiting>,
-    /// The last takes of each sender's messages: place among the takes, place
-    /// among what was sent.
-    recent: HashMap<(Endpoint, Sender), VecDeque<(u64, u64)>>,
-    /// By number, which needs no publish.
-    numbered: HashMap<Endpoint, Order>,
-    /// By stamp.
-    stamped: HashMap<Endpoint, Order>,
+    /// The latest place of each sender's messages that a subscription took, and
+    /// when, counted in judged takes.
+    latest: HashMap<(Endpoint, Sender), (u64, u64)>,
+    judged: u64,
+    of: HashMap<Endpoint, Order>,
     /// Events were lost, so a stamp's publishes may not all be known.
     lossy: bool,
 }
@@ -94,14 +95,13 @@ impl OrderBook {
         let end = (ring, e.handle);
         let stamp = stamp_key(e.stamp_sec, e.stamp_nanosec);
         match e.kind {
-            EventKind::RingOverflowReport => self.lossy = true,
             // rcl hands an address out again.
             EventKind::SubscriptionInit => {
-                self.recent.retain(|(sub, _), _| *sub != end);
+                self.latest.retain(|(sub, _), _| *sub != end);
             }
             EventKind::Publish => {
-                let n = self.published.entry(end).or_default();
-                *n += 1;
+                self.published += 1;
+                let n = self.published;
                 let Some(stamp) = stamp else { return };
                 let t = self.topics.entry(e.topic_hash).or_default();
                 if let Some(seen) = t.by.get_mut(&stamp) {
@@ -113,26 +113,22 @@ impl OrderBook {
                 {
                     t.by.remove(&old);
                 }
-                t.by.insert(stamp, Some((end, *n)));
+                t.by.insert(stamp, Some((end, n)));
                 t.kept.push_back(stamp);
             }
             EventKind::Take => {
-                let take = self.takes.entry(end).or_default();
-                *take += 1;
-                let take = *take;
                 if let Some(tag) = tag.filter(|t| t.status == Status::Identified) {
-                    self.judge(end, Sender::Writer(tag.gid32), take, u64::from(tag.seq));
+                    self.judge(end, Sender::Writer(tag.gid32), u64::from(tag.seq));
                 } else if let Some(stamp) = stamp {
                     if self.waiting.len() == WAITING
                         && let Some(w) = self.waiting.pop_front()
                     {
-                        self.stamped.entry(w.sub).or_default().unjudged += 1;
+                        self.of.entry(w.sub).or_default().unjudged += 1;
                     }
                     self.waiting.push_back(Waiting {
                         sub: end,
                         topic: e.topic_hash,
                         stamp,
-                        take,
                         at_ns: e.monotonic_ns,
                     });
                 }
@@ -141,59 +137,48 @@ impl OrderBook {
         }
     }
 
-    /// Every ring was read by a sweep that began at `began_ns`, and `uncounted`
+    /// Every ring was read by a sweep that began at `began_ns`, and `lost`
     /// events of the run did not get here: judge the takes from before it.
-    pub(super) fn swept(&mut self, began_ns: u64, uncounted: u64) {
-        self.lossy |= uncounted > 0;
+    pub(super) fn swept(&mut self, began_ns: u64, lost: u64) {
+        self.lossy |= lost > 0;
         while self.waiting.front().is_some_and(|w| w.at_ns < began_ns)
             && let Some(w) = self.waiting.pop_front()
         {
             let sent = self.topics.get(&w.topic).and_then(|t| t.by.get(&w.stamp));
             match sent.copied().flatten().filter(|_| !self.lossy) {
-                Some((publisher, n)) => {
-                    self.judge(w.sub, Sender::Publisher(publisher), w.take, n);
-                }
-                None => self.stamped.entry(w.sub).or_default().unjudged += 1,
+                Some((publisher, n)) => self.judge(w.sub, Sender::Publisher(publisher), n),
+                None => self.of.entry(w.sub).or_default().unjudged += 1,
             }
         }
     }
 
-    fn judge(&mut self, sub: Endpoint, sender: Sender, take: u64, sent: u64) {
-        let recent = self.recent.entry((sub, sender)).or_default();
-        let out = recent
-            .iter()
-            .any(|&(t, s)| (t < take) != (s < sent) && s != sent);
-        if recent.len() == RECENT {
-            recent.pop_front();
+    /// A subscription's takes come here in the order it made them.
+    fn judge(&mut self, sub: Endpoint, sender: Sender, sent: u64) {
+        self.judged += 1;
+        if self.latest.len() >= SENDERS {
+            let mut at: Vec<u64> = self.latest.values().map(|(_, at)| *at).collect();
+            let half = at.len() / 2;
+            let (_, middle, _) = at.select_nth_unstable(half);
+            let middle = *middle;
+            self.latest.retain(|_, (_, at)| *at >= middle);
         }
-        recent.push_back((take, sent));
-        let of = match sender {
-            Sender::Writer(_) => &mut self.numbered,
-            Sender::Publisher(_) => &mut self.stamped,
-        };
-        let of = of.entry(sub).or_default();
+        let latest = self.latest.entry((sub, sender)).or_default();
+        let of = self.of.entry(sub).or_default();
         of.judged += 1;
-        of.out += u64::from(out);
+        of.out += u64::from(sent < latest.0);
+        *latest = (latest.0.max(sent), self.judged);
     }
 
     /// What is known of a subscription by now. A take still waiting is not
     /// judged.
     pub(super) fn of(&self, ring: usize, handle: u64) -> Order {
         let sub = (ring, handle);
-        let numbered = self.numbered.get(&sub).copied().unwrap_or_default();
-        let mut stamped = self.stamped.get(&sub).copied().unwrap_or_default();
-        if self.lossy {
-            stamped = Order {
-                unjudged: stamped.judged + stamped.unjudged,
-                ..Order::default()
-            };
-        }
+        let of = self.of.get(&sub).copied().unwrap_or_default();
         let waiting = self.waiting.iter().filter(|w| w.sub == sub).count() as u64;
         Order {
-            judged: numbered.judged + stamped.judged,
-            out: numbered.out + stamped.out,
-            unjudged: stamped.unjudged + waiting,
-            lost: self.lossy && stamped.unjudged + waiting > 0,
+            unjudged: of.unjudged + waiting,
+            lost: self.lossy,
+            ..of
         }
     }
 }
@@ -307,38 +292,83 @@ mod tests {
             // The first take of it was judged in the sweep before.
             assert_eq!(b.of(1, 9), known(2, 0, 1), "{late}");
         }
+        // The first message is judged, then the stamp is sent again: what was
+        // judged stands, and the second message is not.
+        let mut b = OrderBook::default();
+        for stamp in [1, 2] {
+            b.observe(0, &event(EventKind::Publish, 1, stamp, 10), None);
+            b.observe(1, &event(EventKind::Take, 9, stamp, 11), None);
+        }
+        b.swept(12, 0);
+        assert_eq!(b.of(1, 9), known(2, 0, 0));
+        b.observe(0, &event(EventKind::Publish, 1, 1, 13), None);
+        b.observe(1, &event(EventKind::Take, 9, 1, 14), None);
+        b.swept(15, 0);
+        assert_eq!(b.of(1, 9), known(2, 0, 1));
+    }
+
+    #[test]
+    fn a_message_is_late_however_many_were_taken_since() {
+        let mut b = OrderBook::default();
+        for stamp in 1..=101 {
+            b.observe(0, &event(EventKind::Publish, 1, stamp, 5), None);
+        }
+        for stamp in (2..=101).chain([1]) {
+            b.observe(1, &event(EventKind::Take, 9, stamp, 10), None);
+        }
+        b.swept(11, 0);
+        assert_eq!(b.of(1, 9), known(101, 1, 0));
+    }
+
+    #[test]
+    fn a_writer_that_starts_again_and_again_is_forgotten() {
+        let mut b = OrderBook::default();
+        let mut takes = |gid32, seq| {
+            let tag = SampleTag {
+                status: Status::Identified,
+                gid32,
+                seq,
+            };
+            b.observe(1, &event(EventKind::Take, 9, 0, 2), Some(tag));
+            assert!(b.latest.len() <= SENDERS);
+            b.of(1, 9).out
+        };
+        for gid32 in 1..20_000 {
+            takes(gid32, 5);
+            // One that goes on is not.
+            assert_eq!(takes(0, gid32), 0);
+        }
+        assert_eq!(takes(0, 1), 1);
     }
 
     /// A lost publish could be a second one of a stamp.
     #[test]
     fn nothing_stamped_is_judged_once_events_were_lost() {
-        for by_ring in [false, true] {
-            let mut b = OrderBook::default();
-            for stamp in [1, 2] {
-                b.observe(0, &event(EventKind::Publish, 1, stamp, 5), None);
-            }
-            b.observe(1, &event(EventKind::Take, 9, 2, 10), None);
-            b.swept(11, 0);
-            assert_eq!(b.of(1, 9), known(1, 0, 0));
-            if by_ring {
-                b.observe(0, &event(EventKind::RingOverflowReport, 0, 0, 7), None);
-            }
-            b.observe(1, &event(EventKind::Take, 9, 1, 20), None);
-            b.swept(21, u64::from(!by_ring));
-            let lost = |judged| Order {
-                lost: true,
-                ..known(judged, 0, 2)
-            };
-            assert_eq!(b.of(1, 9), lost(0));
-            // A number still tells.
-            let tag = SampleTag {
-                status: Status::Identified,
-                gid32: 5,
-                seq: 1,
-            };
-            b.observe(1, &event(EventKind::Take, 9, 0, 22), Some(tag));
-            assert_eq!(b.of(1, 9), lost(1));
+        let mut b = OrderBook::default();
+        for stamp in 1..=4 {
+            b.observe(0, &event(EventKind::Publish, 1, stamp, 5), None);
         }
+        for stamp in [3, 2] {
+            b.observe(1, &event(EventKind::Take, 9, stamp, 10), None);
+        }
+        b.swept(11, 0);
+        assert_eq!(b.of(1, 9), known(2, 1, 0));
+        b.observe(1, &event(EventKind::Take, 9, 1, 20), None);
+        b.swept(21, 1);
+        // What was found before stands.
+        let lost = |judged| Order {
+            lost: true,
+            ..known(judged, 1, 1)
+        };
+        assert_eq!(b.of(1, 9), lost(2));
+        // A number still tells.
+        let tag = SampleTag {
+            status: Status::Identified,
+            gid32: 5,
+            seq: 1,
+        };
+        b.observe(1, &event(EventKind::Take, 9, 0, 22), Some(tag));
+        assert_eq!(b.of(1, 9), lost(3));
     }
 
     #[test]

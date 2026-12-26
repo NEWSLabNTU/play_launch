@@ -842,8 +842,8 @@ pub async fn run_interception_task(
                         monitor::Forwarded::Event(child_idx, event, tag) => {
                             count!(child_idx as usize, event, tag);
                         }
-                        monitor::Forwarded::Swept { began_ns, uncounted } => {
-                            endpoints.order.swept(began_ns, uncounted);
+                        monitor::Forwarded::Swept { began_ns, lost } => {
+                            endpoints.order.swept(began_ns, lost);
                         }
                     }
                 }
@@ -908,11 +908,8 @@ pub async fn run_interception_task(
             Ok(monitor::Forwarded::Event(child_idx, event, tag)) => {
                 count!(child_idx as usize, event, tag)
             }
-            Ok(monitor::Forwarded::Swept {
-                began_ns,
-                uncounted,
-            }) => {
-                endpoints.order.swept(began_ns, uncounted);
+            Ok(monitor::Forwarded::Swept { began_ns, lost }) => {
+                endpoints.order.swept(began_ns, lost);
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {
                 tokio::time::sleep(tokio::time::Duration::from_millis(1)).await;

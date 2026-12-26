@@ -23,10 +23,12 @@
 //! from multiple producers or multiple consumers is undefined behavior. If you
 //! need multi-producer access, wrap `Producer` in a `Mutex`.
 
-use std::io;
-use std::marker::PhantomData;
-use std::os::fd::RawFd;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    io,
+    marker::PhantomData,
+    os::fd::RawFd,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -41,6 +43,7 @@ const HEADER_SIZE: usize = 128;
 
 // Field offsets within the header (all u64-aligned).
 const WRITE_IDX_OFF: usize = 0;
+const LOST_OFF: usize = 8;
 #[allow(dead_code)]
 const READ_IDX_OFF: usize = 64;
 const CAPACITY_OFF: usize = 72;
@@ -75,7 +78,8 @@ impl std::error::Error for Full {}
 ///
 /// ```text
 /// Offset  0: write_idx (AtomicU64)    -- producer writes, consumer reads
-/// Offset  8: [padding 56 bytes]
+/// Offset  8: lost      (AtomicU64)    -- items that found the ring full
+/// Offset 16: [padding 48 bytes]
 /// Offset 64: read_idx  (AtomicU64)    -- consumer writes, producer reads
 /// Offset 72: capacity  (u64)          -- immutable after creation
 /// Offset 80: element_size (u64)       -- immutable after creation
@@ -87,7 +91,8 @@ impl std::error::Error for Full {}
 struct RingHeader {
     // -- Cache line 0 (written by producer) --
     write_idx: AtomicU64,
-    _pad0: [u8; 56],
+    lost: AtomicU64,
+    _pad0: [u8; 48],
     // -- Cache line 1 (written by consumer, metadata read-only) --
     read_idx: AtomicU64,
     capacity: u64,
@@ -320,8 +325,9 @@ impl<T: Copy> Producer<T> {
 
     /// Push an item into the ring buffer.
     ///
-    /// Returns `Err(Full)` if the ring is full. The caller should drop the
-    /// event (best-effort semantics).
+    /// Returns `Err(Full)` if the ring is full, and counts the item as lost
+    /// ([`Consumer::lost`]). The caller should drop the event (best-effort
+    /// semantics).
     pub fn push(&mut self, item: &T) -> Result<(), Full> {
         let w = self.write_idx().load(Ordering::Relaxed);
 
@@ -330,6 +336,7 @@ impl<T: Copy> Producer<T> {
             // Re-read actual read_idx (crosses cache line)
             self.cached_read = self.read_idx().load(Ordering::Acquire);
             if w.wrapping_sub(self.cached_read) >= self.capacity {
+                self.lost().fetch_add(1, Ordering::Release);
                 return Err(Full);
             }
         }
@@ -351,6 +358,11 @@ impl<T: Copy> Producer<T> {
     /// Number of slots in the ring buffer.
     pub fn capacity(&self) -> usize {
         self.capacity as usize
+    }
+
+    #[inline]
+    fn lost(&self) -> &AtomicU64 {
+        unsafe { &*(self.base.add(LOST_OFF) as *const AtomicU64) }
     }
 
     #[inline]
@@ -431,6 +443,12 @@ impl<T: Copy> Consumer<T> {
         self.cached_write = self.write_idx().load(Ordering::Acquire);
         let r = self.read_idx().load(Ordering::Relaxed);
         self.cached_write.wrapping_sub(r) as usize
+    }
+
+    /// Items the producer could not put in so far, those before this call
+    /// included.
+    pub fn lost(&self) -> u64 {
+        unsafe { &*(self.base.add(LOST_OFF) as *const AtomicU64) }.load(Ordering::Acquire)
     }
 
     /// Whether the ring holds no item now.
@@ -604,8 +622,12 @@ mod tests {
             producer.push(&i).unwrap();
         }
 
-        // Next push should fail
+        // Next push should fail, and the consumer sees that it did, though
+        // nothing more is pushed.
+        let mut consumer = unsafe { Consumer::<u64>::from_raw_fd(shm_fd) }.unwrap();
+        assert_eq!(consumer.lost(), 0);
         assert_eq!(producer.push(&99), Err(Full));
+        assert_eq!((consumer.lost(), consumer.len()), (1, 4));
 
         unsafe {
             libc::close(shm_fd);

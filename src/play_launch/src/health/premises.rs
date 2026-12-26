@@ -358,6 +358,12 @@ fn message_order(rows: &[CallbackUse], expected: Option<&[String]>) -> Premise {
         );
     }
     let judged: u64 = rows.iter().map(|r| r.order_judged).sum();
+    if judged == 0 {
+        return make(
+            Status::Unknown,
+            "no message of a real-time callback was judged".to_string(),
+        );
+    }
     let left: u64 = rows.iter().map(|r| r.order_unjudged).sum();
     make(
         Status::Held,
@@ -460,7 +466,14 @@ mod tests {
             &[],
             1,
             Some(&host("6.8.0-rt", -1)),
-            &[row("/lidar", 10, Some(0))],
+            &[
+                row("/lidar", 10, Some(0)),
+                CallbackUse {
+                    callback: "message on /scan".into(),
+                    order_judged: 10,
+                    ..row("/lidar", 10, Some(0))
+                },
+            ],
             Some(&nodes),
         );
         assert!(ok.iter().all(|p| p.status == Status::Held), "{ok:?}");
@@ -532,6 +545,9 @@ mod tests {
             assert_eq!(status(&p, "message_order"), want, "{row:?}");
             assert_eq!(status(&p, "suspension"), Status::Held);
         }
+        // Timers only.
+        let p = judge(&[], 1, None, &[row("/lidar", 10, Some(0))], Some(&nodes));
+        assert_eq!(status(&p, "message_order"), Status::Unknown);
 
         // A process that lost its schedule.
         let lost = Finding {

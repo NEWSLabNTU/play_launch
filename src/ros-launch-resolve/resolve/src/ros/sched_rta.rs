@@ -2390,7 +2390,7 @@ impl Responses {
                     .collect();
                 if not_held.is_empty() && missing.is_empty() {
                     self.backed_by = Some(format!(
-                        "every premise a run can show held on {window}; the proved bounds are \
+                        "every premise of the proofs that a run can show held on {window}; the proved bounds are \
                          backed for that run only"
                     ));
                     None

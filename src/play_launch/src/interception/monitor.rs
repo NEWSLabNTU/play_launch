@@ -340,8 +340,9 @@ pub enum Forwarded {
     /// One event of a child's ring, with its sample id where it has one.
     Event(u32, InterceptionEvent, Option<super::sample::SampleTag>),
     /// Every ring was read since `began_ns`, so whatever happened before it is
-    /// in the queue ahead of this, but for `uncounted` events that did not fit.
-    Swept { began_ns: u64, uncounted: u64 },
+    /// in the queue ahead of this, but for the run's `lost` events: those that
+    /// found their ring full, and those that did not fit in this queue.
+    Swept { began_ns: u64, lost: u64 },
 }
 
 /// What the thread hands back when it stops.
@@ -444,6 +445,11 @@ impl Monitor {
                 let _ = self.to.send(Forwarded::Event(child as u32, event, tag));
             }
         }
+        // Whatever a child lost since the last sweep.
+        let _ = self.to.send(Forwarded::Swept {
+            began_ns: 0,
+            lost: self.lost(),
+        });
         // Everything is read: judge what the run's end decides (#81).
         if let Some(re) = self.engine.as_mut() {
             re.finish(monotonic_now_ns());
@@ -485,6 +491,12 @@ impl Monitor {
         if let Ok(mut shared) = self.shared.progress.try_lock() {
             shared.clone_from(&self.progress);
         }
+    }
+
+    /// Events of the run so far that the ordinary task never gets.
+    fn lost(&self) -> u64 {
+        let rings = self.consumers.iter().map(|c| c.consumer.lost());
+        rings.sum::<u64>() + self.progress.uncounted
     }
 
     /// Read every ring once, going on where the last period stopped. False
@@ -539,7 +551,7 @@ impl Monitor {
         // Where this does not fit, the next sweep's says as much.
         let _ = self.to.try_send(Forwarded::Swept {
             began_ns: began,
-            uncounted: self.progress.uncounted,
+            lost: self.lost(),
         });
         // Silence is judged only once every ring was read, and only up to the
         // time that began: an event later than that can still be unread.
@@ -652,6 +664,18 @@ mod tests {
         assert!(m.progress.delay.max_ms().unwrap() >= 20.0);
         let judged_to = m.progress.judged_to_ns;
         assert!(judged_to > began && judged_to < monotonic_now_ns() - 20_000_000);
+
+        // The ring holds 1024. What finds it full is told by the next sweep,
+        // though the child reports nothing.
+        for _ in 0..1027 {
+            let _ = p[0].push(&event());
+        }
+        assert!(m.sweep(|| false));
+        let last = events.try_iter().last();
+        assert!(
+            matches!(last, Some(Forwarded::Swept { lost: 3, .. })),
+            "{last:?}"
+        );
     }
 
     /// The thread judges the end of the run after its last drain (#81).

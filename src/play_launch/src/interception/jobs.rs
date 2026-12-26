@@ -108,7 +108,7 @@ pub struct CallbackUse {
     /// published twice or by nobody play_launch sees, or the run ended first.
     #[serde(skip_serializing_if = "is_zero")]
     pub order_unjudged: u64,
-    /// Events of the run were lost, so none of its stamped messages is judged.
+    /// Events of the run were lost, so its takes and publishes are not all known.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub order_lost: bool,
     /// The longest of those: elapsed and CPU time; `None` with `blocked`.
