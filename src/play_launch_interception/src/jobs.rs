@@ -197,14 +197,21 @@ pub(crate) unsafe fn before_wait(wait_set: *const c_void) {
             SHARED.store(true, Relaxed);
         }
     }
-    let cpu_ns = if OPEN.with(|o| o.borrow().is_some()) {
+    let ran = OPEN.with(|o| o.borrow().is_some());
+    let cpu_ns = if ran {
         let now = Reading::now();
         close(sink, &now);
         now.cpu_ns
     } else {
         thread_cpu_ns()
     };
-    WAITED_FROM.with(|w| w.set(Some(cpu_ns)));
+    // A callback's start takes the last wait's; one still here ended with none.
+    if let Some(from) = WAITED_FROM.with(|w| w.replace(Some(cpu_ns)))
+        && !ran
+    {
+        let event = empty_wake(cpu_ns.saturating_sub(from));
+        crate::drop_counter::push_or_count(&mut sink.lock(), &event);
+    }
 }
 
 /// Adds the handles `wait_set` holds to [`WAITED`], unless this thread's
@@ -239,6 +246,21 @@ fn close(sink: &Sink, now: &Reading) {
     };
     let event = job_event(&open, now, SHARED.load(Relaxed));
     crate::drop_counter::push_or_count(&mut sink.lock(), &event);
+}
+
+fn empty_wake(cpu_ns: u64) -> InterceptionEvent {
+    InterceptionEvent {
+        kind: EventKind::EmptyWake,
+        _pad: [0; 3],
+        topic_hash: 0,
+        stamp_sec: 0,
+        stamp_nanosec: 0,
+        handle: 0,
+        monotonic_ns: monotonic_ns(),
+        cpu_ns,
+        tid: tid(),
+        payload_bytes: 0,
+    }
 }
 
 fn job_event(open: &Open, end: &Reading, shared: bool) -> InterceptionEvent {
@@ -324,10 +346,24 @@ mod tests {
         before_callback(Trigger::Message, executor_sub.0, || 0);
         // SAFETY: as above.
         unsafe { before_wait(ws) };
+        // It wakes up for nothing, then for a message whose take fails, and
+        // waits again after each; the wait it is in at the end is not over.
+        let before = thread_cpu_ns();
+        while thread_cpu_ns() < before + 1_000_000 {}
+        // SAFETY: as above.
+        unsafe { before_wait(ws) };
+        before_callback(Trigger::Message, executor_sub.0, || 1);
+        // SAFETY: as above.
+        unsafe { before_wait(ws) };
 
-        let jobs: Vec<_> = std::iter::from_fn(|| ring.pop())
-            .filter(|e| e.kind == EventKind::JobEnd)
+        let all: Vec<_> = std::iter::from_fn(|| ring.pop()).collect();
+        let empty: Vec<_> = all
+            .iter()
+            .filter(|e| e.kind == EventKind::EmptyWake)
             .collect();
+        assert_eq!(empty.len(), 2, "{empty:?}");
+        assert!(empty[0].cpu_ns >= 1_000_000, "{empty:?}");
+        let jobs: Vec<_> = all.iter().filter(|e| e.kind == EventKind::JobEnd).collect();
         assert_eq!(jobs.len(), 2, "{jobs:?}");
         let (timer_job, message_job) = (&jobs[0], &jobs[1]);
         assert_eq!(timer_job._pad[0], Trigger::Timer as u8);

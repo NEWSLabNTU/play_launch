@@ -244,6 +244,13 @@ a run:
   sleep and waking. What it costs when the next callback is already waiting was seen once
   (81 us, ten nodes). They also hold a part of the interceptor's own work.
 
+**A wake-up that runs no callback** is in no budget and in no response time, and since #280
+each run counts them (2026-12-26, [output](../reports/rt-laptop/data/empty-wakes.txt)). In
+60 s of `just bound` none occurred, in 29,694 callbacks of seven processes with rclcpp's
+executor, start-up included. To show that the count works, a rclpy node was made to wake up
+every 50 ms: 388 such wake-ups in 20 s, for 104 us of CPU time on average and 228 us at
+most. So one costs about as much as a callback that does nothing.
+
 ## 6. The middleware
 
 ### Its threads
@@ -594,6 +601,7 @@ Each of these went wrong here once.
 | `UDPv4` with several receivers of large messages | not measured; section 6 |
 | Whether play_launch's own node takes a real-time node's shared-memory locks | not measured; section 6 |
 | Brake's longest response in a partition | section 4 |
+| Wake-ups that run no callback, with subscriptions added and removed or services called | none in 60 s of `just bound`; section 5, #280 |
 | An executor's work between callbacks when the next one is already waiting, with many subscriptions, and without the interceptor | not measured; section 5, #280 |
 | How long an executor takes from reading the clock to its sleep | not measured alone; the 88 us of section 5 hold it |
 | The NVIDIA driver, SMT on, 6.12 or later (fair server), reservations inside a partition | not measured |

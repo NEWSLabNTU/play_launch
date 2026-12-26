@@ -50,13 +50,16 @@ const MS: f64 = 1e6;
 const PROVED_NOTE: &str = "  Proved: the row names ros-contract's theorem answer_sound, and the plan \
     meets its premises. The premises of a run (no callback suspends or yields partway through, \
     priorities as planned, no throttling engaged) are checked while it runs (Health). That the \
-    stated costs include the executor's own work is not checked.\n";
+    stated costs include the executor's own work, and that it wakes up only for a callback, is \
+    not checked.\n";
 
 /// What every bound assumes: an executor, rclcpp's or
 /// play_launch's, works between two callbacks: it rebuilds its wait set, waits
 /// and picks the next. A budget from `measure` holds this for the container it
 /// was measured in; nothing checks a budget written by hand.
-const GIVEN: &str = "given that the stated costs include the executor's work between callbacks";
+/// Nor does a cost hold a wake-up that runs no callback (#280).
+const GIVEN: &str = "given that the stated costs include the executor's work between callbacks and \
+                     that it wakes up only for a callback";
 
 /// Where `check` finds ros-contract's Lean checker, `rta-check`, or why it did not.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2779,7 +2782,8 @@ impl Responses {
         }
         out.push_str(&format!(
             "  Taken as given: callbacks do not block, a node runs one executor thread and publishes \
-             once per run, and it has no callback the contract does not state. The stated costs \
+             once per run, and it has no callback the contract does not state. Its executor wakes \
+             up only for a callback. The stated costs \
              include the whole callback and the executor's own work until the next one. A budget \
              from `play_launch measure` holds that for the container it was measured in; one \
              written by hand, or measured before 0.47, has to. {} \

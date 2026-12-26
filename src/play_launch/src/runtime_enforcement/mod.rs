@@ -1008,6 +1008,7 @@ impl RuleEngine {
                 | EventKind::LifecycleTransition
                 | EventKind::FieldValue
                 | EventKind::JobEnd
+                | EventKind::EmptyWake
                 | EventKind::LockHolds
                 | EventKind::LockSite
         ) {
@@ -1460,6 +1461,7 @@ impl RuleEngine {
             | EventKind::LifecycleTransition
             | EventKind::FieldValue
             | EventKind::JobEnd
+            | EventKind::EmptyWake
             | EventKind::LockHolds
             | EventKind::LockSite
             | EventKind::FirstSpin

@@ -1,0 +1,42 @@
+Wake-ups that run no callback (play_launch #280). 2026-12-26, the laptop of
+docs/research/linux-rt-study.md, 6.8.1-1069-realtime, tuned, no isolcpus. Jazzy, Fast DDS on
+UDPv4. From `interception/callbacks.json`; all nodes SCHED_FIFO. Start-up is in the counts.
+
+1. `just bound` in examples/rt_av_demo, 60 s, rclcpp's executor, on CPU 4 (quiet) and CPU 6 (busy).
+   No process has a row for such a wake-up: none occurred.
+   (The run ended with an error in its last step, the comparison with the analysis. The
+   recordings are complete.)
+quiet
+  /safety/brake   message on /parameter_events       runs     9  cpu mean     12.8 max     76.4  cost max    116.3 us
+  /safety/brake   message on /safety/obstacles       runs  2953  cpu mean   3015.8 max   3075.1  cost max   3093.9 us
+  /safety/brake   timer                              runs  5916  cpu mean      3.5 max     18.4  cost max     77.1 us
+  /safety/detect  message on /parameter_events       runs    12  cpu mean     10.4 max     72.6  cost max    109.4 us
+  /safety/detect  message on /safety/scan            runs  2957  cpu mean   8030.4 max   8085.1  cost max   8121.8 us
+  /safety/lidar   message on /parameter_events       runs    12  cpu mean     10.4 max     74.8  cost max    119.1 us
+  /safety/lidar   timer                              runs  2968  cpu mean   2021.6 max   2051.2  cost max   2119.5 us
+busy
+  /other/other    message on /parameter_events       runs     8  cpu mean     13.3 max     73.1  cost max    111.1 us
+  /other/other    timer                              runs   160  cpu mean  20033.3 max  20074.5  cost max  20194.4 us
+  /safety/brake   message on /parameter_events       runs     9  cpu mean     12.6 max     74.3  cost max    114.4 us
+  /safety/brake   message on /safety/obstacles       runs  2967  cpu mean   3016.6 max   3093.6  cost max   3116.3 us
+  /safety/brake   timer                              runs  5757  cpu mean      4.2 max     24.3  cost max     94.6 us
+  /safety/detect  message on /parameter_events       runs    12  cpu mean     10.7 max     75.6  cost max    113.4 us
+  /safety/detect  message on /safety/scan            runs  2967  cpu mean   8031.3 max   8122.4  cost max   8165.8 us
+  /safety/lidar   message on /parameter_events       runs    12  cpu mean     10.9 max     79.1  cost max    119.5 us
+  /safety/lidar   timer                              runs  2975  cpu mean   2024.0 max   2082.3  cost max   2123.2 us
+
+2. The counter's own test: a rclpy node with one 2 Hz timer that calls spin_once with a timeout of
+   50 ms, so that most of its waits end with nothing to run. 20 s, FIFO 20 on CPU 6.
+  /ew  no callback (the executor woke up and waited again)  runs   388  cpu mean    103.9 max    228.1  cost max    228.1 us
+  /ew  timer                                                runs    38  cpu mean     70.9 max     97.6  cost max    198.4 us
+
+#!/usr/bin/python3
+# A node whose executor wakes every 50 ms with nothing to run, 1 timer at 2 Hz.
+import rclpy
+from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
+rclpy.init(); n=Node('ew'); n.create_timer(0.5, lambda: None)
+x=SingleThreadedExecutor(); x.add_node(n)
+try:
+    while rclpy.ok(): x.spin_once(timeout_sec=0.05)
+except (KeyboardInterrupt, ExternalShutdownException): pass
