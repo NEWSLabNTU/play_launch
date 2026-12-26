@@ -10253,7 +10253,10 @@ mod tests {
             let Some(want_ms) = case.breach_ms else {
                 continue;
             };
-            let tag = format!("dd{i}");
+            // The cadence in the tag: the point-3 test and its negative
+            // control run this in parallel, and `trace_engine` keys its work
+            // dir by tag and pid.
+            let tag = format!("dd{cadence}_{i}");
             let (rule, played) = match &case.check {
                 TraceCheck::Outage(t) => (
                     "outage-runtime",
