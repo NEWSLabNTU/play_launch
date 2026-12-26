@@ -797,6 +797,16 @@ impl Host {
         )]
     }
 
+    /// The CPU time of the middleware's own threads on one real-time CPU.
+    pub fn middleware_load(&self) -> Load {
+        load(
+            "the middleware's threads",
+            &self.terms.middleware_threads,
+            "CPU time of the middleware's own threads, which have their node's priority: \
+             `terms.middleware_threads`",
+        )
+    }
+
     /// Whether the kernel has a deadline server for ordinary work on each CPU
     /// (6.12 and later).
     pub fn has_fair_server(&self) -> bool {
@@ -806,12 +816,7 @@ impl Host {
     /// What delays every thread again and again, except the throttle.
     pub fn loads(&self) -> Vec<Load> {
         let mut out = self.interrupt_loads();
-        out.push(load(
-            "the middleware's threads",
-            &self.terms.middleware_threads,
-            "CPU time of the middleware's own threads, which have their node's priority: \
-             `terms.middleware_threads`",
-        ));
+        out.push(self.middleware_load());
         if self.has_fair_server() {
             let (cost, period) = FAIR_SERVER;
             out.push(Load {

@@ -79,10 +79,29 @@
 //! test pays for it with `n * largest density * late / L`: that much more work
 //! can be left at the start of the window, for each of the `n` reservations.
 //!
+//! **A message for a reserved thread** ([`hand_over`], #263). Only a node's
+//! first thread is reserved. The middleware's thread that receives its messages
+//! has a fixed priority, below every reservation, so the message waits first.
+//! While it waits, at each instant either
+//!
+//! - some CPU serves an interrupt: at most `m * I(L)` of a window `L`;
+//! - or a middleware thread runs, this message's own handling included: at
+//!   most `m * M(L)`, with `M(L)` what they take of one CPU;
+//! - or all `m` CPUs run other work above the receiving thread, `S(L)` in all:
+//!   at most `S(L) / m`.
+//!
+//! So the hand-over ends within the least `L` with
+//!
+//! ```text
+//! L = late + m * I(L) + m * M(L) + S(L) / m
+//! ```
+//!
+//! and is a release delay of the reservation, which adds its own wake-up.
+//!
 //! Missing is not zero here either: a fact left out gives
 //! [`Outcome::Unbounded`] naming it.
 
-use crate::{Arrival, Fact, HORIZON, Load, Ns, Outcome};
+use crate::{Arrival, Fact, HORIZON, Load, Ns, Outcome, least_demand};
 use serde::Serialize;
 
 /// What every bound of [`global_fp`] rests on.
@@ -294,6 +313,73 @@ fn dedup(mut v: Vec<String>) -> Vec<String> {
     v.sort();
     v.dedup();
     v
+}
+
+/// The longest from a message's arrival until a middleware thread has handed
+/// it to its node's reserved thread, in a partition of `cpus` CPUs.
+///
+/// `interrupts` and `middleware` are what each CPU can spend on them, `above`
+/// what the whole partition can on other work above the receiving thread,
+/// `late` how long after the arrival the kernel can start that thread.
+/// `Err`: what is missing.
+pub fn hand_over(
+    cpus: u32,
+    interrupts: &[Load],
+    middleware: &[Load],
+    above: &[Load],
+    late: Ns,
+) -> Result<Ns, Vec<String>> {
+    type Work = Vec<Vec<(Ns, Arrival)>>;
+    let mut missing = Vec::new();
+    let mut known = |loads: &[Load]| -> Work {
+        loads
+            .iter()
+            .filter_map(|l| match &l.work {
+                Fact::Known(w) => Some(std::iter::once(*w).chain(l.also.iter().copied()).collect()),
+                Fact::Missing(what) => {
+                    missing.push(what.clone());
+                    None
+                }
+            })
+            .collect()
+    };
+    let (interrupts, middleware, above) = (known(interrupts), known(middleware), known(above));
+    if cpus == 0 {
+        missing.push("the CPUs of the reservation partition".to_string());
+    }
+    if !missing.is_empty() {
+        return Err(dedup(missing));
+    }
+    let too_much = || {
+        vec![
+            "room for the middleware's receiving threads below the reservations: the work above \
+             them can fill the partition"
+                .to_string(),
+        ]
+    };
+    let work = |loads: &Work, window: Ns| -> Option<Ns> {
+        loads
+            .iter()
+            .map(|pairs| least_demand(pairs, window))
+            .try_fold(0, |sum: Ns, d| sum.checked_add(d?))
+    };
+    let m = Ns::from(cpus);
+    let mut window = 1;
+    loop {
+        let next = (|| {
+            let each = work(&interrupts, window)?.checked_add(work(&middleware, window)?)?;
+            late.checked_add(m.checked_mul(each)?)?
+                .checked_add(work(&above, window)?.div_ceil(m))
+        })()
+        .ok_or_else(too_much)?;
+        if next <= window {
+            return Ok(next);
+        }
+        if next > HORIZON {
+            return Err(too_much());
+        }
+        window = next;
+    }
 }
 
 /// The largest share of a window of at least `shortest` that work with these
@@ -713,5 +799,28 @@ mod tests {
         // CPU, and more does not.
         assert_eq!(on(20, 0, 0, 10), Some(10));
         assert_eq!(on(20, 0, 0, 11), None);
+    }
+
+    /// #263: 2 of handling behind a reservation of 5 in 20 (jitter 15).
+    #[test]
+    fn a_message_is_handed_over_below_the_reservations() {
+        let load = |cost, period, jitter| interrupts(&[(cost, period, jitter)]);
+        let on = |cpus, irq: &[Load], above: &[Load], late| {
+            hand_over(cpus, irq, &[load(2, 100, 0)], above, late)
+        };
+        assert_eq!(on(1, &[], &[], 0), Ok(2));
+        // One budget and the next, back to back: 2 + 2 x 5.
+        let res = [load(5, 20, 15)];
+        assert_eq!(on(1, &[], &res, 0), Ok(12));
+        assert_eq!(on(1, &[], &res, 1), Ok(13));
+        assert_eq!(on(1, &[load(1, 50, 0)], &res, 0), Ok(13));
+        // On two CPUs the reservations share out, and what each CPU spends
+        // counts twice: 2 x 2 + 10 / 2, then 2 x (2 + 1) + 5.
+        assert_eq!(on(2, &[], &res, 0), Ok(9));
+        assert_eq!(on(2, &[load(1, 50, 0)], &res, 0), Ok(11));
+        assert!(on(1, &[], &[load(20, 20, 0)], 0).is_err());
+        let mut unknown = load(1, 10, 0);
+        unknown.work = Fact::Missing("its cost".into());
+        assert_eq!(on(1, &[], &[unknown], 0), Err(vec!["its cost".to_string()]));
     }
 }
