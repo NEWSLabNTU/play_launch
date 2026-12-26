@@ -1453,7 +1453,18 @@ pub(crate) async fn play(
                         mark(&mut ctx.node_context.cmdline.env);
                     }
                 }
-                jobs::expect(expected);
+                // What a run publishes there releases one of them (#393).
+                let topics = system_model.structure.topics.iter();
+                let releasing = topics
+                    .filter(|(_, t)| {
+                        t.subscribers.iter().any(|r| {
+                            r.rsplit_once('/')
+                                .is_some_and(|(node, _)| expected.contains_key(node))
+                        })
+                    })
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                jobs::expect(expected, releasing);
             }
             let host = host_model::probe();
             let weak = host.weaknesses(plan.real_time_cpus().as_ref(), lock.is_ok());

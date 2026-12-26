@@ -1588,6 +1588,127 @@ fn a_real_time_callback_that_blocks_or_overruns_is_reported() {
     let _ = proc.try_wait();
 }
 
+/// #393: a real-time callback that publishes twice in a run on a topic another
+/// real-time node reads is reported by name. One that publishes once is not, nor
+/// one that publishes twice where nothing real-time reads.
+#[test]
+fn a_real_time_callback_that_publishes_twice_in_a_run_is_reported() {
+    let env = fixtures::install_env();
+    let work = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        work.path().join("n.py"),
+        "import sys, rclpy\nfrom std_msgs.msg import String\nrclpy.init()\n\
+         n = rclpy.create_node('n')\n\
+         a, b = (n.create_publisher(String, '~/output/' + x, 9) for x in 'ab')\n\
+         subs = [n.create_subscription(String, '~/input/' + x, lambda m: None, 9) for x in 'cd']\n\
+         def tick():\n    a.publish(String())\n    b.publish(String())\n    \
+         if n.get_name() == 'twice': a.publish(String())\n    \
+         else: b.publish(String())\n\
+         n.create_timer(0.1, tick)\nrclpy.spin(n)\n",
+    )
+    .unwrap();
+    let prefix = format!("python3 {}", work.path().join("n.py").display());
+    let node = |name: &str, remaps: &[(&str, &str)]| {
+        let remaps: String = remaps
+            .iter()
+            .map(|(from, to)| format!("<remap from=\"~/{from}\" to=\"{to}\"/>"))
+            .collect();
+        format!(
+            "<node pkg=\"demo_nodes_cpp\" exec=\"talker\" name=\"{name}\" \
+             launch-prefix=\"{prefix}\">{remaps}</node>"
+        )
+    };
+    let launch = work.path().join("sends.launch.xml");
+    // Nothing real-time reads `/unread`, which `once` publishes twice on.
+    std::fs::write(
+        &launch,
+        format!(
+            "<launch>{}{}</launch>",
+            node("twice", &[("output/a", "/x"), ("input/c", "/y")]),
+            node(
+                "once",
+                &[
+                    ("output/a", "/y"),
+                    ("output/b", "/unread"),
+                    ("input/c", "/x")
+                ]
+            )
+        ),
+    )
+    .unwrap();
+    let sched = work.path().join("sends.system.posix.yaml");
+    let on = format!("sched_class: SCHED_FIFO, core: {}", first_cpu());
+    std::fs::write(
+        &sched,
+        format!(
+            "target: posix\npriority_assignment: manual\noverrides:\n  \
+             twice: {{ {on}, priority: 20 }}\n  once: {{ {on}, priority: 21 }}\n"
+        ),
+    )
+    .unwrap();
+    let mut cmd = fixtures::play_launch_cmd(&env);
+    cmd.current_dir(work.path())
+        .args(["launch", "--disable-web-ui", "--sched-apply", "warn"])
+        .args(["--interception", "on", "--sched"])
+        .env(
+            "PLAY_LAUNCH_INTERCEPTION_SO",
+            fixtures::repo_root()
+                .join("src/play_launch_interception/target/release/libplay_launch_interception.so"),
+        )
+        .arg(&sched)
+        .arg(&launch)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut proc = ManagedProcess::spawn(&mut cmd).expect("spawn play_launch");
+    let log = work.path().join("play_log/latest");
+    let journal = || std::fs::read_to_string(log.join("health.jsonl")).unwrap_or_default();
+    let start = std::time::Instant::now();
+    while !(journal().contains("rt_sent_several:/twice")
+        && journal().contains("premise_failed:single_publish"))
+    {
+        assert!(
+            start.elapsed().as_secs() < 30,
+            "never reported: {}",
+            journal()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(
+        !journal().contains("rt_sent_several:/once"),
+        "{}",
+        journal()
+    );
+    // SAFETY: signals the play_launch this test started.
+    unsafe { libc::kill(proc.id() as i32, libc::SIGINT) };
+    let table = log.join("interception/callbacks.json");
+    while !table.exists() {
+        assert!(
+            start.elapsed().as_secs() < 45,
+            "callbacks.json never written"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(&std::fs::read_to_string(&table).unwrap()).unwrap();
+    let several: Vec<_> = rows
+        .iter()
+        .filter(|r| r.get("sent_several").is_some())
+        .collect();
+    let [row] = several.as_slice() else {
+        panic!("{several:#?}")
+    };
+    assert_eq!(row["node"], "/twice");
+    assert_eq!(row["callback"], "timer");
+    let [sent] = row["sent_several"].as_array().unwrap().as_slice() else {
+        panic!("{row:#}")
+    };
+    assert_eq!((&sent["topic"], &sent["most"]), (&"/x".into(), &2.into()));
+    assert_eq!(sent["runs"], row["runs"]);
+    let _ = proc.try_wait();
+}
+
 /// `interception.locks` with no real-time node to measure says so: a
 /// configured measurement is never dropped in silence (#223).
 #[test]

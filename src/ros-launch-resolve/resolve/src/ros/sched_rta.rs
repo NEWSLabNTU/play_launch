@@ -49,7 +49,7 @@ const MS: f64 = 1e6;
 /// What "proved" rests on beyond the plan, at the end of the table.
 const PROVED_NOTE: &str = "  Proved: the row names ros-contract's theorem answer_sound, and the plan \
     meets its premises. The premises of a run (no callback suspends or yields partway through, \
-    priorities as planned, no throttling engaged) are checked while it runs (Health). That the \
+    priorities as planned, no throttling engaged, at most one message on a topic in a run) are checked while it runs (Health). That the \
     stated costs include the executor's own work, and that it wakes up only for a callback, is \
     not checked.\n";
 
@@ -328,6 +328,9 @@ pub enum ShareVerdict {
     /// whether anything keeps a share for best-effort threads is unknown.
     Unread,
 }
+
+/// The premises only a run can show, by their names in `premises.json`.
+const RUN_PREMISES: [&str; 4] = ["priorities", "throttling", "suspension", "single_publish"];
 
 /// `premises.json` of a run (play_launch's `health::premises`, format 1).
 #[derive(Debug, serde::Deserialize)]
@@ -2371,7 +2374,7 @@ impl Responses {
                     .filter(|q| q.status != "held")
                     .map(|q| format!("{} {} ({})", q.premise, q.status, q.detail))
                     .collect();
-                let missing: Vec<&str> = ["priorities", "throttling", "suspension"]
+                let missing: Vec<&str> = RUN_PREMISES
                     .into_iter()
                     .filter(|n| !p.premises.iter().any(|q| q.premise == *n))
                     .collect();
@@ -4358,14 +4361,15 @@ topics:
             r
         };
         let run = tempfile::tempdir().unwrap();
-        let write = |suspension: &str| {
+        let write = |suspension: &str, last: &str| {
             std::fs::write(
                 run.path().join("premises.json"),
                 format!(
                     r#"{{"format":1,"run":{{"start_unix_ms":1798000000000,"end_unix_ms":1798000600000}},
                     "premises":[{{"premise":"priorities","status":"held","detail":"d"}},
                     {{"premise":"throttling","status":"held","detail":"d"}},
-                    {{"premise":"suspension","status":"{suspension}","detail":"lidar timer blocked"}}]}}"#
+                    {{"premise":"suspension","status":"{suspension}","detail":"lidar timer blocked"}},
+                    {{"premise":"{last}","status":"held","detail":"d"}}]}}"#
                 ),
             )
             .unwrap();
@@ -4380,7 +4384,7 @@ topics:
         }
 
         // Every premise held: proved, for that run's window.
-        write("held");
+        write("held", "single_publish");
         let mut r = proved();
         r.against_run(run.path());
         assert_eq!(kind(&r, "/lidar"), Kind::Proved { row: "R1" });
@@ -4390,7 +4394,7 @@ topics:
 
         // Failed, and unknown, each lower it, naming the premise.
         for status in ["failed", "unknown"] {
-            write(status);
+            write(status, "single_publish");
             let mut r = proved();
             r.against_run(run.path());
             match kind(&r, "/lidar") {
@@ -4400,6 +4404,17 @@ topics:
                 k => panic!("{status}: {k:?}"),
             }
             assert!(r.backed_by.is_none());
+        }
+
+        // A run recorded before a premise was read does not back the bound.
+        write("held", "another");
+        let mut r = proved();
+        r.against_run(run.path());
+        match kind(&r, "/lidar") {
+            Kind::Bounded { why, .. } => {
+                assert!(why.contains("single_publish not recorded"), "{why}")
+            }
+            k => panic!("{k:?}"),
         }
     }
 

@@ -143,9 +143,10 @@ pub fn premises(
         ),
         p(
             "a run of a callback publishes at most one message on a topic",
-            Backing::Assumed,
-            "the analysis releases a subscriber once for each run of what publishes to it. A \
-             callback that publishes twice in a run releases it twice, and nothing counts that"
+            Backing::Monitored,
+            "the analysis releases a subscriber once for each run of what publishes to it. With \
+             interception on, a real-time callback that publishes more in a run is reported; not \
+             seen are messages from another thread and those inside one process"
                 .into(),
         ),
         p(

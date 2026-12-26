@@ -317,7 +317,7 @@ impl EndpointTracker {
     }
 
     pub(super) fn publish_jobs(&self, members: &[String], topics: &HashMap<u64, String>) {
-        self.with_job_names(members, topics, |of| self.jobs.publish(of));
+        self.with_job_names(members, topics, |of| self.jobs.publish(of, topics));
     }
 
     pub(super) fn write_jobs(
@@ -326,11 +326,14 @@ impl EndpointTracker {
         members: &[String],
         topics: &HashMap<u64, String>,
     ) -> eyre::Result<()> {
-        self.with_job_names(members, topics, |of| self.jobs.write(dir, of))
+        self.with_job_names(members, topics, |of| self.jobs.write(dir, of, topics))
     }
 
     pub(crate) fn observe(&mut self, child: usize, member: &str, event: &InterceptionEvent) {
         let key = (child, event.handle);
+        if event.kind == EventKind::Publish {
+            self.jobs.published(child, event);
+        }
         match event.kind {
             EventKind::LifecycleTransition => {
                 if let Some(node) = self.owners.get(&key).copied() {

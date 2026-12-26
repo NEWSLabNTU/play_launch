@@ -2,9 +2,10 @@
 //! (`docs/design/linux-realization-map.md`, sections 3 and 5.3).
 //!
 //! `check --explain` calls a bound proved when its configuration's row names
-//! rlm's `answer_sound` and the plan meets every premise it can show. Three
+//! rlm's `answer_sound` and the plan meets every premise it can show. Four
 //! premises only a run can show: the kernel holds the planned priorities, no
-//! budget limits real-time work, and no callback suspends partway through.
+//! budget limits real-time work, no callback suspends partway through, and no
+//! run of one publishes several messages on a topic that releases another.
 //! Each is held, failed or unknown, and unknown is not held: a premise
 //! nothing read lowers a proved bound just as a failed one does.
 //!
@@ -64,7 +65,7 @@ pub enum Status {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Premise {
-    /// `priorities`, `throttling` or `suspension`.
+    /// `priorities`, `throttling`, `suspension` or `single_publish`.
     pub premise: &'static str,
     pub status: Status,
     /// What was read, in a sentence.
@@ -87,7 +88,7 @@ struct Window {
     end_unix_ms: u64,
 }
 
-/// The three premises, from one audit.
+/// The premises, from one audit.
 ///
 /// `planned` counts the real-time processes the audit compares; `expected`
 /// is the real-time nodes whose callbacks the interceptor reports, `None`
@@ -103,6 +104,7 @@ pub fn judge(
         priorities(findings, planned),
         throttling(host),
         suspension(rows, expected),
+        single_publish(rows, expected),
     ]
 }
 
@@ -247,6 +249,59 @@ fn suspension(rows: &[CallbackUse], expected: Option<&[String]>) -> Premise {
     )
 }
 
+/// A run releases a subscriber once (#393). A message from another thread than
+/// the callback's, or inside one process, is not seen; the detail says so.
+fn single_publish(rows: &[CallbackUse], expected: Option<&[String]>) -> Premise {
+    let make = |status, detail| Premise {
+        premise: "single_publish",
+        status,
+        detail,
+    };
+    let Some(expected) = expected else {
+        return make(
+            Status::Unknown,
+            "the interceptor reports no callbacks (interception is off), so how many messages \
+             a run published is not known"
+                .to_string(),
+        );
+    };
+    let several: Vec<String> = rows
+        .iter()
+        .flat_map(|r| r.sent_several.iter().map(move |s| (r, s)))
+        .map(|(r, s)| format!("{} {}, {} on {}", r.node, r.callback, s.most, s.topic))
+        .collect();
+    if !several.is_empty() {
+        return make(
+            Status::Failed,
+            format!(
+                "callbacks published several messages in a run: {}",
+                several.join("; ")
+            ),
+        );
+    }
+    let quiet: Vec<&str> = expected
+        .iter()
+        .filter(|n| {
+            !rows.iter().any(|r| {
+                &r.node == *n && r.runs > 0 && r.callback != crate::interception::jobs::NOTHING
+            })
+        })
+        .map(String::as_str)
+        .collect();
+    if !quiet.is_empty() {
+        return make(
+            Status::Unknown,
+            format!("not shown for {} (no callback ran)", quiet.join(", ")),
+        );
+    }
+    make(
+        Status::Held,
+        "no run of a real-time callback published more than one message on a topic that releases \
+         a real-time node; messages from another thread or inside one process are not seen"
+            .to_string(),
+    )
+}
+
 /// One Health issue per premise not held.
 pub fn conditions(premises: &[Premise]) -> Vec<Condition> {
     premises
@@ -344,7 +399,7 @@ mod tests {
         // Nothing read: every premise unknown, none held.
         let none = judge(&[], 0, None, &[], None);
         assert!(none.iter().all(|p| p.status == Status::Unknown), "{none:?}");
-        assert_eq!(conditions(&none).len(), 3);
+        assert_eq!(conditions(&none).len(), 4);
 
         // Throttling: on, the fair server, and a runtime of the whole period.
         let on = |h: HostReads| status(&judge(&[], 1, Some(&h), &[], None), "throttling");
@@ -372,6 +427,19 @@ mod tests {
         nothing.callback = crate::interception::jobs::NOTHING.into();
         assert_eq!(s(std::slice::from_ref(&nothing)), Status::Unknown);
         assert_eq!(s(&[nothing, row("/lidar", 10, Some(0))]), Status::Held);
+
+        // Several messages in a run fail their own premise only.
+        let mut twice = row("/lidar", 10, Some(0));
+        twice.sent_several = vec![crate::interception::jobs::SentSeveral {
+            topic: "/scan".into(),
+            runs: 1,
+            most: 2,
+        }];
+        let p = judge(&[], 1, None, &[twice], Some(&nodes));
+        assert_eq!(status(&p, "single_publish"), Status::Failed);
+        assert_eq!(status(&p, "suspension"), Status::Held);
+        let p = judge(&[], 1, None, &[row("/lidar", 0, Some(0))], Some(&nodes));
+        assert_eq!(status(&p, "single_publish"), Status::Unknown);
 
         // A process that lost its schedule.
         let lost = Finding {

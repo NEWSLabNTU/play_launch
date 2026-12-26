@@ -115,6 +115,23 @@ pub fn callback_conditions(rows: &[CallbackUse]) -> Vec<Condition> {
                 ),
             ));
         }
+        if let Some((r, s)) = of_node()
+            .flat_map(|r| r.sent_several.iter().map(move |s| (r, s)))
+            .max_by_key(|(_, s)| s.runs)
+        {
+            out.push(condition(
+                node,
+                "rt_sent_several",
+                Severity::Warning,
+                "a real-time callback published several messages on a topic in one run",
+                format!(
+                    "{}: {} of {} runs published more than one message on {}, at most {}. Each \
+                     releases its real-time subscribers, and response times are analysed as if a \
+                     run published one",
+                    r.callback, s.runs, r.runs, s.topic, s.most
+                ),
+            ));
+        }
         if let Some((r, n)) = of_node()
             .filter_map(|r| Some((r, r.blocked.filter(|&n| n > 0)?)))
             .max_by(|a, b| {
