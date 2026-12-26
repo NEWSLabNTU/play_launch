@@ -1104,11 +1104,11 @@ pub(crate) mod tests {
     }
 
     /// The platform file's `measured.posix` (#235), parsed as rlm parses it.
-    fn platform(yaml: &str) -> HostTerms {
+    pub(crate) fn platform(yaml: &str) -> HostTerms {
         serde_yaml_ng::from_str(yaml).expect("host terms")
     }
 
-    fn with_platform(files: &[&str], yaml: &str) -> Host {
+    pub(crate) fn with_platform(files: &[&str], yaml: &str) -> Host {
         let dir = tempfile::tempdir().unwrap();
         let paths: Vec<_> = files
             .iter()

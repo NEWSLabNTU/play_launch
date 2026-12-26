@@ -3091,6 +3091,24 @@ overrides:
         processes: crate::ros::composable_processes::ComposableProcesses,
         stock: bool,
     ) -> Responses {
+        run_on(
+            launch,
+            contract,
+            plan,
+            &hosts::host(host).unwrap(),
+            processes,
+            stock,
+        )
+    }
+
+    fn run_on(
+        launch: &str,
+        contract: &str,
+        plan: &str,
+        host: &Host,
+        processes: crate::ros::composable_processes::ComposableProcesses,
+        stock: bool,
+    ) -> Responses {
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str, text: &str| {
             let p = dir.path().join(name);
@@ -3131,7 +3149,7 @@ overrides:
             &index,
             &derived,
             &costs,
-            &hosts::host(host).unwrap(),
+            host,
             &Containers::of(&dump, stock),
             &CallbackRanks::of_model(&super::super::sched_derive::pre_sched_model(
                 &dump,
@@ -3946,18 +3964,36 @@ topics:
         );
 
         // A section the kernel keeps a CPU in (#134): counted, not refused.
-        // lidar, alone at the top of two CPUs, waits for up to two sections of
-        // 1 ms as it becomes ready, `(2 * 1) / 2 = 1`: 2 ms becomes 3 ms.
-        let q = [
-            hosts::model("6.8.0-rt", true, -1),
-            QUIET.replace(
-                "kernel_blocking: { longest: 0us",
-                "kernel_blocking: { longest: 1ms",
-            ),
-        ];
+        // It comes from the platform file's measured terms, where
+        // `kernel_blocking` is a section (in `--host` terms the same word is
+        // the release latency's old name). lidar, alone at the top of two
+        // CPUs, waits for up to two sections of 1 ms as it becomes ready,
+        // `(2 * 1) / 2 = 1`: 2 ms becomes 3 ms. `interrupts_off_max` counts
+        // the same way.
+        let q = quiet();
         let q: Vec<&str> = q.iter().map(String::as_str).collect();
-        let r = run(LAUNCH, CONTRACT, &cluster, &q, false);
-        assert_eq!(ms(&r, "/lidar"), Some(3.0), "{:?}", missing(&r, "/lidar"));
+        for (term, want) in [
+            ("kernel_blocking: { max: 1ms, source: stated }", 3.0),
+            ("interrupts_off_max: { max: 2ms, source: stated }", 4.0),
+            ("kernel_blocking: { max: 0us, source: stated }", 2.0),
+        ] {
+            let host = hosts::with_platform(&q, term);
+            assert_eq!(host.sections().len(), 1, "{term}");
+            let r = run_on(
+                LAUNCH,
+                CONTRACT,
+                &cluster,
+                &host,
+                crate::ros::composable_processes::ComposableProcesses::from_mode(false),
+                false,
+            );
+            assert_eq!(
+                ms(&r, "/lidar"),
+                Some(want),
+                "{term}: {:?}",
+                missing(&r, "/lidar")
+            );
+        }
     }
 
     fn kind(r: &Responses, node: &str) -> Kind {

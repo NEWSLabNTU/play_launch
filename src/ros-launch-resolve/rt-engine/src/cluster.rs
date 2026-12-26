@@ -164,7 +164,9 @@ use serde::Serialize;
 
 /// What every bound of [`global_fp`] rests on.
 pub const GLOBAL_FP_PREMISE: &str = "Linux places SCHED_FIFO threads on the CPUs of their set as \
-     global fixed-priority scheduling would; its push and pull balancing only approximates that";
+     global fixed-priority scheduling with eager preemption would, and no section the kernel \
+     keeps a CPU in is longer than stated; its push and pull balancing only approximates that \
+     (#407)";
 
 /// What every bound of [`global_edf`] rests on.
 pub const GLOBAL_EDF_PREMISE: &str = "the kernel schedules SCHED_DEADLINE threads of a root domain \
@@ -282,6 +284,27 @@ pub fn global_fp(cpus: u32, tasks: &[Task]) -> Vec<Verdict> {
 /// [`global_fp`], where the kernel can hold each CPU for up to `sections` in
 /// a section no thread preempts (#134; the module documentation).
 pub fn global_fp_with_sections(cpus: u32, tasks: &[Task], sections: Ns) -> Vec<Verdict> {
+    global_fp_weakened(cpus, tasks, sections, Weaken::Nothing)
+}
+
+/// A term of the sections' blocking left out or cut, for the tests that show
+/// a simulation notices it (negative controls, #134). Not for analysis.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Weaken {
+    /// The analysis as it is.
+    Nothing,
+    /// No `m * B` as the thread becomes ready.
+    NoReadySections,
+    /// Half the preemptions, rounded down.
+    HalfPreemptions,
+    /// `(m - 2) * B` a preemption instead of `(m - 1) * B`.
+    OneSectionFewerPerPreemption,
+}
+
+/// [`global_fp_with_sections`] with a term weakened: negative controls only.
+#[doc(hidden)]
+pub fn global_fp_weakened(cpus: u32, tasks: &[Task], sections: Ns, weaken: Weaken) -> Vec<Verdict> {
     let verdict = |t: &Task, outcome| Verdict {
         name: t.name.clone(),
         outcome,
@@ -329,11 +352,24 @@ pub fn global_fp_with_sections(cpus: u32, tasks: &[Task], sections: Ns) -> Vec<V
                         a.jitter = a.jitter.saturating_add(set_late[i]);
                         above.push((c, a, *r));
                     }
-                    // Equal priority: not yet analysed; its run is no longer
-                    // than its deadline, which is its period, else nothing is
-                    // bounded. The jitter counts in full either way, how late
-                    // it sets its timer included.
-                    None => above.push((c, a, a.period.saturating_sub(a.jitter))),
+                    // Equal priority: not yet analysed. Its run ends within
+                    // its period less its jitter and how late it sets its
+                    // timer, else nothing at this priority is bounded (the
+                    // pass below). So it sets its timer at most
+                    // `T - J - C` late (#336): that counts as jitter in its
+                    // releases, which the sections' term counts (#134). Its
+                    // work in a window, which reads `R + J`, is the same
+                    // either way: `T`.
+                    None => {
+                        let late = match &other.section {
+                            Some(Fact::Known(s)) if *s > 0 => {
+                                a.period.saturating_sub(a.jitter).saturating_sub(c)
+                            }
+                            _ => 0,
+                        };
+                        a.jitter = a.jitter.saturating_add(late);
+                        above.push((c, a, a.period.saturating_sub(a.jitter)))
+                    }
                     Some(Err(_)) => unbounded_above = true,
                 },
             }
@@ -359,7 +395,7 @@ pub fn global_fp_with_sections(cpus: u32, tasks: &[Task], sections: Ns) -> Vec<V
                     Some(Fact::Known(s)) => {
                         // Later than its period less its jitter, the thread has
                         // no bound anyway.
-                        match solve(m, *s, a, &above, sections) {
+                        match solve(m, *s, a, &above, sections, weaken) {
                             Outcome::Bounded(w) => Ok(w),
                             o => Err(o),
                         }
@@ -369,7 +405,7 @@ pub fn global_fp_with_sections(cpus: u32, tasks: &[Task], sections: Ns) -> Vec<V
                     Ok(w) => {
                         set_late[k] = w;
                         a.jitter = a.jitter.saturating_add(w);
-                        solve(m, c, a, &above, sections)
+                        solve(m, c, a, &above, sections, weaken)
                     }
                     Err(o) => o,
                 }
@@ -422,7 +458,14 @@ fn unbounded_at_or_above(name: &str) -> String {
 }
 
 /// The least fixed point for one thread, or none within its period.
-fn solve(m: u64, cost: Ns, a: Arrival, above: &[(Ns, Arrival, Ns)], section: Ns) -> Outcome {
+fn solve(
+    m: u64,
+    cost: Ns,
+    a: Arrival,
+    above: &[(Ns, Arrival, Ns)],
+    section: Ns,
+    weaken: Weaken,
+) -> Outcome {
     let limit = a.period.saturating_sub(a.jitter).min(HORIZON);
     // Work that takes every CPU leaves none for one more run. The comparison
     // errs towards no bound.
@@ -455,9 +498,15 @@ fn solve(m: u64, cost: Ns, a: Arrival, above: &[(Ns, Arrival, Ns)], section: Ns)
             .iter()
             .map(|(_, ai, _)| ai.eta(r).unwrap_or(Ns::MAX))
             .fold(0, Ns::saturating_add);
+        let (ready, preempted, per) = match weaken {
+            Weaken::Nothing => (m, preempted, m - 1),
+            Weaken::NoReadySections => (0, preempted, m - 1),
+            Weaken::HalfPreemptions => (m, preempted / 2, m - 1),
+            Weaken::OneSectionFewerPerPreemption => (m, preempted, m.saturating_sub(2)),
+        };
         let mut sum: Ns = section
-            .saturating_mul(m)
-            .saturating_add(preempted.saturating_mul(section.saturating_mul(m - 1)));
+            .saturating_mul(ready)
+            .saturating_add(preempted.saturating_mul(section.saturating_mul(per)));
         let mut work = Vec::with_capacity(above.len());
         for &(c, ai, ri) in above {
             let Some(w) = workload(c, ai, ri, r) else {
@@ -687,6 +736,36 @@ mod tests {
     /// `hi`, so the sections give `2 * 1 + 1 * 1 * 1 = 3` and `hi` its cap of 1:
     /// `r = 3 + 4 / 2 = 5`; at `r = 5`, again one release, `hi` does 2:
     /// `5 = 3 + (3 + 2) / 2`. Without them both are their cost alone.
+    /// #134 review: an equal not yet analysed sets its timer up to
+    /// `T - J - C` late, which counts in how often it preempts. 2 CPUs,
+    /// sections of 2; `a` (5 every 10) is analysed before `b` (1 every 20).
+    /// With `b`'s timer section `b` comes with jitter 19: at `r = 5`
+    /// `p = ceil(24 / 20) = 2`, `r = 5 + (4 + 4 + 1) / 2 = 9`; at 9, `b`'s
+    /// work is 2, so `r = 5 + (4 + 4 + 2) / 2 = 10`, and 10 settles. Without
+    /// it, `p` stays 1 and `a` settles at 9.
+    #[test]
+    fn an_equal_not_yet_analysed_counts_its_late_timer_in_the_preemptions() {
+        let task = |name: &str, cost, period, section| Task {
+            name: name.into(),
+            priority: 1,
+            cost: Fact::Known(cost),
+            arrival: Fact::Known(Arrival { period, jitter: 0 }),
+            section,
+        };
+        let a = |b_section| match &global_fp_with_sections(
+            2,
+            &[task("a", 5, 10, None), task("b", 1, 20, b_section)],
+            2,
+        )[0]
+        .outcome
+        {
+            Outcome::Bounded(r) => *r,
+            o => panic!("{o:?}"),
+        };
+        assert_eq!(a(Some(Fact::Known(1))), 10);
+        assert_eq!(a(None), 9);
+    }
+
     #[test]
     fn sections_no_thread_preempts_count_m_as_it_waits_and_m_minus_1_per_preemption() {
         let task = |name: &str, priority, cost, period| Task {

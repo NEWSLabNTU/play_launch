@@ -43,6 +43,9 @@ struct Kernel {
     /// The real-time throttle: in each `period`, real-time threads run at
     /// most `runtime`, all CPUs throttled together (the worst alignment).
     throttle: Option<(Ns, Ns)>,
+    /// Sections only where a thread below this priority runs, and none
+    /// from idle: the worst place for them, for the targeted shapes (#134).
+    sections_below: Option<i32>,
 }
 
 /// How threads of one priority share the CPUs. Linux's push and pull only
@@ -278,8 +281,12 @@ fn simulate(
         // so none starts while a more urgent thread waits for that CPU
         // (eager preemption; Thekkilakattil et al., Lemma 4.1).
         if sys.sections > 0 {
-            for until in held_until.iter_mut() {
-                if *until <= now && r.below(section_rate) == 0 {
+            for (c, until) in held_until.iter_mut().enumerate() {
+                let here = match kernel.sections_below {
+                    None => true,
+                    Some(p) => on_cpu[c].is_some_and(|i| threads[i].priority < p),
+                };
+                if here && *until <= now && r.below(section_rate) == 0 {
                     *until = now
                         + if dense {
                             sys.sections
@@ -601,6 +608,7 @@ fn the_real_time_throttle_is_a_known_gap() {
         SEEDS,
         Kernel {
             throttle: Some(THROTTLE),
+            ..Kernel::default()
         },
         global_bounds,
     );
@@ -655,4 +663,105 @@ fn a_preempted_thread_waits_for_the_sections_again() {
         seen > 18,
         "k took {seen}, within 18: the case shows nothing"
     );
+}
+
+/// Each part of the sections' term is needed (#134, negative controls): with
+/// it cut, a simulation passes the bound. The random attack, or one of two
+/// targeted shapes, must notice each cut.
+///
+/// - 2 CPUs: `hi` (2 every 5), `k` (12 every 60), `lo` holding the other
+///   CPU in sections of 3 (the test above).
+/// - 3 CPUs: `hi` (2 every 6), `k` (100 every 500), and two `lo` threads in
+///   sections of 3 whenever they run, which places them where they block
+///   the most. `k` takes 146: the bound is 186, 137 with half the
+///   preemptions, and 140 with `(m - 2) * B` a preemption.
+#[test]
+fn each_part_of_the_sections_term_is_needed() {
+    use ros_launch_rt_engine::cluster::{Weaken, global_fp_weakened};
+    let task = |name: &str, priority, cost, period| Task {
+        name: name.into(),
+        priority,
+        cost: Fact::Known(cost),
+        arrival: Fact::Known(ros_launch_rt_engine::Arrival { period, jitter: 0 }),
+        section: None,
+    };
+    let shapes: [(u32, Vec<Task>, Kernel, Ns); 2] = [
+        (
+            2,
+            vec![
+                task("hi", 9, 2, 5),
+                task("k", 5, 12, 60),
+                task("lo", 1, 50, 60),
+            ],
+            Kernel::default(),
+            600,
+        ),
+        (
+            3,
+            vec![
+                task("hi", 9, 2, 6),
+                task("k", 5, 100, 500),
+                task("lo0", 1, 400, 1000),
+                task("lo1", 1, 400, 1000),
+            ],
+            Kernel {
+                sections_below: Some(5),
+                ..Kernel::default()
+            },
+            2000,
+        ),
+    ];
+    let seen: Vec<Ns> = shapes
+        .iter()
+        .map(|(cpus, tasks, kernel, length)| {
+            let sys = GlobalSystem {
+                cpus: *cpus,
+                tasks: tasks.clone(),
+                sections: 3,
+                features: vec![],
+            };
+            (0..60)
+                .map(|s| {
+                    let mut r = Random::new(s);
+                    simulate(&sys, *kernel, &Ties::Fifo, s % 2 == 0, *length, &mut r)[1]
+                })
+                .max()
+                .unwrap()
+        })
+        .collect();
+    let bound = |(cpus, tasks, _, _): &(u32, Vec<Task>, Kernel, Ns), w| match global_fp_weakened(
+        *cpus, tasks, 3, w,
+    )[1]
+    .outcome
+    {
+        Outcome::Bounded(x) => x,
+        ref o => panic!("k: {o:?}"),
+    };
+    for (shape, seen) in shapes.iter().zip(&seen) {
+        let b = bound(shape, Weaken::Nothing);
+        assert!(*seen <= b, "k took {seen} against its bound {b}");
+    }
+    for w in [
+        Weaken::NoReadySections,
+        Weaken::HalfPreemptions,
+        Weaken::OneSectionFewerPerPreemption,
+    ] {
+        let targeted = shapes
+            .iter()
+            .zip(&seen)
+            .any(|(shape, seen)| *seen > bound(shape, w));
+        let random = targeted
+            || attack(SEEDS, Kernel::default(), |cpus, tasks, sections| {
+                global_fp_weakened(cpus, tasks, sections, w)
+                    .iter()
+                    .map(|v| match v.outcome {
+                        Outcome::Bounded(x) => Some(x),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .over
+                > 0;
+        assert!(random, "{w:?}: not noticed");
+    }
 }
