@@ -225,9 +225,22 @@ reads every event up to its start, then ticks at its start. The first
 violation carrying rlm's breach must be written by a sweep that starts
 within the rule's code bound of it. The test
 `a_sweep_slower_than_the_stated_delay_fails_point_three` sweeps every 48 ms
-against the stated 12 ms and expects the failure. Cases of a family the
-replay does not drive yet (`Creations`, `CallTimeout`) are listed, not
-passed.
+against the stated 12 ms and expects the failure. Every family with a
+stated breach is driven: K36 `Creations` through the creation monitor
+(also realized for the verdict and the breach, which is the creation or
+first spin that breaks the count), and K52 `CallTimeout` through
+`on-timeout-runtime` (sends, responses paired with the latest send, and the
+reaction's output publishes; a case whose outputs carry provenance would
+be listed, since a trace cannot give the engine that). A case the engine
+does not yet judge as rlm does is listed in `KNOWN_GAPS` with its issue and
+must still fail; today that is `k52-retry-late` (#346: the engine passes no
+release jitter, so a late retry is unverified).
+
+Charging `D` in an FDTI is not needed (#32, comment of 2026-12-26):
+ros-contract's FDTI charges the detectors in the nodes (`qos`,
+`diagnostics`, `application`), and no contract reaction starts from
+play_launch's report. A reaction driven by the realizer would need a new
+mechanism (`platform`) in ros-contract, a design of its own.
 
 Point 2 catches a monitor that decides at the wrong instant, which is what
 defects 2 and 3 are. Point 3 catches a realizer whose stated delay is not
