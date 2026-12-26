@@ -350,7 +350,8 @@ A rule whose `match` names a forked composable limits its leaf, so that
 composable's memory limit kills it alone, and its siblings and container keep
 running. An `oom_group: true` on the container's own rule still kills the whole
 set when the container's total limit is reached: that is the fault unit you
-asked for. Memory figures for the container (`metrics.csv`, the web UI) are read
+asked for. On a host with swap, a process at its `memory_max_mb` pages out
+before it is killed, and is OOM-killed only once it cannot. Memory figures for the container (`metrics.csv`, the web UI) are read
 at `container/<c>/`, the container together with what it forked.
 
 ### What it reports

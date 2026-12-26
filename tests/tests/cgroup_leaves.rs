@@ -89,7 +89,18 @@ fn an_oom_in_an_isolated_composables_leaf_is_its_alone() {
     let env = fixtures::install_env();
     let base = fixtures::play_launch_cmd(&env);
     let mut cmd = Command::new("systemd-run");
-    cmd.args(["--user", "--scope", "--quiet", "--collect", "--"]);
+    // No swap in the scope: with swap room a 1 MiB limit is met by paging
+    // out rather than by an OOM kill, so the result would depend on how full
+    // the host's swap is.
+    cmd.args([
+        "--user",
+        "--scope",
+        "--quiet",
+        "--collect",
+        "-p",
+        "MemorySwapMax=0",
+        "--",
+    ]);
     cmd.arg(fixtures::play_launch_bin());
     cmd.env_clear();
     for (k, v) in base.get_envs() {

@@ -432,7 +432,11 @@ impl CgroupTree {
                     };
                     if !ev.is_quiet() {
                         let leaf_name = leaf.file_name().to_string_lossy().to_string();
-                        info!("cgroups: {} {name}/{leaf_name}: {}", kind.dir(), ev.summary());
+                        info!(
+                            "cgroups: {} {name}/{leaf_name}: {}",
+                            kind.dir(),
+                            ev.summary()
+                        );
                     }
                 }
             }
