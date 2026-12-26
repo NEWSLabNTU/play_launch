@@ -21,7 +21,8 @@
 //! jobs as fit, the first as late as its response time allows (and its release
 //! jitter, which lets the next ones come sooner). It holds only while one job of
 //! a thread ends before the next is released, so a thread with
-//! `R + J > T` leaves the whole cluster without a bound. Linux balances
+//! `R + J > T` leaves the whole cluster without a bound. Threads of equal priority
+//! each count the others, so they have a bound together or not at all. Linux balances
 //! `SCHED_FIFO` threads across CPUs by pushing and pulling, which only
 //! approximates global scheduling: every bound carries that premise
 //! ([`GLOBAL_FP_PREMISE`]).
@@ -306,10 +307,7 @@ pub fn global_fp(cpus: u32, tasks: &[Task]) -> Vec<Verdict> {
         }
         let outcome = match own {
             _ if unbounded_above => Outcome::Unbounded {
-                missing: vec![format!(
-                    "a response time for every thread at or above {}'s priority",
-                    t.name
-                )],
+                missing: vec![unbounded_at_or_above(&t.name)],
                 known: None,
             },
             Err(_) => Outcome::Unbounded {
@@ -353,8 +351,25 @@ pub fn global_fp(cpus: u32, tasks: &[Task]) -> Vec<Verdict> {
         });
     }
     // An equal-priority thread not yet analysed was taken to end within its
-    // period less its jitter; `solve` bounds none past that, so each one that
-    // got a bound did.
+    // period less its jitter. `solve` bounds none past that, so it holds where
+    // every one of them got a bound. Where one did not, no bound that rests on it
+    // stands. What is less urgent has none already.
+    let failed: Vec<i32> = tasks
+        .iter()
+        .zip(&response)
+        .filter(|(_, r)| matches!(r, Some(Err(_))))
+        .map(|(t, _)| t.priority)
+        .collect();
+    for (t, r) in tasks.iter().zip(&mut response) {
+        if let Some(Ok(known)) = r
+            && failed.contains(&t.priority)
+        {
+            *r = Some(Err(Outcome::Unbounded {
+                missing: vec![unbounded_at_or_above(&t.name)],
+                known: Some(*known),
+            }));
+        }
+    }
     tasks
         .iter()
         .zip(response)
@@ -370,6 +385,10 @@ pub fn global_fp(cpus: u32, tasks: &[Task]) -> Vec<Verdict> {
             )
         })
         .collect()
+}
+
+fn unbounded_at_or_above(name: &str) -> String {
+    format!("a response time for every thread at or above {name}'s priority")
 }
 
 /// The least fixed point for one thread, or none within its period.
@@ -645,6 +664,25 @@ mod tests {
         let c = bounds(&v)[2].unwrap();
         assert!((3..=6).contains(&c), "{c}");
         assert!(v.iter().all(|v| v.premises == [GLOBAL_FP_PREMISE]));
+    }
+
+    /// `c` was analysed as if `d` and `e`, of its priority, end within their
+    /// periods. They do not: `c` got 24 and takes 115 in a simulation.
+    #[test]
+    fn a_thread_beside_an_equal_one_without_a_bound_has_none() {
+        let v = global_fp(
+            3,
+            &[
+                task("a", 1, 13, 24),
+                task("b", 1, 17, 23),
+                task("c", 0, 1, 25),
+                task("d", 0, 4, 7),
+                task("e", 0, 8, 8),
+            ],
+        );
+        assert_eq!(bounds(&v), [Some(13), Some(17), None, None, None]);
+        assert!(matches!(&v[2].outcome, Outcome::Unbounded { missing, .. }
+            if missing[0].contains("at or above c's priority")));
     }
 
     #[test]

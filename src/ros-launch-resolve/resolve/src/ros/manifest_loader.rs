@@ -1101,6 +1101,22 @@ pub fn load_manifests(
                     .unwrap_or(&Default::default()),
                 &scope.ns,
             ));
+        // A subscriber's measured time to match over the target's
+        // discovery allowance (ros-contract v0.3.70, #264). The measurement
+        // is `play_launch measure`'s upper bound.
+        check_result
+            .diagnostics
+            .extend(ros_launch_manifest_check::judge_discovery_on_target(
+                &manifest,
+                sources.target.name(),
+                sources
+                    .target
+                    .measured
+                    .as_ref()
+                    .unwrap_or(&Default::default()),
+                sources.target.discovery_allowance_ms,
+                &scope.ns,
+            ));
 
         // Log diagnostics
         for diag in &check_result.diagnostics {
@@ -13270,6 +13286,46 @@ mod target_fact_tests {
             d.iter()
                 .all(|d| d.rule_id == "link-unsourced" && d.message.contains("'nucleo'"))
         );
+    }
+
+    /// #264 (ros-contract v0.3.70): a subscriber's measured time to match
+    /// over the target's discovery allowance is `discovery-measured-exceeds`;
+    /// one within it, and any with no allowance stated, is not (negative
+    /// controls).
+    #[test]
+    fn a_measured_discovery_over_the_allowance_is_reported() {
+        let observed = |max: f64| Observed {
+            max: ms(max),
+            min: None,
+            configured: None,
+            n: Some(3),
+            run: Some("r1".into()),
+            source: None,
+            conditions: None,
+        };
+        let diags = |allowance: Option<f64>, max: f64| {
+            let mut measured = Measured::default();
+            measured
+                .discovery
+                .insert("/handler/availability".into(), observed(max));
+            let index = index_with(TargetFacts {
+                name: Some("nucleo".into()),
+                discovery_allowance_ms: allowance,
+                measured: Some(measured),
+            });
+            index
+                .manifests
+                .values()
+                .flat_map(|m| m.diagnostics.iter())
+                .filter(|d| d.rule_id == "discovery-measured-exceeds")
+                .map(|d| d.message.clone())
+                .collect::<Vec<_>>()
+        };
+        let over = diags(Some(100.0), 180.0);
+        assert_eq!(over.len(), 1, "{over:#?}");
+        assert!(over[0].contains("handler/availability") && over[0].contains("80.00ms over"));
+        assert!(diags(Some(200.0), 180.0).is_empty());
+        assert!(diags(None, 180.0).is_empty());
     }
 
     #[test]

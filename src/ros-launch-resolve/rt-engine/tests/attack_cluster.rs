@@ -98,6 +98,41 @@ fn simulate(cpus: u32, tasks: &[Task], dense: bool, length: Ns, r: &mut Random) 
     longest
 }
 
+/// #377: `c` is analysed as if its equals `d` and `e` end within their periods.
+/// They cannot keep up, and `c` takes far longer than the 24 it had then. With
+/// `d` and `e` gone it has a bound, and keeps it.
+#[test]
+fn an_equal_thread_without_a_bound_leaves_none_beside_it() {
+    let task = |name: &str, priority, cost, period| Task {
+        name: name.into(),
+        priority,
+        cost: Fact::Known(cost),
+        arrival: Fact::Known(Arrival { period, jitter: 0 }),
+        section: None,
+    };
+    let mut tasks = vec![
+        task("a", 1, 13, 24),
+        task("b", 1, 17, 23),
+        task("c", 0, 1, 25),
+        task("d", 0, 4, 7),
+        task("e", 0, 8, 8),
+    ];
+    let of_c = |tasks: &[Task]| match global_fp(3, tasks)[2].outcome {
+        Outcome::Bounded(r) => Some(r),
+        _ => None,
+    };
+    let longest = |tasks: &[Task]| {
+        let runs = (0..200).map(|s| simulate(3, tasks, s % 2 == 0, 2_000, &mut Random::new(s))[2]);
+        runs.max().unwrap()
+    };
+    let seen = longest(&tasks);
+    assert!(seen > 24, "{seen}: the case shows nothing");
+    assert_eq!(of_c(&tasks), None);
+    tasks.truncate(3);
+    let (bound, seen) = (of_c(&tasks).unwrap(), longest(&tasks));
+    assert!(seen <= bound, "{seen} past {bound}");
+}
+
 /// Bounds checked, and the largest overshoot.
 fn attack(seeds: std::ops::Range<u64>, weaken: impl Fn(&[Task]) -> Vec<Task>) -> (usize, Ns) {
     let (mut checked, mut over) = (0, 0);

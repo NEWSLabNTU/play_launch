@@ -51,6 +51,8 @@ pub fn handle_measure(args: &MeasureArgs) -> eyre::Result<()> {
                 args.model.display()
             );
             print!("{}", render_calls(&snap, &model));
+            // Discovery needs no events either (#264).
+            print!("{}", render_discovery(&args.run_dir, &model));
             return Ok(());
         }
     };
@@ -72,6 +74,16 @@ pub fn handle_measure(args: &MeasureArgs) -> eyre::Result<()> {
     // the platform file's `measured.ages`.
     let ages = render_ages(&run, &model, &events_path);
     print!("{}", under_measured(&ages, "ages", &mut opened));
+    // ros-contract v0.3.70 (#264): each subscriber's time to match, an
+    // upper bound from the run's `discovery.json`.
+    print!(
+        "{}",
+        under_measured(
+            &render_discovery(&args.run_dir, &model),
+            "discovery",
+            &mut opened
+        )
+    );
     // play_launch #185: how late an input that arrives once per cycle of a
     // source timer was taken. A comment, never a key: it is the source
     // timer's `jitter` plus the route's response spread, both keys already.
@@ -856,6 +868,111 @@ fn render_ages(run: &Run, model: &SystemModel, events_path: &Path) -> String {
     out
 }
 
+/// One row of the run's `interception/discovery.json` (#264).
+#[derive(serde::Deserialize)]
+struct DiscoveryRow {
+    node: Option<String>,
+    topic: String,
+    bound_ms: Option<f64>,
+    #[serde(default)]
+    unverified: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct DiscoveryFile {
+    format: u32,
+    subscriptions: Vec<DiscoveryRow>,
+}
+
+/// `measured.discovery.<node>/<subscriber>: { max, n, run }` (ros-contract
+/// v0.3.70, #264): each subscriber's time to match its publishers, from the
+/// run's `discovery.json`, the upper bound the run recorded (from when both
+/// ends existed to the publish of the first sample taken, or the first take
+/// less the publish period). Raw, with no margin, the largest over the
+/// subscriber's instances; `discovery-measured-exceeds` judges it against
+/// the target's `discovery.allowance`. A subscriber the model does not wire
+/// is left out; one the run could not bound is listed, never written.
+fn render_discovery(run_arg: &Path, model: &SystemModel) -> String {
+    let dir = if run_arg.is_file() {
+        run_arg.parent().unwrap_or(run_arg)
+    } else {
+        run_arg
+    };
+    let path = [
+        dir.join("discovery.json"),
+        dir.join("interception/discovery.json"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file());
+    let Some(path) = path else {
+        return String::new();
+    };
+    let file = match std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<DiscoveryFile>(&t).ok())
+    {
+        Some(f) if f.format == 1 => f,
+        _ => return format!("\n# discovery: {} could not be read\n", path.display()),
+    };
+    let label = run_label(&path);
+    let mut bounds: BTreeMap<String, (f64, u64)> = BTreeMap::new();
+    let mut none: BTreeMap<String, String> = BTreeMap::new();
+    for row in &file.subscriptions {
+        let Some(node) = row.node.as_deref() else {
+            continue;
+        };
+        let Some(wiring) = model.structure.topics.get(&row.topic) else {
+            continue;
+        };
+        for sub_ref in wiring
+            .subscribers
+            .iter()
+            .filter(|r| r.rsplit_once('/').is_some_and(|(n, _)| n == node))
+        {
+            match row.bound_ms {
+                Some(ms) => {
+                    let e = bounds.entry(sub_ref.clone()).or_insert((0.0, 0));
+                    e.0 = e.0.max(ms);
+                    e.1 += 1;
+                }
+                None => {
+                    none.entry(sub_ref.clone()).or_insert_with(|| {
+                        row.unverified
+                            .clone()
+                            .unwrap_or_else(|| "no bound".to_string())
+                    });
+                }
+            }
+        }
+    }
+    let mut out = String::new();
+    if !bounds.is_empty() {
+        let rows: String = bounds
+            .iter()
+            .map(|(r, (max, n))| {
+                format!("    {r}: {{ max: {max:.3}ms, n: {n}, run: \"{label}\" }}\n")
+            })
+            .collect();
+        out.push_str(&format!(
+            "\n# discovery: each subscriber's time to match its publishers, an UPPER bound \
+             (from when both ends existed\n# to the publish of the first sample it took), raw; \
+             judged against `discovery.allowance` (`discovery-measured-exceeds`).\n# Merge \
+             under the platform file's `measured:`.\nmeasured:\n  discovery:\n{rows}"
+        ));
+    }
+    let unbounded: Vec<_> = none
+        .iter()
+        .filter(|(r, _)| !bounds.contains_key(*r))
+        .collect();
+    if !unbounded.is_empty() {
+        out.push_str("\n# discovery not measured:\n");
+        for (r, why) in unbounded {
+            out.push_str(&format!("#   {r}: {why}\n"));
+        }
+    }
+    out
+}
+
 /// Lower the model's node paths into measurable specs: endpoint refs resolved
 /// to the topic FQNs the interception layer actually sees.
 fn path_specs(model: &SystemModel) -> Vec<PathSpec> {
@@ -1221,6 +1338,56 @@ mod tests {
         let out = render_ages(&run, &m, Path::new("r/interception/events.jsonl"));
         assert!(out.contains("/c/in: { max: 30"), "{out}");
         assert!(out.contains("#   /d/in: no take"), "{out}");
+    }
+
+    /// #264 (ros-contract v0.3.70): `measure` writes each subscriber's
+    /// time to match, the largest bound over its instances, as
+    /// `measured.discovery`, and a platform file loads it back with the
+    /// number intact. A subscriber the run could not bound is listed; one
+    /// the model does not wire is left out.
+    #[test]
+    fn discovery_bounds_become_measured_discovery() {
+        use ros_launch_manifest_model::TopicWiring;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("interception")).unwrap();
+        std::fs::write(
+            dir.path().join("interception/discovery.json"),
+            r#"{"format": 1, "subscriptions": [
+  {"member": "c", "node": "/c", "topic": "/t", "bound_ms": 120.5, "how": "first_sample_publish"},
+  {"member": "c2", "node": "/c", "topic": "/t", "bound_ms": 80.0, "how": "first_sample_publish"},
+  {"member": "d", "node": "/d", "topic": "/t", "bound_ms": null, "unverified": "no sample taken"},
+  {"member": "x", "node": "/x", "topic": "/other", "bound_ms": 9.0}
+]}"#,
+        )
+        .unwrap();
+        let mut m = SystemModel::default();
+        m.structure.topics.insert(
+            "/t".into(),
+            TopicWiring {
+                msg_type: "std_msgs/msg/String".into(),
+                publishers: vec!["/p/out".into()],
+                subscribers: vec!["/c/in".into(), "/d/in".into()],
+                ..Default::default()
+            },
+        );
+        let out = render_discovery(dir.path(), &m);
+        assert!(out.contains("/c/in: { max: 120.500ms, n: 2"), "{out}");
+        assert!(out.contains("#   /d/in: no sample taken"), "{out}");
+        assert!(!out.contains("/x/"), "{out}");
+        let fragment: String = out
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let platform = format!("target: posix\npriority_assignment: chain_aware\n{fragment}\n");
+        let file = ros_launch_manifest_sched::parse_platform_file_yaml(&platform)
+            .unwrap_or_else(|e| panic!("measure's own output must load:\n{e}\n---\n{platform}"));
+        let measured = file.measured;
+        let obs = &measured.discovery["/c/in"];
+        assert!((obs.max.as_millis_f64() - 120.5).abs() < 1e-9, "{obs:?}");
+        assert_eq!(obs.n, Some(2));
+        // No file: nothing printed.
+        assert_eq!(render_discovery(&dir.path().join("nope"), &m), "");
     }
 
     /// Phase 97 P3: a model with two links, one crossed by an intercepted
