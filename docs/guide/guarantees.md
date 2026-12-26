@@ -156,9 +156,9 @@ Hop latency within max_latency.
 
 - **Checked before it runs: partly.** A link whose stated or measured latency exceeds the hop's bound is reported. The time from delivery to take is not analysed.
   Evidence: `link-exceeds-latency` (check), `link-measured-exceeds` (check).
-- **Monitored while it runs: partly.** A take later than its link's `max_transport` after its publish is reported (`transport-runtime`), across a link whose clocks are synchronised or whose offset the target states; across any other link it is unverified. A take past the subscriber's `max_latency` is not reported by itself: it counts as not on time for `max_outage` and as lost on a `lossless` topic. The Health page reports slow delivery against its own threshold, not the contract's.
+- **Monitored while it runs: partly.** A take later than its link's `max_transport` after its publish is reported (`transport-runtime`), across a link whose clocks are synchronised or whose offset the target states; across any other link it is unverified. A take past the subscriber's `max_latency` is not reported by itself: it counts as not on time for `max_outage` and as lost on a `lossless` topic. The Health page reports slow delivery against its own threshold, not the contract's (#327).
   Evidence: `transport-runtime` (monitor), `outage-runtime` (monitor), `lossless-runtime` (monitor), `delivery_latency` (Health page).
-  Open: [#33](https://github.com/nano-ros-project/play_launch/issues/33).
+  Open: [#327](https://github.com/nano-ros-project/play_launch/issues/327).
 
 ### P4b
 
@@ -213,9 +213,9 @@ max_outage along a chain.
 
 Availability over sliding windows.
 
-- **Monitored while it runs: partly.** Every subscriber is expected to receive from its creation on, because the model does not yet say which mode's publishers are active.
+- **Monitored while it runs: partly.** `max_outage`, `availability` and `outages` are judged per subscription from its creation, with the clock offset and the discovery allowance; every subscriber is expected to receive from its creation on, because the model does not yet say which mode's publishers are active (#328).
   Evidence: `availability-runtime` (monitor).
-  Open: [#33](https://github.com/nano-ros-project/play_launch/issues/33).
+  Open: [#328](https://github.com/nano-ros-project/play_launch/issues/328).
 
 ### P5c
 
@@ -223,9 +223,9 @@ Lossless delivery.
 
 - **Checked before it runs: partly.** Lossless over a link with no loss bound is refused; the retransmission bound is not derived.
   Evidence: `lossless-unbounded-link` (check).
-- **Monitored while it runs: partly.** Loss is matched by `header.stamp`, so a topic without one is not judged, and rclcpp's intra-process delivery is not seen.
+- **Monitored while it runs: partly.** Each publish is settled per subscription one sweep after its `max_latency` (`lossless-runtime`). Loss is matched by `header.stamp`, so a topic without one is unverified, never judged (#329); a subscription that takes over rclcpp's intra-process transport is unverified too (`intra-process-unverified`, #95).
   Evidence: `lossless-runtime` (monitor).
-  Open: [#33](https://github.com/nano-ros-project/play_launch/issues/33).
+  Open: [#329](https://github.com/nano-ros-project/play_launch/issues/329).
 
 ### P5d
 

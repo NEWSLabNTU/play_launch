@@ -198,14 +198,14 @@ note = "A link whose stated or measured latency exceeds the hop's bound is repor
 status = "planned"
 [property.monitor]
 status = "partial"
-note = "A take later than its link's `max_transport` after its publish is reported (`transport-runtime`), across a link whose clocks are synchronised or whose offset the target states; across any other link it is unverified. A take past the subscriber's `max_latency` is not reported by itself: it counts as not on time for `max_outage` and as lost on a `lossless` topic. The Health page reports slow delivery against its own threshold, not the contract's."
+note = "A take later than its link's `max_transport` after its publish is reported (`transport-runtime`), across a link whose clocks are synchronised or whose offset the target states; across any other link it is unverified. A take past the subscriber's `max_latency` is not reported by itself: it counts as not on time for `max_outage` and as lost on a `lossless` topic. The Health page reports slow delivery against its own threshold, not the contract's (#327)."
 evidence = [
   { kind = "monitor-key", ref = "transport-runtime" },
   { kind = "monitor-key", ref = "outage-runtime" },
   { kind = "monitor-key", ref = "lossless-runtime" },
   { kind = "health", ref = "delivery_latency" },
 ]
-issues = [33]
+issues = [327]
 
 [[property]]
 id = "P4b"
@@ -296,8 +296,8 @@ status = "planned"
 status = "planned"
 [property.monitor]
 status = "partial"
-note = "Every subscriber is expected to receive from its creation on, because the model does not yet say which mode's publishers are active."
-issues = [33]
+note = "`max_outage`, `availability` and `outages` are judged per subscription from its creation, with the clock offset and the discovery allowance; every subscriber is expected to receive from its creation on, because the model does not yet say which mode's publishers are active (#328)."
+issues = [328]
 
 [[property]]
 id = "P5c"
@@ -308,8 +308,8 @@ note = "Lossless over a link with no loss bound is refused; the retransmission b
 status = "planned"
 [property.monitor]
 status = "partial"
-note = "Loss is matched by `header.stamp`, so a topic without one is not judged, and rclcpp's intra-process delivery is not seen."
-issues = [33]
+note = "Each publish is settled per subscription one sweep after its `max_latency` (`lossless-runtime`). Loss is matched by `header.stamp`, so a topic without one is unverified, never judged (#329); a subscription that takes over rclcpp's intra-process transport is unverified too (`intra-process-unverified`, #95)."
+issues = [329]
 
 [[property]]
 id = "P5d"
