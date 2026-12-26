@@ -838,7 +838,7 @@ impl RuleEngine {
     /// Share the set of topics the selection silenced (phase 106).
     /// The composables that run with rclcpp's intra-process transport in a
     /// process they share (#95), as node FQN -> container, from the model's
-    /// `extra_args` (`intra_process_composables`). Empty under `isolated`,
+    /// `extra_args` (`ros_launch_resolve::ros::intra_process::composables`). Empty under `isolated`,
     /// where each composable is a process of its own and the transport
     /// finds no peer.
     pub fn with_intra_process(mut self, nodes: HashMap<String, String>) -> Self {
@@ -859,24 +859,27 @@ impl RuleEngine {
     /// `latency-unverified` fired). It is said once, at the start, as
     /// `latency-unverified` naming the input; never a violation.
     fn note_intra_process_chains(&mut self, nodes: &HashMap<String, String>) {
-        let node_of = |r: &String| split_endpoint_ref(r).map(|(n, _)| n);
+        use ros_launch_resolve::ros::intra_process::input_delivered_in_process;
         let mut found: Vec<(String, String, String)> = Vec::new();
         for sp in &self.view.scope_paths {
             if sp.max_latency_ms.is_none() && sp.max_jitter_ms.is_none() {
                 continue;
             }
-            let hit = sp.input_topics.iter().find_map(|t| {
-                let topic = self.view.topics.get(t)?;
-                topic.publishers.iter().find_map(|p| {
-                    let c = nodes.get(&node_of(p)?)?;
-                    topic
-                        .subscribers
-                        .iter()
-                        .any(|s| node_of(s).and_then(|n| nodes.get(&n)) == Some(c))
-                        .then(|| (t.clone(), c.clone()))
+            let ends = |t: &str, publishers: bool| {
+                self.view.topics.get(t).map_or_else(Vec::new, |v| {
+                    if publishers {
+                        v.publishers.clone()
+                    } else {
+                        v.subscribers.clone()
+                    }
                 })
-            });
-            if let Some((topic, container)) = hit {
+            };
+            if let Some((topic, container)) = input_delivered_in_process(
+                &sp.input_topics,
+                |t| ends(t, true),
+                |t| ends(t, false),
+                nodes,
+            ) {
                 found.push((sp.name.clone(), topic, container));
             }
         }
@@ -6273,27 +6276,6 @@ fn refs_of<'a>(
     }
 }
 
-/// The composables of `model` that run with rclcpp's intra-process
-/// transport, as node FQN -> their container (#95): `use_intra_process_comms`
-/// in the LoadNode request's extra arguments (#0022), as launch_ros reads it.
-pub fn intra_process_composables(
-    model: &ros_launch_manifest_model::SystemModel,
-) -> HashMap<String, String> {
-    model
-        .structure
-        .nodes
-        .iter()
-        .filter_map(|(fqn, node)| {
-            let container = node.container.clone()?;
-            let on = node
-                .extra_args
-                .get("use_intra_process_comms")
-                .is_some_and(|v| v.eq_ignore_ascii_case("true"));
-            on.then(|| (fqn.clone(), container))
-        })
-        .collect()
-}
-
 /// `CLOCK_REALTIME - CLOCK_MONOTONIC`, ns.
 fn realtime_minus_monotonic_ns() -> i128 {
     let read = |clock| {
@@ -8372,6 +8354,18 @@ mod tests {
         // Negative control: the publisher is in another container, so the
         // input goes through rcl and the chain is judged as before.
         assert!(!run("/d", "ipc_chain_other").seen.contains_key(&key));
+        // Negative controls: the subscriber loads without
+        // use_intra_process_comms (absent from the map), and `isolated`
+        // (the map is empty: each composable is its own process).
+        let with = |nodes: HashMap<String, String>, tag: &str| {
+            let (re, tmp) = trace_engine(view(), tag);
+            let re = re.with_intra_process(nodes);
+            let _ = std::fs::remove_dir_all(&tmp);
+            re
+        };
+        let one_end = HashMap::from([("/p".to_string(), "/c".to_string())]);
+        assert!(!with(one_end, "ipc_chain_one_end").seen.contains_key(&key));
+        assert!(!with(HashMap::new(), "ipc_chain_isolated").seen.contains_key(&key));
     }
 
     /// `depends-on-runtime` (rlm v0.3.48, #259): a node's first delta frame

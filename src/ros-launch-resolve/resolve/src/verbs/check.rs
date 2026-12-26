@@ -491,6 +491,9 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
     // model, where a remap in another launch file binds its publisher.
     let model = crate::ros::sched_derive::pre_sched_model(&dump, Some(&index));
     crate::ros::publish_age::check_publish_ages(&mut index, &model);
+    // #364: a chain whose input a run cannot see, on this container mode.
+    let intra = crate::ros::intra_process::check(&index, &model, inputs.process_per_composable);
+    index.merge_diagnostics.extend(intra);
     // play_launch #110 (autoware-contract #143): the launch's parameter values
     // against the contracts' `params:` declarations, the check `resolve` and
     // `launch` refuse the model on. A `params:` section is the node's complete

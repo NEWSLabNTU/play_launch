@@ -2251,13 +2251,10 @@ pub(crate) async fn play(
                     &log_dir,
                 )
                 .with_absent_topics(absent_topics.clone())
-                .with_intra_process(
-                    if container_mode == crate::cli::options::ContainerMode::Isolated {
-                        Default::default()
-                    } else {
-                        crate::runtime_enforcement::intra_process_composables(&system_model)
-                    },
-                )
+                .with_intra_process(ros_launch_resolve::ros::intra_process::composables(
+                    &system_model,
+                    container_mode == crate::cli::options::ContainerMode::Isolated,
+                ))
                 .with_strict_threshold(match common.contract_opts.strict_on {
                     crate::cli::options::StrictOn::Warning => {
                         crate::runtime_enforcement::Severity::Warning
