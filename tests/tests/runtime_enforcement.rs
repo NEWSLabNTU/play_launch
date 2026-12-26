@@ -1328,3 +1328,78 @@ fn a_timeout_reaction_whose_output_is_published_is_unverified_not_passed() {
         "{out}"
     );
 }
+
+/// #327: a take past its subscriber's `max_latency` is `late-take`, logged
+/// as information, never a violation, so `--enforce-rules strict` keeps a
+/// run with late takes going. `latency_probe.launch.xml`'s slow subscriber
+/// sleeps 150 ms per message at 20 Hz, so its takes are ~0.5 s old against
+/// a 100 ms `max_latency`.
+#[test]
+fn a_strict_run_with_late_takes_keeps_running() {
+    let env = fixtures::install_env();
+    if env.is_empty() {
+        eprintln!("skip: ROS env not available");
+        return;
+    }
+    let work = fixtures::WorkDir::new("runtime_enforcement-late_take");
+    let overlay_root = work.path().join("contracts");
+    let launch_dir = overlay_root.join("_/launch");
+    std::fs::create_dir_all(&launch_dir).expect("create overlay launch dir");
+    std::fs::write(
+        launch_dir.join("latency_probe.contract.yaml"),
+        "nodes:
+  latency_pub:
+    pub:
+      latency_probe: {}
+  latency_fast:
+    sub:
+      latency_probe: {}
+  latency_slow:
+    sub:
+      latency_probe: { max_latency: 100ms }
+topics:
+  /latency_probe:
+    type: std_msgs/msg/Header
+    pub: [latency_pub/latency_probe]
+    sub: [latency_fast/latency_probe, latency_slow/latency_probe]
+",
+    )
+    .expect("write contract");
+    let run = spawn_launch_file(
+        &overlay_root,
+        None,
+        &["--enforce-rules", "strict"],
+        "latency_probe.launch.xml",
+        "stock",
+    );
+    let play_log = run.play_log();
+    let log = || std::fs::read_to_string(play_log.join("play_launch.log")).unwrap_or_default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(40);
+    while !log().contains("(late-take)") && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    // A few more seconds of late takes, so a strict watcher that counted
+    // them would have fired.
+    std::thread::sleep(Duration::from_secs(3));
+    let out = log();
+    let output = run.output();
+    let alive = pid_is_alive(run.proc.id());
+    let violations =
+        std::fs::read_to_string(play_log.join("runtime_violations.jsonl")).unwrap_or_default();
+    let StrictRun { work_dir, proc } = run;
+    drop(proc);
+    let _ = Command::new("cp")
+        .arg("-r")
+        .arg(work_dir.path())
+        .arg(work.path().join("run"))
+        .status();
+    assert!(
+        out.contains("'/latency_slow/latency_probe'") && out.contains("(late-take)"),
+        "the slow subscriber's late take was not noted:\n{out}"
+    );
+    assert!(!violations.contains("late-take"), "{violations}");
+    assert!(
+        alive && !output.contains("Strict enforcement violated"),
+        "late takes ended a strict run:\n{output}"
+    );
+}

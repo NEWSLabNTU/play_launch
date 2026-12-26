@@ -12,12 +12,14 @@ use std::{
     path::{Path, PathBuf},
     sync::mpsc::{Receiver, Sender, channel},
 };
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 /// One thing the engine has to say.
 pub enum Note {
     Violation(RuntimeViolation),
     Warn(String),
+    /// Information a user may want, never a violation (`late-take`, #327).
+    Info(String),
     Debug(String),
 }
 
@@ -40,6 +42,7 @@ impl Writer {
         match note {
             Note::Debug(text) => debug!("{text}"),
             Note::Warn(text) => warn!("{text}"),
+            Note::Info(text) => info!("{text}"),
             Note::Violation(v) => {
                 warn!("[runtime] {} ({})", v.message, v.rule_id);
                 if self.out.is_none() {
