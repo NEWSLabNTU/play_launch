@@ -579,6 +579,10 @@ pub struct RuleEngine {
     /// (play_launch #141), for a subscriber whose hop crosses a link that
     /// can be timed.
     transport: HashMap<(u64, u64), transport::TransportSub>,
+    /// (topic hash, subscription handle) -> its `late-take` monitor
+    /// (#327): each take timed against the subscriber's own `max_latency`,
+    /// reported as information, never as a violation.
+    late: HashMap<(u64, u64), transport::TransportSub>,
     /// `publish-age-runtime`: takes waiting for their publish, and each
     /// subscriber's violation cap.
     publish_age: publish_age::PublishAgeBook,
@@ -742,6 +746,7 @@ impl RuleEngine {
             chain_stamps: HashMap::new(),
             outages: HashMap::new(),
             transport: HashMap::new(),
+            late: HashMap::new(),
             publish_age: publish_age::PublishAgeBook::default(),
             on_timeout: HashMap::new(),
             call_outputs,
@@ -986,6 +991,7 @@ impl RuleEngine {
         self.note_chain_end_take(event);
         self.check_depends_on(event);
         let mut transport_found: Vec<((u64, u64), transport::Timed, u64)> = Vec::new();
+        let mut late_found: Vec<((u64, u64), transport::Timed, u64)> = Vec::new();
         let entry = self.state.entry(event.topic_hash).or_default();
         match event.kind {
             EventKind::Publish => {
@@ -1027,6 +1033,16 @@ impl RuleEngine {
                             transport_found.push((*key, v, take_ns));
                         }
                     }
+                    // late-take: the takes waiting for this publish.
+                    for (key, t) in self
+                        .late
+                        .iter_mut()
+                        .filter(|((th, _), _)| *th == event.topic_hash)
+                    {
+                        for (v, take_ns) in t.publish(stamp_key, event.monotonic_ns) {
+                            late_found.push((*key, v, take_ns));
+                        }
+                    }
                 }
                 // rate-hierarchy-runtime: the gap since this publisher's
                 // previous publish, on every publish; a publisher that
@@ -1048,6 +1064,9 @@ impl RuleEngine {
                 drop_borrow(&mut self.state);
                 for ((th, handle), v, take_ns) in std::mem::take(&mut transport_found) {
                     self.transport_judged(th, handle, v, take_ns);
+                }
+                for ((th, handle), v, take_ns) in std::mem::take(&mut late_found) {
+                    self.late_judged(th, handle, v, take_ns);
                 }
                 self.check_max_rate(event.topic_hash, event.handle, true, event.monotonic_ns);
                 // This publish may start an event chain's instance, whose
@@ -1171,6 +1190,12 @@ impl RuleEngine {
 
                 drop_borrow(&mut self.state);
                 self.transport_take(
+                    event.topic_hash,
+                    event.handle,
+                    published,
+                    event.monotonic_ns,
+                );
+                self.late_take(
                     event.topic_hash,
                     event.handle,
                     published,
@@ -1901,6 +1926,7 @@ impl RuleEngine {
             return;
         }
         self.transport_created(topic_hash, handle, &fqn, ts);
+        self.late_created(topic_hash, handle, &fqn);
         let Some(topic) = self.view.topics.get(&fqn) else {
             return;
         };
@@ -2180,6 +2206,131 @@ impl RuleEngine {
             let key = ("transport-summary".to_string(), sub_ref);
             if self.seen.insert(key, now_ns).is_none() {
                 self.sink.note(Note::Warn(line));
+            }
+        }
+    }
+
+    /// `late-take` (#327): ros-contract's `dynamic.md` makes a take past its
+    /// subscriber's `max_latency` no violation by itself (it counts as not
+    /// on time for `max_outage` and as lost on a `lossless` topic) and lets
+    /// a realizer note it as information; nano-ros has `late-take-runtime`.
+    /// A subscription is timed where its hop's clocks are synchronised (or
+    /// it names no link) or the target states ε; a take is late only past
+    /// `max_latency + ε`. Where the owner is not known yet the weakest bound
+    /// among the topic's declared subscribers is taken. A take whose
+    /// publish was never read, or whose message carries no stamp, is not
+    /// timed (the outage and lossless monitors already say so).
+    fn late_created(&mut self, topic_hash: u64, handle: u64, fqn: &str) {
+        let Some(topic) = self.view.topics.get(fqn) else {
+            return;
+        };
+        let refs = refs_of(&self.handle_owner, &topic.subscribers, topic_hash, handle);
+        let bounds: Vec<transport::TransportBound> = refs
+            .iter()
+            .filter_map(|r| {
+                let t = self.view.sub_transmission.get(*r)?;
+                let max = t.max_latency_ms?;
+                (t.synced || t.clock_offset_ms.is_some()).then(|| transport::TransportBound {
+                    max_ns: (max * 1e6) as u64,
+                    offset_ns: (t.clock_offset_ms.unwrap_or(0.0) * 1e6) as u64,
+                })
+            })
+            .collect();
+        // Every candidate declaration must be timed, or the weakest is not
+        // known.
+        if bounds.is_empty() || bounds.len() != refs.len() {
+            return;
+        }
+        let Some(bound) = bounds
+            .into_iter()
+            .max_by_key(|b| b.max_ns.saturating_add(b.offset_ns))
+        else {
+            return;
+        };
+        let name = match refs.as_slice() {
+            [one] => (*one).clone(),
+            _ => format!("{fqn} (subscription {handle:#x})"),
+        };
+        self.late.insert(
+            (topic_hash, handle),
+            transport::TransportSub::new(name, fqn.to_string(), None, bound),
+        );
+    }
+
+    fn late_take(
+        &mut self,
+        topic_hash: u64,
+        handle: u64,
+        published: Option<(u64, Option<u64>)>,
+        ts: u64,
+    ) {
+        let Some(t) = self.late.get_mut(&(topic_hash, handle)) else {
+            return;
+        };
+        let Some((stamp, pub_ns)) = published else {
+            return;
+        };
+        if let Some(v) = t.take(stamp, ts, pub_ns) {
+            self.late_judged(topic_hash, handle, v, ts);
+        }
+    }
+
+    /// The first late take of a subscription is noted with its latency and
+    /// bound; the rest are counted for the end of the run.
+    fn late_judged(&mut self, topic_hash: u64, handle: u64, v: transport::Timed, ts: u64) {
+        let transport::Timed::Over(ns) = v else {
+            return;
+        };
+        let Some(t) = self.late.get(&(topic_hash, handle)) else {
+            return;
+        };
+        let key = ("late-take".to_string(), t.sub_ref.clone());
+        if self.seen.insert(key, ts).is_none() {
+            self.sink.note(Note::Info(format!(
+                "[runtime] subscriber '{}' on '{}' took a message {:.2} ms after its publish,                  past its max_latency {:.2} ms{}: not a violation by itself, it counts as not                  on time for max_outage and as lost on a lossless topic (late-take)",
+                t.sub_ref,
+                t.topic,
+                ns as f64 / 1e6,
+                t.bound.max_ns as f64 / 1e6,
+                clock_offset_clause(t.bound.offset_ns),
+            )));
+        }
+    }
+
+    /// Expire takes whose publish was never read; at the end of the run,
+    /// say how many takes of each subscription were late.
+    fn tick_late(&mut self, now_ns: u64) {
+        let all_read = self.all_read;
+        for t in self.late.values_mut() {
+            t.expire(now_ns, all_read);
+        }
+        if !all_read {
+            return;
+        }
+        let summaries: Vec<(String, String)> = self
+            .late
+            .values()
+            .filter(|t| t.over > 0)
+            .map(|t| {
+                (
+                    t.sub_ref.clone(),
+                    format!(
+                        "[runtime] subscriber '{}' on '{}': {} of {} timed take(s) past its                          max_latency {:.2} ms{}, the worst {:.2} ms (late-take)",
+                        t.sub_ref,
+                        t.topic,
+                        t.over,
+                        t.timed,
+                        t.bound.max_ns as f64 / 1e6,
+                        clock_offset_clause(t.bound.offset_ns),
+                        t.worst_ns as f64 / 1e6,
+                    ),
+                )
+            })
+            .collect();
+        for (sub_ref, line) in summaries {
+            let key = ("late-take-summary".to_string(), sub_ref);
+            if self.seen.insert(key, now_ns).is_none() {
+                self.sink.note(Note::Info(line));
             }
         }
     }
@@ -5201,6 +5352,7 @@ impl RuleEngine {
         // outage: without a take nothing else would call them.
         self.tick_outages(now_ns);
         self.tick_transport(now_ns);
+        self.tick_late(now_ns);
         self.tick_publish_age(now_ns);
         self.tick_calls(now_ns);
         self.tick_path_latency(now_ns);
@@ -5892,6 +6044,15 @@ fn split_endpoint_ref(ep_ref: &str) -> Option<(String, String)> {
 /// when it is judged: ros-contract v0.3.66's `source-latency-external`
 /// (ros-launch-manifest#108) needs the subscriber's `max_latency`, the
 /// target's clock offset bound for its link, and a wall-clock stamp.
+/// " and its clock offset X ms" when ε is stated, else nothing.
+fn clock_offset_clause(offset_ns: u64) -> String {
+    if offset_ns > 0 {
+        format!(" and its clock offset {:.2} ms", offset_ns as f64 / 1e6)
+    } else {
+        String::new()
+    }
+}
+
 fn external_unverified(
     stamp_sec: i32,
     stamp_nanosec: u32,
@@ -7743,6 +7904,47 @@ mod tests {
             synced: true,
             ..Default::default()
         }
+    }
+
+    /// #327: a take past its subscriber's `max_latency` is `late-take`,
+    /// noted once as information with its latency and never a violation;
+    /// a take within the bound notes nothing.
+    #[test]
+    fn a_late_take_is_noted_never_a_violation() {
+        use crate::interception::EventKind::{Publish, SubscriptionInit, Take};
+        let run = |late_ms: u64, tag: &str| {
+            let (mut re, tmp) = trace_engine(sub_view(transmission(Some(10.0), None), false), tag);
+            re.observe(&ev(SubscriptionInit, "/t", 9, 0, 0));
+            re.observe(&ev(Publish, "/t", 1, 100, 1));
+            re.observe(&ev(Take, "/t", 9, 105, 1));
+            re.observe(&ev(Publish, "/t", 1, 200, 2));
+            re.observe(&ev(Take, "/t", 9, 200 + late_ms, 2));
+            // A take read before its publish is held, then timed.
+            re.observe(&ev(Take, "/t", 9, 300 + late_ms, 3));
+            re.observe(&ev(Publish, "/t", 1, 300, 3));
+            re.all_read = true;
+            re.tick((400 + late_ms) * 1_000_000);
+            let out = violations(&mut re, &tmp);
+            let noted = re
+                .seen
+                .keys()
+                .any(|(r, s)| r == "late-take" && s == "/s/in");
+            let summed = re
+                .late
+                .values()
+                .map(|t| (t.over, t.timed))
+                .next()
+                .unwrap_or_default();
+            let _ = std::fs::remove_dir_all(&tmp);
+            (out, noted, summed)
+        };
+        let (out, noted, summed) = run(15, "late_take");
+        assert!(noted, "the late take is noted");
+        assert_eq!(summed, (2, 3), "two of three timed takes were late");
+        assert!(!out.contains("late-take"), "never a violation: {out}");
+        let (_, noted, summed) = run(5, "late_take_none");
+        assert!(!noted, "a take within max_latency notes nothing");
+        assert_eq!(summed, (0, 3));
     }
 
     /// A subscription whose topic has an intra-process publisher in its
