@@ -634,6 +634,7 @@ pub(crate) async fn play(
             check_parameters: runtime_config.realtime.check_parameters,
             real_time_nodes,
             known_nodes: runtime_config.known_nodes.clone(),
+            ignore: runtime_config.health_ignore.clone(),
             shutdown: shutdown_signal.clone(),
         },
     ));

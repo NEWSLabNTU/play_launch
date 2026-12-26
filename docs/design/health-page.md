@@ -337,6 +337,15 @@ As built (W6), and where it departs from the above:
   fills in none groups nothing; rmw_zenoh's GIDs share no prefix, so it
   groups nothing either. The vendored rclrs keeps the GID
   (`TopicEndpointInfo::endpoint_gid`) for this.
+- **Ignored conditions (#271).** `health.ignore` lists `{kind, subject}`
+  rules; a condition whose kind matches and whose subject name matches the
+  glob (every subject, without one) is dropped before the book sees it, so
+  it never opens, journals or counts. The kind must be one of
+  `health::CONDITION_KINDS`, which a unit test keeps in step with the kinds
+  the sources write; anything else is refused at load. Each hidden
+  condition key is logged once at info. `known_nodes` stays the narrower
+  tool for nodes: it excuses a node from `foreign_node` while still naming
+  it when that namespace's issue fires for another node.
 - **Unknown `--config` keys** are named in a warning at load; before, a
   mistyped section (`health:` before it existed) was ignored silently.
 - **DuplicateNode** was added: one FQN listed twice. Cheap from the same read,

@@ -162,6 +162,23 @@ The `health` section of the `--config` YAML (`HealthSettings`):
   reports a second launch. On Fast DDS and Cyclone DDS a node in the same
   process as one of the run's needs no entry: the Health page groups nodes
   by DDS participant.
+- `ignore` (default: empty): conditions not to report, each
+  `{kind: <condition kind>, subject: <glob>}`. `subject` is a glob over the
+  condition's subject as the Health page shows it (`*` also matches `/`);
+  without it every subject of the kind is hidden. For a finding the
+  deployment has judged and accepts:
+
+  ```yaml
+  health:
+    ignore:
+      - kind: qos_incompatible
+        subject: '/sensing/lidar/*'
+      - kind: param_ignored
+  ```
+
+  A kind the Health page does not report is refused at load, so a typo
+  hides nothing silently. Each hidden condition is logged once in
+  play_launch.log ("not reporting ... as health.ignore asks").
 
 A top-level key that is no setting is named in a warning when the file is
 loaded, and ignored.
