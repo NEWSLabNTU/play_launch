@@ -127,7 +127,7 @@ over the control channel is refused, since it would run on the reader thread.
   say which boundary each composable has.
 - W3: measure on the AutoSDV stack with the edge-storm harness; record the
   numbers in this document.
-- W4: revisit the advisory ("isolated starts N extra processes...") to
+- W4 (done, #49): revisit the advisory ("isolated starts N extra processes...") to
   recommend the policy list instead of a mode flip.
 
 ## Relation to phase 64

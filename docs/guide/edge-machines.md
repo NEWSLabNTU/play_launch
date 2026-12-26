@@ -94,12 +94,17 @@ moves. `play_launch_container` from an older release cannot take a boundary
 per composable and forks every one; play_launch says so when it starts one.
 
 play_launch reports the cost when a launch would fork more than four processes
-per core, so the trade is visible rather than implicit:
+per core, so the trade is visible rather than implicit. Under `isolated` with no
+`container.isolation`, it points at the list above rather than at a mode that
+gives up isolation for every composable:
 
-    WARN --container-mode isolated starts 84 extra processes (one per composable
-    node) on a 12-core machine; ... That buys per-node fault isolation, OOM
-    accounting and restart, which observable gives up along with intra-process
-    zero-copy IPC ...
+    WARN --container-mode isolated forks all 84 composables into processes of
+    their own on a 12-core machine; ... list those composables under
+    container.isolation.isolate (with default: thread) and let the rest load as
+    threads of their container ...
+
+With a list, it reports what the list forks, so a list that names too much is
+visible too.
 
 `stock` gives up play_launch's `ComponentEvent` visibility as well; prefer
 `observable` over `stock` unless you specifically need the launch file's own

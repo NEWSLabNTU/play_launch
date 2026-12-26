@@ -1,0 +1,1 @@
+- **Changed:** the warning for a launch that forks more than four composables per core recommends listing the composables that need a process of their own under `container.isolation.isolate`, instead of pointing at `--container-mode observable`, which gives up isolation for every composable (#49).

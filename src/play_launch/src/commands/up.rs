@@ -1705,48 +1705,23 @@ pub(crate) async fn play(
     // names the alternative together with what it forfeits. It is emphatically
     // not an automatic downgrade: on a vehicle, trading crash containment for
     // CPU is a safety decision that belongs to the integrator.
-    // #49: under a per-composable policy, the composables it forks.
-    let forked = match &composable_processes {
-        ros_launch_resolve::ros::composable_processes::ComposableProcesses::Only(_) => {
-            load_node_contexts
-                .iter()
-                .filter(|l| {
-                    l.model_fqn
-                        .as_deref()
-                        .is_some_and(|f| composable_processes.own_process(f))
-                })
-                .count()
-        }
-        _ => 0,
-    };
-    if container_mode != crate::cli::options::ContainerMode::Isolated && forked > 0 {
-        let ncpu = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1);
-        if forked > ncpu * 4 {
-            warn!(
-                "container.isolation forks {forked} composables into processes of their own \
-                 on a {ncpu}-core machine; each process costs startup CPU and memory (see \
-                 docs/guide/edge-machines.md), so isolate only the composables whose crash \
-                 must not take their container down"
-            );
-        }
-    }
-    if container_mode == crate::cli::options::ContainerMode::Isolated {
-        let ncpu = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1);
-        if num_composable_nodes > ncpu * 4 {
-            warn!(
-                "--container-mode isolated starts {} extra processes (one per composable \
-                 node) on a {}-core machine; measured on a 12-core Orin this costs ~2.6x the \
-                 startup CPU of --container-mode observable. That buys per-node fault \
-                 isolation, OOM accounting and restart, which observable gives up along with \
-                 intra-process zero-copy IPC — see docs/guide/edge-machines.md before \
-                 changing it.",
-                num_composable_nodes, ncpu
-            );
-        }
+    // #49: the composables the run forks, and the advice that fits how it
+    // came to fork them: under `isolated` with no policy, name the ones that
+    // need a process (`container.isolation`), not a mode flip that drops
+    // isolation for all of them.
+    let forked = load_node_contexts
+        .iter()
+        .filter(|l| {
+            l.model_fqn
+                .as_deref()
+                .is_some_and(|f| composable_processes.own_process(f))
+        })
+        .count();
+    let ncpu = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    if let Some(advice) = isolation_cost_advice(forked, ncpu, composable_processes.all()) {
+        warn!("{advice}");
     }
 
     // Phase 61 W2: resolve the startup order before any actor is built, so
@@ -3370,8 +3345,46 @@ fn record_json_replay_removed_msg(path: Option<&std::path::Path>) -> String {
     )
 }
 
+/// The cost advisory for a run that forks `forked` composables on `ncpu`
+/// cores (phase 61, #49): `None` up to four per core. `all` is a run where
+/// every composable forks (`--container-mode isolated` with no
+/// `container.isolation`): the advice is to list the composables that need a
+/// process, since dropping to `observable` gives up isolation for all of them.
+fn isolation_cost_advice(forked: usize, ncpu: usize, all: bool) -> Option<String> {
+    if forked <= ncpu * 4 {
+        return None;
+    }
+    Some(if all {
+        format!(
+            "--container-mode isolated forks all {forked} composables into processes of their \
+             own on a {ncpu}-core machine; measured on a 12-core Orin, that is ~2.6x the \
+             startup CPU of threads. To keep the crash boundary where it matters and pay \
+             less, list those composables under container.isolation.isolate (with default: \
+             thread) and let the rest load as threads of their container; see \
+             docs/guide/edge-machines.md"
+        )
+    } else {
+        format!(
+            "container.isolation forks {forked} composables into processes of their own on a \
+             {ncpu}-core machine; each costs startup CPU and memory, so isolate only the \
+             composables whose crash must not take their container down (see \
+             docs/guide/edge-machines.md)"
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn isolated_with_no_policy_is_pointed_at_the_list() {
+        assert_eq!(super::isolation_cost_advice(48, 12, true), None);
+        let all = super::isolation_cost_advice(84, 12, true).unwrap();
+        assert!(all.contains("container.isolation.isolate"), "{all}");
+        assert!(!all.contains("--container-mode observable"), "{all}");
+        let some = super::isolation_cost_advice(84, 12, false).unwrap();
+        assert!(some.starts_with("container.isolation forks 84"), "{some}");
+    }
     use super::*;
     use ros_launch_manifest_model::{NodeInstance, ScopeInfo, SystemModel};
 
