@@ -424,6 +424,7 @@ mod tests {
             respawn_delay: None,
             auto_load: None,
             restart_count: None,
+            boundary: None,
             output_dir: Default::default(),
             last_exit: None,
             recent_exits: 0,

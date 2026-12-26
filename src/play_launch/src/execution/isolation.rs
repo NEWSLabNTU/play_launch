@@ -22,11 +22,37 @@ use serde::Deserialize;
 
 /// A composable's boundary: a thread of its container, or a process of its
 /// own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Boundary {
     Thread,
     Process,
+}
+
+impl Boundary {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Boundary::Thread => "thread",
+            Boundary::Process => "process",
+        }
+    }
+}
+
+/// The boundary the web UI reports for a composable (#49 W2): the run's
+/// own answer, else `None` when the load carries a boundary the run did not
+/// decide (written in the launch file, where the run forks nothing).
+pub fn reported_boundary(
+    fqn: &str,
+    processes: &ComposableProcesses,
+    extra_args: &std::collections::HashMap<String, String>,
+) -> Option<Boundary> {
+    if processes.own_process(fqn) {
+        Some(Boundary::Process)
+    } else if processes.none() && extra_args.contains_key(BOUNDARY_ARG) {
+        None
+    } else {
+        Some(Boundary::Thread)
+    }
 }
 
 /// `container:` in the runtime configuration.
@@ -375,6 +401,37 @@ mod tests {
                 (mode == ContainerMode::Isolated, false)
             );
         }
+    }
+
+    /// What the web UI is told about each composable (#49 W2).
+    #[test]
+    fn a_composables_boundary_is_reported_as_the_run_decided() {
+        let none = std::collections::HashMap::new();
+        let written: std::collections::HashMap<String, String> =
+            [(BOUNDARY_ARG.to_string(), "process".to_string())].into();
+        let only = ComposableProcesses::Only(std::sync::Arc::new(|n: &str| n == "/a"));
+        assert_eq!(
+            reported_boundary("/a", &only, &none),
+            Some(Boundary::Process)
+        );
+        assert_eq!(
+            reported_boundary("/b", &only, &none),
+            Some(Boundary::Thread)
+        );
+        assert_eq!(
+            reported_boundary("/b", &ComposableProcesses::All, &none),
+            Some(Boundary::Process)
+        );
+        assert_eq!(
+            reported_boundary("/b", &ComposableProcesses::None, &none),
+            Some(Boundary::Thread)
+        );
+        // A boundary the launch file wrote, where the run forks nothing, is
+        // not the run's to report.
+        assert_eq!(
+            reported_boundary("/b", &ComposableProcesses::None, &written),
+            None
+        );
     }
 
     #[test]

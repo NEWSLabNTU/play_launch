@@ -76,6 +76,11 @@ pub struct ComposableNodeContext {
     /// (which needs a `LaunchDump` numeric scope id this context doesn't
     /// carry).
     pub model_fqn: Option<String>,
+    /// #49: whether this composable runs in a process of its own or as a
+    /// thread of its container, as this run decided. `None` where the run
+    /// did not decide it: a boundary the launch file writes for a container
+    /// play_launch does not choose the manager of.
+    pub boundary: Option<super::isolation::Boundary>,
 }
 
 /// The cgroup handle for one member, or `None` when grouping is unavailable.
@@ -820,12 +825,14 @@ pub fn prepare_composable_node_contexts_from_model(
 
         let output_dir = load_node_log_dir.join(dir_name);
         let log_name = format!("COMPOSABLE_NODE '{}'", dir_name);
+        let boundary = super::isolation::reported_boundary(fqn, processes, &record.extra_args);
 
         load_node_contexts.push(ComposableNodeContext {
             record,
             log_name,
             output_dir,
             model_fqn: Some((*fqn).clone()),
+            boundary,
         });
     }
 

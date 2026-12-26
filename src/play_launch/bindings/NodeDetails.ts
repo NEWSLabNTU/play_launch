@@ -58,6 +58,12 @@ auto_load?: boolean | null,
  */
 restart_count?: number | null, 
 /**
+ * Composable nodes only (#49): `"process"` when it runs in a process of
+ * its own, `"thread"` when it runs on its container's executor. Absent
+ * for processes, and where the run did not decide it.
+ */
+boundary?: string | null, 
+/**
  * Whether this composable node has its own log files (isolated mode)
  */
 has_own_logs: boolean, 

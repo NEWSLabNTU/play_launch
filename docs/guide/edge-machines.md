@@ -80,6 +80,9 @@ same file (`--config`), so their per-process findings (`independence`,
 `interference-shared-process`, the scheduler's executors) are about the
 processes the run creates. `stock` containers take no policy.
 
+The web UI's Nodes page labels each composable `process` or `thread`, as the
+run decided it, so a list can be checked against what actually runs.
+
 The globs match the composable's name in the resolved model, the name
 `play_launch context <model> --tree` prints. For a composable the launch file
 names, that is its ROS name (`/perception/lidar/centerpoint`); for one it does

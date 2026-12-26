@@ -504,6 +504,7 @@ mod tests {
             respawn_delay: None,
             auto_load: None,
             restart_count: None,
+            boundary: None,
             output_dir: std::path::PathBuf::from(format!("/log/node/{id}")),
             last_exit: None,
             recent_exits: 0,
