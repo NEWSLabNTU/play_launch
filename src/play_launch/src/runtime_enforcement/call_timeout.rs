@@ -101,6 +101,19 @@ impl Track {
     /// The latest instant after which nothing more can change the verdict:
     /// the last attempt's timeout, plus the backoff and jitter when attempts
     /// remain, plus the reaction's route.
+    /// How long after the last attempt's timeout the first of `outputs`
+    /// came, ms; `None` when none came after it. What a reader of an
+    /// `on-timeout-runtime` needs to tell a reaction that came late from
+    /// one whose outputs were never seen.
+    pub fn next_output_after_timeout_ms(&self, w: &OnTimeoutWatch, outputs: &[u64]) -> Option<f64> {
+        let t = self.timeout_ns(w, self.sends.len().checked_sub(1)?);
+        outputs
+            .iter()
+            .filter(|&&o| o >= t)
+            .min()
+            .map(|&o| (o - t) as f64 / 1e6)
+    }
+
     pub fn horizon_ns(&self, w: &OnTimeoutWatch, e: &Evidence) -> u64 {
         let k = self.sends.len() - 1;
         let mut ms = 0.0;
@@ -179,6 +192,25 @@ mod tests {
             route_ms: None,
             outputs: Vec::new(),
         }
+    }
+
+    /// #368: the first output at or after the last attempt's timeout, ms
+    /// after it; outputs before it don't count, and none after is `None`.
+    #[test]
+    fn the_next_output_is_timed_from_the_last_attempts_timeout() {
+        let w = watch(1, CallReaction::None);
+        let t = Track {
+            sends: vec![100 * MS],
+            seqs: vec![1],
+            responses: Vec::new(),
+        };
+        // Timeout at 110 ms.
+        assert_eq!(
+            t.next_output_after_timeout_ms(&w, &[105 * MS, 133 * MS, 125 * MS]),
+            Some(15.0)
+        );
+        assert_eq!(t.next_output_after_timeout_ms(&w, &[105 * MS]), None);
+        assert_eq!(t.next_output_after_timeout_ms(&w, &[]), None);
     }
 
     #[test]
