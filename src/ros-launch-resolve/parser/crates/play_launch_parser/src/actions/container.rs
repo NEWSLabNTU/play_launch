@@ -832,6 +832,7 @@ impl ComposableNodeAction {
             env: None,
             scope: None,
             source_line: self.line,
+            global_param_names: crate::record::generator::global_only_names(&gp, &self.parameters),
         }
     }
 }

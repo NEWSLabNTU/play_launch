@@ -781,6 +781,9 @@ pub fn prepare_composable_node_contexts_from_model(
             start_delay_secs: inst.start_delay_secs,
             scope: None,
             source_line: None,
+            // `params` already holds the globals, as the LoadNode request
+            // carries them; which were globals matters only to the checker.
+            global_param_names: Vec::new(),
         };
 
         let output_dir = load_node_log_dir.join(dir_name);
