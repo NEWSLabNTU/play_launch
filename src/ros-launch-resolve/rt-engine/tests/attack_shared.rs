@@ -410,6 +410,14 @@ fn attack(
             let prefer: Vec<u64> = (0..sys.tasks.len()).map(|_| r.below(1000)).collect();
             runs.push((Ties::Prefer(prefer), k % 2 == 0));
         }
+        // A thread preempted beside sections meets them again only where a
+        // preemption lines up with sections on the other CPUs (#134): try
+        // many runs there.
+        if sys.features.contains(&Feature::PreemptedBesideSections) {
+            for k in 0..16 {
+                runs.push((Ties::Fifo, k % 2 == 0));
+            }
+        }
         for (ties, dense) in runs {
             let seen = simulate(&sys, kernel, &ties, dense, 2_000, &mut r);
             for (i, (b, s)) in bounds.iter().zip(&seen).enumerate() {
@@ -475,6 +483,25 @@ fn the_shared_generator_draws_every_feature_and_pair() {
     for (i, &f) in Feature::ALL.iter().enumerate() {
         for &g in &Feature::ALL[i + 1..] {
             if cpu(f) && cpu(g) {
+                continue;
+            }
+            // Pairs that cannot meet, each with its reason.
+            const APART: &[(Feature, Feature, &str)] = &[
+                (
+                    Feature::OneCpu,
+                    Feature::PreemptedBesideSections,
+                    "the shape needs other CPUs to hold in sections",
+                ),
+                (
+                    Feature::TieStarved,
+                    Feature::PreemptedBesideSections,
+                    "both shapes are whole systems of their own",
+                ),
+            ];
+            if APART
+                .iter()
+                .any(|(a, b, _)| (*a, *b) == (f.min(g), f.max(g)))
+            {
                 continue;
             }
             let n = rep.pairs.get(&(f.min(g), f.max(g))).copied().unwrap_or(0);

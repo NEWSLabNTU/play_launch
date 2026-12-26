@@ -99,10 +99,13 @@ pub enum Feature {
     TieStarved,
     /// Sections no thread preempts (#134).
     NonPreemptible,
+    /// A thread preempted often while lower threads hold the other CPUs in
+    /// sections (#134, Lemma 4.3).
+    PreemptedBesideSections,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 11] = [
+    pub const ALL: [Feature; 12] = [
         Feature::OneCpu,
         Feature::TwoCpus,
         Feature::ThreeCpus,
@@ -114,6 +117,7 @@ impl Feature {
         Feature::Overload,
         Feature::TieStarved,
         Feature::NonPreemptible,
+        Feature::PreemptedBesideSections,
     ];
 }
 
@@ -245,10 +249,52 @@ pub fn global_system(r: &mut Random) -> GlobalSystem {
         }
     }
     // Sections in half of the systems.
-    let sections = if r.below(2) == 0 { 1 + r.below(4) } else { 0 };
+    let mut sections = if r.below(2) == 0 { 1 + r.below(4) } else { 0 };
+    if r.below(5) == 0 {
+        // Preempted beside sections (#134, Thekkilakattil et al., Lemma
+        // 4.3): a long thread `k` that a short, frequent one preempts again
+        // and again, while long threads below it hold the other CPUs in
+        // sections as long as the short one runs. Each preemption costs `k`
+        // the sections once more.
+        let b = 2 + r.below(3);
+        sections = b;
+        let task = |name: String, priority, cost, period| Task {
+            name,
+            priority,
+            cost: Fact::Known(cost),
+            arrival: Fact::Known(Arrival { period, jitter: 0 }),
+            section: None,
+        };
+        let mut shape = vec![
+            task("t0".into(), 9, 1 + r.below(b), 4 + r.below(3)),
+            task("t1".into(), 5, 8 + r.below(8), 50 + r.below(30)),
+        ];
+        for i in 0..cpus.saturating_sub(1) {
+            shape.push(task(
+                format!("t{}", i + 2),
+                1,
+                40 + r.below(20),
+                80 + r.below(40),
+            ));
+        }
+        tasks = shape;
+    }
     let mut features = features_of(cpus, &tasks);
     if sections > 0 {
         features.push(Feature::NonPreemptible);
+        // A thread preempted more often than once per run by one above it,
+        // with a thread below it for each other CPU.
+        let often = tasks.iter().any(|k| {
+            let (ck, _) = known(k);
+            let above = tasks.iter().any(|h| {
+                h.priority > k.priority && known(h).1.period < ck && known(h).0 <= sections
+            });
+            let below = tasks.iter().filter(|l| l.priority < k.priority).count();
+            above && below + 1 >= cpus as usize && cpus > 1
+        });
+        if often {
+            features.push(Feature::PreemptedBesideSections);
+        }
     }
     GlobalSystem {
         cpus,
