@@ -942,6 +942,7 @@ pub(crate) fn convert_trigger(t: ros_launch_manifest_types::EffectiveTrigger) ->
         T::Once => EffectiveTrigger::Once,
         T::Aperiodic => EffectiveTrigger::Aperiodic,
         T::Event { kind, endpoints } => EffectiveTrigger::Event { kind, endpoints },
+        T::E2eVerdict(v) => EffectiveTrigger::E2eVerdict(v),
         T::Unclassified => EffectiveTrigger::Unclassified,
     }
 }
@@ -1082,6 +1083,9 @@ pub fn build_system_model(
         structure.scopes.insert(
             keys[&s.id].clone(),
             model::ScopeInfo {
+                // Recorded by the SourceOrigin work on top of v0.3.70.
+                origin: None,
+                arg_origins: Default::default(),
                 parent: s
                     .parent
                     .and_then(|p| nearest_file_scope(dump, p))
@@ -1339,6 +1343,8 @@ pub fn build_system_model(
             node_fqn,
             model::NodeInstance {
                 scope: scope_key(n.scope),
+                // Recorded by the SourceOrigin work on top of v0.3.70.
+                origin: None,
                 pkg: n.package.clone(),
                 exec: Some(n.executable.clone()),
                 plugin: None,
@@ -1432,6 +1438,8 @@ pub fn build_system_model(
             node_fqn,
             model::NodeInstance {
                 scope: scope_key(c.scope),
+                // Recorded by the SourceOrigin work on top of v0.3.70.
+                origin: None,
                 pkg: Some(c.package.clone()),
                 exec: Some(c.executable.clone()),
                 plugin: None,
@@ -1497,6 +1505,8 @@ pub fn build_system_model(
             node_fqn,
             model::NodeInstance {
                 scope: scope_key(l.scope),
+                // Recorded by the SourceOrigin work on top of v0.3.70.
+                origin: None,
                 pkg: Some(l.package.clone()),
                 exec: None,
                 plugin: Some(l.plugin.clone()),
@@ -2459,6 +2469,9 @@ pub fn build_system_model(
     model::SystemModel {
         meta: model::Meta {
             version: model::SCHEMA_VERSION,
+            // Not recorded yet (v0.3.70): absent says nothing about the
+            // variables.
+            middleware_env: Default::default(),
             args,
             inputs,
             resolver: Some({

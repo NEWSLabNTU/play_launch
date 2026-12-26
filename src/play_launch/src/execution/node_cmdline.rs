@@ -1979,6 +1979,7 @@ mod tests {
     fn test_node_record_from_instance_field_mapping() {
         let inst = model::NodeInstance {
             scope: "/".to_string(),
+            origin: None,
             pkg: Some("lidar_centerpoint".to_string()),
             exec: Some("detector_node".to_string()),
             plugin: None,
@@ -2067,6 +2068,7 @@ mod tests {
     fn test_node_record_from_instance_root_namespace_omits_namespace() {
         let inst = model::NodeInstance {
             scope: "/".to_string(),
+            origin: None,
             pkg: Some("demo_nodes_cpp".to_string()),
             exec: Some("talker".to_string()),
             plugin: None,
@@ -2115,6 +2117,7 @@ mod tests {
     fn test_node_record_from_instance_name_none_omits_node_remap() {
         let inst = model::NodeInstance {
             scope: "/".to_string(),
+            origin: None,
             pkg: Some("some_pkg".to_string()),
             exec: Some("lifecycle_thing".to_string()),
             plugin: None,
@@ -2172,6 +2175,7 @@ mod tests {
     fn test_node_record_from_instance_raw_executable() {
         let inst = model::NodeInstance {
             scope: "/".to_string(),
+            origin: None,
             pkg: None,
             exec: None,
             plugin: None,
