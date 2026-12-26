@@ -23,7 +23,7 @@ use super::{
     host_terms::Host,
     manifest_graph::{GlobalDataflowGraph, build_global_graph},
     manifest_loader::ManifestIndex,
-    sched_loader::{Containers, budget_for},
+    sched_loader::{Containers, Costs},
     sched_rta::{self, Responses},
 };
 use ros_launch_manifest_sched::{PriorityBand, ResolvedTask, ResolvedTaskTable, posix::PosixSched};
@@ -61,7 +61,7 @@ pub(super) const FULL: Effort = Effort {
 pub struct Facts<'a> {
     pub index: &'a ManifestIndex,
     pub target: &'a str,
-    pub budgets: &'a BTreeMap<String, u64>,
+    pub costs: &'a Costs,
     pub containers: &'a Containers,
     pub ranks: &'a CallbackRanks,
     pub band: PriorityBand,
@@ -187,7 +187,7 @@ impl<'a> Search<'a> {
             &self.graph,
             table,
             f.target,
-            f.budgets,
+            f.costs,
             f.host,
             f.containers,
             f.ranks,
@@ -208,7 +208,7 @@ impl<'a> Search<'a> {
             Some("it is not SCHED_FIFO")
         } else if container || shares {
             Some("its container's thread runs it")
-        } else if budget_for(f.budgets, node).is_none() {
+        } else if f.costs.budget(node).is_none() {
             Some("its execution time is not stated (`budget`)")
         } else {
             None
@@ -229,7 +229,7 @@ impl<'a> Search<'a> {
         let cost = task
             .members
             .iter()
-            .filter_map(|n| budget_for(self.facts.budgets, n))
+            .filter_map(|n| self.facts.costs.budget(n))
             .sum();
         let mut rates: Vec<u64> = task
             .members
@@ -316,7 +316,7 @@ impl<'a> Search<'a> {
                 .iter()
                 .filter(|h| windows.contains_key(*h))
                 .map(|h| {
-                    let us = budget_for(self.facts.budgets, &h.0).unwrap_or(0);
+                    let us = self.facts.costs.budget(&h.0).unwrap_or(0);
                     (h, (us as f64).max(1.0))
                 })
                 .collect();
@@ -801,7 +801,7 @@ pub(super) mod tests {
         ros::{
             launch_dump::LaunchDump,
             manifest_loader::{ContractSources, load_manifests},
-            sched_loader::{DerivedSchedPlan, derive_sched_plan, posix_budgets},
+            sched_loader::{DerivedSchedPlan, derive_sched_plan},
         },
     };
 
@@ -915,13 +915,13 @@ topics:
     }
 
     impl Loaded {
-        pub(crate) fn plan(&self, platform: &str) -> (DerivedSchedPlan, BTreeMap<String, u64>) {
+        pub(crate) fn plan(&self, platform: &str) -> (DerivedSchedPlan, Costs) {
             let path = self.dir.path().join("p.yaml");
             std::fs::write(&path, platform).unwrap();
             let file = ros_launch_manifest_sched::parse_platform_file(&path).unwrap();
             let mode = SchedApplyMode::Warn;
             let plan = derive_sched_plan(&self.dump, Some(&self.index), &path, "posix", mode);
-            (plan.unwrap(), posix_budgets(&file))
+            (plan.unwrap(), Costs::of(&file))
         }
 
         /// The limits a table misses on the known facts.
@@ -929,9 +929,9 @@ topics:
             &self,
             graph: &GlobalDataflowGraph,
             table: &ResolvedTaskTable,
-            budgets: &BTreeMap<String, u64>,
+            costs: &Costs,
         ) -> Vec<Miss> {
-            self.missed_on(graph, table, budgets, &Host::default())
+            self.missed_on(graph, table, costs, &Host::default())
         }
 
         /// The same with a host's terms.
@@ -939,7 +939,7 @@ topics:
             &self,
             graph: &GlobalDataflowGraph,
             table: &ResolvedTaskTable,
-            budgets: &BTreeMap<String, u64>,
+            costs: &Costs,
             host: &Host,
         ) -> Vec<Miss> {
             misses(&sched_rta::responses_of(
@@ -947,7 +947,7 @@ topics:
                 graph,
                 table,
                 "posix",
-                budgets,
+                costs,
                 host,
                 &Containers::of(&self.dump, false),
                 &CallbackRanks::default(),
@@ -1042,6 +1042,25 @@ topics:
         let other = stating("board");
         assert!(!read(&other).states_terms());
         assert_eq!(l.plan(&other).0.plan, without.plan);
+    }
+
+    /// #344: an executor that takes 0.1 ms to go to sleep lets a more urgent
+    /// node make its timer late. The search counts that where it is stated, and
+    /// finds an order that meets every limit with it.
+    #[test]
+    fn how_late_a_timer_can_be_set_changes_the_order() {
+        let l = load(LAUNCH, &system_b());
+        let graph = build_global_graph(&l.index);
+        let plain = platform(NAME, B);
+        let stating = plain.replace("us }", "us, sleep_setup: 100us }");
+        let (without, _) = l.plan(&plain);
+        let (with, costs) = l.plan(&stating);
+        let late = l.missed(&graph, &without.plan, &costs);
+        assert_eq!(late[0].what, "/c/ctrl/tick", "{late:?}");
+        let still = l.missed(&graph, &with.plan, &costs);
+        assert!(still.is_empty(), "{still:?}");
+        let punctual = plain.replace("us }", "us, sleep_setup: 0us }");
+        assert_eq!(l.plan(&punctual).0.plan, without.plan);
     }
 
     #[test]
@@ -1346,7 +1365,7 @@ topics:
             let facts = Facts {
                 index: &l.index,
                 target: "posix",
-                budgets: &budgets,
+                costs: &budgets,
                 containers: &Containers::of(&l.dump, false),
                 ranks: &CallbackRanks::default(),
                 band: PriorityBand { min: 10, max: 40 },

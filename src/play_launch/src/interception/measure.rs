@@ -512,6 +512,17 @@ fn between<'a>(jobs: impl Iterator<Item = &'a JobRecord>) -> Option<Dist> {
     (!ns.is_empty()).then(|| dist(&ns))
 }
 
+/// The most CPU time that the executor of ring `node` took from the start of a
+/// wait to the next callback, in ns. It holds reading the clock and going to
+/// sleep, so it is no less than `sleep_setup` (#344). `None` where the run did
+/// not record it.
+pub fn longest_wait_work(run: &Run, node: &str) -> Option<u64> {
+    let jobs = run.jobs.iter().chain(&run.message_jobs);
+    jobs.filter(|j| j.n == node)
+        .filter_map(|j| j.w.map(u64::from))
+        .max()
+}
+
 /// How many callbacks the process of ring `node` ran, by what starts them.
 pub fn callbacks_of(run: &Run, node: &str) -> usize {
     let jobs = run.jobs.iter().chain(&run.message_jobs);
@@ -1742,6 +1753,9 @@ mod tests {
         );
         assert_eq!(node_budget_us(&[r]), Some(2_060));
         assert_eq!(callbacks_of(&run, "/n"), 2);
+        // #344: of the whole executor, not of this path's callbacks alone.
+        assert_eq!(longest_wait_work(&run, "/n"), Some(90_000));
+        assert_eq!(longest_wait_work(&run, "/other"), None);
     }
 
     /// #291: two paths that one subscription releases run in one callback, and

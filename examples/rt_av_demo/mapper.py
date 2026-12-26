@@ -15,6 +15,10 @@ import difflib, os, re, shutil, signal, subprocess, sys, time
 from pathlib import Path
 
 WARMUP_S = 10
+# An executor's whole work between two callbacks, one node in the process, at most
+# (docs/research/linux-rt-study.md, section 5). It holds the reading of the clock and the
+# going to sleep. The runs of 2026-12-26 were planned without it (#344).
+SLEEP_SETUP = "88us"
 # UDPv4, since the locks of Fast DDS's shared memory make the nodes of one CPU wait
 # for each other whatever their priorities.
 DDS = {"RMW_IMPLEMENTATION": "rmw_fastrtps_cpp", "FASTDDS_BUILTIN_TRANSPORTS": "UDPv4"}
@@ -140,7 +144,7 @@ def write(where: Path, s: dict, rule: str, place, cpus: list[int]) -> None:
         at = {"own": "", "shared": f"cpus: {cpus}, "}.get(place)
         if at is None:
             at = f"core: {cpus[s['by_hand'][node] if place == 'by_hand' else place]}, "
-        plan.append(f"  {node}: {{ {at}budget: {n['budget']}ms }}")
+        plan.append(f"  {node}: {{ {at}budget: {n['budget']}ms, sleep_setup: {SLEEP_SETUP} }}")
     (where / "t.system.posix.yaml").write_text("\n".join(plan) + "\n")
 
 

@@ -257,7 +257,9 @@ contracts:
     // Timer 77: three callbacks of 2, 4 and 3 ms of CPU, each 6 ms long; the
     // first publishes /scan inside it, on its thread.
     let job = |end: u64, cpu: u64| {
-        format!(r#"{{"r":"j","n":"/lidar","id":77,"t":{end},"e":6000000,"c":{cpu},"tid":42}}"#)
+        format!(
+            r#"{{"r":"j","n":"/lidar","id":77,"t":{end},"e":6000000,"c":{cpu},"tid":42,"w":60000}}"#
+        )
     };
     let events = format!(
         "{}\n{}\n{}\n{}\n",
@@ -280,7 +282,9 @@ contracts:
     let out = measure(&run, &model);
     assert!(out.status.success(), "measure failed: {out:?}");
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("budget: 4000us"), "{stdout}");
+    // 4 ms, and 60 us of the executor's work before it.
+    assert!(stdout.contains("budget: 4060us"), "{stdout}");
+    assert!(stdout.contains("    sleep_setup: 60us"), "{stdout}");
     // Three callbacks of the timer, one of which published: all three are in
     // the cost, and the line says so.
     assert!(

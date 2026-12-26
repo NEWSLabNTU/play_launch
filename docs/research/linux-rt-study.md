@@ -539,12 +539,35 @@ the one calculated before the run in brackets, the host's interrupts and wake-up
   There brake's executor has read the clock and is about to sleep for the time left. It sleeps
   that long after `steer` has run, so it wakes up to 4.5 ms late. The mechanism is read from
   the source of `rcl_wait` and fits all 36; the sleep itself was not traced. No analysis term
-  held this. One does since then (`terms.timer_sleep`, #336), and gives `brake` 21.5 ms.
+  held this. One does since then (`sleep_setup`, #336), and gives `brake` 21.5 ms.
 - **The calculated figures are no guarantee.** The middleware's threads and locks are not
   stated here. For all nodes on one set of CPUs the analysis has no term for interrupts, so
   each budget got them by hand. C's planner has no figure: it outlasts its period.
 - **Not run:** that two nodes which may share Fast DDS's memory never get one CPU. With its
   default transports these systems need more CPUs than there are.
+
+**With the timers' delay in the plan** (#344, 2026-12-26,
+[output](../reports/rt-laptop/data/mapper-sleep-setup.txt)). Every node states `sleep_setup:
+88us`, and all five systems ran again, 2 minutes for each rule. The plans that `response_time`
+makes with an order and CPUs of its own, longest response in ms with the calculated one in
+brackets, without the host's terms:
+
+| System | Nodes with a limit | Chains | Missed |
+|---|---|---|---|
+| A | ctrl 2.1 (2.3) of 10 | 45.4 (61.4) of 200 | 0 |
+| B | ctrl 39.4 (46.5) of 60 | 25.3 (37.0) of 45 | 0 |
+| C | steer 4.6 (4.9) of 11, brake 11.8 (**14.5**) of 12, plan 15.1 (15.7) of 18 | | 0 |
+| D | plan 15.1 (15.7) of 60, ctrl 2.1 (2.3) of 10 | left 50.3 (54.7) and right 55.2 (57.1) of 65 | 0 |
+
+- **No job took longer than calculated.** One of C's `brake` took 11.76 ms, which the
+  calculation before #336 put at 10.92.
+- **A figure that is too high can choose a worse plan.** The first try used the calculation
+  of #345. There a more urgent run counted twice: once for making the timer late, and once
+  for delaying the job after it. `ctrl` of B got 168 ms where it takes 39. So no order met
+  every limit, and the search took the one with the fewest limits missed on paper. On the
+  nodes that plan missed the chain's limit in 217 of 1,083 runs, while `chain_aware` missed
+  none. The two effects are counted together now, `ctrl` gets 69.5 ms under `chain_aware`,
+  and the search finds an order that meets every limit.
 
 ### How many processes start at once
 
