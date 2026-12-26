@@ -193,6 +193,7 @@ pub async fn get_node(State(state): State<Arc<WebState>>, Path(name): Path<Strin
             "node_type": node_type_str,
             "respawn_enabled": node.respawn_enabled,
             "respawn_delay": node.respawn_delay,
+            "boundary": node.boundary,
         }))
         .into_response()
     } else {

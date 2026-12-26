@@ -56,6 +56,9 @@ pub struct MemberMetadata {
     /// Phase 106: the member's key in the SystemModel's `structure.nodes`,
     /// which the selection code speaks in. `None` for `run`'s one node.
     pub model_key: Option<String>,
+    /// #49: a composable's boundary, `"process"` or `"thread"`; `None` for
+    /// the other members, and where the run did not decide it.
+    pub boundary: Option<&'static str>,
 }
 
 /// Bytes from the end of a file `read_last_n_lines` looks at: enough for the

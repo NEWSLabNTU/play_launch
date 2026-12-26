@@ -205,6 +205,9 @@ export function NodeCard({ node, isChild, onFilterNamespace, onViewNode }) {
                     <span class="node-name">${name}</span>
                     ${ordinal && html`<span class="node-ordinal" title="Duplicate name — canonical id ${id}">${ordinal}</span>`}
                     ${node.pid != null && html`<span class="node-pid">PID ${node.pid}</span>`}
+                    ${isComposable && node.boundary && html`<span class="node-boundary node-boundary-${node.boundary}" title=${node.boundary === 'process'
+                        ? 'Runs in a process of its own (container.isolation): a crash ends only this composable'
+                        : "Runs as a thread of its container: a crash ends the container and its other thread composables"}>${node.boundary}</span>`}
                     ${isComposable && node.restart_count != null && node.restart_count > 0 && html`<span class="node-pid" title="Reloaded after a crash (composable_respawn)">restarts ${node.restart_count}</span>`}
                     ${node.recent_exits >= 3 && html`<span class="node-crash-loop" title="Exited ${node.recent_exits} times in the last 5 minutes">crash loop</span>`}
                     ${node.last_exit && html`<span class="node-pid" title=${'Last exit at ' + new Date(node.last_exit.at_ms).toLocaleTimeString()}>exit: ${describeExit(node.last_exit)}</span>`}

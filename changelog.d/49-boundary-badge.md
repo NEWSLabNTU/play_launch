@@ -1,0 +1,1 @@
+- **Added:** the web UI labels each composable `process` or `thread` on the Nodes page, and `/api/nodes` carries it as `boundary`: whether it runs in a process of its own or on its container's executor, as the run decided it (#49).

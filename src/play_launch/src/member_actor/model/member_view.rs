@@ -129,6 +129,8 @@ pub struct MemberSummary {
     /// Composable nodes only: crash reloads scheduled so far
     /// (`composable_respawn`). `None` for processes.
     pub restart_count: Option<u32>,
+    /// Composable nodes only (#49): `"process"` or `"thread"`.
+    pub boundary: Option<&'static str>,
     /// Output directory for logs
     pub output_dir: PathBuf,
     /// The member's most recent exit, if it has exited.

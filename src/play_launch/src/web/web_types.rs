@@ -171,6 +171,12 @@ pub struct NodeSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional = nullable))]
     pub restart_count: Option<u32>,
+    /// Composable nodes only (#49): `"process"` when it runs in a process of
+    /// its own, `"thread"` when it runs on its container's executor. Absent
+    /// for processes, and where the run did not decide it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub boundary: Option<String>,
     /// Whether this composable node has its own log files (isolated mode)
     pub has_own_logs: bool,
     /// The most recent exit (code, signal, uptime, OOM), if any.
@@ -229,6 +235,7 @@ impl NodeSummary {
             respawn_delay: member.respawn_delay,
             auto_load: member.auto_load,
             restart_count: member.restart_count,
+            boundary: member.boundary.map(str::to_string),
             has_own_logs,
             last_exit: member.last_exit.clone(),
             recent_exits: member.recent_exits,

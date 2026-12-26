@@ -121,7 +121,7 @@ over the control channel is refused, since it would run on the reader thread.
 - W1: policy type + config parsing + `--container-mode` mapping; supervisor
   passes per-composable decisions. Mixed dispatch in the container
   (`on_load_node`: thread path vs fork+exec path by flag).
-- W2: state/reporting: a threaded composable under a mixed container reports
+- W2 (done, #49): state/reporting: a threaded composable under a mixed container reports
   through component events (already true in observable); an isolated one
   through the child machinery (already true in isolated). The web UI should
   say which boundary each composable has.

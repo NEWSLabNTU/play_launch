@@ -151,6 +151,7 @@ mod tests {
             respawn_delay: None,
             auto_load: Some(true),
             restart_count: Some(0),
+            boundary: None,
             output_dir: std::path::PathBuf::from("/nonexistent"),
             last_exit: None,
             recent_exits: 0,

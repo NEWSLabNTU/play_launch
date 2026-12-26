@@ -1903,6 +1903,7 @@ mod tests {
             respawn_delay: None,
             auto_load: None,
             restart_count: None,
+            boundary: None,
             output_dir: std::path::PathBuf::from("/nonexistent"),
             last_exit,
             recent_exits,

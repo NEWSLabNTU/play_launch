@@ -677,6 +677,7 @@ pub(super) fn node_metadata(
         ros_name_known: context.record.name.is_some() && context.record.package.is_some(),
         auto_load: None, // Not applicable for regular nodes
         model_key: context.model_fqn.clone(),
+        boundary: None,
     }
 }
 
@@ -701,6 +702,7 @@ pub(super) fn container_metadata(
         ros_name_known: context.record.name.is_some(),
         auto_load: None, // Not applicable for containers
         model_key: context.model_fqn.clone(),
+        boundary: None,
     }
 }
 
@@ -726,6 +728,7 @@ pub(super) fn composable_member_metadata(
         ros_name_known: true,
         auto_load: Some(auto_load),
         model_key: context.model_fqn.clone(),
+        boundary: context.boundary.map(|b| b.as_str()),
     }
 }
 
