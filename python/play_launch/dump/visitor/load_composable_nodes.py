@@ -95,17 +95,20 @@ def visit_load_composable_nodes(
 def global_only_names(context: LaunchContext, params: list[tuple[str, str]]) -> list[str]:
     """The global parameters (SetParameter) the node does not set itself (#373).
 
-    `get_composable_node_load_request` puts the globals ahead of the node's own
-    parameters and keeps both, so a global the node also sets appears twice.
-    A global whose name appears once is a broadcast, not addressed to the node.
+    `get_composable_node_load_request` puts every global ahead of the node's
+    own parameters and keeps both. A scope can hold one global twice (Autoware
+    includes vehicle_info.launch.py's SetParameter more than once), so a name
+    is the node's own only where the request has it more often than the
+    globals do.
     """
     names = [name for name, _ in params]
+    globals_ = [
+        p[0] for p in context.launch_configurations.get("global_params", []) if isinstance(p, tuple)
+    ]
     out = []
-    for param in context.launch_configurations.get("global_params", []):
-        if isinstance(param, tuple):
-            name = param[0]
-            if names.count(name) == 1 and name not in out:
-                out.append(name)
+    for name in globals_:
+        if names.count(name) <= globals_.count(name) and name not in out:
+            out.append(name)
     return out
 
 
