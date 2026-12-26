@@ -1443,7 +1443,10 @@ fn test_triggered_edges_form_a_chain_and_an_old_stamp_is_reported() {
     // carried ones; and C3: each topic's data age, from where its data began.
     let env = fixtures::install_env();
     let launch = fixtures::test_workspace_path("simple_test").join("launch/chain_probe.launch.xml");
-    let work_dir = tempfile::TempDir::new().expect("failed to create work dir");
+    // Kept under tmp/test-failures/ when the test fails (#330): the run's
+    // play_log says whether the probes started, published and were
+    // intercepted, which the launcher log tail alone did not.
+    let work_dir = fixtures::WorkDir::new("interception-triggered_edges");
     let mut cmd = fixtures::play_launch_cmd(&env);
     let port = fixtures::web_port(&cmd);
     cmd.current_dir(work_dir.path());
