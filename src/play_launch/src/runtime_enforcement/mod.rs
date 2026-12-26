@@ -1081,6 +1081,10 @@ impl RuleEngine {
                 | EventKind::FieldValue
                 | EventKind::JobEnd
                 | EventKind::EmptyWake
+                | EventKind::IntraBind
+                | EventKind::IntraEnqueue
+                | EventKind::IntraTake
+                | EventKind::IntraWithdraw
                 | EventKind::LockHolds
                 | EventKind::LockSite
         ) {
@@ -1567,6 +1571,10 @@ impl RuleEngine {
             | EventKind::FieldValue
             | EventKind::JobEnd
             | EventKind::EmptyWake
+            | EventKind::IntraBind
+            | EventKind::IntraEnqueue
+            | EventKind::IntraTake
+            | EventKind::IntraWithdraw
             | EventKind::LockHolds
             | EventKind::LockSite
             | EventKind::FirstSpin

@@ -13,6 +13,7 @@ pub(crate) mod chains;
 pub(crate) mod discovery;
 pub(crate) mod endpoint_stats;
 pub mod fields;
+pub(crate) mod intra;
 pub mod jobs;
 mod latency;
 pub(crate) mod live;
@@ -169,6 +170,17 @@ pub enum EventKind {
     /// An executor woke up and waits again with no callback in between
     /// (`jobs`, #280): `cpu_ns` = the CPU time that took.
     EmptyWake = 34,
+    /// An intra-process subscription bound through rclcpp's tracepoints
+    /// (#364): `handle` = its rcl subscription, `topic_hash` = its topic,
+    /// `stamp_nanosec` = 1 when its guard condition was seen too.
+    IntraBind = 35,
+    /// A message provided to that subscription's intra-process buffer.
+    IntraEnqueue = 36,
+    /// That subscription's callback started on an intra-process message.
+    IntraTake = 37,
+    /// The `IntraEnqueue` at `(stamp_sec << 32) | stamp_nanosec` was the
+    /// buffer's own re-trigger, not a message.
+    IntraWithdraw = 38,
 }
 
 /// Interception event (56 bytes, matches play_launch_interception::event::InterceptionEvent).
@@ -1168,6 +1180,22 @@ fn process_event(
         }
         EventKind::JobEnd | EventKind::EmptyWake => {
             // Totalled by `jobs::JobBook`.
+        }
+        EventKind::IntraBind => {
+            debug!(
+                "interception: intra-process subscription bound on topic {:#x} (handle {:#x}, \
+                 guard condition {})",
+                event.topic_hash,
+                event.handle,
+                if event.stamp_nanosec == 1 {
+                    "seen"
+                } else {
+                    "not seen"
+                }
+            );
+        }
+        EventKind::IntraEnqueue | EventKind::IntraTake | EventKind::IntraWithdraw => {
+            // Paired by `EndpointTracker` (`intra.rs`, #364).
         }
         EventKind::LockHolds | EventKind::LockSite => {
             // Totalled by `locks::LockBook`.

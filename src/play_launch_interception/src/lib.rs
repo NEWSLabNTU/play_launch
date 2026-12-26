@@ -35,6 +35,7 @@ mod event;
 mod ffi_ext;
 mod fields;
 mod introspection;
+mod intra;
 mod jobs;
 mod locks;
 mod node_identity;
@@ -128,6 +129,9 @@ struct Originals {
     timer_call: Option<ffi_ext::FnRclTimerCall>,
     timer_call_with_info: Option<ffi_ext::FnRclTimerCallWithInfo>,
     timer_until_next_call: Option<ffi_ext::FnRclTimerUntilNextCall>,
+    /// rclcpp's intra-process guard conditions (`intra`, #364).
+    guard_condition_init: Option<intra::GcInit>,
+    trigger_guard_condition: Option<intra::Trigger>,
     /// RMW-layer originals (Phase 36.1). Optional — resolved separately
     /// from rcl symbols because the rmw symbols live in
     /// `librmw_implementation.so`, which may not be loaded under
@@ -364,6 +368,8 @@ unsafe fn resolve_from(source: *mut c_void) -> Option<Originals> {
             c"rcl_timer_get_time_until_next_call",
             ffi_ext::FnRclTimerUntilNextCall
         ),
+        guard_condition_init: opt!(c"rcl_guard_condition_init", intra::GcInit),
+        trigger_guard_condition: opt!(c"rcl_trigger_guard_condition", intra::Trigger),
         client_init,
         service_init,
         client_get_service_name,
@@ -1103,6 +1109,7 @@ fn try_open_producer() -> Option<Arc<Mutex<Producer<InterceptionEvent>>>> {
     jobs::enable(&producer);
     locks::enable(&producer);
     spin::enable(&producer);
+    intra::enable(&producer);
     Some(producer)
 }
 
@@ -1173,6 +1180,18 @@ fn build_plugins() -> Vec<Box<dyn InterceptionPlugin>> {
 ///
 /// Returns `None` if `librcl.so` was not found via either strategy.
 #[inline(always)]
+/// The originals of the two guard-condition calls `intra` overrides, from
+/// the same resolution every rcl hook uses (`next_first`, then rcl's own
+/// handle in a Python process).
+pub(crate) fn guard_condition_originals() -> (Option<intra::GcInit>, Option<intra::Trigger>) {
+    runtime().map_or((None, None), |rt| {
+        (
+            rt.originals.guard_condition_init,
+            rt.originals.trigger_guard_condition,
+        )
+    })
+}
+
 fn runtime() -> Option<&'static Runtime> {
     RUNTIME
         .get_or_init(|| {
