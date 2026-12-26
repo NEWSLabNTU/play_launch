@@ -76,6 +76,7 @@ impl ContainerActor {
     pub(super) fn clear_ros_clients(&mut self) {
         self.clients.clear();
         self.control = None;
+        self.supervisor.container_alive = None;
     }
 
     /// Phase 64: wait for the container to introduce itself on the control
@@ -93,6 +94,9 @@ impl ContainerActor {
             return;
         };
         if channel.await_hello(timeout).await {
+            // The container is ours and speaks the protocol: a load waiting
+            // for its LoadNode service waits on this, not on a clock (#310).
+            self.supervisor.container_alive = Some(channel.alive());
             if channel.loads_over_socket() {
                 info!(
                     "{}: loading composables over the private control channel \
