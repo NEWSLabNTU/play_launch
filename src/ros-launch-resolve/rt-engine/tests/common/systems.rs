@@ -97,10 +97,12 @@ pub enum Feature {
     Overload,
     /// Equals of which one cannot keep up: its run takes its whole period.
     TieStarved,
+    /// Sections no thread preempts (#134).
+    NonPreemptible,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 10] = [
+    pub const ALL: [Feature; 11] = [
         Feature::OneCpu,
         Feature::TwoCpus,
         Feature::ThreeCpus,
@@ -111,6 +113,7 @@ impl Feature {
         Feature::Backlog,
         Feature::Overload,
         Feature::TieStarved,
+        Feature::NonPreemptible,
     ];
 }
 
@@ -119,6 +122,9 @@ impl Feature {
 pub struct GlobalSystem {
     pub cpus: u32,
     pub tasks: Vec<Task>,
+    /// The longest section the kernel keeps a CPU in, preempted by no thread
+    /// (`global_fp_with_sections`, #134); 0 for none.
+    pub sections: Ns,
     pub features: Vec<Feature>,
 }
 
@@ -238,10 +244,16 @@ pub fn global_system(r: &mut Random) -> GlobalSystem {
             }
         }
     }
-    let features = features_of(cpus, &tasks);
+    // Sections in half of the systems.
+    let sections = if r.below(2) == 0 { 1 + r.below(4) } else { 0 };
+    let mut features = features_of(cpus, &tasks);
+    if sections > 0 {
+        features.push(Feature::NonPreemptible);
+    }
     GlobalSystem {
         cpus,
         tasks,
+        sections,
         features,
     }
 }

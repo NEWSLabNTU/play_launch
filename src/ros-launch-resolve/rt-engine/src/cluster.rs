@@ -27,6 +27,33 @@
 //! approximates global scheduling: every bound carries that premise
 //! ([`GLOBAL_FP_PREMISE`]).
 //!
+//! **Sections that cannot be preempted** ([`global_fp_with_sections`], #134).
+//! The kernel can keep a CPU for up to `B` in a section that no thread
+//! preempts (interrupts off, kernel paths that do not preempt). Thekkilakattil,
+//! Davis, Dobrin, Punnekkat and Bertogna ("Multiprocessor Fixed Priority
+//! Scheduling with Limited Preemptions", RTNS 2015) bound such blocking under
+//! eager preemption, which Linux's push approximates: a thread that becomes
+//! ready waits, before every CPU runs more urgent work or it runs itself, at
+//! most for the sections already under way, one on each CPU, since none can
+//! start while a more urgent thread waits (their Lemma 4.1). Each time it is
+//! preempted it can meet that again, with one CPU fewer, the one it was on
+//! (Lemma 4.3). Their Theorem 4.1, with every lower section of length `B`:
+//!
+//! ```text
+//! R_k = C_k + floor( (1/m) * ( m * B + p_k(R_k) * (m - 1) * B
+//!                              + sum over more urgent i of min(W_i(R_k), R_k - C_k + 1) ) )
+//! p_k(L) = sum over the other threads at or above k's priority of eta_i(L)
+//! ```
+//!
+//! `m * B` is their `Delta^m_i` (eq. 6) and `(m - 1) * B` their
+//! `Delta^(m-1)_i` (eq. 7): the sum of the `m` (and `m - 1`) longest sections
+//! that can each hold a CPU. `p_k` bounds how often `k` is preempted (their
+//! eq. 1 takes `ceil(t / T_j)`; here each release counts with its jitter, a
+//! timer's late setting included, as `W_i` does, and threads of equal
+//! priority count too, though they do not preempt). `B = 0` is the equation
+//! above. A lock is not such a section: a thread can wait for one held on
+//! another CPU, which this does not bound.
+//!
 //! A thread released by a timer can set it late (#336, the crate's
 //! documentation). From the clock's reading to the wait it is one more run of
 //! `s` CPU time, delayed as above:
@@ -249,6 +276,12 @@ fn workload(cost: Ns, a: Arrival, response: Ns, window: Ns) -> Option<Ns> {
 
 /// Response times of threads scheduled by fixed priority on `cpus` CPUs.
 pub fn global_fp(cpus: u32, tasks: &[Task]) -> Vec<Verdict> {
+    global_fp_with_sections(cpus, tasks, 0)
+}
+
+/// [`global_fp`], where the kernel can hold each CPU for up to `sections` in
+/// a section no thread preempts (#134; the module documentation).
+pub fn global_fp_with_sections(cpus: u32, tasks: &[Task], sections: Ns) -> Vec<Verdict> {
     let verdict = |t: &Task, outcome| Verdict {
         name: t.name.clone(),
         outcome,
@@ -326,7 +359,7 @@ pub fn global_fp(cpus: u32, tasks: &[Task]) -> Vec<Verdict> {
                     Some(Fact::Known(s)) => {
                         // Later than its period less its jitter, the thread has
                         // no bound anyway.
-                        match solve(m, *s, a, &above) {
+                        match solve(m, *s, a, &above, sections) {
                             Outcome::Bounded(w) => Ok(w),
                             o => Err(o),
                         }
@@ -336,7 +369,7 @@ pub fn global_fp(cpus: u32, tasks: &[Task]) -> Vec<Verdict> {
                     Ok(w) => {
                         set_late[k] = w;
                         a.jitter = a.jitter.saturating_add(w);
-                        solve(m, c, a, &above)
+                        solve(m, c, a, &above, sections)
                     }
                     Err(o) => o,
                 }
@@ -389,7 +422,7 @@ fn unbounded_at_or_above(name: &str) -> String {
 }
 
 /// The least fixed point for one thread, or none within its period.
-fn solve(m: u64, cost: Ns, a: Arrival, above: &[(Ns, Arrival, Ns)]) -> Outcome {
+fn solve(m: u64, cost: Ns, a: Arrival, above: &[(Ns, Arrival, Ns)], section: Ns) -> Outcome {
     let limit = a.period.saturating_sub(a.jitter).min(HORIZON);
     // Work that takes every CPU leaves none for one more run. The comparison
     // errs towards no bound.
@@ -415,7 +448,16 @@ fn solve(m: u64, cost: Ns, a: Arrival, above: &[(Ns, Arrival, Ns)]) -> Outcome {
                 known: Some(r),
             };
         }
-        let mut sum: Ns = 0;
+        // Sections no thread preempts (#134; Thekkilakattil et al., RTNS
+        // 2015, Theorem 4.1): `m` of them as it becomes ready, `m - 1` each
+        // time it is preempted, at most once per release above it.
+        let preempted: Ns = above
+            .iter()
+            .map(|(_, ai, _)| ai.eta(r).unwrap_or(Ns::MAX))
+            .fold(0, Ns::saturating_add);
+        let mut sum: Ns = section
+            .saturating_mul(m)
+            .saturating_add(preempted.saturating_mul(section.saturating_mul(m - 1)));
         let mut work = Vec::with_capacity(above.len());
         for &(c, ai, ri) in above {
             let Some(w) = workload(c, ai, ri, r) else {
@@ -431,6 +473,7 @@ fn solve(m: u64, cost: Ns, a: Arrival, above: &[(Ns, Arrival, Ns)]) -> Outcome {
         // While `m` threads have more work than the cap, the sum passes any `r`,
         // by as little as one unit a round (#387). None of them has less in a
         // longer window, so the answer is past the least of the `m` largest.
+        // The sections' term only adds to the sum, so that still holds.
         work.sort_unstable_by(|a, b| b.cmp(a));
         let past = work
             .get(m as usize - 1)
@@ -638,6 +681,32 @@ pub fn global_edf(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #134: sections no thread preempts, on two CPUs, worked by hand. `hi`
+    /// alone: `r = 2 + (2 * 1 + 0) / 2 = 3`. `k`: at `r = 3`, one release of
+    /// `hi`, so the sections give `2 * 1 + 1 * 1 * 1 = 3` and `hi` its cap of 1:
+    /// `r = 3 + 4 / 2 = 5`; at `r = 5`, again one release, `hi` does 2:
+    /// `5 = 3 + (3 + 2) / 2`. Without them both are their cost alone.
+    #[test]
+    fn sections_no_thread_preempts_count_m_as_it_waits_and_m_minus_1_per_preemption() {
+        let task = |name: &str, priority, cost, period| Task {
+            name: name.into(),
+            priority,
+            cost: Fact::Known(cost),
+            arrival: Fact::Known(Arrival { period, jitter: 0 }),
+            section: None,
+        };
+        let tasks = [task("hi", 1, 2, 10), task("k", 0, 3, 20)];
+        let of = |v: &[Verdict]| -> Vec<Outcome> { v.iter().map(|v| v.outcome.clone()).collect() };
+        assert_eq!(
+            of(&global_fp_with_sections(2, &tasks, 1)),
+            [Outcome::Bounded(3), Outcome::Bounded(5)]
+        );
+        assert_eq!(
+            of(&global_fp(2, &tasks)),
+            [Outcome::Bounded(2), Outcome::Bounded(3)]
+        );
+    }
 
     fn task(name: &str, priority: i32, cost: Ns, period: Ns) -> Task {
         Task {
