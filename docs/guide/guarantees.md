@@ -156,6 +156,7 @@ Hop latency within max_latency.
   Evidence: `link-exceeds-latency` (check), `link-measured-exceeds` (check).
 - **Monitored while it runs: partly.** A take later than its link's `max_transport` after its publish is reported (`transport-runtime`), across a link whose clocks are synchronised or whose offset the target states; across any other link it is unverified. A take past the subscriber's `max_latency` is no violation by itself, as ros-contract's dynamic.md defines: it counts as not on time for `max_outage` and as lost on a `lossless` topic, and it is noted as information (`late-take`: the first late take per subscription, with its latency, and a count at the end of the run; never a violation, so `--enforce-rules strict` does not fail on it). The Health page reports slow delivery against its own threshold, not the contract's.
   Evidence: `transport-runtime` (monitor), `outage-runtime` (monitor), `lossless-runtime` (monitor), `late-take` (monitor), `a_late_take_is_noted_never_a_violation` (test), `a_strict_run_with_late_takes_keeps_running` (test), `delivery_latency` (Health page).
+  Open: [#349](https://github.com/nano-ros-project/play_launch/issues/349).
 
 ### P4b
 
@@ -205,6 +206,7 @@ max_outage along a chain.
   Open: [#269](https://github.com/nano-ros-project/play_launch/issues/269).
 - **Monitored while it runs: partly.** Each subscription is judged on its own takes (`outage-runtime`, `outages-runtime`). Along a chain, with interception on, an end subscription that takes no sample carrying a stamp its input published after the last such sample, for longer than its `max_outage`, is `chain-outage-runtime`, so a republished stale input is an outage. It is judged from the first such take on; a chain whose outputs carry no input stamp is `chain-outage-unverified`.
   Evidence: `outage-runtime` (monitor), `outages-runtime` (monitor), `chain-outage-runtime` (monitor), `an_end_taking_only_stale_data_is_a_chain_outage` (test).
+  Open: [#349](https://github.com/nano-ros-project/play_launch/issues/349).
 
 ### P5b
 
