@@ -432,6 +432,46 @@ fn the_shared_generator_draws_every_feature_and_pair() {
     assert!(thin.is_empty(), "drawn too rarely: {thin:#?}");
 }
 
+/// The generator against the engine's input: every dimension of every drawn
+/// thread is a drawn feature, a label, or named in `NOT_DRAWN`; and every
+/// feature that `engine_dimensions` names is one `Feature::ALL` asks for.
+/// `engine_dimensions` takes `Task` apart exhaustively, so an engine field
+/// the generator does not know stops the build.
+#[test]
+fn every_engine_dimension_is_drawn_or_named() {
+    use common::systems::{Covered, NOT_DRAWN, engine_dimensions};
+    let mut drawn = std::collections::BTreeSet::new();
+    for seed in SEEDS {
+        let sys = global_system(&mut Random::new(seed));
+        for t in &sys.tasks {
+            for (what, c) in engine_dimensions(t) {
+                match c {
+                    Covered::Drawn(f) => {
+                        assert!(
+                            Feature::ALL.contains(&f),
+                            "{what}: {f:?} not in Feature::ALL"
+                        );
+                        drawn.insert(what);
+                    }
+                    Covered::Label => {}
+                    Covered::NotDrawn(why) => {
+                        panic!("{what} was drawn although NOT_DRAWN says: {why}")
+                    }
+                }
+            }
+        }
+    }
+    for what in [
+        "Task::priority (ties)",
+        "Task::cost",
+        "Task::arrival",
+        "Task::section",
+    ] {
+        assert!(drawn.contains(what), "{what} never drawn");
+    }
+    assert!(!NOT_DRAWN.is_empty());
+}
+
 /// The attack must have power: a CPU more than there is, a release jitter
 /// left out, and a timer's late setting left out (#336) must each be seen.
 #[test]

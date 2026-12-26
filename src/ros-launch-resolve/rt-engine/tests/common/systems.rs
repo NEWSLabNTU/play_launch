@@ -11,6 +11,66 @@
 
 use ros_launch_rt_engine::{Arrival, Fact, Ns, cluster::Task, simulate::Random};
 
+/// What the generator does with a dimension of the engine's input: draws it
+/// as a [`Feature`], or leaves it out for a named reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Covered {
+    Drawn(Feature),
+    /// Not a dimension the analysis reads for a bound: a label.
+    Label,
+    /// Left out on purpose, the reason in [`NOT_DRAWN`].
+    NotDrawn(&'static str),
+}
+
+/// The engine's input dimensions the generator does not draw, and why.
+pub const NOT_DRAWN: &[&str] =
+    &["a missing fact: the analysis gives no bound, so there is nothing to attack"];
+
+/// Each dimension of one engine thread, and how the generator covers it.
+/// `Task`, `Arrival` and `Fact` are taken apart with no `..` and no wildcard:
+/// a field or variant added to the engine fails to compile here until the
+/// generator draws it or names why not.
+pub fn engine_dimensions(t: &Task) -> Vec<(&'static str, Covered)> {
+    let Task {
+        name: _,
+        priority: _,
+        cost,
+        arrival,
+        section,
+    } = t;
+    let mut out = vec![
+        ("Task::name", Covered::Label),
+        ("Task::priority (ties)", Covered::Drawn(Feature::Tie)),
+    ];
+    let fact = |f: &Fact<Ns>| match f {
+        Fact::Known(_) => Covered::Drawn(Feature::Overload),
+        Fact::Missing(_) => Covered::NotDrawn(NOT_DRAWN[0]),
+    };
+    out.push(("Task::cost", fact(cost)));
+    out.push((
+        "Task::arrival",
+        match arrival {
+            Fact::Known(Arrival { period: _, jitter }) => {
+                if *jitter > 0 {
+                    Covered::Drawn(Feature::Jitter)
+                } else {
+                    Covered::Drawn(Feature::Backlog)
+                }
+            }
+            Fact::Missing(_) => Covered::NotDrawn(NOT_DRAWN[0]),
+        },
+    ));
+    out.push((
+        "Task::section",
+        match section {
+            None => Covered::Label,
+            Some(Fact::Known(_)) => Covered::Drawn(Feature::TimerSection),
+            Some(Fact::Missing(_)) => Covered::NotDrawn(NOT_DRAWN[0]),
+        },
+    ));
+    out
+}
+
 /// One feature of a drawn system. The coverage test asks for every one of
 /// them, and for every pair, over the seeds an attack runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
