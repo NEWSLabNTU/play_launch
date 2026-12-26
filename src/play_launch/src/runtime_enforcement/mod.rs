@@ -8365,7 +8365,11 @@ mod tests {
         };
         let one_end = HashMap::from([("/p".to_string(), "/c".to_string())]);
         assert!(!with(one_end, "ipc_chain_one_end").seen.contains_key(&key));
-        assert!(!with(HashMap::new(), "ipc_chain_isolated").seen.contains_key(&key));
+        assert!(
+            !with(HashMap::new(), "ipc_chain_isolated")
+                .seen
+                .contains_key(&key)
+        );
     }
 
     /// `depends-on-runtime` (rlm v0.3.48, #259): a node's first delta frame
