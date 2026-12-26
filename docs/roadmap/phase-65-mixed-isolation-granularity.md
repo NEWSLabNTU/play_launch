@@ -9,7 +9,9 @@ second vehicle hit the cost.
 ## The report
 
 An AutoSDV Autoware stack (51 nodes, 17 containers, 93 composables) on a
-12-core AGX Orin. Under the default `--container-mode isolated`, launch plus
+12-core AGX Orin. Under `--container-mode isolated` (the default when this was
+written; since 615d0de2 the default is `observable`, which loads every
+composable as a thread, as `ros2 launch` does), launch plus
 early runtime pinned the machine hard enough that the operator killed
 play_launch to get the desktop back: load averages in the hundreds, every
 core saturated. `ros2 launch` runs the same stack tolerably, because it loads
@@ -30,8 +32,12 @@ The two loading paths both exist, complete:
   `clone(CLONE_VM)`; what shipped is fork+exec, and each child is therefore a
   full DDS participant.)
 
-The selection is all-or-nothing per **run** (`--container-mode`). The cost is
-not the boundary itself; it is paying it 93 times:
+The selection is all-or-nothing per **run** (`--container-mode`). With
+`observable` now the default, the question this phase answers has moved: not
+"how to stop paying isolation 93 times" (the default no longer does), but how
+to give crash containment to the few nodes that need it without moving all 93
+to `isolated`. The cost of the all-or-nothing choice is not the boundary
+itself; it is paying it 93 times:
 
 - ~110 DDS participants (54 nodes + 17 containers + 93 children minus
   threads) all discovering each other at startup — the same congestion that
@@ -94,6 +100,21 @@ count): startup CPU near the observable floor (~4.4 of 12 cores rather than
 ~110 — while the nodes that motivated isolation keep every guarantee they
 have today. To be measured, not assumed; the phase-61 harness
 (`scripts/edge-storm/`) applies unchanged.
+
+## Status of W1a (container half)
+
+`play_launch_container` takes a boundary per load: `play_launch.boundary`
+(`thread` or `process`) in the load's extra arguments, and
+`--isolation-default thread|process` on an `--isolated` container for a load
+that names none (`process` when absent, so `--isolated` alone is unchanged).
+A thread-boundary composable runs on the container's executor: a
+`MultiThreadedExecutor` when the launch file's container was
+`component_container_mt`, else a `SingleThreadedExecutor`; the fork+exec
+machinery (workers, control-channel reader, child monitor) has threads of its
+own, and `parallel_loading::a_mixed_container_isolates_only_the_composables_that_ask`
+checks that thread composables keep running while a process sibling
+constructs. A thread-boundary load must arrive as a LoadNode request; one sent
+over the control channel is refused, since it would run on the reader thread.
 
 ## Work items
 
