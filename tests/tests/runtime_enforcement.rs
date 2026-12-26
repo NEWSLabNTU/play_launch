@@ -1050,24 +1050,36 @@ fn strict_without_the_interception_library_fails_before_spawn() {
     );
 }
 
+/// The contract of `intra_process.launch.xml` (#95, #364): the listener's
+/// `max_outage`, and a chain from its intra-process input.
+fn write_intra_process_contract(launch_dir: &std::path::Path) {
+    std::fs::create_dir_all(launch_dir).expect("create overlay launch dir");
+    std::fs::write(
+        launch_dir.join("intra_process.contract.yaml"),
+        "nodes:\n  talker:\n    pub:\n      chatter: {}\n  listener:\n    sub:\n      \
+         chatter: { max_outage: 3s }\n    pub:\n      heard: { created: deferred }\n    paths:\n      hear: \
+         { trigger: { input: [chatter] }, output: [heard], max_latency: 5ms }\n\
+         event_chains:\n  ipc.hear:\n    trigger: { input: [/ipc/chatter] }\n    \
+         output: [/ipc/heard]\n    max_latency: 50ms\n\
+         topics:\n  /ipc/chatter:\n    type: std_msgs/msg/String\n    \
+         pub: [talker/chatter]\n    sub: [listener/chatter]\n  /ipc/heard:\n    \
+         type: std_msgs/msg/String\n    pub: [listener/heard]\n",
+    )
+    .expect("write contract");
+}
+
 /// Two composables in one `observable` container with intra-process on
 /// (#95): the listener takes every message, but over rclcpp's intra-process
 /// transport, which interception cannot see. Its `max_outage` is therefore
 /// unverified, logged once, never a violation; it used to be reported as an
-/// outage from the subscription's creation.
+/// outage from the subscription's creation. A chain starting at that input
+/// is unverified too, said once (#364 W1).
 #[test]
 fn an_intra_process_subscription_is_unverified_not_an_outage() {
     let work = tempfile::TempDir::new().expect("tempdir");
     let overlay_root = work.path().join("contracts");
     let launch_dir = overlay_root.join("_/launch");
-    std::fs::create_dir_all(&launch_dir).expect("create overlay launch dir");
-    std::fs::write(
-        launch_dir.join("intra_process.contract.yaml"),
-        "nodes:\n  talker:\n    pub:\n      chatter: {}\n  listener:\n    sub:\n      \
-         chatter: { max_outage: 3s }\ntopics:\n  /ipc/chatter:\n    type: std_msgs/msg/String\n    \
-         pub: [talker/chatter]\n    sub: [listener/chatter]\n",
-    )
-    .expect("write contract");
+    write_intra_process_contract(&launch_dir);
     let run = spawn_launch_file(
         &overlay_root,
         None,
@@ -1096,6 +1108,81 @@ fn an_intra_process_subscription_is_unverified_not_an_outage() {
     assert!(!violations.contains("outage-runtime"), "{violations}");
     let output = std::fs::read_to_string(log.join("play_launch.log")).unwrap_or_default();
     assert!(output.contains("intra-process-unverified"), "{output}");
+    // #364 W1: the chain starting at the intra-process input is said to be
+    // unverified, naming the input, though no event of it is ever seen.
+    assert!(
+        output.contains("/ipc.hear': its input /ipc/chatter is delivered over rclcpp's"),
+        "{output}"
+    );
+}
+
+/// `check` says the same before a run (#364): `chain-intra-process` (info)
+/// for the chain under `observable`, and nothing under `isolated`, where
+/// each composable is its own process.
+#[test]
+fn check_reports_a_chain_with_an_intra_process_input_by_container_mode() {
+    let work = tempfile::TempDir::new().expect("tempdir");
+    let overlay_root = work.path().join("contracts");
+    write_intra_process_contract(&overlay_root.join("_/launch"));
+    let launch = fixtures::test_workspace_path("simple_test")
+        .join("launch")
+        .join("intra_process.launch.xml");
+    let check = |mode: &str| {
+        let env = fixtures::install_env();
+        let mut cmd = play_launch_cmd_with_cargo(&env);
+        let out = cmd
+            .current_dir(work.path())
+            .args(["check", "--container-mode", mode, "--contracts"])
+            .arg(&overlay_root)
+            .arg(&launch)
+            .output()
+            .expect("run check");
+        String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr)
+    };
+    let shared = check("observable");
+    assert!(shared.contains("chain-intra-process"), "{shared}");
+    assert!(shared.contains("/ipc/chatter"), "{shared}");
+    let isolated = check("isolated");
+    // The contract was checked (its own warning is there), and the chain
+    // was not reported.
+    assert!(isolated.contains("dangling-entity"), "{isolated}");
+    assert!(!isolated.contains("chain-intra-process"), "{isolated}");
+}
+
+/// The same launch under `isolated` (#364): each composable is a process of
+/// its own, so the input goes through rcl and the chain is not said to be
+/// unverified for intra-process delivery.
+#[test]
+fn under_isolated_an_intra_process_chain_input_goes_through_rcl() {
+    let work = tempfile::TempDir::new().expect("tempdir");
+    let overlay_root = work.path().join("contracts");
+    write_intra_process_contract(&overlay_root.join("_/launch"));
+    let run = spawn_launch_file(
+        &overlay_root,
+        None,
+        &["--enforce-rules", "warn"],
+        "intra_process.launch.xml",
+        "isolated",
+    );
+    fixtures::wait_for_processes(&run.play_log(), 1, Duration::from_secs(15));
+    std::thread::sleep(Duration::from_secs(4));
+    let StrictRun { work_dir, proc } = run;
+    drop(proc);
+    std::thread::sleep(Duration::from_millis(800));
+    let output = std::fs::read_to_string(work_dir.path().join("play_log/latest/play_launch.log"))
+        .unwrap_or_default();
+    // The listener's takes reached the monitor through rcl (its path was
+    // triggered), so the absence below is a verdict, not a contract that
+    // never reached the monitor.
+    assert!(
+        output.contains("path '/ipc/listener/hear' states `max_latency`, but it was triggered"),
+        "{output}"
+    );
+    assert!(!output.contains("intra-process-unverified"), "{output}");
+    assert!(
+        !output.contains("is delivered over rclcpp's intra-process"),
+        "{output}"
+    );
 }
 
 /// The contract of `call_timeout.launch.xml` (#187): `contract_call_late_effect`'s,
