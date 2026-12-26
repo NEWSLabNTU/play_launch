@@ -351,11 +351,11 @@ fn bounds(s: &System, told: Told) -> Vec<Vec<Option<Ns>>> {
             &all(&names, Fact::Known(s.section)),
         )
     });
-    let verdicts = match &timed {
-        Some(t) => t.analysis.verdicts.clone(),
-        None => analyse(&[core]).verdicts,
+    let analysis = match &timed {
+        Some(t) => t.analysis.clone(),
+        None => analyse(&[core]),
     };
-    let mut v = verdicts[0].iter();
+    let mut v = analysis.verdicts[0].iter();
     s.nodes
         .iter()
         .map(|t| {
@@ -363,9 +363,9 @@ fn bounds(s: &System, told: Told) -> Vec<Vec<Option<Ns>>> {
                 .map(|_| {
                     let v = v.next().unwrap();
                     bounded(&v.outcome).map(|x| match &timed {
-                        Some(timed) => timed.from_timer(v, x).end,
+                        Some(timed) if t.after.is_none() => timed.from_timer(v, x).end,
                         None if t.after.is_none() => x + extra,
-                        None => x,
+                        _ => analysis.shorter(v).map_or(x, |run| run.end),
                     })
                 })
                 .collect()
@@ -542,8 +542,9 @@ fn a_node_below_what_its_message_releases() {
 /// `just bound` in examples/rt_av_demo: a chain of three nodes below a rare
 /// node that runs for longer than the chain's period. The timer of `sample`
 /// can then be set later than a period, and still only one run of it comes too
-/// soon. The CPU is 81% busy. At 90%, with the kernel's limit and the messages'
-/// way counted, `detect` has no figure any more, and still the CPU is not full.
+/// soon. The CPU is 81% busy. At 90%, with the kernel's limit counted, `detect`
+/// and `brake` raised each other without end until their runs were counted one
+/// by one (#359).
 #[test]
 fn a_chain_below_a_rare_node_that_outlasts_its_period() {
     const US: Ns = 1_000;
@@ -610,10 +611,11 @@ fn a_chain_below_a_rare_node_that_outlasts_its_period() {
             "{late} {found:?}"
         );
     }
-    let (_, found) = of(true, 10_600);
-    for v in &found {
-        assert_ne!(v.outcome, Outcome::Overloaded, "{v:?}");
-    }
-    assert_eq!(found[3].outcome, Outcome::Unsettled, "{:?}", found[3]);
-    assert!(!bounded(&found[2]), "`brake` waits for it: {:?}", found[2]);
+    let cores = [system(true, 10_600)];
+    let t = analyse_timers(&cores, &all(&timers, Fact::Known(100 * US)));
+    let of = |i: usize| {
+        let v = &t.analysis.verdicts[0][i];
+        t.analysis.shorter(v).expect("below its window").end / US
+    };
+    assert_eq!((of(2), of(3)), (167_300, 267_700));
 }

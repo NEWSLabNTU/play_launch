@@ -248,8 +248,8 @@ impl PathResponse {
                     k.describe()
                 ),
                 Some(Message::Unstated) => format!(
-                    "{}. The certificate leaves this bound out: it counts the message with \
-                     what sends it",
+                    "{}. The certificate leaves this bound out: it counts messages with \
+                     what sends them",
                     k.describe()
                 ),
                 _ => k.describe(),
@@ -1733,6 +1733,21 @@ impl<'a> Builder<'a> {
                 .find(|(s, c)| s.releases != c.releases)
                 .map(|(_, c)| c.name.as_str());
             self.note_rows(&stated, limited.contains(&c), changed, late);
+            // A response counted run by run is below the window that a certificate
+            // states. A window that is proved is kept.
+            let shorter: BTreeSet<&str> = {
+                let rows = self.rows.borrow();
+                let proved = |name: &str| rows.get(name).is_some_and(|(_, why)| why.is_none());
+                let v = found.verdicts[c].iter();
+                v.filter(|v| found.shorter(v).is_some() && !proved(&v.callback))
+                    .map(|v| v.callback.as_str())
+                    .collect()
+            };
+            for name in &shorter {
+                if let Some(m) = self.messages.borrow_mut().get_mut(*name) {
+                    *m = Message::Unstated;
+                }
+            }
             let core = &stated;
             // A host term of several windows (#161) is charged the least of
             // its pairs. One pair is what the proof's task states, so a core
@@ -1801,6 +1816,8 @@ impl<'a> Builder<'a> {
                         }
                     }
                 }
+                case.claims
+                    .retain(|c| names.get(c.task).is_none_or(|n| !shorter.contains(&**n)));
                 if !case.claims.is_empty() {
                     self.cases.borrow_mut().push((case, names));
                 }
@@ -1823,6 +1840,18 @@ impl<'a> Builder<'a> {
         // A timer's callback is timed from the timer's own time.
         for (name, (_, v)) in &mut out {
             let Some(late) = timed.late.get(name) else {
+                let unproved = self
+                    .rows
+                    .borrow()
+                    .get(name)
+                    .is_none_or(|(_, why)| why.is_some());
+                if let (true, Some(run)) = (unproved, found.shorter(v)) {
+                    v.shares = run.shares.clone();
+                    match &mut v.outcome {
+                        Outcome::Unbounded { known, .. } => *known = Some(run.end),
+                        o => *o = Outcome::Bounded(run.end),
+                    }
+                }
                 continue;
             };
             let known = match &v.outcome {
@@ -3098,27 +3127,27 @@ overrides:
     }
 
     /// #0128: a stated best case and the response time bound how much a path
-    /// and a chain vary. detect 6 to 15 ms varies by 9, past 5; brake 2 to 8
-    /// varies by 6, within 6. The chain's best case is its hops' (the stimulus
-    /// costs nothing): 6 + 2 = 8 against 25, so 17 within 20 and past 15.
+    /// and a chain vary. detect 6 to 11 ms varies by 5, past 4; brake 2 to 5
+    /// varies by 3, within 3. The chain's best case is its hops' (the stimulus
+    /// costs nothing): 6 + 2 = 8 against 18, so 10 within 12 and past 8.
     #[test]
     fn a_stated_best_case_bounds_the_jitter() {
         let with = |chain_jitter: &str| {
             CONTRACT
                 .replace(
                     "output: [obstacles], max_latency: 12ms",
-                    "output: [obstacles], max_latency: 12ms, min_latency: 6ms, max_jitter: 5ms",
+                    "output: [obstacles], max_latency: 12ms, min_latency: 6ms, max_jitter: 4ms",
                 )
                 .replace(
                     "output: [cmd], max_latency: 15ms",
-                    "output: [cmd], max_latency: 15ms, min_latency: 2ms, max_jitter: 6ms",
+                    "output: [cmd], max_latency: 15ms, min_latency: 2ms, max_jitter: 3ms",
                 )
                 .replace(
                     "max_latency: 60ms }",
                     &format!("max_latency: 60ms, max_jitter: {chain_jitter} }}"),
                 )
         };
-        let r = on_quiet(&with("20ms"), PLAN);
+        let r = on_quiet(&with("12ms"), PLAN);
         let best = |node: &str| r.paths.iter().find(|p| p.node == node).unwrap().best;
         assert_eq!(
             (best("/detect"), best("/brake"), best("/lidar")),
@@ -3138,21 +3167,21 @@ overrides:
         assert_eq!(d[0].1, "nodes./detect.paths.detect.max_jitter");
         assert!(
             d[0].2.contains(
-                "vary by up to 9.00 ms (from 6.00 ms to 15.00 ms), past its max_jitter 5 ms"
+                "vary by up to 5.00 ms (from 6.00 ms to 11.00 ms), past its max_jitter 4 ms"
             ),
             "{}",
             d[0].2
         );
-        let r = on_quiet(&with("15ms"), PLAN);
+        let r = on_quiet(&with("8ms"), PLAN);
         let d = rules(&r);
         assert!(
             d.iter().any(|(rule, _, m)| rule == "chain-response-jitter"
-                && m.contains("vary by up to 17.00 ms")),
+                && m.contains("vary by up to 10.00 ms")),
             "{d:?}"
         );
         assert!(
             r.render()
-                .contains("varies by at most 6.00 ms, within max_jitter 6 ms")
+                .contains("varies by at most 3.00 ms, within max_jitter 3 ms")
         );
     }
 
@@ -3162,7 +3191,7 @@ overrides:
     fn with_no_best_case_the_jitter_is_the_response_time() {
         let contract = CONTRACT.replace(
             "output: [cmd], max_latency: 15ms",
-            "output: [cmd], max_latency: 15ms, max_jitter: 6ms",
+            "output: [cmd], max_latency: 15ms, max_jitter: 4ms",
         );
         let r = on_quiet(&contract, PLAN);
         let d: Vec<_> = r
@@ -3172,7 +3201,7 @@ overrides:
             .collect();
         assert_eq!(d.len(), 1, "{d:?}");
         assert!(
-            d[0].message.contains("from 0.00 ms to 8.00 ms")
+            d[0].message.contains("from 0.00 ms to 5.00 ms")
                 && d[0]
                     .message
                     .contains("with no min_latency its best case is taken as 0"),
@@ -3584,11 +3613,12 @@ topics:
             let host: Vec<&str> = host.iter().map(String::as_str).collect();
             run(LAUNCH, CONTRACT, PLAN, &host, false)
         };
-        // lidar: 2 + its own wake-up 1. brake: 8 + 1. detect: 15 + 1, and each
-        // message on its way may come 1 later, so 2 more.
+        // lidar: 2 + its own wake-up 1. detect: 11 + 1, and its message may come 1
+        // later. brake: 5 + 1, and its messages are up to 19 ms late, so two can
+        // be 1 ms apart: the second waits for the first, 2 more.
         let r = with("kernel_release_latency", 1000);
         let got = ["/lidar", "/brake", "/detect"].map(|n| ms(&r, n));
-        assert_eq!(got, [Some(3.0), Some(9.0), Some(18.0)]);
+        assert_eq!(got, [Some(3.0), Some(8.0), Some(13.0)]);
         assert!(
             r.render()
                 .contains("waking the thread (the kernel) (test) 1.00 ms")
@@ -3634,26 +3664,28 @@ topics:
         );
     }
 
-    /// lidar: its own 2. detect: 8 + lidar 2 + brake 3, and 1 for each message on
-    /// its way. An obstacles message is up to 19 ms late, so two can arrive
-    /// together: brake takes
-    /// 2 * 3 + lidar 2.
+    /// lidar: its own 2. detect: 8 + lidar 2, and 1 for its message on its way;
+    /// brake runs only after it (#359). An obstacles message is up to
+    /// 2 + 1 + 11 + 1 = 15 ms late, so two are at least 5 ms apart: brake takes
+    /// 3 + lidar 2.
     #[test]
     fn a_chain_on_one_cpu() {
         let r = on_quiet(CONTRACT, PLAN);
         assert_eq!(ms(&r, "/lidar"), Some(2.0));
-        assert_eq!(ms(&r, "/brake"), Some(8.0));
-        assert_eq!(ms(&r, "/detect"), Some(15.0));
+        assert_eq!(ms(&r, "/brake"), Some(5.0));
+        assert_eq!(ms(&r, "/detect"), Some(11.0));
         let c = &r.chains[0];
-        // The stimulus costs nothing: 1 + 15 + 1 + 8.
-        assert_eq!((c.total_ms, c.missing.len()), (25.0, 0));
+        // The stimulus costs nothing: 1 + 11 + 1 + 5.
+        assert_eq!((c.total_ms, c.missing.len()), (18.0, 0));
+        let short = CONTRACT.replace("max_latency: 12ms", "max_latency: 10ms");
+        let r = on_quiet(&short, PLAN);
         let d: Vec<Diagnostic> = r
             .diagnostics()
             .into_iter()
             .filter(|d| d.rule_id != "response-kind")
             .collect();
         assert_eq!(d.len(), 1, "{d:?}");
-        assert!(d[0].message.starts_with("/detect/detect can take 15.00 ms"));
+        assert!(d[0].message.starts_with("/detect/detect can take 11.00 ms"));
         assert!(matches!(d[0].severity, Severity::Warning));
         let t = r.render();
         assert!(
@@ -3686,11 +3718,10 @@ topics:
         };
         let served = "{ arrival_curve: { min_interarrival: 100ms } }";
         let r = on_quiet(&with("{ link: local }", served), PLAN);
-        // brake was 8 ms (two obstacles messages, 2 * 3, and lidar's 2 ms
-        // sample). A response is up to lidar's lookup response time plus the
-        // link late, so two can fall in the window too: 2 * 3 more, and
-        // lidar's 2 ms lookup above it: 16.
-        assert_eq!(ms(&r, "/brake"), Some(16.0));
+        // brake was 5 ms (an obstacles message, 3, and lidar's 2 ms sample). Its
+        // thread now has two callbacks, so all in one window: a second obstacles
+        // message, a response, 3 each, and lidar's 2 ms lookup above it: 13.
+        assert_eq!(ms(&r, "/brake"), Some(13.0));
         let t = r.render();
         assert!(t.contains("responses meant for the others"), "{t}");
         assert!(
@@ -4231,12 +4262,12 @@ topics:
         let r = on(vec![hosts::model("6.8.0-rt", true, 950_000), QUIET.into()]);
         assert_eq!(kind(&r, "/lidar"), Kind::Proved { row: "R1" });
         // ... and reaching it: 19 ms in 20 ms passes the 95% limit, which is
-        // then charged (a bound of 1 s).
+        // then charged: once, 50 ms, and lidar catches up by 1 ms a period.
         let busy = apart.replace("core: 2, budget: 2ms", "core: 2, budget: 19ms");
         let h = [hosts::model("6.8.0-rt", true, 950_000), QUIET.to_string()];
         let h: Vec<&str> = h.iter().map(String::as_str).collect();
         let r = run(LAUNCH, CONTRACT, &busy, &h, false);
-        assert_eq!(ms(&r, "/lidar"), Some(1000.0));
+        assert_eq!(ms(&r, "/lidar"), Some(69.0));
         assert_eq!(row(&kind(&r, "/lidar")), "R4");
         assert!(matches!(kind(&r, "/lidar"), Kind::Bounded { .. }));
         // A middleware lock charged as blocking.
@@ -4444,7 +4475,7 @@ topics:
             (c.route.clone(), c.total_ms, c.missing.clone())
         };
         let long: Vec<String> = ["/lidar", "/detect", "/brake"].map(String::from).into();
-        assert_eq!(chain("link: local", ""), (long.clone(), 25.0, vec![]));
+        assert_eq!(chain("link: local", ""), (long.clone(), 18.0, vec![]));
         let (route, _, missing) = chain("", "");
         assert_eq!(route, long);
         assert!(
@@ -4516,7 +4547,7 @@ topics:
         let r = of("component_container_mt", false, false);
         assert!(missing(&r, "/brake")[0].contains("a single thread"));
         let r = of("component_container_mt", true, false);
-        assert_eq!(ms(&r, "/brake"), Some(8.0), "a process of its own");
+        assert_eq!(ms(&r, "/brake"), Some(5.0), "a process of its own");
         // By rank, brake comes before detect: 3 twice, lidar 2, and detect's 8
         // when it is running.
         let r = of("component_container", false, false);

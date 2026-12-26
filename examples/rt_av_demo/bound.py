@@ -19,9 +19,8 @@ NODES = {  # name: (exec, namespace, priority, burn ms, stated budget ms)
     "lidar": ("lidar_driver", "safety", 30, 2.0, 2.6),
     "detect": ("obstacle_detector", "safety", 20, 8.0, 8.8),
     "brake": ("brake_controller", "safety", 25, 3.0, 3.7),
-    # At 20 ms the response times have no figure: with the kernel's limit counted, those of
-    # detect and brake keep raising each other.
-    "other": ("load_node", "other", 35, 10.0, 11.0),
+    # A period of the lidar: the chain falls behind, and catches up.
+    "other": ("load_node", "other", 35, 20.0, 21.0),
 }
 WARMUP_S = 5
 
