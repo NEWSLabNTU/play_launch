@@ -26,6 +26,17 @@ pub enum Status {
     Filtered,
     /// A publish whose call failed: no write took place.
     Withdrawn,
+    /// As `Withdrawn`, but another publish had claimed a later number
+    /// meanwhile: from this number on, the writer's ids may not be the
+    /// middleware's, so none of them is judged.
+    Unordered,
+}
+
+impl Status {
+    /// A failed publish, which is no publish.
+    pub fn withdrawn(self) -> bool {
+        matches!(self, Status::Withdrawn | Status::Unordered)
+    }
 }
 
 /// One sample's identity, or why it has none.
@@ -55,6 +66,7 @@ pub fn split(event: &mut InterceptionEvent) -> Option<SampleTag> {
         3 => Status::NoInfo,
         4 => Status::Filtered,
         5 => Status::Withdrawn,
+        6 => Status::Unordered,
         _ => Status::NoInfo,
     };
     let tag = SampleTag {

@@ -881,7 +881,7 @@ impl RuleEngine {
             return;
         }
         if let Some(tag) = sample
-            && tag.status == crate::interception::sample::Status::Withdrawn
+            && tag.status.withdrawn()
         {
             if let Some(st) = self.state.get_mut(&event.topic_hash) {
                 st.loss.publish_sample(tag, event.monotonic_ns);

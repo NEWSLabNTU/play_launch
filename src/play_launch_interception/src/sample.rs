@@ -45,6 +45,10 @@ pub enum Status {
     /// A publish whose call failed after its id was sent: that id was
     /// never written.
     Withdrawn = 5,
+    /// As `Withdrawn`, but another publish had claimed a later number
+    /// meanwhile, so from this number on the publisher's ids may not be
+    /// the middleware's: play_launch judges none of them from here.
+    Unordered = 6,
 }
 
 /// One sample's identity, or why it has none.

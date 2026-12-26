@@ -430,7 +430,7 @@ impl Monitor {
                 if let Some(re) = self.engine.as_mut() {
                     re.observe_tagged(&event, tag);
                 }
-                if tag.is_some_and(|t| t.status == super::sample::Status::Withdrawn) {
+                if tag.is_some_and(|t| t.status.withdrawn()) {
                     continue;
                 }
                 // The ordinary task reads until this side is closed.
@@ -509,7 +509,7 @@ impl Monitor {
                     re.observe_tagged(&event, tag);
                 }
                 // A withdrawn publish is no publish (its call failed).
-                if tag.is_some_and(|t| t.status == super::sample::Status::Withdrawn) {
+                if tag.is_some_and(|t| t.status.withdrawn()) {
                     read += 1;
                     continue;
                 }

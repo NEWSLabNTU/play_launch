@@ -633,7 +633,7 @@ fn publish_returned(
     if let Some((topic_hash, tag)) = sent
         && tag.status == sample::Status::Identified
     {
-        registry::withdraw_publish_seq(publisher);
+        let in_order = registry::withdraw_publish_seq(publisher, tag.seq);
         plugin_dispatch::dispatch_publish(
             &rt.plugins,
             publisher,
@@ -641,7 +641,11 @@ fn publish_returned(
             None,
             0,
             Some(sample::SampleTag {
-                status: sample::Status::Withdrawn,
+                status: if in_order {
+                    sample::Status::Withdrawn
+                } else {
+                    sample::Status::Unordered
+                },
                 ..tag
             }),
         );

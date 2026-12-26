@@ -161,6 +161,9 @@ pub struct LossMonitor {
     /// Subscriptions whose takes carry no sample id, and why: judged by
     /// nothing (#329).
     blind: HashMap<u64, Status>,
+    /// Writers whose ids stopped being the middleware's (a failed publish
+    /// another had passed, #329): none of their samples is judged.
+    unordered: std::collections::HashSet<u32>,
     /// Subscription handle -> from when it is charged: its creation plus
     /// the target's discovery allowance, or its first take where its
     /// creation was not seen.
@@ -190,6 +193,17 @@ impl LossMonitor {
             Status::Identified => self
                 .pending
                 .push_back((tag.key(), now_ns, Vec::new(), true)),
+            // A failed publish another had passed: the middleware gave the
+            // later write this number, so from it on the writer's ids may
+            // name other writes. Judging them could report a loss that did
+            // not happen; dropping them can only miss one.
+            Status::Unordered => {
+                self.pending.retain(|(k, _, _, by)| {
+                    !(*by && (k >> 32) as u32 == tag.gid32 && *k as u32 >= tag.seq)
+                });
+                self.unordered.insert(tag.gid32);
+                self.unstamped = true;
+            }
             // Its call failed: nothing was written under this id.
             Status::Withdrawn => {
                 if let Some(i) = self
@@ -218,6 +232,9 @@ impl LossMonitor {
             return Some(tag.status);
         }
         self.subs.entry(sub).or_insert(now_ns);
+        if self.unordered.contains(&tag.gid32) {
+            return None;
+        }
         self.first_seq
             .entry(sub)
             .or_default()
@@ -581,6 +598,52 @@ mod tests {
             20,
         );
         assert!(m.unstamped);
+    }
+
+    /// #329: a failed publish that another had passed makes the writer's
+    /// later ids unreliable. The publish that took the failed number in
+    /// the middleware (`B`, counted 6, written as 5) must not read as
+    /// lost: from the failed number on, nothing of that writer is judged,
+    /// so the race can only miss a loss.
+    #[test]
+    fn an_unordered_withdrawal_can_only_miss_a_loss() {
+        let mut m = LossMonitor::default();
+        m.subscribe(7, 0);
+        for seq in 1..=6 {
+            m.publish_sample(tag(0xA, seq), u64::from(seq) * 10);
+        }
+        m.publish_sample(
+            SampleTag {
+                status: Status::Unordered,
+                ..tag(0xA, 5)
+            },
+            61,
+        );
+        // The middleware numbered B's write 5; 1..=4 were taken.
+        for seq in 1..=5 {
+            m.take_sample(7, tag(0xA, seq), u64::from(seq) * 10 + 5);
+        }
+        let v = m.settle(10 * SETTLE_NS, 10 * SETTLE_NS, true, |_| Some(bound(30)));
+        assert!(v.is_empty(), "{v:?}");
+        // Negative control: read as an ordinary withdrawal, id 6 (B) is
+        // never taken and reads as lost: the false violation avoided.
+        let mut m = LossMonitor::default();
+        m.subscribe(7, 0);
+        for seq in 1..=6 {
+            m.publish_sample(tag(0xA, seq), u64::from(seq) * 10);
+        }
+        m.publish_sample(
+            SampleTag {
+                status: Status::Withdrawn,
+                ..tag(0xA, 5)
+            },
+            61,
+        );
+        for seq in 1..=5 {
+            m.take_sample(7, tag(0xA, seq), u64::from(seq) * 10 + 5);
+        }
+        let v = m.settle(10 * SETTLE_NS, 10 * SETTLE_NS, true, |_| Some(bound(30)));
+        assert_eq!(lost_seqs(&v), vec![(7, 6)]);
     }
 
     fn bound(ns: u64) -> LateBound {
