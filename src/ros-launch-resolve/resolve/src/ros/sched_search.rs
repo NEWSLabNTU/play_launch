@@ -1472,12 +1472,13 @@ topics:
             );
             l.missed(&build_global_graph(&l.index), &plan.plan, &budgets)
         };
-        // /quick 23 ms and /join 4 ms, and two links. Through /slow it is 18.2
-        // ms, and the sum of both branches is past 41.
-        let late = chain(27.0);
+        // /quick 21.3 ms (the source, both branches, one run of /join and what
+        // three messages take) and /join 4 ms, and two links. The sum of both
+        // branches is past 35.
+        let late = chain(25.4);
         assert_eq!(late.len(), 1, "{late:?}");
-        assert!((late[0].window_ms.unwrap() - 27.2).abs() < 1e-6, "{late:?}");
-        assert_eq!(chain(27.3), []);
+        assert!((late[0].window_ms.unwrap() - 25.5).abs() < 1e-6, "{late:?}");
+        assert_eq!(chain(25.6), []);
     }
 
     /// The figures in docs/design/linux-rt-mapper.md: `cargo test --release

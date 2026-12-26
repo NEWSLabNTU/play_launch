@@ -1221,6 +1221,7 @@ test-parity:
 
     gate simple_test      tests/fixtures/simple_test
     gate container_events tests/fixtures/container_events
+    gate global_params    tests/fixtures/global_params
 
     # Phase 86. A `LifecycleNode` with no `autostart` is valid everywhere; the
     # `autostart` half needs a `launch_ros` that has it (Jazzy), because the

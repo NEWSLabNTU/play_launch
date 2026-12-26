@@ -1,0 +1,26 @@
+<!-- #373 parity: a global parameter (`<set_parameter>`) on composables. The
+     Rust and Python parsers must both mark `wheel_base` as Global on every
+     composable that does not set it itself: `listener` sets `use_sim_time`
+     inline and `file_talker` sets `wheel_base` from a param file, so those
+     are each node's own values, not globals. -->
+<launch>
+  <set_parameter name="wheel_base" value="2.79"/>
+  <set_parameter name="use_sim_time" value="false"/>
+  <node_container pkg="rclcpp_components" exec="component_container"
+                  name="global_container" namespace="">
+    <composable_node pkg="composition" plugin="composition::Talker"
+                     name="talker" namespace=""/>
+    <composable_node pkg="composition" plugin="composition::Listener"
+                     name="listener" namespace="">
+      <param name="use_sim_time" value="true"/>
+    </composable_node>
+    <composable_node pkg="composition" plugin="composition::Talker"
+                     name="file_talker" namespace="">
+      <param from="$(dirname)/../config/override.param.yaml"/>
+    </composable_node>
+  </node_container>
+  <load_composable_node target="/global_container">
+    <composable_node pkg="composition" plugin="composition::Talker"
+                     name="loaded_talker" namespace=""/>
+  </load_composable_node>
+</launch>

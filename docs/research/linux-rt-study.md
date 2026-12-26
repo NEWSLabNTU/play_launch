@@ -193,11 +193,26 @@ With a more urgent node that runs for 10 ms, 2.7 times a second, on the same CPU
 | brake | 15.18 | 98.60 |
 | chain | 23.84 | 325.40 |
 
-The bounds hold and are about ten times too long. The calculation counts the time a
+The bounds hold and are about ten times too long. The calculation counted the time a
 message is on its way as CPU time, and `brake` both waits for `detect` and delays it. With
-20 ms instead of 10 it gives no figure at all since #345, although the work and the
-kernel's limit leave a tenth of the CPU free. Before, it gave 219 and 109 ms
-([output](../reports/rt-laptop/data/bound.txt)), without the timers' delay.
+20 ms instead of 10 it gave no figure at all, although the work and the kernel's limit
+leave a tenth of the CPU free.
+
+**Since #359 the runs of a callback are counted one by one.** While `detect` waits, `brake`
+can run only for messages that `detect` has sent. The same chain and a node of 20 ms, 120 s
+a run (2026-12-26, [output](../reports/rt-laptop/data/bound-run-by-run.txt)):
+
+| ms | Alone, observed | Analysed | With the 20 ms node, observed | Analysed | Before |
+|---|---|---|---|---|---|
+| detect | 8.23 | 14.60 | 30.38 | 59.50 | no figure |
+| brake | 3.07 | 12.20 | 25.19 | 57.40 | no figure |
+| chain | 11.29 | 26.80 | 33.44 | 116.90 | no figure |
+
+The analysis still counts the rare node once for how late the scan is and once for
+`detect`, which is why the chain is 3.5 times the longest seen.
+
+All five systems of `just mapper` (section 8) ran again with these figures. `response_time`
+chose the same plans, and those with an order and CPUs of its own missed nothing.
 
 The same on another host (Neoverse-N1, 5.15, not real-time, 2026-12-21):
 

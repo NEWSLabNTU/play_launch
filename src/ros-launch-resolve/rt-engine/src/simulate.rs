@@ -39,9 +39,23 @@ pub enum Picks {
     /// The callbacks ready at a polling point, in registration order, one run
     /// of each, then the next polling point: rclcpp.
     Snapshot,
+    /// Any callback, its oldest run.
+    AnyCallback,
+    /// The callback released last, its oldest run.
+    NewestCallback,
+    /// Any run, a later one of a callback before an earlier one too.
     Random,
-    /// Last released first, the least fair order.
+    /// The run released last, the least fair order.
     Newest,
+}
+
+impl Picks {
+    /// Whether the runs of a callback start in the order they were released, and
+    /// messages of one sender arrive in the order they were sent: what
+    /// [`crate::Analysis::shorter`] needs. The others are for the window alone.
+    pub fn keeps_order(self) -> bool {
+        !matches!(self, Picks::Random | Picks::Newest)
+    }
 }
 
 /// What [`longest_responses`] saw, with the time each piece of work ran.
@@ -173,6 +187,8 @@ pub fn longest_from_arrival(
     let mut ready: Vec<Job> = Vec::new();
     let mut batch: Vec<Vec<usize>> = vec![Vec::new(); priorities.len()];
     let mut count = pending.len();
+    // When each message stream's last one arrived.
+    let mut arrived = vec![0; follows.len()];
     let mut now: Ns = 0;
     let arrive = |pending: &mut BTreeMap<(Ns, usize), Job>, ready: &mut Vec<Job>, now: Ns| {
         while let Some(e) = pending.first_entry()
@@ -222,23 +238,29 @@ pub fn longest_from_arrival(
                 let first = |&&i: &&usize| (ranks(i), Reverse(ready[i].released));
                 return *mine.iter().max_by_key(first).unwrap();
             }
+            let oldest = |c: usize| {
+                let of_it = mine.iter().copied().filter(|&i| ready[i].callback == c);
+                of_it.min_by_key(|&i| ready[i].released).unwrap()
+            };
             match picks {
+                Picks::AnyCallback => {
+                    let any = mine[random.below(mine.len() as u64) as usize];
+                    oldest(ready[any].callback)
+                }
+                Picks::NewestCallback => {
+                    let last = *mine.iter().max_by_key(|&&i| ready[i].released).unwrap();
+                    oldest(ready[last].callback)
+                }
                 Picks::Random => mine[random.below(mine.len() as u64) as usize],
                 Picks::Newest => *mine.iter().max_by_key(|&&i| ready[i].released).unwrap(),
                 Picks::Snapshot => {
-                    let of = |c: usize| {
-                        mine.iter()
-                            .copied()
-                            .filter(|&i| ready[i].callback == c)
-                            .min_by_key(|&i| ready[i].released)
-                    };
                     if batch[thread].is_empty() {
                         let mut all: Vec<usize> = mine.iter().map(|&i| ready[i].callback).collect();
                         all.sort_unstable_by(|a, b| b.cmp(a));
                         all.dedup();
                         batch[thread] = all;
                     }
-                    of(batch[thread].pop().unwrap()).unwrap()
+                    oldest(batch[thread].pop().unwrap())
                 }
             }
         });
@@ -257,7 +279,9 @@ pub fn longest_from_arrival(
             let least = &mut shortest[done.thread][done.callback];
             *least = (*least).min(now - done.since);
             let name = &core.threads[done.thread].callbacks[done.callback].name;
-            for &(_, thread, callback, transit) in follows.iter().filter(|f| f.0 == name) {
+            for (f, &(_, thread, callback, transit)) in
+                follows.iter().enumerate().filter(|(_, f)| f.0 == name)
+            {
                 // Mostly the extremes: one late and the next prompt is what
                 // brings two together.
                 let way = match random.below(4) {
@@ -265,12 +289,17 @@ pub fn longest_from_arrival(
                     1 if !dense => 0,
                     _ => transit,
                 };
+                let mut at = now + way;
+                if picks.keeps_order() {
+                    at = at.max(arrived[f]);
+                    arrived[f] = at;
+                }
                 let job = Job {
-                    released: now + way,
+                    released: at,
                     since: if receivers.contains(name) {
                         done.since
                     } else {
-                        now + way
+                        at
                     },
                     left: known(&core.threads[thread].callbacks[callback].cost),
                     thread,
