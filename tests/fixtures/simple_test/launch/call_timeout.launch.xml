@@ -10,7 +10,10 @@
        output always falls within R of each timeout. -->
   <arg name="horn" default="false"/>
   <executable cmd="python3 $(dirname)/../scripts/call_probe.py server operate silent --node comfort_op --ns /" name="comfort_op" output="screen"/>
-  <executable cmd="python3 $(dirname)/../scripts/call_probe.py client operate --node handler --ns /" name="handler" output="screen"/>
+  <executable cmd="python3 $(dirname)/../scripts/call_probe.py client operate --node handler --ns /" name="handler" output="screen" unless="$(var horn)"/>
+  <!-- With the horn, its first call waits for the horn to publish: a call
+       timed out before then would rightly be violated (#187). -->
+  <executable cmd="python3 $(dirname)/../scripts/call_probe.py client operate --node handler --ns / --after-topic /horn_cmd" name="handler" output="screen" if="$(var horn)"/>
   <!-- The rest of the contract's nodes: declared, so the contract resolves,
        and idle, so nothing publishes the reaction chain's output. -->
   <executable cmd="sleep infinity" name="gate"/>

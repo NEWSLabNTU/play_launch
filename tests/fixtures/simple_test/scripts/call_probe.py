@@ -15,7 +15,10 @@ does, and takes whatever responses arrive.
 
 `--node <name>` and `--ns <namespace>`, after the other arguments, name the
 node and its namespace (default `<name>_<role>` in `/calls`), so a contract
-can name the node (`call_timeout.launch.xml`, #187).
+can name the node (`call_timeout.launch.xml`, #187). `--after-topic <topic>`
+makes a client wait until that topic has a publisher, and half a second
+more, before its first call: a test whose verdict depends on another
+process already publishing does not race that process's start.
 """
 
 import os
@@ -30,7 +33,7 @@ from std_srvs.srv import Trigger
 def main():
     args = sys.argv[1:]
     opts = {}
-    for flag in ("--node", "--ns"):
+    for flag in ("--node", "--ns", "--after-topic"):
         if flag in args:
             i = args.index(flag)
             opts[flag] = args[i + 1]
@@ -58,6 +61,11 @@ def main():
         client = node.create_client(Trigger, name)
         while not client.wait_for_service(timeout_sec=1.0):
             pass
+        after = opts.get("--after-topic")
+        if after:
+            while node.count_publishers(after) == 0:
+                time.sleep(0.1)
+            time.sleep(0.5)
         node.create_timer(0.5, lambda: client.call_async(Trigger.Request()))
     try:
         rclpy.spin(node)
