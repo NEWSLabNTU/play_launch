@@ -2409,6 +2409,11 @@ impl Responses {
                 Some(q) => Some(format!("{} ({})", q.status, q.detail)),
             }
         }) {
+            if let Some(backed) = &mut self.backed_by {
+                backed.push_str(&format!(
+                    ". The times that are not proved are not backed: {RUN_ORDER} {why}"
+                ));
+            }
             for p in &mut self.paths {
                 if let Kind::Bounded { why: of, .. } = &mut p.kind {
                     of.push_str(&format!(
@@ -4468,6 +4473,11 @@ topics:
             let mut r = on_quiet(CONTRACT, PLAN);
             assert!(r.in_order);
             r.against_run(run.path());
+            let backed = r.backed_by.as_ref().unwrap();
+            assert_eq!(
+                backed.contains("not backed: message_order"),
+                order != "held"
+            );
             match kind(&r, "/detect") {
                 Kind::Bounded { why, .. } => why.contains("message_order"),
                 k => panic!("{k:?}"),

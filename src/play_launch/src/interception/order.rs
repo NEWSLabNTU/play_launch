@@ -28,12 +28,14 @@ use super::{
     latency::stamp_key,
     sample::{SampleTag, Status},
 };
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Stamps kept for each topic.
 const STAMPS: usize = 2048;
 /// Senders remembered. A writer that starts again is another one, so the half
-/// that was quiet longest is forgotten here, with what it sent last.
+/// that was quiet longest is forgotten here, with what it sent last. A sender
+/// not known to such a subscription can be one of those, so its messages are not
+/// judged from then on.
 const SENDERS: usize = 8192;
 /// Takes waiting to be judged.
 const WAITING: usize = 16384;
@@ -70,6 +72,8 @@ pub(super) struct Order {
     pub out: u64,
     /// Takes of a stamped message whose place among those sent is not known.
     pub unjudged: u64,
+    /// Of those, from a sender that may have been forgotten.
+    pub forgotten: u64,
     /// Events of the run were lost, so there may be more of each.
     pub lost: bool,
 }
@@ -84,6 +88,8 @@ pub(super) struct OrderBook {
     /// The latest place of each sender's messages that a subscription took, and
     /// when, counted in judged takes.
     latest: HashMap<(Endpoint, Sender), (u64, u64)>,
+    /// The subscriptions a sender was forgotten of.
+    forgot: HashSet<Endpoint>,
     judged: u64,
     of: HashMap<Endpoint, Order>,
     /// Events were lost, so a stamp's publishes may not all be known.
@@ -98,6 +104,7 @@ impl OrderBook {
             // rcl hands an address out again.
             EventKind::SubscriptionInit => {
                 self.latest.retain(|(sub, _), _| *sub != end);
+                self.forgot.remove(&end);
             }
             EventKind::Publish => {
                 self.published += 1;
@@ -160,7 +167,20 @@ impl OrderBook {
             let half = at.len() / 2;
             let (_, middle, _) = at.select_nth_unstable(half);
             let middle = *middle;
-            self.latest.retain(|_, (_, at)| *at >= middle);
+            let forgot = &mut self.forgot;
+            self.latest.retain(|(sub, _), (_, at)| {
+                let keep = *at >= middle;
+                if !keep {
+                    forgot.insert(*sub);
+                }
+                keep
+            });
+        }
+        if self.forgot.contains(&sub) && !self.latest.contains_key(&(sub, sender)) {
+            let of = self.of.entry(sub).or_default();
+            of.unjudged += 1;
+            of.forgotten += 1;
+            return;
         }
         let latest = self.latest.entry((sub, sender)).or_default();
         let of = self.of.entry(sub).or_default();
@@ -207,6 +227,7 @@ mod tests {
             judged,
             out,
             unjudged,
+            forgotten: 0,
             lost: false,
         }
     }
@@ -331,14 +352,24 @@ mod tests {
             };
             b.observe(1, &event(EventKind::Take, 9, 0, 2), Some(tag));
             assert!(b.latest.len() <= SENDERS);
-            b.of(1, 9).out
+            b.of(1, 9)
         };
         for gid32 in 1..20_000 {
             takes(gid32, 5);
             // One that goes on is not.
-            assert_eq!(takes(0, gid32), 0);
+            assert_eq!(takes(0, gid32).out, 0);
         }
-        assert_eq!(takes(0, 1), 1);
+        assert_eq!(takes(0, 1).out, 1);
+        // The first writer comes back with an older message, and then a newer
+        // one: neither can be judged.
+        let before = takes(0, 20_000);
+        assert!(before.forgotten > 0);
+        for seq in [1, 9] {
+            takes(1, seq);
+        }
+        let after = takes(0, 20_001);
+        assert_eq!(after.forgotten, before.forgotten + 2);
+        assert_eq!((after.judged, after.out), (before.judged + 1, 1));
     }
 
     /// A lost publish could be a second one of a stamp.

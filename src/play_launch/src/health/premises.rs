@@ -350,6 +350,16 @@ fn message_order(rows: &[CallbackUse], expected: Option<&[String]>) -> Premise {
             ),
         );
     }
+    let forgotten: Vec<_> = of_messages().filter(|r| r.order_forgotten > 0).collect();
+    if !forgotten.is_empty() {
+        return make(
+            Status::Unknown,
+            format!(
+                "more senders started than play_launch remembers, so the order is not known for {}",
+                names(forgotten)
+            ),
+        );
+    }
     let unjudged: Vec<_> = of_messages().filter(|r| r.order_judged == 0).collect();
     if !unjudged.is_empty() {
         return make(
@@ -540,6 +550,13 @@ mod tests {
             // By number, some are known all the same.
             (took(9, 0, true), Status::Unknown),
             (took(0, 0, false), Status::Unknown),
+            (
+                CallbackUse {
+                    order_forgotten: 1,
+                    ..took(9, 0, false)
+                },
+                Status::Unknown,
+            ),
         ] {
             let p = judge(&[], 1, None, std::slice::from_ref(&row), Some(&nodes));
             assert_eq!(status(&p, "message_order"), want, "{row:?}");

@@ -108,6 +108,9 @@ pub struct CallbackUse {
     /// published twice or by nobody play_launch sees, or the run ended first.
     #[serde(skip_serializing_if = "is_zero")]
     pub order_unjudged: u64,
+    /// Of those, from a sender that may be one play_launch no longer remembers.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub order_forgotten: u64,
     /// Events of the run were lost, so its takes and publishes are not all known.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub order_lost: bool,
@@ -303,6 +306,7 @@ impl JobBook {
                     order_judged: e.order.judged,
                     out_of_order: e.order.out,
                     order_unjudged: e.order.unjudged,
+                    order_forgotten: e.order.forgotten,
                     order_lost: e.order.lost,
                     blocked: own.then_some(t.blocked),
                     blocked_longest_us: own.then(|| us(t.blocked_longest.0)),
