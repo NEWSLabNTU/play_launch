@@ -40,7 +40,6 @@ pub fn handle_check(args: &CheckArgs) -> Result<()> {
         ascii: args.ascii,
         width: args.width,
         composable_processes: Default::default(),
-        stock_containers: false,
     })?;
 
     if code != 0 {

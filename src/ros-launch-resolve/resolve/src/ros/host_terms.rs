@@ -424,10 +424,29 @@ impl Host {
             let key = format!("overheads.{key}");
             match stated {
                 hf::Overhead::Included { included_in, run } if key == "overheads.release" => {
-                    theirs.release_overhead = Some(Longest {
-                        longest: Duration::from_nanos(0),
-                        source: format!("{}, in {included_in}: {run}", here(&key)),
-                    })
+                    // Only where that term is charged as CPU time, above every
+                    // thread, with the value it is said to be in.
+                    let charged = match included_in.as_str() {
+                        "middleware_threads" => {
+                            theirs.middleware_threads.is_some()
+                                && self.terms.middleware_threads.is_none()
+                        }
+                        "interrupts" => !interrupts.is_empty() && self.terms.interrupts.is_none(),
+                        _ => false,
+                    };
+                    if charged {
+                        theirs.release_overhead = Some(Longest {
+                            longest: Duration::from_nanos(0),
+                            source: format!("{}, in {included_in}: {run}", here(&key)),
+                        })
+                    } else {
+                        notes.push(format!(
+                            "{} is said to be in `{included_in}`, which this analysis does not \
+                             charge as CPU time from the platform file (only \
+                             `middleware_threads` and `interrupts`)",
+                            here(&key)
+                        ))
+                    }
                 }
                 hf::Overhead::Term(t) if key == "overheads.release" => match t.bound(Role::Cost) {
                     Some(longest) => {
@@ -715,19 +734,16 @@ impl Host {
     }
 
     /// What each release of a timer costs an executor that runs by rank, beside
-    /// the callback (#344), and where that was stated. `None` where plans are
-    /// compared and the platform file does not state it.
-    pub fn release_overhead(&self) -> Option<(Fact<Ns>, String)> {
+    /// the callback (#344), and where that was stated.
+    pub fn release_overhead(&self) -> (Fact<Ns>, String) {
         let t = &self.terms.release_overhead;
-        (t.is_some() || !self.taken_as_stated).then(|| {
-            let cost = longest(
-                t,
-                "what waking play_launch's executor for a timer costs: `overheads.release` under \
-                 the target's `measured:` in the platform file, or `terms.release_overhead` \
-                 (`--host`)",
-            );
-            (cost, name("the timer's alarm", t))
-        })
+        let cost = longest(
+            t,
+            "what waking play_launch's executor for a timer costs: `overheads.release` under \
+             the target's `measured:` in the platform file, or `terms.release_overhead` \
+             (`--host`)",
+        );
+        (cost, name("the timer's alarm", t))
     }
 
     /// The share of time the kernel allows real-time work, `(runtime, period)`,
@@ -1232,7 +1248,7 @@ overheads:
             sources.contains("measured.posix.kernel_release_latency"),
             "{sources}"
         );
-        let (cost, name) = h.release_overhead().unwrap();
+        let (cost, name) = h.release_overhead();
         assert_eq!(cost, Fact::Known(46_000));
         assert!(name.contains("measured.posix.overheads.release"), "{name}");
         assert!(!sources.contains("not used: measured.posix.overheads.release"));
@@ -1243,28 +1259,41 @@ overheads:
         assert!(h.differences().is_empty());
     }
 
-    /// #344: a plan is chosen with the release overhead where the platform file
-    /// states it, and without a missing fact where it does not.
+    /// #344: plans are compared with what the check will charge, and a missing
+    /// fact is missing in both.
     #[test]
     fn plans_are_compared_with_the_release_overhead_the_platform_file_states() {
         let measured = |yaml: &str| {
             let mut m = ros_launch_manifest_types::measured::Measured::default();
             m.targets.insert("posix".into(), platform(yaml));
-            Host::for_search("posix", &m)
+            Host::for_search("posix", &m).release_overhead().0
         };
-        let stated = measured("overheads:\n  release: { max: 46us, source: stated }\n");
-        assert_eq!(stated.release_overhead().unwrap().0, Fact::Known(46_000));
-        let inside = "overheads:\n  release: { included_in: middleware_threads, run: r }\n";
-        assert_eq!(
-            measured(inside).release_overhead().unwrap().0,
-            Fact::Known(0)
-        );
-        assert!(measured("overheads: {}\n").release_overhead().is_none());
-        let checked = with_platform(&[&model("6.8.0-rt", true, -1)], "overheads: {}\n");
+        let stated = "overheads:\n  release: { max: 46us, source: stated, run: r }\n";
+        assert_eq!(measured(stated), Fact::Known(46_000));
+        assert!(matches!(measured("overheads: {}\n"), Fact::Missing(_)));
+        // In another term only where that one is charged as CPU time.
+        let inside =
+            |term: &str| format!("overheads:\n  release: {{ included_in: {term}, run: r }}\n");
+        let threads = "middleware_threads:\n  cost: { max: 2ms, source: stated }\n  \
+                       window: { min: 100ms, source: stated }\n  above: all\n";
+        let with = |term| measured(&format!("{threads}{}", inside(term)));
+        assert_eq!(with("middleware_threads"), Fact::Known(0));
         assert!(matches!(
-            checked.release_overhead(),
-            Some((Fact::Missing(_), _))
+            measured(&inside("middleware_threads")),
+            Fact::Missing(_)
         ));
+        for term in ["interrupts", "kernel_release_latency", "parameter_services"] {
+            assert!(matches!(with(term), Fact::Missing(_)), "{term}");
+        }
+        // `--host` replaces the term it was said to be in.
+        let host = "terms:\n  middleware_threads: { cost: 1ms, period: 100ms, source: t }\n";
+        let text = format!("{threads}{}", inside("middleware_threads"));
+        let h = with_platform(&[&model("6.8.0-rt", true, -1), host], &text);
+        assert!(matches!(h.release_overhead().0, Fact::Missing(_)));
+        assert!(
+            h.render_sources()
+                .contains("said to be in `middleware_threads`")
+        );
     }
 
     #[test]

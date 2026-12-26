@@ -891,6 +891,14 @@ topics:
     }
 
     pub(crate) fn load(launch: &str, contract: &str) -> Loaded {
+        load_in(launch, contract, Default::default())
+    }
+
+    fn load_in(
+        launch: &str,
+        contract: &str,
+        composable_processes: crate::ros::composable_processes::ComposableProcesses,
+    ) -> Loaded {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.launch.xml");
         std::fs::write(&path, launch).unwrap();
@@ -905,7 +913,7 @@ topics:
                 overlays: Vec::new(),
                 provider: true,
                 lock: Default::default(),
-                composable_processes: Default::default(),
+                composable_processes,
                 supervision: None,
                 realization: None,
             },
@@ -958,6 +966,50 @@ topics:
                 &CallbackRanks::default(),
             ))
         }
+    }
+
+    /// The search and the check judge the same executor and the same host terms:
+    /// by rank `a` waits for one other callback, in a stock container for both,
+    /// and where the platform file states what waking for a timer costs, for that.
+    #[test]
+    fn plans_are_compared_in_the_container_mode_and_with_the_release_overhead() {
+        use crate::ros::composable_processes::ComposableProcesses;
+        let launch = r#"<launch>
+  <node_container pkg="rclcpp_components" exec="component_container" name="box" namespace="/">
+    <composable_node pkg="p" plugin="A" name="a"/>
+    <composable_node pkg="p" plugin="B" name="b"/>
+    <composable_node pkg="p" plugin="C" name="c"/>
+  </node_container>
+</launch>"#;
+        let mut contract = String::from("nodes:\n");
+        for (n, rate, max) in [("a", 20, 6), ("b", 10, 90), ("c", 10, 90)] {
+            contract += &format!(
+                "  {n}:\n    pub: {{ o: {{}} }}\n    paths: {{ tick: {{ trigger: {{ timer: \
+                 {{ rate: {rate}Hz }} }}, output: [o], max_latency: {max}ms }} }}\n"
+            );
+        }
+        contract += "topics:\n";
+        for n in ["a", "b", "c"] {
+            contract += &format!("  {n}: {{ type: std_msgs/msg/Header, pub: [{n}/o] }}\n");
+        }
+        let start = |processes, measured: &str| {
+            let plan = format!(
+                "target: posix\npriority_assignment: {NAME}\nresources: {{ rt_priority_band: \
+                 {{ min: 10, max: 40 }} }}\noverrides:\n  a: {{ core: 4, budget: 1ms }}\n  \
+                 b: {{ core: 4, budget: 4ms }}\n  c: {{ core: 4, budget: 4ms }}\n  \
+                 box: {{ core: 4 }}\n{measured}"
+            );
+            let (plan, _) = load_in(launch, &contract, processes).plan(&plan);
+            plan.notes.join("\n")
+        };
+        let kept = format!("{START}'s order meets every limit");
+        let notes = start(ComposableProcesses::None, "");
+        assert!(notes.contains(&kept), "{notes}");
+        let notes = start(ComposableProcesses::Stock, "");
+        assert!(!notes.contains(&kept), "{notes}");
+        let overhead = "measured:\n  posix:\n    overheads:\n      release: { max: 1ms, source: stated, run: r }\n";
+        let notes = start(ComposableProcesses::None, overhead);
+        assert!(!notes.contains(&kept), "{notes}");
     }
 
     fn check(contract: &str, platform: &str) -> Checked {

@@ -21,4 +21,4 @@ that has four timers (47, 23, 17 and 13 Hz), 124 s, the interceptor recording.
 #   No budget below holds that.
 # play_launch's executor was woken for its timers: at most 13 us for a ring, and 32 us
 #   for a round with nothing to run. For the platform file:
-#   measured: { posix: { overheads: { release: { max: 46us, source: measured, run: "play_launch measure" } } } }
+#   measured: { posix: { overheads: { release: { max: 46us, source: measured, n: 654, run: "play_launch measure" } } } }

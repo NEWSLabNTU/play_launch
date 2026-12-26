@@ -112,6 +112,10 @@ pub fn handle_measure(args: &MeasureArgs) -> eyre::Result<()> {
     // reads as the path's `min_latency` on this target).
     let paths = render_measured_paths(&results, &events_path);
     print!("{}", under_measured(&paths, "paths", &mut opened));
+    // #344: what waking play_launch's own executor for a timer costs.
+    let target = model.meta.target.as_deref().unwrap_or("posix");
+    let alarm = render_timer_alarm(&events_path, target);
+    print!("{}", under_measured(&alarm, target, &mut opened));
     print!(
         "{}",
         render(&results, &run, &events_path, &args.model, &model)
@@ -1071,13 +1075,19 @@ fn run_by_rank(events_path: &Path) -> BTreeSet<String> {
 
 /// What one timer costs play_launch's executor beside its callback (#344), for
 /// `overheads.release`: the most a ring took, which each such executor logs as it
-/// ends, and the most a round with nothing to run took.
-fn timer_alarm(events_path: &Path) -> String {
+/// ends, and the most a round with nothing to run took. Empty where the run had
+/// no such executor.
+fn render_timer_alarm(events_path: &Path, target: &str) -> String {
+    if run_by_rank(events_path).is_empty() {
+        return String::new();
+    }
     let logs = events_path
         .ancestors()
         .nth(2)
-        .and_then(|run| std::fs::read_dir(run.join("node")).ok())
         .into_iter()
+        // A composable with a process of its own logs in `load_node`.
+        .flat_map(|run| ["node", "load_node"].map(|d| std::fs::read_dir(run.join(d))))
+        .flatten()
         .flatten()
         .flatten()
         .flat_map(|d| [d.path().join("err"), d.path().join("out")]);
@@ -1086,12 +1096,17 @@ fn timer_alarm(events_path: &Path) -> String {
         .filter_map(|text| {
             let text = String::from_utf8_lossy(&text).into_owned();
             let after = text.rsplit_once("the timer alarm rang ")?.1;
+            let times = after.split_whitespace().next()?.parse::<u64>().ok()?;
             let us = after.split_once("at most ")?.1.split_whitespace().next()?;
-            us.parse::<f64>().ok()
+            Some((times, us.parse::<f64>().ok()?))
         })
-        .max_by(f64::total_cmp);
-    let Some(ring) = ring else {
-        return String::new();
+        .filter(|(times, _)| *times > 0)
+        .reduce(|(n, longest), (times, us)| (n + times, longest.max(us)));
+    let Some((rings, ring)) = ring else {
+        return "\n# overheads.release: no alarm measured: nodes ran on play_launch's own executor, \
+                and none logged that\n# its timer alarm rang. It does so when it ends by \
+                itself, not when it is killed.\n"
+            .into();
     };
     let round = woken_rows(events_path)
         .iter()
@@ -1099,11 +1114,13 @@ fn timer_alarm(events_path: &Path) -> String {
         .max_by(f64::total_cmp)
         .unwrap_or(0.0);
     format!(
-        "# play_launch's executor was woken for its timers: at most {ring:.0} us for a ring, and \
-         {round:.0} us\n#   for a round with nothing to run. For the platform file:\n\
-         #   measured: {{ posix: {{ overheads: {{ release: {{ max: {:.0}us, source: measured, run: \
-         \"play_launch measure\" }} }} }} }}\n",
-        (ring + round).ceil()
+        "\n# overheads.release: what waking play_launch's own executor for a timer takes: at most \
+         {ring:.0} us for a ring, and\n# {round:.0} us for a round with nothing to run. That is \
+         the longest of any executor in the run, so it can be\n# more than this one needs. Merge \
+         under the platform file's `measured:`.\nmeasured:\n  {target}:\n    overheads:\n      \
+         release: {{ max: {:.0}us, source: measured, n: {rings}, run: \"{}\" }}\n",
+        (ring + round).ceil(),
+        run_label(events_path)
     )
 }
 
@@ -1146,7 +1163,6 @@ fn render(
     let mut out = String::new();
     out.push_str(&header(run, events_path, model_path));
     out.push_str(&woken_for_nothing(events_path));
-    out.push_str(&timer_alarm(events_path));
     let ranked = run_by_rank(events_path);
 
     // Group by node: `overrides` is node-keyed, costs are per path.
@@ -1756,7 +1772,8 @@ mod tests {
     }
 
     /// #344: play_launch's executor sleeps until a point in time, so its nodes
-    /// get no `sleep_setup`; what its alarm took is printed for `--host`.
+    /// get no `sleep_setup`; what its alarm took is printed for
+    /// the platform file.
     #[test]
     fn what_play_launchs_executor_ran_gets_an_alarm_and_no_sleep_setup() {
         let run_dir = tempfile::TempDir::new().unwrap();
@@ -1803,17 +1820,46 @@ mod tests {
         };
         let out = text(run_dir.path());
         assert!(out.contains("\n    sleep_setup: 20us\n"), "{out}");
-        assert!(
-            out.contains("release: { max: 46us, source: measured,"),
-            "{out}"
-        );
+        let alarm =
+            || render_timer_alarm(&run_dir.path().join("interception/events.jsonl"), "posix");
+        assert_eq!(alarm(), "", "no executor of play_launch's");
         write("callback_ranks.tsv", "/detector\ttimer\t100000000\t3\n");
+        // It loads as a platform file, after another `measured:` section.
+        let mut opened = true;
+        let platform = format!(
+            "target: posix\npriority_assignment: chain_aware\nmeasured:\n  paths: {{}}\n{}",
+            under_measured(&alarm(), "posix", &mut opened)
+        );
+        let file = ros_launch_manifest_sched::parse_platform_file_yaml(&platform)
+            .unwrap_or_else(|e| panic!("measure's own output must load:\n{e}\n---\n{platform}"));
+        let overheads = file.measured.targets["posix"].overheads.as_ref().unwrap();
+        let Some(ros_launch_manifest_types::host_facts::Overhead::Term(t)) = &overheads.release
+        else {
+            panic!("{overheads:?}")
+        };
+        assert_eq!(t.max.unwrap().as_nanos(), 46_000);
         let out = text(run_dir.path());
         assert!(!out.contains("sleep_setup: "), "{out}");
         assert!(
             out.contains("No `sleep_setup`: play_launch's executor"),
             "{out}"
         );
+        // With a process of its own.
+        write("node/detector/err", "");
+        write(
+            "load_node/detector/err",
+            "[INFO] [1.2] [ranked_executor]: the timer alarm rang 7 times, for at most 9.0 us \
+             of CPU time\n",
+        );
+        assert!(
+            alarm().contains("max: 42us, source: measured, n: 7,"),
+            "{}",
+            alarm()
+        );
+        write("load_node/detector/err", "");
+        // Killed: it logged nothing.
+        assert!(alarm().contains("no alarm measured"), "{}", alarm());
+        assert!(!alarm().contains("measured:\n"), "{}", alarm());
     }
 
     /// The fragment must parse as a PLATFORM FILE, not merely as YAML.

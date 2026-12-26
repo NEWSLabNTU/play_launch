@@ -104,9 +104,6 @@ pub struct CheckInputs {
     /// Every composable runs in its own process (`--container-mode
     /// isolated`).
     pub composable_processes: crate::ros::composable_processes::ComposableProcesses,
-    /// Containers are the launch file's own (`--container-mode stock`), with
-    /// rclcpp's executor rather than play_launch's.
-    pub stock_containers: bool,
     /// What the target host adds to a response time (issue #0130): a run's
     /// `host_model.json`, a file of measured `terms:`, or both.
     pub host: Vec<PathBuf>,
@@ -361,7 +358,8 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
         if matches!(derived.target.as_str(), "posix" | "native") {
             independence_cpus = Some(crate::ros::independence::node_cpus(&derived.plan));
         }
-        let containers = crate::ros::sched_loader::Containers::of(&dump, inputs.stock_containers);
+        let containers =
+            crate::ros::sched_loader::Containers::of(&dump, index.composable_processes.stock());
         // play_launch #49, #0062: `up --sched-apply strict` with no
         // `--container-mode` runs such composables under `isolated`, which
         // this check, run for the mode given, does not assume.

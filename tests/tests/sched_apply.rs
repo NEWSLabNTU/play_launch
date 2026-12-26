@@ -2240,10 +2240,8 @@ rclpy.spin(node)
             std::thread::sleep(Duration::from_secs(25));
             let log = work.path().join("play_log/latest");
             let started = std::fs::read_to_string(log.join("play_launch.log")).unwrap();
-            if setting != "stock" {
-                let threads = std::fs::read_to_string(log.join("threads.json")).unwrap();
-                the_alarm_has_its_executors_schedule(&threads, cpu);
-            }
+            let threads = std::fs::read_to_string(log.join("threads.json")).unwrap();
+            the_alarm_has_its_executors_schedule(&threads, cpu, setting != "stock");
             drop(proc);
             let run = std::fs::read_to_string(log.join("interception/events.jsonl")).unwrap();
             (setting, analysed, longest_answer_ms(&run), started)
@@ -2284,14 +2282,15 @@ rclpy.spin(node)
 }
 
 /// #344: the thread that wakes play_launch's executor for its timers is planned
-/// like every other thread of the container: its priority and its CPU.
-fn the_alarm_has_its_executors_schedule(threads: &str, cpu: usize) {
+/// like every other thread of the container: its priority and its CPU. rclcpp's
+/// own executor has none.
+fn the_alarm_has_its_executors_schedule(threads: &str, cpu: usize, ranked: bool) {
     let record: serde_json::Value = serde_json::from_str(threads).unwrap();
     let (_, of_box) = record["processes"]
         .as_object()
         .unwrap()
         .iter()
-        .find(|(member, _)| member.contains("box"))
+        .find(|(member, _)| member.rsplit('/').next() == Some("box"))
         .unwrap_or_else(|| panic!("no box in {record:#}"));
     let alarms: Vec<_> = of_box["threads"]
         .as_array()
@@ -2299,6 +2298,10 @@ fn the_alarm_has_its_executors_schedule(threads: &str, cpu: usize) {
         .iter()
         .filter(|t| t["name"] == "timer_alarm")
         .collect();
+    if !ranked {
+        assert!(alarms.is_empty(), "{of_box:#}");
+        return;
+    }
     let [alarm] = alarms.as_slice() else {
         panic!("not one timer_alarm in {of_box:#}")
     };

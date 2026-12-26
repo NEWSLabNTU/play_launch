@@ -294,8 +294,9 @@ pub struct Containers {
     /// One thread for all of them: `component_container`. The other
     /// executables start one or more per composable or several for all.
     pub single_threaded: std::collections::BTreeSet<String>,
-    /// Those whose real-time composables run by rank, in play_launch's own
-    /// container and not in stock ones.
+    /// Those whose real-time composables run by rank where they have a process
+    /// of their own. On the container's own executor they do only where it is
+    /// one thread for all ([`Self::run_by_rank`]).
     pub ranked: std::collections::BTreeSet<String>,
 }
 
@@ -307,10 +308,13 @@ impl Containers {
         for c in &dump.container {
             let ns = effective_ns(Some(c.namespace.as_str()), c.scope, &by_id);
             let fqn = join_fqn(&ns, &c.name);
+            if is_multi_threaded(&c.executable, c.args.as_deref()) {
+                continue;
+            }
             if c.executable == "component_container" {
                 out.single_threaded.insert(fqn.clone());
             }
-            if !stock && !is_multi_threaded(&c.executable, c.args.as_deref()) {
+            if !stock {
                 out.ranked.insert(fqn);
             }
         }
@@ -332,12 +336,13 @@ impl Containers {
         // play_launch #49: a container that forks some of its composables
         // runs play_launch's isolated manager, whose executor does not run
         // by rank, so its thread composables are not ranked either.
-        let forks = container.is_some()
-            && index
-                .executor_of
-                .iter()
-                .any(|(n, c)| c == executor && index.composable_processes.own_process(n));
-        self.ranked.contains(executor) && !forks
+        let forks = index
+            .executor_of
+            .iter()
+            .any(|(n, c)| c == executor && index.composable_processes.own_process(n));
+        // `component_container_isolated` gives each composable an rclcpp
+        // executor (`--dedicated-executors`).
+        self.ranked.contains(executor) && self.single_threaded.contains(executor) && !forks
     }
 }
 
@@ -1184,7 +1189,7 @@ pub fn derive_sched_plan(
                         index,
                         target: &file.target,
                         costs: &costs,
-                        containers: &Containers::of(dump, false),
+                        containers: &Containers::of(dump, index.composable_processes.stock()),
                         ranks: &super::callback_ranks::CallbackRanks::of_model(&model),
                         band: *band,
                         pinned: &pinned,
@@ -1981,6 +1986,17 @@ mod run_by_rank_tests {
         );
         assert_eq!(threads_of_forking_containers(&only), ["/detect"]);
         assert!(threads_of_forking_containers(&all).is_empty());
+        // `component_container_isolated`: an rclcpp executor for each, and
+        // play_launch's own only in a process of its own.
+        let dedicated = Containers {
+            single_threaded: Default::default(),
+            ..containers.clone()
+        };
+        assert!(!dedicated.run_by_rank("/detect", &none));
+        assert!(dedicated.run_by_rank("/brake", &all));
+        // The manager of a container that forks does not run by rank.
+        assert!(containers.run_by_rank("/box", &none));
+        assert!(!containers.run_by_rank("/box", &all));
         // A container the plan does not rank ranks nothing.
         let stock = Containers::default();
         assert!(!stock.run_by_rank("/brake", &all));

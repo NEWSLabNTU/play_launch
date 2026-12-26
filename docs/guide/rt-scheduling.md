@@ -1527,7 +1527,7 @@ that sleep costs play_launch's own executor (#344):
 measured:
   posix:
     overheads:
-      release: { max: 46us, source: measured, run: "play_launch measure" }
+      release: { max: 46us, source: measured, n: 654, run: "play_log/<run>" }
 ```
 
 A thread of the container, `timer_alarm` in `threads.json`, wakes the executor at the timer's
@@ -1537,10 +1537,18 @@ release of each timer. `play_launch measure` prints it for a run with real-time
 composables that has ended. Not stated, a composable's callback has no bound where its
 container has a timer, and nor does any callback below it. `priority_assignment:
 response_time` counts it where the platform file states it. No other callback is charged
-it: their stated execution time holds the executor's work.
+it: their stated execution time holds the executor's work. It can be `included_in`
+`middleware_threads` or `interrupts`, if the platform file states that term.
+
+This executor runs the composables of a real-time `component_container`, and each
+real-time composable with a process of its own, unless its container is
+`component_container_mt`. Not so with `--container-mode stock`, in a
+`component_container_isolated`, or for the composables that stay in a container
+that gives others a process: they need `sleep_setup`.
 
 A reserved node (`SCHED_DEADLINE`) keeps its delay: that thread has a fixed priority, so it
-waits for the reservations.
+waits for the reservations. The round is part of the node's run, so its runtime must hold
+both.
 
 `middleware_threads` is the CPU time of the nodes' own middleware threads (DDS
 receiving, events, logging) on a real-time CPU. They run at their node's
