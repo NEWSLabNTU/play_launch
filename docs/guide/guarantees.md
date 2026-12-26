@@ -254,7 +254,7 @@ Overload and budget enforcement: temporal isolation between criticalities.
   Open: [#35](https://github.com/nano-ros-project/play_launch/issues/35).
 - **Enforced while it runs: partly.** `SCHED_DEADLINE` throttles a node at its budget, only with `reservations: required` (off by default) and a cpuset partition. It covers one thread per process, so a multi-threaded executor is not contained.
   Evidence: `sched::apply_reservation` (code).
-- **Monitored while it runs: partly.** A callback of a real-time node that uses more CPU time than the node's `budget` is reported, with interception on. A reservation's own overrun is not: where a reserved node's path states `miss:`, the kernel sends the node SIGXCPU on an overrun; play_launch does not record it, and the signal's default action ends the process.
+- **Monitored while it runs: partly.** A callback of a real-time node that uses more CPU time than the node states is reported (the longest of its `budget` and `budgets`, so a shorter callback that overruns is missed: ros-contract #153), with interception on. A reservation's own overrun is not: where a reserved node's path states `miss:`, the kernel sends the node SIGXCPU on an overrun; play_launch does not record it, and the signal's default action ends the process.
   Evidence: `rt_budget_exceeded` (Health page), `a_real_time_callback_that_blocks_or_overruns_is_reported` (test).
 
 ### P8

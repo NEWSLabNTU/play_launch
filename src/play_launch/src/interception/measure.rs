@@ -828,18 +828,33 @@ pub fn by_callback<'a>(results: &[&'a PathResult]) -> Vec<Vec<(&'a PathResult, &
 /// executor's work before it, summed over the node's callbacks. The two maxima
 /// need not have come together; they could.
 ///
-/// `overrides` in a platform file is keyed by node, but cost is per callback. A
-/// node with two has no single correct budget — whether both run within one
-/// period is not knowable from a trace — so this sums them. Conservative, and
-/// the caller prints the breakdown so the assumption is visible rather than
-/// buried.
+/// A reservation is for the node's thread, and whether two callbacks run within
+/// one period is not knowable from a trace, so this sums them.
+/// [`path_budgets_us`] has each one's own.
 pub fn node_budget_us(results: &[&PathResult]) -> Option<u64> {
-    let cost = |s: &PathStats| s.cost.max + s.between.as_ref().map_or(0, |b| b.max);
-    let total: u64 = by_callback(results)
-        .iter()
-        .filter_map(|g| g.iter().map(|(_, s)| cost(s)).max())
-        .sum();
+    let total: u64 = by_callback(results).iter().map(|g| callback_ns(g)).sum();
     (total > 0).then_some(total.div_ceil(1_000))
+}
+
+/// The longest of one callback with the executor's work before it.
+fn callback_ns(paths: &[(&PathResult, &PathStats)]) -> u64 {
+    let cost = |s: &PathStats| s.cost.max + s.between.as_ref().map_or(0, |b| b.max);
+    paths.iter().map(|(_, s)| cost(s)).max().unwrap_or(0)
+}
+
+/// `(path, microseconds)` for each measured path of a node with several
+/// callbacks: its own callback's, the same for all paths of one. Empty where
+/// the node has one callback, which its `budget` states.
+pub fn path_budgets_us<'a>(results: &[&'a PathResult]) -> Vec<(&'a str, u64)> {
+    let callbacks = by_callback(results);
+    if callbacks.len() < 2 {
+        return Vec::new();
+    }
+    let each = callbacks.iter().flat_map(|g| {
+        let us = callback_ns(g).div_ceil(1_000).max(1);
+        g.iter().map(move |(r, _)| (r.name.as_str(), us))
+    });
+    each.collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -1785,25 +1800,29 @@ mod tests {
         let budget = |text: &str, specs: &[PathSpec]| {
             let results = measure(&parse_run(text), specs);
             let all: Vec<&PathResult> = results.iter().collect();
-            (by_callback(&all).len(), node_budget_us(&all))
+            let each = path_budgets_us(&all)
+                .into_iter()
+                .map(|(_, us)| us)
+                .collect();
+            (by_callback(&all).len(), node_budget_us(&all), each)
         };
         let one = names.to_string() + &hear(1, 5, 1_000_000, 4, 3);
         let both = [spec("p", "/a", "/out"), spec("q", "/a", "/out")];
-        assert_eq!(budget(&one, &both), (1, Some(2_560)));
+        assert_eq!(budget(&one, &both), (1, Some(2_560), vec![]));
 
         let two = one.clone() + &hear(2, 6, 9_000_000, 5, 3);
         let apart = [spec("p", "/a", "/out"), spec("q", "/b", "/out")];
-        assert_eq!(budget(&two, &apart), (2, Some(5_120)));
+        assert_eq!(budget(&two, &apart), (2, Some(5_120), vec![2_560, 2_560]));
 
         // Two subscriptions of one topic: which path is whose is not shown.
         let twice = one.clone() + &hear(1, 7, 9_000_000, 5, 3);
-        assert_eq!(budget(&twice, &both), (2, Some(5_120)));
+        assert_eq!(budget(&twice, &both), (2, Some(5_120), vec![2_560, 2_560]));
 
         let old: String = one
             .lines()
             .filter(|l| !l.contains(r#""r":"j""#))
             .map(|l| format!("{l}\n"))
             .collect();
-        assert_eq!(budget(&old, &both), (2, Some(4_000)));
+        assert_eq!(budget(&old, &both), (2, Some(4_000), vec![2_000, 2_000]));
     }
 }

@@ -230,9 +230,9 @@ pub fn search(
         let nodes = tasks.iter().flat_map(|&t| &start.tasks[t].members);
         nodes
             .map(|n| {
-                let cost = facts.costs.budget(n).unwrap_or(0) as f64 / 1e3;
+                let cost = |path| facts.costs.path(n, path).unwrap_or(0) as f64 / 1e3;
                 let mine = limits.iter().filter(|(hop, _)| hop.0 == *n);
-                mine.map(|(_, limit)| cost / limit.max(1e-6))
+                mine.map(|(hop, limit)| cost(&hop.1) / limit.max(1e-6))
                     .fold(0.0, f64::max)
             })
             .sum()

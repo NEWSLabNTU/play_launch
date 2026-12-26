@@ -5,9 +5,9 @@
 
 use super::{
     manifest_loader::ManifestIndex,
-    sched_loader::{DerivedSchedPlan, budget_for},
+    sched_loader::{Costs, DerivedSchedPlan},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// How an assumption is backed, strongest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,7 +50,7 @@ pub fn reacting_nodes(index: &ManifestIndex) -> BTreeSet<String> {
 /// for Linux. `reacting` are the nodes a hazard's reaction runs through.
 pub fn premises(
     derived: &DerivedSchedPlan,
-    budgets: &BTreeMap<String, u64>,
+    costs: &Costs,
     reacting: &BTreeSet<String>,
     by_rank: &dyn Fn(&str) -> bool,
 ) -> Vec<Premise> {
@@ -73,10 +73,9 @@ pub fn premises(
         return Vec::new();
     }
     let total = nodes.len();
-    let stated = nodes
-        .iter()
-        .filter(|n| budget_for(budgets, n).is_some())
-        .count();
+    let stated = nodes.iter().filter(|n| costs.longest(n).is_some()).count();
+    // The model has one figure for a node, its longest.
+    let several = nodes.iter().filter(|n| costs.all(n).len() > 1).count();
     let reserved = real_time
         .iter()
         .any(|t| t.sched_class.as_deref() == Some("SCHED_DEADLINE"));
@@ -95,14 +94,22 @@ pub fn premises(
         ),
         p(
             "no callback runs longer than its stated execution time",
-            if stated == total {
+            if stated == total && several == 0 {
                 Backing::Monitored
             } else {
                 Backing::Assumed
             },
             format!(
                 "{stated} of {total} real-time nodes state one (`budget`), and each callback's \
-                 CPU time is compared with it when interception is on{}",
+                 CPU time is compared with it when interception is on{}{}",
+                if several > 0 {
+                    format!(
+                        ". Nodes that state several figures (`budgets`): {several}. There each callback is \
+                         compared with the longest only"
+                    )
+                } else {
+                    String::new()
+                },
                 if reserved {
                     "; a reservation protects the other nodes from an overrun, not the node itself"
                 } else {
@@ -282,7 +289,7 @@ mod tests {
     #[test]
     fn only_a_reservation_enforces_the_cpus_and_a_missing_budget_is_counted() {
         let isolation = |plan: &DerivedSchedPlan| {
-            let budgets = [("/a".to_string(), 5000)].into();
+            let budgets = std::collections::BTreeMap::from([("/a".to_string(), 5000)]).into();
             let p = premises(plan, &budgets, &BTreeSet::new(), &|_| false);
             let find = |claim: &str| p.iter().find(|p| p.claim.contains(claim)).unwrap();
             let budget = &find("longer than its stated execution time").by;
@@ -302,7 +309,7 @@ mod tests {
         assert!(
             render(&premises(
                 &fifo,
-                &BTreeMap::new(),
+                &Costs::default(),
                 &BTreeSet::new(),
                 &|_| false
             ))
@@ -314,7 +321,7 @@ mod tests {
     fn the_order_is_enforced_only_when_every_node_has_our_executor() {
         let plan = derived("posix", &[("/a", "SCHED_FIFO"), ("/b", "SCHED_FIFO")]);
         let order = |by_rank: &dyn Fn(&str) -> bool| {
-            premises(&plan, &BTreeMap::new(), &BTreeSet::new(), by_rank)
+            premises(&plan, &Costs::default(), &BTreeSet::new(), by_rank)
                 .into_iter()
                 .find(|p| p.claim.contains("order"))
                 .unwrap()
@@ -330,7 +337,7 @@ mod tests {
         let plan = derived("posix", &[("/a", "SCHED_FIFO"), ("/b", "SCHED_OTHER")]);
         let last = |nodes: &[&str]| {
             let reacting = nodes.iter().map(|n| n.to_string()).collect();
-            premises(&plan, &BTreeMap::new(), &reacting, &|_| false)
+            premises(&plan, &Costs::default(), &reacting, &|_| false)
                 .pop()
                 .unwrap()
         };
@@ -346,7 +353,7 @@ mod tests {
 
     #[test]
     fn a_plan_with_no_real_time_node_or_for_another_kernel_has_none() {
-        let none = BTreeMap::new();
+        let none = Costs::default();
         assert!(
             premises(
                 &derived("posix", &[("/a", "SCHED_OTHER")]),

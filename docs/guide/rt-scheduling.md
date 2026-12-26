@@ -341,11 +341,23 @@ before pasting:
   publish, so it holds preemption and DDS wakeup, and nothing after the publish. Seeing 3 ms of cost against 40 ms of response is
   normal on a loaded machine, and declaring the 40 would waste eight times the
   bandwidth the node actually needs.
-- **`budget` is per node.** Paths that run in one callback, such as two outcomes of one
-  subscription, count once, and the comment says so. Several callbacks are summed, since
-  a run cannot show whether they fall in one period. The analysis charges the node's
-  `budget` to each of its callbacks, so with several of them a bound is longer than it
-  must be (#291).
+- **`budget` is per node, `budgets` per path.** Paths that run in one callback, such as
+  two outcomes of one subscription, count once, and the comment says so. For a node with
+  several callbacks `budget` is their sum, since a run cannot show whether they fall in one
+  period, and `budgets` has each path's own:
+
+  ```yaml
+  overrides:
+    /perception/detector:
+      budget: 9500us                             # the reservation, and what no path names
+      budgets: { detect: 9100us, report: 400us } # the longest of the callback each runs in
+  ```
+
+  The response-time analysis and `response_time` count each callback with its own figure.
+  A path without one has `budget`, and so has a service's callback. Paths of one callback
+  state the same number; where they do not, the largest counts. A path that the contract
+  does not have is an error. A `SCHED_DEADLINE` runtime is always `budget`. A run compares
+  each callback with the longest figure of its node only, and `check --explain` says so.
 - **`budget` is the observed MAXIMUM**, not p99. Under CBS an invocation
   that overruns its runtime is throttled until the next replenishment, so a p99
   budget turns the slowest 1% of invocations into a full-period stall.
@@ -1361,7 +1373,7 @@ as `NOT BOUNDED`, with the facts to state and the time the known ones alone give
 
 | Fact | Where |
 |---|---|
-| Execution time of the node's callbacks | `overrides.<node>.budget`; [`measure`](#121-budget--and-where-the-number-comes-from) prints one, and a run reports a callback that passes it ([2.8](#28-callbacks-that-overrun-or-block)) |
+| Execution time of the node's callbacks | `overrides.<node>.budget`, or `budgets` for each path; [`measure`](#121-budget--and-where-the-number-comes-from) prints one, and a run reports a callback that passes it ([2.8](#28-callbacks-that-overrun-or-block)) |
 | One CPU for the node | `overrides.<node>.core` |
 | Transport of each message | the link's `max_transport` |
 | How often a message from outside, or from an ordinary node, arrives | `arrival_curve` on the subscription |
