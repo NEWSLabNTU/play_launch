@@ -236,6 +236,10 @@ impl ContainerClients {
 /// Call the LoadNode ROS service for a composable node.
 ///
 /// Standalone so it can be spawned as an independent async task.
+// Eight: the container's liveness joined the seven it had (#310); each is
+// a separate fact the spawned task needs, and a struct for one caller would
+// only rename them.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn call_load_node_service(
     container_name: String,
     load_client: Option<rclrs::Client<composition_interfaces::srv::LoadNode>>,
