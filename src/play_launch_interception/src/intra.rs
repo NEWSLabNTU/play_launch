@@ -11,12 +11,23 @@
 //! - `rcl_guard_condition_init` and `rcl_trigger_guard_condition`, for the
 //!   guard condition each intra-process subscription owns.
 //!
-//! The binding, made in `Subscription`'s constructor on one thread:
-//! `SubscriptionIntraProcessBase` initializes its guard condition, the
-//! `SubscriptionIntraProcess` reports `rclcpp_subscription_callback_added(
-//! itself, &callback)`, then `rclcpp_subscription_init(rcl handle, itself)`.
-//! So a callback, a guard condition and an rcl subscription are tied by the
-//! tracepoints themselves; nothing is guessed. A plain subscription reports
+//! The binding, made in `Subscription`'s constructor on one thread
+//! (rclcpp 16.0.23, Humble): `SubscriptionBase` calls
+//! `rcl_subscription_init`; `subscription.hpp:212` creates the
+//! `SubscriptionIntraProcess`, whose base initializes its guard condition
+//! (`subscription_intra_process_base.hpp:50`, `gc_(context)`), whose buffer
+//! base creates the ring buffer and no guard condition
+//! (`subscription_intra_process_buffer.hpp:81-94`), and whose own
+//! constructor reports `rclcpp_subscription_callback_added(itself,
+//! &callback)` (`subscription_intra_process.hpp:90`); then
+//! `subscription.hpp:219` reports `rclcpp_subscription_init(rcl handle,
+//! itself)`. The callback and the rcl subscription are tied by those two
+//! tracepoints. The guard condition is tied by position, so it is taken
+//! only when it is the ONE guard condition this thread initialized since
+//! its last `rcl_subscription_init`; with none or several (a user
+//! allocator or callback copy that made one, another rclcpp), the
+//! subscription is bound without it: its deliveries are seen and its
+//! hand-overs are not, never mis-assigned. A plain subscription reports
 //! `subscription_init` before `callback_added` and is never taken for one.
 //!
 //! Each message provided to the intra-process buffer triggers that guard
@@ -86,8 +97,9 @@ static BY_GC: LazyLock<RwLock<HashMap<usize, Sub>>> = LazyLock::new(Default::def
 static ANY: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
-    /// The guard condition this thread initialized last.
-    static LAST_GC: Cell<usize> = const { Cell::new(0) };
+    /// The guard conditions this thread initialized since its last
+    /// `rcl_subscription_init`: the first, and how many.
+    static GCS_SINCE_SUB: Cell<(usize, u32)> = const { Cell::new((0, 0)) };
     /// A mapped trigger this thread made and no rclcpp tracepoint followed
     /// yet: (guard condition, its time).
     static LAST_TRIGGER: Cell<(usize, u64)> = const { Cell::new((0, 0)) };
@@ -111,8 +123,17 @@ fn push(kind: EventKind, sub: Sub, ts: u64, aux: u64) {
     crate::drop_counter::push_or_count(&mut sink.lock(), &event);
 }
 
+/// `rcl_subscription_init` on this thread: a constructor's guard
+/// conditions are counted from here.
+pub(crate) fn rcl_subscription_initializing() {
+    GCS_SINCE_SUB.with(|c| c.set((0, 0)));
+}
+
 fn guard_condition_initialized(gc: usize) {
-    LAST_GC.with(|c| c.set(gc));
+    GCS_SINCE_SUB.with(|c| {
+        let (first, n) = c.get();
+        c.set((if n == 0 { gc } else { first }, n.saturating_add(1)));
+    });
 }
 
 fn callback_added(subscription: usize, callback: usize) {
@@ -120,7 +141,11 @@ fn callback_added(subscription: usize, callback: usize) {
     if book.inited.contains(&subscription) {
         return;
     }
-    let gc = LAST_GC.with(|c| c.replace(0));
+    // The one guard condition since the subscription's rcl init, or none.
+    let gc = GCS_SINCE_SUB.with(|c| match c.replace((0, 0)) {
+        (gc, 1) => gc,
+        _ => 0,
+    });
     book.pending.insert(subscription, (callback, gc));
 }
 
@@ -345,7 +370,7 @@ mod tests {
         BY_GC.write().clear();
         ANY.store(false, Relaxed);
         LAST_TRIGGER.with(|c| c.set((0, 0)));
-        LAST_GC.with(|c| c.set(0));
+        GCS_SINCE_SUB.with(|c| c.set((0, 0)));
     }
 
     /// The constructor order binds an intra-process subscription; a plain
@@ -358,10 +383,37 @@ mod tests {
         BOOK.lock().inited.insert(0x10);
         callback_added(0x10, 0x11);
         assert!(BOOK.lock().pending.is_empty());
-        // Intra-process: guard condition, callback, then init.
+        // Intra-process: rcl init, its guard condition, callback, then
+        // the tracepoint init.
+        rcl_subscription_initializing();
         guard_condition_initialized(0x20);
         callback_added(0x30, 0x31);
         assert_eq!(BOOK.lock().pending.get(&0x30), Some(&(0x31, 0x20)));
+    }
+
+    /// A second guard condition initialized between the subscription's rcl
+    /// init and its callback makes the position ambiguous: the subscription
+    /// is bound without a guard condition, so no trigger is assigned to it.
+    /// None at all is the same.
+    #[test]
+    fn an_ambiguous_guard_condition_is_not_bound() {
+        let _serial = SERIAL.lock();
+        reset();
+        rcl_subscription_initializing();
+        guard_condition_initialized(0x50);
+        guard_condition_initialized(0x51);
+        callback_added(0x60, 0x61);
+        assert_eq!(BOOK.lock().pending.get(&0x60), Some(&(0x61, 0)));
+        rcl_subscription_initializing();
+        callback_added(0x70, 0x71);
+        assert_eq!(BOOK.lock().pending.get(&0x70), Some(&(0x71, 0)));
+        // A guard condition from before the subscription's rcl init does
+        // not count.
+        guard_condition_initialized(0x80);
+        rcl_subscription_initializing();
+        guard_condition_initialized(0x81);
+        callback_added(0x90, 0x91);
+        assert_eq!(BOOK.lock().pending.get(&0x90), Some(&(0x91, 0x81)));
     }
 
     /// A trigger directly followed by its subscription's delivery on the

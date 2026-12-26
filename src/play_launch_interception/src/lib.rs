@@ -1382,6 +1382,9 @@ pub unsafe extern "C" fn rcl_subscription_init(
         }
     }
 
+    // An intra-process subscription's guard condition is created after this
+    // call, in the same constructor (`intra`, #364).
+    intra::rcl_subscription_initializing();
     let ret = unsafe {
         (rt.originals.subscription_init)(subscription, node, type_support, topic_name, options)
     };

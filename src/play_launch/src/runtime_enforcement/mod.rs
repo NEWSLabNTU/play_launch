@@ -2079,6 +2079,25 @@ impl RuleEngine {
         match event.kind {
             EventKind::IntraBind => {
                 self.intra.bind(key, None);
+                // Bound without its guard condition (none, or several, made
+                // in its constructor): its deliveries are judged, untimed.
+                if event.stamp_nanosec == 0
+                    && let Some(fqn) = self.topic_hash_to_fqn.get(&event.topic_hash).cloned()
+                    && self
+                        .seen
+                        .insert(
+                            ("intra-process-handover-unverified".to_string(), fqn.clone()),
+                            event.monotonic_ns,
+                        )
+                        .is_none()
+                {
+                    self.sink.note(Note::Warn(format!(
+                        "[runtime] a subscription on '{fqn}' takes over rclcpp's intra-process \
+                         transport, and the guard condition its messages are handed over by \
+                         could not be told apart in its constructor: its deliveries are judged, \
+                         but not timed from their hand-over (intra-process-handover-unverified)"
+                    )));
+                }
                 if let Some((ts, instance)) =
                     self.awaiting_bind.remove(&(event.topic_hash, event.handle))
                     && let Some(fqn) = self.topic_hash_to_fqn.get(&event.topic_hash).cloned()
@@ -8538,7 +8557,8 @@ mod tests {
             re.observe(&ev(EndpointOwner, "/s", 9, 0, 0));
             re.observe(&ev(SubscriptionInit, "/t", 9, 0, 0));
             if bind {
-                re.observe(&ev(IntraBind, "/t", 9, 0, 0));
+                // With its guard condition (`stamp_nanosec` = 1).
+                re.observe(&ev(IntraBind, "/t", 9, 0, 1));
             }
             let mut t = 10;
             while t <= deliver_until_ms {
@@ -8569,6 +8589,33 @@ mod tests {
         // Bound, then silent from 500 ms: an outage (it is judged).
         let (out, _) = run(true, 500, "intra_bound_silent");
         assert!(out.contains("outage-runtime"), "{out}");
+        // Bound without its guard condition: said once, and its deliveries
+        // still keep it from an outage.
+        {
+            let v = sub_view(transmission(Some(20.0), Some(50.0)), false);
+            let (re, tmp) = trace_engine(v, "intra_no_gc");
+            let mut re = re.with_intra_process(HashMap::from([
+                ("/p".to_string(), "/c".to_string()),
+                ("/s".to_string(), "/c".to_string()),
+            ]));
+            re.observe(&ev(EndpointOwner, "/s", 9, 0, 0));
+            re.observe(&ev(SubscriptionInit, "/t", 9, 0, 0));
+            let mut bind = ev(IntraBind, "/t", 9, 0, 0);
+            bind.stamp_nanosec = 0;
+            re.observe(&bind);
+            assert!(
+                re.seen
+                    .keys()
+                    .any(|(rule, _)| rule == "intra-process-handover-unverified")
+            );
+            for t in (10..1_000).step_by(20) {
+                re.observe(&ev(IntraTake, "/t", 9, t, 0));
+                re.tick((t + 1) * 1_000_000);
+            }
+            let out = violations(&mut re, &tmp);
+            let _ = std::fs::remove_dir_all(&tmp);
+            assert!(!out.contains("outage-runtime"), "{out}");
+        }
         // Never bound: unverified, never an outage.
         let (out, unverified) = run(false, 0, "intra_unbound");
         assert!(!out.contains("outage-runtime"), "{out}");
