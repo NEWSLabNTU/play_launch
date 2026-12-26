@@ -420,6 +420,11 @@ pub struct ComposableNodeRecord {
     #[serde(default)]
     pub params: Vec<(String, ParameterValue)>,
 
+    /// The names in `params` that are a scope-wide global parameter
+    /// (`SetParameter`) the node does not set itself.
+    #[serde(default)]
+    pub global_param_names: Vec<String>,
+
     #[serde(default)]
     pub extra_args: HashMap<String, String>,
 

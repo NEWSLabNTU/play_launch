@@ -213,6 +213,19 @@ pub fn merge_params_with_global(
     merged
 }
 
+/// The global parameters a node does not set itself: the entries of
+/// [`merge_params_with_global`]'s result that are a scope-wide broadcast.
+pub fn global_only_names(
+    global_params: &[(String, String)],
+    node_params: &[(String, String)],
+) -> Vec<String> {
+    global_params
+        .iter()
+        .filter(|(k, _)| !node_params.iter().any(|(n, _)| n == k))
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
 pub struct CommandGenerator;
 
 impl CommandGenerator {
@@ -885,5 +898,22 @@ mod tests {
 
         assert!(cmd.contains(&"-r".to_string()));
         assert!(cmd.contains(&"chatter:=/chat".to_string()));
+    }
+}
+
+#[cfg(test)]
+mod global_only_names_tests {
+    use super::*;
+
+    /// A global the node also sets itself is the node's own value; only the
+    /// rest are a broadcast.
+    #[test]
+    fn a_global_the_node_sets_itself_is_not_global_only() {
+        let g = vec![
+            ("wheel_base".to_string(), "2.79".to_string()),
+            ("use_sim_time".to_string(), "true".to_string()),
+        ];
+        let n = vec![("use_sim_time".to_string(), "false".to_string())];
+        assert_eq!(global_only_names(&g, &n), vec!["wheel_base".to_string()]);
     }
 }

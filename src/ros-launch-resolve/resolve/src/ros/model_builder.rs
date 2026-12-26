@@ -1195,6 +1195,11 @@ pub fn build_system_model(
     /// which chains them first. Because a non-empty list is AUTHORITATIVE for
     /// consumers, omitting them here would silently drop scope-wide params.
     ///
+    /// Globals are written as [`model::ParamSource::Global`], so a consumer can
+    /// tell a scope-wide broadcast from a value addressed to the node by name
+    /// (`param_check`: a global a node does not declare is ignored by
+    /// rclcpp, as a `/**` key is).
+    ///
     /// Returns empty when the node has no ordered sources, which keeps the
     /// documented "empty means use the legacy views" contract for records that
     /// predate the ordered list.
@@ -1208,7 +1213,7 @@ pub fn build_system_model(
         let mut out: Vec<model::ParamSource> = global
             .unwrap_or(&[])
             .iter()
-            .map(|(name, value)| model::ParamSource::Inline {
+            .map(|(name, value)| model::ParamSource::Global {
                 name: name.clone(),
                 value: lower_scalar(value),
             })
@@ -1593,7 +1598,32 @@ pub fn build_system_model(
                 // built in `ComposableNodeAction` and carried through
                 // `ComposableNodeRecord` first — parser-side work, tracked
                 // separately rather than faked with an empty list here.
-                param_sources: Vec::new(),
+                //
+                // Except where the node got global parameters it does not
+                // set itself: then the list is `params` in order, those
+                // entries as `Global`, so a consumer can tell the broadcast
+                // from a value addressed to the node (`param_check`).
+                param_sources: if l.global_param_names.is_empty() {
+                    Vec::new()
+                } else {
+                    l.params
+                        .iter()
+                        .map(|(name, value)| {
+                            let value = lower_scalar(value);
+                            if l.global_param_names.contains(name) {
+                                model::ParamSource::Global {
+                                    name: name.clone(),
+                                    value,
+                                }
+                            } else {
+                                model::ParamSource::Inline {
+                                    name: name.clone(),
+                                    value,
+                                }
+                            }
+                        })
+                        .collect()
+                },
                 // they have no independent process.
                 args: Vec::new(),
                 params_files: Vec::new(),
@@ -3655,6 +3685,56 @@ mod tests {
             Some(&model::ParamValue::Bool(true)),
             "global-only param must still be present"
         );
+    }
+
+    /// A composable node's globals (`SetParameter`) that it does not set
+    /// itself reach the model as `ParamSource::Global`, its own values as
+    /// `Inline`, so `param_check` can tell a broadcast from a value
+    /// addressed to the node. One it sets itself is its own. Without
+    /// globals the list stays empty (legacy views).
+    #[test]
+    fn a_composables_global_parameters_are_marked_global() {
+        let json = serde_json::json!({
+            "node": [], "container": [], "lifecycle_node": [],
+            "load_node": [{
+                "package": "p", "plugin": "p::P",
+                "target_container_name": "/c",
+                "node_name": "monitor", "namespace": "/",
+                "remaps": [],
+                "params": [["wheel_base", "2.79"], ["timeout", "1.0"], ["topic", "/x"]],
+                "global_param_names": ["wheel_base"]
+            }, {
+                "package": "p", "plugin": "p::P",
+                "target_container_name": "/c",
+                "node_name": "plain", "namespace": "/",
+                "remaps": [],
+                "params": [["topic", "/x"]]
+            }],
+            "file_data": {},
+            "scopes": [{"id": 0, "ns": "/", "parent": null}]
+        });
+        let dump: LaunchDump = serde_json::from_value(json).expect("valid LaunchDump");
+        let model = build_system_model(
+            &dump,
+            &ManifestIndex::default(),
+            None,
+            BTreeMap::new(),
+            &BTreeSet::new(),
+            None,
+        );
+        let src = &model.structure.nodes["/monitor"].param_sources;
+        assert_eq!(src.len(), 3, "{src:?}");
+        assert!(
+            matches!(&src[0], model::ParamSource::Global { name, .. } if name == "wheel_base"),
+            "{src:?}"
+        );
+        assert!(
+            src[1..]
+                .iter()
+                .all(|s| matches!(s, model::ParamSource::Inline { .. })),
+            "{src:?}"
+        );
+        assert!(model.structure.nodes["/plain"].param_sources.is_empty());
     }
 
     /// GAP-2 — non-ROS CLI `args` (distinct from `ros_args`) must be
