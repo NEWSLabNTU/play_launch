@@ -28,7 +28,15 @@ while read -r key path; do
         fail=1
         continue
     fi
-    git -C "$path" fetch -q "$url" "+refs/heads/$branch:refs/remotes/pin-check/$branch"
+    # A shallow submodule (actions/checkout fetches submodules at depth 1)
+    # cannot answer an ancestry question once the branch has moved past the
+    # pin: the walk stops at the shallow boundary and `--is-ancestor` says no.
+    # It passed only while every pin was its branch's tip.
+    unshallow=()
+    if [ "$(git -C "$path" rev-parse --is-shallow-repository)" = true ]; then
+        unshallow=(--unshallow)
+    fi
+    git -C "$path" fetch -q "${unshallow[@]}" "$url" "+refs/heads/$branch:refs/remotes/pin-check/$branch"
     if git -C "$path" merge-base --is-ancestor "$sha" "refs/remotes/pin-check/$branch"; then
         echo "ok   $path  $sha  on $branch"
     else
