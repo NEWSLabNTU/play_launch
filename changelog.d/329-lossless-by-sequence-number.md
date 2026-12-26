@@ -1,4 +1,4 @@
-- **Runtime:** a `lossless` topic of a type without a `header.stamp` is
+- **Added:** a `lossless` topic of a type without a `header.stamp` is
   now judged (#329). The interceptor names each sample by its writer's
   GID and publication sequence number, which the middleware gives a take,
   and counts each publisher's publishes to name what it wrote; a sample a
