@@ -61,6 +61,13 @@ pub fn handle_launch(cmd_args: &LaunchCommandArgs) -> Result<()> {
             super::parse_launch_arguments(&launch_arguments)
                 .into_iter()
                 .collect();
+        // #49: which composables the run forks, so the model's checks reason
+        // about the processes this run creates.
+        let processes = crate::execution::isolation::from_config_file(
+            args.common.containers.container_mode,
+            args.common.config.as_deref(),
+        )?
+        .composable_processes();
         let (model, accepted) = ros_launch_resolve::model::build_checked_model_accepting(
             ros_launch_resolve::model::ModelBuildInputs {
                 dump: &dump,
@@ -77,8 +84,7 @@ pub fn handle_launch(cmd_args: &LaunchCommandArgs) -> Result<()> {
                 system: None,
                 target: args.common.sched_opts.target.as_str(),
                 explain: false,
-                process_per_composable: args.common.containers.container_mode
-                    == crate::cli::options::ContainerMode::Isolated,
+                composable_processes: processes.clone(),
                 sched_apply: args.common.sched_opts.sched_apply,
                 accept_errors: &args.common.contract_opts.accept_errors,
             },
@@ -132,8 +138,7 @@ pub fn handle_launch(cmd_args: &LaunchCommandArgs) -> Result<()> {
             sched: args.common.sched_opts.sched.clone(),
             target: args.common.sched_opts.target.clone(),
             sched_apply: args.common.sched_opts.sched_apply,
-            isolated: args.common.containers.container_mode
-                == crate::cli::options::ContainerMode::Isolated,
+            processes,
             accept_errors: args.common.contract_opts.accept_errors.clone(),
         });
 

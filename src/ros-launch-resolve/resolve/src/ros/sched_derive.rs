@@ -1044,7 +1044,7 @@ mod tests {
             overlays: Vec::new(),
             provider: true,
             lock: Default::default(),
-            process_per_composable: false,
+            composable_processes: Default::default(),
             supervision: None,
             realization: None,
         };

@@ -145,7 +145,7 @@ impl Found {
 pub fn check(
     model: &SystemModel,
     plan: &ResolvedTaskTable,
-    process_per_composable: bool,
+    processes: &crate::ros::composable_processes::ComposableProcesses,
 ) -> Vec<Diagnostic> {
     let levels = plan
         .tasks
@@ -165,7 +165,7 @@ pub fn check(
         })
         .flatten()
         .collect();
-    find(model, &levels, process_per_composable)
+    find(model, &levels, processes)
         .iter()
         .map(Found::diagnostic)
         .collect()
@@ -176,11 +176,11 @@ pub fn check(
 pub fn find(
     model: &SystemModel,
     levels: &BTreeMap<&str, Level>,
-    process_per_composable: bool,
+    processes: &crate::ros::composable_processes::ComposableProcesses,
 ) -> Vec<Found> {
     let level = |node: &str| {
         levels
-            .get(process_of(model, node, process_per_composable))
+            .get(process_of(model, node, processes))
             .copied()
     };
     let wiring = |services, contracts| (services, contracts);
@@ -214,7 +214,7 @@ pub fn find(
                         judge(
                             model,
                             levels,
-                            process_per_composable,
+                            processes,
                             client,
                             client_level,
                             s,
@@ -241,12 +241,12 @@ pub fn find(
 fn judge(
     model: &SystemModel,
     levels: &BTreeMap<&str, Level>,
-    per_composable: bool,
+    processes: &crate::ros::composable_processes::ComposableProcesses,
     client: &str,
     client_level: Level,
     server: &str,
 ) -> Option<Server> {
-    let process = |n| process_of(model, n, per_composable);
+    let process = |n| process_of(model, n, processes);
     if process(server) == process(client) {
         return None;
     }
@@ -313,7 +313,7 @@ contracts:
             ("/map", at(20, 3)),
             ("/box", at(50, 3)),
         ];
-        find(&model, &levels.into(), isolated)
+        find(&model, &levels.into(), &crate::ros::composable_processes::ComposableProcesses::from_mode(isolated))
     }
 
     fn one(server: &str, cli: &str) -> String {

@@ -632,23 +632,51 @@ fn test_unload_during_construction() {
 /// the talker while the SlowLoader is still constructing in its own process.
 #[test]
 fn a_mixed_container_isolates_only_the_composables_that_ask() {
+    // As written: `stock` keeps the launch file's container and args.
+    assert_one_composable_forked("mixed_boundary", "boundary_container", "stock", None);
+}
+
+/// play_launch #49: the same, asked for by a run's `container.isolation`
+/// under the default `observable`, from a launch file that says nothing of
+/// isolation. play_launch starts the container with `--isolated
+/// --isolation-default thread` and gives the SlowLoader's load
+/// `play_launch.boundary=process`.
+#[test]
+fn container_isolation_gives_one_composable_a_process() {
+    assert_one_composable_forked(
+        "policy_boundary",
+        "policy_container",
+        "observable",
+        Some("container:\n  isolation:\n    isolate: [\"/process_slow\"]\n"),
+    );
+}
+
+/// Run `launch/<fixture>.launch.xml` under `mode` (and `config`, written to
+/// the work directory) and check that in `container` the SlowLoader alone
+/// was forked while the talker and listener ran as threads throughout its
+/// construction.
+fn assert_one_composable_forked(fixture: &str, container: &str, mode: &str, config: Option<&str>) {
     let env = fixtures::install_env();
-    let launch =
-        fixtures::test_workspace_path("parallel_loading").join("launch/mixed_boundary.launch.xml");
-    let work = fixtures::WorkDir::new("parallel_loading-mixed_boundary");
+    let launch = fixtures::test_workspace_path("parallel_loading")
+        .join(format!("launch/{fixture}.launch.xml"));
+    let work = fixtures::WorkDir::new(&format!("parallel_loading-{fixture}"));
     let work_dir = work.path();
     let output_path = work_dir.join("stdout.log");
     let mut cmd = fixtures::play_launch_cmd(&env);
     cmd.current_dir(work_dir);
     cmd.args([
         "launch",
-        // As written: `stock` keeps the launch file's container and args.
         "--container-mode",
-        "stock",
+        mode,
         "--disable-web-ui",
         "--disable-monitoring",
         "--disable-diagnostics",
     ]);
+    if let Some(config) = config {
+        let path = work_dir.join("config.yaml");
+        std::fs::write(&path, config).expect("config file");
+        cmd.arg("--config").arg(&path);
+    }
     cmd.arg(&launch);
     cmd.stdout(Stdio::from(
         std::fs::File::create(&output_path).expect("stdout file"),
@@ -662,9 +690,9 @@ fn a_mixed_container_isolates_only_the_composables_that_ask() {
     let play_log = work_dir.join("play_log/latest");
     fixtures::wait_for_processes(&play_log, 1, Duration::from_secs(30));
     let read = |p: std::path::PathBuf| std::fs::read_to_string(p).unwrap_or_default();
-    let container = || {
-        read(play_log.join("node/boundary_container/out"))
-            + &read(play_log.join("node/boundary_container/err"))
+    let container_log = || {
+        read(play_log.join(format!("node/{container}/out")))
+            + &read(play_log.join(format!("node/{container}/err")))
     };
     // The SlowLoader's own process logs into its `load_node` directory.
     let slow = || {
@@ -690,7 +718,7 @@ fn a_mixed_container_isolates_only_the_composables_that_ask() {
         when("SlowLoader: sleeping"),
         when("SlowLoader: construction complete"),
     );
-    let text = container();
+    let text = container_log();
     // While it constructed in its own process, the threads ran on the
     // container's executor: the listener heard the talker.
     let heard_while_constructing = text
@@ -711,8 +739,8 @@ fn a_mixed_container_isolates_only_the_composables_that_ask() {
         "{text}"
     );
     // Exactly one child process: the SlowLoader's.
-    // The container: the only process named `boundary_container` started
-    // with an isolation default (no other test uses the name).
+    // The container: the only process named `container` started with an
+    // isolation default (no other test uses the name).
     let pid = std::fs::read_dir("/proc")
         .expect("/proc")
         .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<i32>().ok())
@@ -722,7 +750,7 @@ fn a_mixed_container_isolates_only_the_composables_that_ask() {
                 .replace('\0', " ");
             cmdline.contains("component_container")
                 && cmdline.contains("--isolation-default")
-                && cmdline.contains("boundary_container")
+                && cmdline.contains(container)
         })
         .expect("the container process");
     // A child is listed under the thread that forked it, so read every

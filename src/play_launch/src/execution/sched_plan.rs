@@ -280,7 +280,7 @@ impl SchedPlan {
     pub fn shared_memory_inversions(
         &self,
         model: &ros_launch_manifest_model::SystemModel,
-        process_per_composable: bool,
+        processes: &ros_launch_resolve::ros::composable_processes::ComposableProcesses,
     ) -> Vec<ros_launch_resolve::ros::shm_inversion::Inversion> {
         use ros_launch_resolve::ros::shm_inversion::{Placed, find};
         let placed = self.real_time_nodes().map(|(node, t)| {
@@ -294,9 +294,7 @@ impl SchedPlan {
                 priority: (!reserved).then_some(t.priority.into()),
             }
         });
-        find(model, placed, process_per_composable, |k| {
-            std::env::var(k).ok()
-        })
+        find(model, placed, processes, |k| std::env::var(k).ok())
     }
 
     /// Real-time nodes that wait for a service of a less urgent one, or of one
@@ -304,7 +302,7 @@ impl SchedPlan {
     pub fn servers_below_clients(
         &self,
         model: &ros_launch_manifest_model::SystemModel,
-        process_per_composable: bool,
+        processes: &ros_launch_resolve::ros::composable_processes::ComposableProcesses,
     ) -> Vec<ros_launch_resolve::ros::server_below_client::Found> {
         use ros_launch_resolve::ros::server_below_client::{Level, find};
         let levels = self.real_time_nodes().map(|(node, t)| {
@@ -318,7 +316,7 @@ impl SchedPlan {
             };
             (node, level)
         });
-        let mut found = find(model, &levels.collect(), process_per_composable);
+        let mut found = find(model, &levels.collect(), processes);
         found.retain(|f| f.blocking);
         found
     }

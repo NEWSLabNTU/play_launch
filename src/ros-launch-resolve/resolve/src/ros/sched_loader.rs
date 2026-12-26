@@ -1108,7 +1108,7 @@ pub fn derive_sched_plan(
                         usable: isolated_cpus,
                         sharing: &super::shm_inversion::domains(
                             &model,
-                            index.process_per_composable,
+                            &index.composable_processes,
                             |k| std::env::var(k).ok(),
                         ),
                     },
@@ -3401,7 +3401,7 @@ resources:
                 overlays: Vec::new(),
                 provider: true,
                 lock: Default::default(),
-                process_per_composable: false,
+                composable_processes: Default::default(),
                 supervision: None,
                 realization: None,
             },

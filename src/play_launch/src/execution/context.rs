@@ -566,6 +566,7 @@ pub fn prepare_container_contexts_from_model(
     system_model: &model::SystemModel,
     container_log_dir: &Path,
     container_mode: ContainerMode,
+    processes: &ros_launch_resolve::ros::composable_processes::ComposableProcesses,
     cgroups: Option<&super::cgroup::CgroupTree>,
     limits: Option<&super::cgroup::LimitRules>,
 ) -> eyre::Result<Vec<NodeContainerContext>> {
@@ -621,8 +622,18 @@ pub fn prepare_container_contexts_from_model(
                 {
                     args.push("--dedicated-executors".to_string());
                 }
-                if container_mode == ContainerMode::Isolated {
+                // #49: a container forks a composable when the policy gives
+                // one of its composables a process of its own; where it
+                // holds threads too, a load without a boundary of its own is
+                // a thread (each load names its boundary anyway).
+                let (forks, mixed) =
+                    super::isolation::container_boundaries(system_model, fqn, processes);
+                if forks {
                     args.push("--isolated".to_string());
+                }
+                if mixed {
+                    args.push("--isolation-default".to_string());
+                    args.push("thread".to_string());
                 }
                 // Every clone child spins its own SingleThreadedExecutor, so
                 // --use_multi_threaded_executor above governs the manager's own
@@ -718,6 +729,7 @@ pub fn prepare_container_contexts_from_model(
 pub fn prepare_composable_node_contexts_from_model(
     system_model: &model::SystemModel,
     load_node_log_dir: &Path,
+    processes: &ros_launch_resolve::ros::composable_processes::ComposableProcesses,
 ) -> eyre::Result<ComposableNodeContextSet> {
     let entries: Vec<(&String, &model::NodeInstance)> = system_model
         .structure
@@ -772,6 +784,7 @@ pub fn prepare_composable_node_contexts_from_model(
                 .extra_args
                 .iter()
                 .map(|(k, v)| (k.clone(), v.clone()))
+                .chain(super::isolation::boundary_arg(fqn, processes))
                 .collect(),
             env,
             // The launch `<timer>` delay. For a composable this is the wait

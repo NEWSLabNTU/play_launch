@@ -46,7 +46,11 @@ pub fn handle_check(args: &CheckArgs) -> Result<()> {
         expect: args.expect.clone(),
         ascii: args.ascii,
         width: args.width,
-        process_per_composable: args.container_mode == crate::cli::options::ContainerMode::Isolated,
+        composable_processes: crate::execution::isolation::from_config_file(
+            args.container_mode,
+            args.config.as_deref(),
+        )?
+        .composable_processes(),
         stock_containers: args.container_mode == crate::cli::options::ContainerMode::Stock,
     })?;
 

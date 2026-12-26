@@ -103,7 +103,7 @@ pub struct CheckInputs {
     pub width: Option<usize>,
     /// Every composable runs in its own process (`--container-mode
     /// isolated`).
-    pub process_per_composable: bool,
+    pub composable_processes: crate::ros::composable_processes::ComposableProcesses,
     /// Containers are the launch file's own (`--container-mode stock`), with
     /// rclcpp's executor rather than play_launch's.
     pub stock_containers: bool,
@@ -168,7 +168,7 @@ impl CheckInputs {
             } else {
                 crate::ros::rlm_lock::LockMode::Prefer
             },
-            process_per_composable: self.process_per_composable,
+            composable_processes: self.composable_processes.clone(),
             supervision: None,
             realization: None,
         })
@@ -454,7 +454,7 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
         if matches!(derived.target.as_str(), "posix" | "native") {
             use crate::ros::{server_below_client, shm_inversion};
             let model = crate::ros::sched_derive::pre_sched_model(&dump, Some(&index));
-            let (plan, own) = (&derived.plan, inputs.process_per_composable);
+            let (plan, own) = (&derived.plan, &inputs.composable_processes);
             let found = &mut index.merge_diagnostics;
             found.extend(shm_inversion::check(&model, plan, own));
             found.extend(server_below_client::check(&model, plan, own));
@@ -492,7 +492,7 @@ pub fn run(inputs: CheckInputs) -> Result<i32> {
     let model = crate::ros::sched_derive::pre_sched_model(&dump, Some(&index));
     crate::ros::publish_age::check_publish_ages(&mut index, &model);
     // #364: a chain whose input a run cannot see, on this container mode.
-    let intra = crate::ros::intra_process::check(&index, &model, inputs.process_per_composable);
+    let intra = crate::ros::intra_process::check(&index, &model, &inputs.composable_processes);
     index.merge_diagnostics.extend(intra);
     // play_launch #110 (autoware-contract #143): the launch's parameter values
     // against the contracts' `params:` declarations, the check `resolve` and

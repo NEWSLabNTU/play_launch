@@ -56,9 +56,29 @@ material for LiDAR and camera paths with a latency budget.
 | Vehicle, or anything where a node crash must not cascade | **`isolated`** — pay the CPU |
 
 If you are on a vehicle and the cost hurts, the answer is not to give up
-isolation globally; it is to reduce what has to be isolated. play_launch does
-not yet support per-node isolation (it is all-or-nothing per run) — that is
-open work, tracked in the phase-61 roadmap.
+isolation globally; it is to reduce what has to be isolated. Name the
+composables that need a process of their own in the runtime configuration,
+and the rest load as threads of their container:
+
+```yaml
+container:
+  isolation:
+    default: thread            # thread | process; absent: what --container-mode means
+    isolate:                   # globs over composable FQNs: a process each
+      - /perception/object_recognition/detection/centerpoint/*
+      - /sensing/lidar/*
+    inline:                    # forced to thread; wins over isolate
+      - /system/topic_state_monitor_*
+```
+
+A container holding any isolated composable is started as play_launch's
+isolated container, forking only those; a container holding none runs exactly
+as under `observable`. A thread composable keeps zero-copy intra-process
+transport and shares its container's fate; an isolated one gets the segfault
+boundary, its own restart and its own process. `check` and `resolve` take the
+same file (`--config`), so their per-process findings (`independence`,
+`interference-shared-process`, the scheduler's executors) are about the
+processes the run creates. `stock` containers take no policy.
 
 play_launch reports the cost when a launch would fork more than four processes
 per core, so the trade is visible rather than implicit:

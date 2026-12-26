@@ -479,7 +479,7 @@ impl<'a> Builder<'a> {
         let shared = index
             .executor_of
             .iter()
-            .filter(|(_, c)| !index.process_per_composable && real_time_container(c))
+            .filter(|(n, c)| !index.composable_processes.own_process(n) && real_time_container(c))
             .map(|(node, _)| node.as_str());
         let callbacks = placed
             .keys()
@@ -920,7 +920,7 @@ impl<'a> Builder<'a> {
     /// The process whose executor runs `node`.
     fn executor(&self, node: &str) -> String {
         match self.index.executor_of.get(node) {
-            Some(c) if !self.index.process_per_composable => c.clone(),
+            Some(c) if !self.index.composable_processes.own_process(node) => c.clone(),
             _ => node.to_string(),
         }
     }
@@ -1089,8 +1089,10 @@ impl<'a> Builder<'a> {
                      give the container one, or run them with `--container-mode isolated`"
                 ));
             }
-            if (shared || is_container)
-                && !self.index.process_per_composable
+            // `shared` already means the node runs on its container's
+            // thread; a container runs composables unless every one is a
+            // process of its own.
+            if (shared || (is_container && !self.index.composable_processes.all()))
                 && !self.containers.single_threaded.contains(&executor)
             {
                 missing.insert(format!(
@@ -1281,7 +1283,7 @@ impl<'a> Builder<'a> {
     /// The `sleep_setup` of the executor that runs `node`, which every node on it
     /// has (#344).
     fn sleep_setup(&self, node: &str) -> Fact<Ns> {
-        let executor = (!self.index.process_per_composable)
+        let executor = (!self.index.composable_processes.own_process(node))
             .then(|| self.index.executor_of.get(node))
             .flatten();
         let on_it = self
@@ -3039,7 +3041,7 @@ overrides:
                 overlays: Vec::new(),
                 provider: true,
                 lock: Default::default(),
-                process_per_composable: isolated,
+                composable_processes: crate::ros::composable_processes::ComposableProcesses::from_mode(isolated),
                 supervision: None,
                 realization: None,
             },

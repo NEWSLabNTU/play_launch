@@ -59,7 +59,7 @@ pub struct ExportInputs {
     pub no_provider_contracts: bool,
     pub sched: Option<PathBuf>,
     pub target: String,
-    pub process_per_composable: bool,
+    pub composable_processes: crate::ros::composable_processes::ComposableProcesses,
     /// Export from a saved SystemModel instead of a launch file.
     pub model: Option<PathBuf>,
     pub selection: SelectionSpec,
@@ -130,7 +130,7 @@ pub async fn export(inputs: ExportInputs) -> Result<ExportReport> {
                 system: None,
                 target: &inputs.target,
                 explain: false,
-                process_per_composable: inputs.process_per_composable,
+                composable_processes: inputs.composable_processes.clone(),
                 sched_apply: crate::config::SchedApplyMode::Warn,
                 accept_errors: &[],
             })?;
@@ -809,7 +809,7 @@ async fn verify(
         system: None,
         target: "posix",
         explain: false,
-        process_per_composable: false,
+        composable_processes: Default::default(),
         sched_apply: crate::config::SchedApplyMode::Warn,
         accept_errors: &[],
     })?;

@@ -167,7 +167,7 @@ impl RunControl {
 pub fn apply_prefixes(
     model: &mut ros_launch_manifest_model::SystemModel,
     prefixes: &[(Selector, String)],
-    isolated: bool,
+    processes: &ros_launch_resolve::ros::composable_processes::ComposableProcesses,
 ) -> Result<Vec<(String, String)>> {
     let mut applied: Vec<(String, String)> = Vec::new();
     for (selector, command) in prefixes {
@@ -182,10 +182,10 @@ pub fn apply_prefixes(
             let Some(node) = model.structure.nodes.get(key) else {
                 continue;
             };
-            let target = match (&node.container, isolated) {
+            let target = match (&node.container, processes.own_process(key)) {
                 (Some(_), true) => bail!(
-                    "--prefix {selector}: `{key}` is a composable node, and under \
-                     --container-mode isolated each runs in a process the container forks, \
+                    "--prefix {selector}: `{key}` is a composable node in a process its \
+                     container forks (--container-mode isolated, or container.isolation), \
                      which cannot take a prefix yet; prefix its container instead"
                 ),
                 (Some(container), false) => {
