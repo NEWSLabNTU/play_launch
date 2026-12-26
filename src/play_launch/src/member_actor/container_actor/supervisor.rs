@@ -179,6 +179,12 @@ pub(super) struct ComposableSupervisor {
     /// them. Such a container serialises the calls anyway, so this costs no
     /// concurrency there; `isolated` loads over the control socket, not here.
     load_in_flight: Option<(String, u64)>,
+    /// Our container's liveness, from its negotiated control channel
+    /// (#310): a load waiting for the LoadNode service keeps waiting while
+    /// it is `true` and fails at once when it turns `false`. `None` for a
+    /// stock container or one that never answered the hello, which keep
+    /// the `service_call_timeout` bound.
+    pub(super) container_alive: Option<tokio::sync::watch::Receiver<bool>>,
     /// Sequence of the next LoadNode dispatch.
     next_dispatch_seq: u64,
     /// Declaration index the next registered composable takes.
@@ -215,6 +221,7 @@ impl ComposableSupervisor {
             composable_nodes: HashMap::new(),
             pending_loads: VecDeque::new(),
             load_in_flight: None,
+            container_alive: None,
             next_dispatch_seq: 0,
             next_order: 0,
             load_completion_tx,
@@ -435,6 +442,7 @@ impl ComposableSupervisor {
             let load_client = clients.load_client.clone();
             let list_client = clients.list_client.clone();
             let has_event_sub = clients.has_event_sub();
+            let alive = self.container_alive.clone();
             let timings = self.timings;
             let params = crate::member_actor::container_control::LoadParams {
                 composable_name: request.composable_name,
@@ -478,6 +486,7 @@ impl ComposableSupervisor {
                     load_client,
                     list_client,
                     has_event_sub,
+                    alive,
                     timings,
                     params,
                     start_time,

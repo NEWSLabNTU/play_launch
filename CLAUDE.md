@@ -361,6 +361,19 @@ rclcpp_components::ComponentManager           (upstream)
   every transition is guarded on `Loading`, so whichever arrives first wins and
   the log names it (`ComponentEvent LOADED for '…'` / `control channel LOADED
   for '…'`). Design: `docs/design/container-control-channel.md`.
+- **Waiting for our container's LoadNode service is bounded by liveness, not
+  time** (#310). Under `observable` loads still go over LoadNode, and under
+  load the rmw layer can take longer than `service_call_timeout` (30 s) to
+  discover a live container's `load_node` service: a full test suite failed
+  a composable that way while its container was plainly up. So while our
+  container's negotiated control channel is up the load keeps waiting
+  (`ros_client::wait_for_load_service`), logs `LoadNode service not
+  discovered after Ns; container alive (control channel up)` every 30 s, and
+  gives up at `total_budget` as `service-not-discovered`; the channel's reader
+  task flips `ControlChannel::alive()` at EOF, so a container that exits fails
+  the load at once as `container-gone`. A stock container, and ours without a
+  negotiated hello (none, or another protocol version), keep the 30 s
+  `service-not-ready` bound.
 - **Two binaries**: `component_container [--use_multi_threaded_executor] [--isolated]` and `component_node` (standalone single-node loader)
 - **Design docs**: `docs/design/container-isolation.md`,
   `docs/design/container-control-channel.md`,

@@ -20,6 +20,20 @@ pub enum LoadError {
     /// The LoadNode service never appeared within the timeout.
     #[error("service-not-ready: LoadNode service not available after {secs}s")]
     ServiceNotReady { secs: u64 },
+    /// Our container stayed alive (its control channel up) for the whole
+    /// load budget and its LoadNode service was never discovered (#310).
+    #[error(
+        "service-not-discovered: LoadNode service not discovered after {secs}s, while the \
+         container was alive (control channel up) the whole time"
+    )]
+    ServiceNotDiscovered { secs: u64 },
+    /// Our container's control channel closed while the load waited for its
+    /// LoadNode service: the container exited (#310).
+    #[error(
+        "container-gone: the container's control channel closed after {secs}s of waiting for \
+         its LoadNode service (the container exited)"
+    )]
+    ContainerGone { secs: u64 },
     /// The service call itself errored (transport/serialization).
     #[error("call-failed: {message}")]
     CallFailed { message: String },

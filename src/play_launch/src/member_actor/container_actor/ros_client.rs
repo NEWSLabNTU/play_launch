@@ -11,7 +11,7 @@ use crate::member_actor::container_control::{LoadError, LoadNodeResponse, LoadPa
 use eyre::{Context as _, Result};
 use rclrs::IntoPrimitiveOptions;
 use std::sync::Arc;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 /// Capacity of the ComponentEvent bridge channel (phase-52.5, issue 0005).
 /// The producer is the DDS callback thread; the old unbounded channel had
@@ -236,11 +236,16 @@ impl ContainerClients {
 /// Call the LoadNode ROS service for a composable node.
 ///
 /// Standalone so it can be spawned as an independent async task.
+// Eight: the container's liveness joined the seven it had (#310); each is
+// a separate fact the spawned task needs, and a struct for one caller would
+// only rename them.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn call_load_node_service(
     container_name: String,
     load_client: Option<rclrs::Client<composition_interfaces::srv::LoadNode>>,
     list_client: Option<rclrs::Client<composition_interfaces::srv::ListNodes>>,
     has_event_sub: bool,
+    alive: Option<tokio::sync::watch::Receiver<bool>>,
     timings: LoadTimings,
     params: LoadParams,
     start_time: std::time::Instant,
@@ -307,42 +312,15 @@ pub(super) async fn call_load_node_service(
     );
 
     let service_wait_start = std::time::Instant::now();
-    let service_timeout = timings.service_call_timeout;
-    let mut last_log_time = service_wait_start;
-
-    loop {
-        match client.service_is_ready() {
-            Ok(true) => break,
-            Ok(false) => {
-                // Service not ready yet, log periodically
-                if last_log_time.elapsed() > SERVICE_NOT_READY_LOG_INTERVAL {
-                    debug!(
-                        "{}: Still waiting for LoadNode service for {} ({}s elapsed)",
-                        container_name,
-                        params.composable_name,
-                        service_wait_start.elapsed().as_secs()
-                    );
-                    last_log_time = std::time::Instant::now();
-                }
-            }
-            Err(e) => {
-                warn!(
-                    "{}: Error checking service readiness for {}: {:?}",
-                    container_name, params.composable_name, e
-                );
-                // Continue waiting despite error
-            }
-        }
-
-        if service_wait_start.elapsed() > service_timeout {
-            return Err(LoadError::ServiceNotReady {
-                secs: service_timeout.as_secs(),
-            });
-        }
-
-        // Sleep briefly before checking again
-        tokio::time::sleep(SERVICE_POLL_INTERVAL).await;
-    }
+    wait_for_load_service(
+        &container_name,
+        &params.composable_name,
+        || client.service_is_ready().map_err(|e| format!("{e:?}")),
+        alive,
+        timings.service_call_timeout,
+        timings.total_budget.saturating_sub(start_time.elapsed()),
+    )
+    .await?;
 
     debug!(
         "{}: LoadNode service available after {}ms, calling service for {}/{} (node_name: {}, namespace: {})",
@@ -646,5 +624,200 @@ pub(super) async fn call_unload_node_service(
             );
             Err(eyre::eyre!("UnloadNode service call timed out"))
         }
+    }
+}
+
+/// How often a load waiting on a live container's undiscovered LoadNode
+/// service says so (#310).
+const SERVICE_ALIVE_REPORT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Wait for a container's LoadNode service to be discovered.
+///
+/// A stock container, or ours without a negotiated control channel
+/// (`alive` is `None`), gets `service_timeout` and then `ServiceNotReady`,
+/// as before. Our container with a negotiated channel is waited for on
+/// LIVENESS, not time (#310): discovery is slow under load (a full test
+/// suite saw a live container's service go undiscovered for 30 s), and the
+/// container is provably there. The wait goes on, reported every 30 s, while
+/// the channel is up, fails at once with `ContainerGone` when it closes, and
+/// gives up at `budget` (what is left of the load's total budget) with
+/// `ServiceNotDiscovered`.
+pub(super) async fn wait_for_load_service(
+    container_name: &str,
+    composable_name: &str,
+    mut is_ready: impl FnMut() -> Result<bool, String>,
+    mut alive: Option<tokio::sync::watch::Receiver<bool>>,
+    service_timeout: std::time::Duration,
+    budget: std::time::Duration,
+) -> Result<(), LoadError> {
+    debug!(
+        "{}: Waiting for LoadNode service to be available for {}",
+        container_name, composable_name
+    );
+    let start = std::time::Instant::now();
+    let mut last_log_time = start;
+    let mut last_alive_report = start;
+    loop {
+        if let Some(rx) = alive.as_ref()
+            && !*rx.borrow()
+        {
+            return Err(LoadError::ContainerGone {
+                secs: start.elapsed().as_secs(),
+            });
+        }
+        match is_ready() {
+            Ok(true) => return Ok(()),
+            Ok(false) => {
+                if last_log_time.elapsed() > SERVICE_NOT_READY_LOG_INTERVAL {
+                    debug!(
+                        "{}: Still waiting for LoadNode service for {} ({}s elapsed)",
+                        container_name,
+                        composable_name,
+                        start.elapsed().as_secs()
+                    );
+                    last_log_time = std::time::Instant::now();
+                }
+            }
+            Err(e) => {
+                warn!(
+                    "{}: Error checking service readiness for {}: {}",
+                    container_name, composable_name, e
+                );
+            }
+        }
+        let waited = start.elapsed();
+        if waited > service_timeout {
+            match alive.as_ref() {
+                None => {
+                    return Err(LoadError::ServiceNotReady {
+                        secs: service_timeout.as_secs(),
+                    });
+                }
+                Some(_) if waited > budget.max(service_timeout) => {
+                    return Err(LoadError::ServiceNotDiscovered {
+                        secs: waited.as_secs(),
+                    });
+                }
+                Some(_) => {
+                    if last_alive_report.elapsed() >= SERVICE_ALIVE_REPORT_INTERVAL
+                        || last_alive_report == start
+                    {
+                        info!(
+                            "{}: LoadNode service not discovered after {}s; container alive \
+                             (control channel up), still waiting to load '{}'",
+                            container_name,
+                            waited.as_secs(),
+                            composable_name
+                        );
+                        last_alive_report = std::time::Instant::now();
+                    }
+                }
+            }
+        }
+        // Sleep briefly before checking again, or wake when the container
+        // goes away.
+        match alive.as_mut() {
+            Some(rx) => {
+                let _ = tokio::time::timeout(SERVICE_POLL_INTERVAL, rx.changed()).await;
+            }
+            None => tokio::time::sleep(SERVICE_POLL_INTERVAL).await,
+        }
+    }
+}
+
+#[cfg(test)]
+mod wait_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    const TIMEOUT: Duration = Duration::from_millis(50);
+    const BUDGET: Duration = Duration::from_millis(400);
+
+    /// A service that becomes ready `after` from now.
+    fn ready_after(after: Duration) -> impl FnMut() -> Result<bool, String> {
+        let at = Instant::now() + after;
+        move || Ok(Instant::now() >= at)
+    }
+
+    /// #310: our container's service discovered after the 30 s-style
+    /// timeout, while its control channel is up: the load goes on. The
+    /// same late service with no channel (the old path, kept for stock
+    /// containers) fails at the timeout, the negative control.
+    #[tokio::test]
+    async fn a_live_containers_late_service_is_waited_for() {
+        let (_tx, rx) = tokio::sync::watch::channel(true);
+        let got = wait_for_load_service(
+            "c",
+            "n",
+            ready_after(Duration::from_millis(150)),
+            Some(rx),
+            TIMEOUT,
+            BUDGET,
+        )
+        .await;
+        assert!(got.is_ok(), "{got:?}");
+        let old = wait_for_load_service(
+            "c",
+            "n",
+            ready_after(Duration::from_millis(150)),
+            None,
+            TIMEOUT,
+            BUDGET,
+        )
+        .await;
+        assert!(
+            matches!(old, Err(LoadError::ServiceNotReady { .. })),
+            "{old:?}"
+        );
+    }
+
+    /// #310: the container exits while the load waits: it fails at once,
+    /// naming the cause, not at the budget. The old path would have
+    /// waited out its timeout and called it service-not-ready.
+    #[tokio::test]
+    async fn a_container_that_exits_fails_the_wait_at_once() {
+        let (tx, rx) = tokio::sync::watch::channel(true);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let _ = tx.send(false);
+        });
+        let t = Instant::now();
+        let got = wait_for_load_service(
+            "c",
+            "n",
+            || Ok(false),
+            Some(rx),
+            TIMEOUT,
+            Duration::from_secs(30),
+        )
+        .await;
+        assert!(
+            matches!(got, Err(LoadError::ContainerGone { .. })),
+            "{got:?}"
+        );
+        assert!(
+            t.elapsed() < Duration::from_millis(400),
+            "noticed after {:?}",
+            t.elapsed()
+        );
+    }
+
+    /// A live container whose service is never discovered fails at the
+    /// budget, naming both facts.
+    #[tokio::test]
+    async fn a_live_container_never_discovered_fails_at_the_budget() {
+        let (_tx, rx) = tokio::sync::watch::channel(true);
+        let t = Instant::now();
+        let got = wait_for_load_service("c", "n", || Ok(false), Some(rx), TIMEOUT, BUDGET).await;
+        assert!(
+            matches!(got, Err(LoadError::ServiceNotDiscovered { .. })),
+            "{got:?}"
+        );
+        assert!(t.elapsed() >= BUDGET, "gave up after {:?}", t.elapsed());
+        let text = got.unwrap_err().to_string();
+        assert!(
+            text.contains("not discovered") && text.contains("alive"),
+            "{text}"
+        );
     }
 }

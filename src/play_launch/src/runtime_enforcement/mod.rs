@@ -39,6 +39,7 @@ mod cap;
 mod chain_outage;
 mod creation;
 mod depends_on;
+pub mod detection;
 mod drop;
 mod levels;
 mod outage;
@@ -4637,6 +4638,11 @@ impl RuleEngine {
     /// Write a violation, with its detection delay when a monitor sweep
     /// judged it (#148).
     fn report(&mut self, mut v: RuntimeViolation) {
+        debug_assert!(
+            detection::delay(&v.rule_id).is_some() || detection::is_note(&v.rule_id),
+            "rule `{}` has no detection delay in runtime_enforcement::detection::ROWS (#32)",
+            v.rule_id
+        );
         if let Some(d) = self.detection {
             let (delay_ms, bounded) = d.of(v.reported_ns);
             v.detection_delay_ms = Some(delay_ms);
@@ -9477,12 +9483,105 @@ mod tests {
         lossless: bool,
         tag: &str,
     ) -> String {
-        use crate::interception::EventKind::{Publish, SubscriptionInit, Take};
-        enum Step {
-            Expect(bool),
-            Publish(u32),
-            Take(u32),
+        sub_trace_played(t, availability, outages, lossless, tag, None).out
+    }
+
+    /// One action of a replayed trace, at its instant.
+    enum Act {
+        Observe(crate::interception::InterceptionEvent),
+        /// `set_expected` on the topic.
+        Expect(&'static str, bool),
+    }
+
+    /// What a replay left: the violations file, and each violation with the
+    /// instant the monitor knew it (a sweep's start; `close_ns` for one
+    /// found when the run was closed).
+    struct Played {
+        out: String,
+        known: Vec<(serde_json::Value, u64)>,
+        close_ns: u64,
+    }
+
+    /// How a replay ends: [`RuleEngine::finish`] (the end of a run, every
+    /// ring drained) or one last [`RuleEngine::tick`].
+    enum Close {
+        Finish(u64),
+        Tick(u64),
+    }
+
+    /// Replay `acts` (sorted by instant) into `re`. With no cadence every
+    /// action goes in at once and the run is closed, as the verdict checks
+    /// have always run. With `cadence` (ns) the trace is replayed as the
+    /// monitor thread sees it (`interception::monitor::Monitor::sweep`):
+    /// a sweep starts every `cadence`, reads every event up to its start,
+    /// then ticks at its start; a violation is known at the start of the
+    /// sweep that wrote it (the sweep's own length is `D`'s `SweepMax`).
+    fn play(
+        re: &mut RuleEngine,
+        tmp: &std::path::Path,
+        acts: Vec<(u64, Act)>,
+        close: Close,
+        cadence: Option<u64>,
+    ) -> Played {
+        let apply = |re: &mut RuleEngine, act: &Act, at: u64| match act {
+            Act::Observe(e) => re.observe(e),
+            Act::Expect(topic, on) => re.set_expected(topic, *on, at),
+        };
+        let close_ns = match close {
+            Close::Finish(n) | Close::Tick(n) => n,
+        };
+        let mut known = Vec::new();
+        let read_new = |re: &mut RuleEngine, known: &mut Vec<(serde_json::Value, u64)>, at: u64| {
+            re.flush();
+            let all =
+                std::fs::read_to_string(tmp.join("runtime_violations.jsonl")).unwrap_or_default();
+            for line in all.lines().skip(known.len()) {
+                known.push((serde_json::from_str(line).unwrap_or_default(), at));
+            }
+        };
+        let mut pending = acts.into_iter().peekable();
+        if let Some(period) = cadence {
+            let mut sweep = period;
+            while sweep <= close_ns {
+                while let Some((at, _)) = pending.peek() {
+                    if *at > sweep {
+                        break;
+                    }
+                    let (at, act) = pending.next().unwrap();
+                    apply(re, &act, at);
+                }
+                re.tick(sweep);
+                read_new(re, &mut known, sweep);
+                sweep += period;
+            }
         }
+        for (at, act) in pending {
+            apply(re, &act, at);
+        }
+        match close {
+            Close::Finish(n) => re.finish(n),
+            Close::Tick(n) => re.tick(n),
+        }
+        read_new(re, &mut known, close_ns);
+        let out = violations(re, tmp);
+        Played {
+            out,
+            known,
+            close_ns,
+        }
+    }
+
+    /// A [`SubTrace`](ros_launch_manifest_check::conformance::SubTrace)
+    /// replayed into a subscriber's monitors.
+    fn sub_trace_played(
+        t: &ros_launch_manifest_check::conformance::SubTrace,
+        availability: Option<(f64, f64)>,
+        outages: Option<(u32, f64, Option<f64>)>,
+        lossless: bool,
+        tag: &str,
+        cadence: Option<u64>,
+    ) -> Played {
+        use crate::interception::EventKind::{Publish, SubscriptionInit, Take};
         let mut view = sub_view(
             view::SubTransmission {
                 max_latency_ms: t.max_latency_ms,
@@ -9498,34 +9597,31 @@ mod tests {
         view.discovery_allowance_ms = t.allowance_ms;
         let (mut re, tmp) = trace_engine(view, tag);
         re.observe(&ev(SubscriptionInit, "/t", 9, 0, 0));
-        // (time, order within a time, step): a transition before the
+        // (time, order within a time, action): a transition before the
         // publish and take at the same instant.
-        let mut steps: Vec<(u64, u8, Step)> = Vec::new();
+        let mut steps: Vec<(u64, u8, Act)> = Vec::new();
         let active_at = |x: u64| t.active_ms.iter().any(|&(a, b)| a <= x && x < b);
         if !active_at(0) {
-            steps.push((0, 0, Step::Expect(false)));
+            steps.push((0, 0, Act::Expect("/t", false)));
         }
         for &(a, b) in &t.active_ms {
-            steps.push((a, 0, Step::Expect(true)));
-            steps.push((b, 0, Step::Expect(false)));
+            steps.push((a, 0, Act::Expect("/t", true)));
+            steps.push((b, 0, Act::Expect("/t", false)));
         }
         for (k, (&p, l)) in t.publish_at_ms.iter().zip(&t.latency_ms).enumerate() {
             let stamp = k as u32 + 1;
-            steps.push((p, 1, Step::Publish(stamp)));
+            steps.push((p, 1, Act::Observe(ev(Publish, "/t", 1, p, stamp))));
             if let Some(l) = l
                 && p + l <= t.end_ms
             {
-                steps.push((p + l, 2, Step::Take(stamp)));
+                steps.push((p + l, 2, Act::Observe(ev(Take, "/t", 9, p + l, stamp))));
             }
         }
         steps.sort_by_key(|(at, order, _)| (*at, *order));
-        for (at, _, step) in steps {
-            match step {
-                Step::Expect(on) => re.set_expected("/t", on, at * 1_000_000),
-                Step::Publish(s) => re.observe(&ev(Publish, "/t", 1, at, s)),
-                Step::Take(s) => re.observe(&ev(Take, "/t", 9, at, s)),
-            }
-        }
+        let acts = steps
+            .into_iter()
+            .map(|(at, _, act)| (at * 1_000_000, act))
+            .collect();
         let end = if lossless {
             t.end_ms * 1_000_000
                 + 2 * drop::SETTLE_NS
@@ -9533,8 +9629,7 @@ mod tests {
         } else {
             t.end_ms * 1_000_000
         };
-        re.finish(end);
-        let mut out = violations(&mut re, &tmp);
+        let mut played = play(&mut re, &tmp, acts, Close::Finish(end), cadence);
         for rule in [
             "outages-unverified",
             "lossless-unverified",
@@ -9542,12 +9637,345 @@ mod tests {
             "availability-unverified",
         ] {
             if re.seen.keys().any(|(r, _)| r == rule) {
-                out.push('\n');
-                out.push_str(rule);
+                played.out.push('\n');
+                played.out.push_str(rule);
             }
         }
         let _ = std::fs::remove_dir_all(&tmp);
-        out
+        played
+    }
+
+    /// A publisher's `min_rate` trace, replayed; and whether it was
+    /// unverified.
+    fn min_rate_played(
+        min_rate_hz: f64,
+        tolerance_ms: Option<f64>,
+        publish_at_ms: &[u64],
+        end_ms: u64,
+        tag: &str,
+        cadence: Option<u64>,
+    ) -> (Played, bool) {
+        let mut view = rate_view(tolerance_ms);
+        view.pub_min_rate.insert("/p/out".into(), min_rate_hz);
+        let (mut re, tmp) = trace_engine(view, tag);
+        let acts = publish_at_ms
+            .iter()
+            .map(|&t| {
+                (
+                    t * 1_000_000,
+                    Act::Observe(ev(crate::interception::EventKind::Publish, "/r", 1, t, 0)),
+                )
+            })
+            .collect();
+        let played = play(
+            &mut re,
+            &tmp,
+            acts,
+            Close::Tick(end_ms * 1_000_000),
+            cadence,
+        );
+        let unverified = re
+            .seen
+            .contains_key(&("rate-unverified".to_string(), "/r".to_string()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        (played, unverified)
+    }
+
+    /// A subscriber's `min_rate` trace, replayed; and whether it was
+    /// unverified. rlm resolved the tolerance to one number; it is carried
+    /// as the publisher's jitter over a link measured at 0 ms.
+    fn sub_min_rate_played(
+        min_rate_hz: f64,
+        tolerance_ms: Option<f64>,
+        take_at_ms: &[u64],
+        end_ms: u64,
+        tag: &str,
+        cadence: Option<u64>,
+    ) -> (Played, bool) {
+        let mut view = sub_view(view::SubTransmission::default(), false);
+        view.sub_min_rate.insert("/s/in".into(), min_rate_hz);
+        if let Some(t) = tolerance_ms {
+            view.pub_rate_tolerance_ms.insert("/p/out".into(), t);
+            view.sub_link_measured_ms.insert("/s/in".into(), 0.0);
+        }
+        let (mut re, tmp) = trace_engine(view, tag);
+        let acts = take_at_ms
+            .iter()
+            .enumerate()
+            .map(|(k, &t)| {
+                (
+                    t * 1_000_000,
+                    Act::Observe(ev(
+                        crate::interception::EventKind::Take,
+                        "/t",
+                        9,
+                        t,
+                        k as u32 + 1,
+                    )),
+                )
+            })
+            .collect();
+        let played = play(
+            &mut re,
+            &tmp,
+            acts,
+            Close::Tick(end_ms * 1_000_000),
+            cadence,
+        );
+        let unverified = re
+            .seen
+            .contains_key(&("sub-rate-unverified".to_string(), "/t".to_string()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        (played, unverified)
+    }
+
+    /// An event chain's `miss` trace (activation i an input publish at
+    /// i·100 ms, its output `latency_ms[i]` later or never), replayed.
+    fn miss_played(
+        max_latency_ms: f64,
+        window: Option<(u32, u32)>,
+        max_consecutive: Option<u32>,
+        latency_ms: &[Option<u64>],
+        tag: &str,
+        cadence: Option<u64>,
+    ) -> Played {
+        use crate::interception::EventKind::Publish;
+        let mut view = ContractView::default();
+        for t in ["/in", "/out"] {
+            view.topics.insert(
+                t.into(),
+                view::TopicView {
+                    msg_type: "std_msgs/msg/Header".into(),
+                    ..Default::default()
+                },
+            );
+        }
+        view.scope_paths.push(view::ScopePathView {
+            earliest: false,
+            name: "e2e".into(),
+            input_topics: vec!["/in".into()],
+            output_topics: vec!["/out".into()],
+            max_latency_ms: Some(max_latency_ms),
+            max_jitter_ms: None,
+            miss: Some(drop::DropBound {
+                window,
+                max_consecutive,
+            }),
+        });
+        let (mut re, tmp) = trace_engine(view, tag);
+        let mut acts = Vec::new();
+        for (k, lat) in latency_ms.iter().enumerate() {
+            let stamp = k as u32 + 1;
+            let t = u64::from(stamp) * 100;
+            acts.push((t * 1_000_000, Act::Observe(ev(Publish, "/in", 1, t, stamp))));
+            if let Some(lat) = lat {
+                acts.push((
+                    (t + lat) * 1_000_000,
+                    Act::Observe(ev(Publish, "/out", 2, t + lat, stamp)),
+                ));
+            }
+        }
+        acts.sort_by_key(|(at, _)| *at);
+        let close = (latency_ms.len() as u64 + 10) * 100 * 1_000_000;
+        let played = play(&mut re, &tmp, acts, Close::Tick(close), cadence);
+        let _ = std::fs::remove_dir_all(&tmp);
+        played
+    }
+
+    /// The shared trace table's point 3 (play_launch #32,
+    /// `docs/design/runtime-check-definitions.md` section 4): each rlm case
+    /// that states its breach, replayed at a sweep every `cadence` ns, is
+    /// known by the monitor within the rule's stated `D`
+    /// (`detection::ROWS`, code terms; a replay has no host terms). Returns
+    /// the failures, the cases checked, and the cases with a breach this
+    /// replay does not cover yet, by family.
+    fn detection_delays(cadence: u64) -> (Vec<String>, usize, Vec<String>) {
+        use ros_launch_manifest_check::conformance::{TraceCheck, trace_cases};
+        let mut failures = Vec::new();
+        let mut checked = 0;
+        let mut not_checked = Vec::new();
+        for (i, case) in trace_cases().unwrap().iter().enumerate() {
+            let Some(want_ms) = case.breach_ms else {
+                continue;
+            };
+            let tag = format!("dd{i}");
+            let (rule, played) = match &case.check {
+                TraceCheck::Outage(t) => (
+                    "outage-runtime",
+                    sub_trace_played(t, None, None, false, &tag, Some(cadence)),
+                ),
+                TraceCheck::Availability {
+                    trace,
+                    min,
+                    over_ms,
+                } => (
+                    "availability-runtime",
+                    sub_trace_played(
+                        trace,
+                        Some((*min, *over_ms)),
+                        None,
+                        false,
+                        &tag,
+                        Some(cadence),
+                    ),
+                ),
+                TraceCheck::Outages {
+                    trace,
+                    max,
+                    in_ms,
+                    nominal_gap_ms,
+                } => (
+                    "outages-runtime",
+                    sub_trace_played(
+                        trace,
+                        None,
+                        Some((*max, *in_ms, *nominal_gap_ms)),
+                        false,
+                        &tag,
+                        Some(cadence),
+                    ),
+                ),
+                TraceCheck::Lossless(t) => (
+                    "lossless-runtime",
+                    sub_trace_played(t, None, None, true, &tag, Some(cadence)),
+                ),
+                TraceCheck::MinRate {
+                    min_rate_hz,
+                    tolerance_ms,
+                    publish_at_ms,
+                    end_ms,
+                    ..
+                } => (
+                    "rate-hierarchy-runtime",
+                    min_rate_played(
+                        *min_rate_hz,
+                        *tolerance_ms,
+                        publish_at_ms,
+                        *end_ms,
+                        &tag,
+                        Some(cadence),
+                    )
+                    .0,
+                ),
+                TraceCheck::SubMinRate {
+                    min_rate_hz,
+                    tolerance_ms,
+                    take_at_ms,
+                    end_ms,
+                    ..
+                } => (
+                    "sub-rate-runtime",
+                    sub_min_rate_played(
+                        *min_rate_hz,
+                        *tolerance_ms,
+                        take_at_ms,
+                        *end_ms,
+                        &tag,
+                        Some(cadence),
+                    )
+                    .0,
+                ),
+                TraceCheck::Miss {
+                    max_latency_ms,
+                    window,
+                    max_consecutive,
+                    latency_ms,
+                    ..
+                } => (
+                    "miss-",
+                    miss_played(
+                        *max_latency_ms,
+                        *window,
+                        *max_consecutive,
+                        latency_ms,
+                        &tag,
+                        Some(cadence),
+                    ),
+                ),
+                other => {
+                    let family = format!("{other:?}");
+                    not_checked.push(format!(
+                        "{} ({})",
+                        case.dir.file_name().unwrap_or_default().display(),
+                        family.split([' ', '(', '{']).next().unwrap_or("?")
+                    ));
+                    continue;
+                }
+            };
+            let want_ns = (want_ms * 1e6).round() as u64;
+            // The first violation of the rule carrying rlm's breach.
+            let first = played.known.iter().find(|(v, _)| {
+                v["rule_id"].as_str().is_some_and(|r| r.starts_with(rule))
+                    && v["breach_ns"].as_u64() == Some(want_ns)
+            });
+            let Some((v, known_ns)) = first else {
+                failures.push(format!(
+                    "[{}] {}: no {rule} carries rlm's breach at {want_ms} ms (the breach \
+                     check of rlm_trace_conformance says more)",
+                    case.register,
+                    case.dir.display()
+                ));
+                continue;
+            };
+            let id = v["rule_id"].as_str().unwrap();
+            let Some(d) = detection::delay(id) else {
+                failures.push(format!("{id} has no row in detection::ROWS"));
+                continue;
+            };
+            checked += 1;
+            let bound = d.code_bound().as_nanos() as u64;
+            let delay = known_ns.saturating_sub(want_ns);
+            if *known_ns == played.close_ns && delay > bound {
+                // Found only when the run was closed: the trace ends
+                // before a sweep could see it, so no sweep's delay is
+                // measured.
+                checked -= 1;
+                not_checked.push(format!(
+                    "{} (found at the close)",
+                    case.dir.file_name().unwrap_or_default().display()
+                ));
+                continue;
+            }
+            if delay > bound {
+                failures.push(format!(
+                    "[{}] {}: {id} breached at {want_ms} ms, known by the sweep at {} ms: \
+                     {} ms after, past its stated D of {} ms (sweeps every {} ms)",
+                    case.register,
+                    case.dir.display(),
+                    *known_ns as f64 / 1e6,
+                    delay as f64 / 1e6,
+                    bound as f64 / 1e6,
+                    cadence as f64 / 1e6
+                ));
+            }
+        }
+        (failures, checked, not_checked)
+    }
+
+    /// Point 3 at the monitor's own cadence: every case with a breach is
+    /// known within its rule's `D`.
+    #[test]
+    fn rlm_cases_are_known_within_the_stated_detection_delay() {
+        let period = crate::interception::monitor::PERIOD.as_nanos() as u64;
+        let (failures, checked, not_checked) = detection_delays(period);
+        eprintln!("detection delay checked on {checked} cases; not here yet: {not_checked:#?}");
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        assert!(checked > 0, "no case with a breach was checked");
+    }
+
+    /// Negative control: a monitor that swept less often than its stated
+    /// `D` allows fails point 3, naming the case and both delays.
+    #[test]
+    fn a_sweep_slower_than_the_stated_delay_fails_point_three() {
+        let d = crate::interception::monitor::PERIOD + crate::interception::monitor::CPU_LIMIT;
+        let (failures, checked, _) = detection_delays(4 * d.as_nanos() as u64);
+        assert!(checked > 0, "no case with a breach was checked");
+        assert!(
+            failures
+                .iter()
+                .any(|f| f.contains("past its stated D of 12 ms (sweeps every 48 ms)")),
+            "{failures:#?}"
+        );
     }
 
     /// rlm's run-time conformance cases (contract-semantics.md 5.2), at the
@@ -9749,19 +10177,15 @@ mod tests {
                     end_ms,
                     ..
                 } => {
-                    let mut view = rate_view(*tolerance_ms);
-                    view.pub_min_rate.insert("/p/out".into(), *min_rate_hz);
-                    let (mut re, tmp) = trace_engine(view, &tag);
-                    for &t in publish_at_ms {
-                        re.observe(&ev(crate::interception::EventKind::Publish, "/r", 1, t, 0));
-                    }
-                    re.tick(end_ms * 1_000_000);
-                    let out = violations(&mut re, &tmp);
-                    let unverified = re
-                        .seen
-                        .contains_key(&("rate-unverified".to_string(), "/r".to_string()));
-                    let _ = std::fs::remove_dir_all(&tmp);
-                    if out.contains("rate-hierarchy-runtime") {
+                    let (played, unverified) = min_rate_played(
+                        *min_rate_hz,
+                        *tolerance_ms,
+                        publish_at_ms,
+                        *end_ms,
+                        &tag,
+                        None,
+                    );
+                    if played.out.contains("rate-hierarchy-runtime") {
                         Verdict::Violated
                     } else if unverified {
                         Verdict::Unverified
@@ -9776,31 +10200,15 @@ mod tests {
                     end_ms,
                     ..
                 } => {
-                    // rlm resolved the tolerance to one number; carry it as
-                    // the publisher's jitter over a link measured at 0 ms.
-                    let mut view = sub_view(view::SubTransmission::default(), false);
-                    view.sub_min_rate.insert("/s/in".into(), *min_rate_hz);
-                    if let Some(t) = tolerance_ms {
-                        view.pub_rate_tolerance_ms.insert("/p/out".into(), *t);
-                        view.sub_link_measured_ms.insert("/s/in".into(), 0.0);
-                    }
-                    let (mut re, tmp) = trace_engine(view, &tag);
-                    for (k, &t) in take_at_ms.iter().enumerate() {
-                        re.observe(&ev(
-                            crate::interception::EventKind::Take,
-                            "/t",
-                            9,
-                            t,
-                            k as u32 + 1,
-                        ));
-                    }
-                    re.tick(end_ms * 1_000_000);
-                    let out = violations(&mut re, &tmp);
-                    let unverified = re
-                        .seen
-                        .contains_key(&("sub-rate-unverified".to_string(), "/t".to_string()));
-                    let _ = std::fs::remove_dir_all(&tmp);
-                    if out.contains("sub-rate-runtime") {
+                    let (played, unverified) = sub_min_rate_played(
+                        *min_rate_hz,
+                        *tolerance_ms,
+                        take_at_ms,
+                        *end_ms,
+                        &tag,
+                        None,
+                    );
+                    if played.out.contains("sub-rate-runtime") {
                         Verdict::Violated
                     } else if unverified {
                         Verdict::Unverified
@@ -9815,41 +10223,15 @@ mod tests {
                     latency_ms,
                     ..
                 } => {
-                    use crate::interception::EventKind::Publish;
-                    let mut view = ContractView::default();
-                    for t in ["/in", "/out"] {
-                        view.topics.insert(
-                            t.into(),
-                            view::TopicView {
-                                msg_type: "std_msgs/msg/Header".into(),
-                                ..Default::default()
-                            },
-                        );
-                    }
-                    view.scope_paths.push(view::ScopePathView {
-                        earliest: false,
-                        name: "e2e".into(),
-                        input_topics: vec!["/in".into()],
-                        output_topics: vec!["/out".into()],
-                        max_latency_ms: Some(*max_latency_ms),
-                        max_jitter_ms: None,
-                        miss: Some(drop::DropBound {
-                            window: *window,
-                            max_consecutive: *max_consecutive,
-                        }),
-                    });
-                    let (mut re, tmp) = trace_engine(view, &tag);
-                    for (k, lat) in latency_ms.iter().enumerate() {
-                        let stamp = k as u32 + 1;
-                        let t = u64::from(stamp) * 100;
-                        re.observe(&ev(Publish, "/in", 1, t, stamp));
-                        if let Some(lat) = lat {
-                            re.observe(&ev(Publish, "/out", 2, t + lat, stamp));
-                        }
-                    }
-                    re.tick((latency_ms.len() as u64 + 10) * 100 * 1_000_000);
-                    let out = violations(&mut re, &tmp);
-                    let _ = std::fs::remove_dir_all(&tmp);
+                    let played = miss_played(
+                        *max_latency_ms,
+                        *window,
+                        *max_consecutive,
+                        latency_ms,
+                        &tag,
+                        None,
+                    );
+                    let out = played.out;
                     // A late output under a stated miss is a counted miss,
                     // never a violation of its own (#278): any error
                     // breaks a `holds` verdict.
