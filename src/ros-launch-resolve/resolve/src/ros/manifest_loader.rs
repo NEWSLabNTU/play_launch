@@ -2260,19 +2260,17 @@ fn detector_interval_ms(
         d.map(|d| d.as_millis_f64()).filter(|v| *v > 0.0)
     };
     match kind {
-        // ros-contract v0.3.69's one table (`consequence::detection_ms`), so
-        // this FDTI and the reaction hop's wait (`reaction_facts`) read the
-        // same detectors. One difference is kept: `max_outage` counts for
-        // `loss` only where the node evaluates it, as for `omission`, since
-        // under `qos` nothing in the node notices that no on-time sample
-        // came; ros-contract counts it under every mechanism.
+        // ros-contract's one table (`consequence::detection_ms`), so this
+        // FDTI and the reaction hop's wait (`reaction_facts`) read the same
+        // detectors. Since v0.3.70 it counts `max_outage` for `loss` only
+        // where the node evaluates it, as for `omission` (ros-contract
+        // 065c638), the gate this resolver used to apply itself.
         F::Omission | F::Late | F::Loss => detection_ms(
             kind,
             &Detectors {
                 deadline_ms: ms(qos.deadline),
                 lease_ms: ms(qos.lease_duration),
-                max_outage_ms: ms(props.max_outage.duration())
-                    .filter(|_| kind != F::Loss || max_outage_evaluated(props)),
+                max_outage_ms: ms(props.max_outage.duration()),
                 max_latency_ms: ms(props.max_latency.duration()),
                 mechanism: props
                     .on_violation

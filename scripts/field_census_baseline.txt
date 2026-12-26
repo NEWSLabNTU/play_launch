@@ -118,3 +118,14 @@ duration_ms        # DwellContract (model, a mode's `dwell`). Its one reader
                    # rules read the declaration. The model keeps it for
                    # nano-ros, which can realize a dwell in the image and does
                    # not read it yet.
+
+arg_origins        # ScopeInfo (model, ros-contract v0.3.70). Where each of a
+                   # scope's args was written. The v0.3.70 pin writes it
+                   # empty (not recorded); the SourceOrigin work built on that
+                   # pin records it and gives it its reader, and removes
+                   # this line.
+
+middleware_env     # Meta (model, ros-contract v0.3.70). The middleware
+                   # environment the run was resolved under. The v0.3.70 pin
+                   # writes it empty (absent says nothing); the work that
+                   # records it gives it its reader and removes this line.

@@ -614,8 +614,8 @@ fn trigger_out(path: &ros_launch_manifest_types::PathDecl) -> TriggerOut {
         T::Input(eps) => TriggerOut::Input(eps),
         T::Once => TriggerOut::Once,
         // rlm K54: a QoS event path is aperiodic for data flow; the export
-        // has no event kind yet.
-        T::Aperiodic | T::Event { .. } => TriggerOut::Aperiodic,
+        // has no event kind yet. An E2E-verdict path (v0.3.70) likewise.
+        T::Aperiodic | T::Event { .. } | T::E2eVerdict(_) => TriggerOut::Aperiodic,
         T::Unclassified => TriggerOut::Unclassified,
     }
 }
