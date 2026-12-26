@@ -784,13 +784,15 @@ fn map_deadline_errno(pid: u32, res: &Reservation, requested_uclamp: bool) -> Sc
             };
             let arithmetic = match rt_bandwidth_ceiling() {
                 Some(ceiling) => format!(
-                    "this task asks for {utilization:.1}% of one CPU ({}ns runtime / {}ns                      period) against a per-CPU ceiling of {:.0}%",
+                    "this task asks for {utilization:.1}% of one CPU ({}ns runtime / {}ns \
+                     period) against a per-CPU ceiling of {:.0}%",
                     res.runtime_ns,
                     res.period_ns,
                     ceiling * 100.0
                 ),
                 None => format!(
-                    "this task asks for {utilization:.1}% of one CPU ({}ns runtime / {}ns                      period); the kernel's RT bandwidth ceiling could not be read",
+                    "this task asks for {utilization:.1}% of one CPU ({}ns runtime / {}ns \
+                     period); the kernel's RT bandwidth ceiling could not be read",
                     res.runtime_ns, res.period_ns
                 ),
             };

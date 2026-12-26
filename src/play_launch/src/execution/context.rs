@@ -213,7 +213,8 @@ impl NodeContext {
         {
             writeln!(
                 stderr_file,
-                "play_launch: cwd '{}' is not a directory, so the process cannot start in it                  (ros2 launch does not start it either)",
+                "play_launch: cwd '{}' is not a directory, so the process cannot start in it \
+                 (ros2 launch does not start it either)",
                 cwd.display()
             )?;
         }

@@ -496,11 +496,13 @@ pub(crate) async fn play(
             let detail = crate::interception::so_not_found();
             if matches!(common.contract_opts.enforce_rules, EnforceMode::Strict) {
                 return Err(eyre::eyre!(
-                    "--enforce-rules strict has no event source: {detail}. A strict run                      that measures nothing would pass trivially."
+                    "--enforce-rules strict has no event source: {detail}. A strict run \
+                     that measures nothing would pass trivially."
                 ));
             }
             warn!(
-                "--enforce-rules {:?} has no event source: {detail}; no runtime rule can                  fire on this run",
+                "--enforce-rules {:?} has no event source: {detail}; no runtime rule can \
+                 fire on this run",
                 common.contract_opts.enforce_rules
             );
         }
