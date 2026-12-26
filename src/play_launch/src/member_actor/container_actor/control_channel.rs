@@ -29,7 +29,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    sync::mpsc,
+    sync::{mpsc, watch},
 };
 use tracing::{debug, warn};
 
@@ -74,6 +74,10 @@ pub(super) struct ControlChannel {
     /// seq → composable member name, until the container answers
     /// `Accepted`/`Rejected`. Afterwards the entry's `unique_id` is the key.
     pending: HashMap<u64, String>,
+    /// `true` while the reader task runs; it turns `false` the moment the
+    /// socket reaches EOF, i.e. the container exited (#310). A load waiting
+    /// for the LoadNode service watches it.
+    alive: watch::Receiver<bool>,
 }
 
 impl ControlChannel {
@@ -93,7 +97,13 @@ impl ControlChannel {
         let (inbound_tx, inbound_rx) = mpsc::channel(INBOUND_CAPACITY);
         let (outbound_tx, outbound_rx) = mpsc::unbounded_channel();
 
-        tokio::spawn(read_loop(container_name.to_string(), reader, inbound_tx));
+        let (alive_tx, alive) = watch::channel(true);
+        tokio::spawn(read_loop(
+            container_name.to_string(),
+            reader,
+            inbound_tx,
+            alive_tx,
+        ));
         tokio::spawn(write_loop(container_name.to_string(), writer, outbound_rx));
 
         let mut channel = Self {
@@ -104,6 +114,7 @@ impl ControlChannel {
             closed: false,
             next_seq: 1,
             pending: HashMap::new(),
+            alive,
         };
         channel.send(&SupervisorMsg::Hello {
             protocol: CONTROL_PROTOCOL_VERSION,
@@ -121,6 +132,12 @@ impl ControlChannel {
 
     pub(super) fn is_closed(&self) -> bool {
         self.closed
+    }
+
+    /// Whether the container is still there: `false` from the moment the
+    /// socket reached EOF (#310).
+    pub(super) fn alive(&self) -> watch::Receiver<bool> {
+        self.alive.clone()
     }
 
     /// Wait for the container's `Hello`, or give up.
@@ -288,6 +305,18 @@ pub(super) struct LoadFields {
 
 async fn read_loop(
     container_name: String,
+    reader: tokio::net::unix::OwnedReadHalf,
+    tx: mpsc::Sender<ContainerMsg>,
+    alive: watch::Sender<bool>,
+) {
+    read_frames(container_name, reader, tx).await;
+    // EOF, a broken frame or the actor gone: the container is no longer
+    // reachable on this channel.
+    let _ = alive.send(false);
+}
+
+async fn read_frames(
+    container_name: String,
     mut reader: tokio::net::unix::OwnedReadHalf,
     tx: mpsc::Sender<ContainerMsg>,
 ) {
@@ -383,6 +412,21 @@ mod tests {
     /// container's end closed the writer task ends on its first failed write
     /// and every later hand-over fails; before this change `send` swallowed
     /// that and `send_load` reported success.
+    /// #310: the channel says the container is gone the moment its end
+    /// closes, so a load waiting for the LoadNode service fails at once.
+    #[tokio::test]
+    async fn the_channel_says_the_container_is_gone_when_its_end_closes() {
+        let (channel, child_end) = ControlChannel::new("test_container").unwrap();
+        let mut alive = channel.alive();
+        assert!(*alive.borrow());
+        drop(child_end);
+        tokio::time::timeout(std::time::Duration::from_secs(5), alive.changed())
+            .await
+            .expect("liveness did not change within 5 s")
+            .expect("the reader task dropped the sender without saying");
+        assert!(!*alive.borrow());
+    }
+
     #[tokio::test]
     async fn a_load_that_cannot_reach_the_container_is_an_error_not_a_seq() {
         let (mut channel, child_end) = ControlChannel::new("test_container").unwrap();
