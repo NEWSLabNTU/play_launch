@@ -19,7 +19,9 @@ NODES = {  # name: (exec, namespace, priority, burn ms, stated budget ms)
     "lidar": ("lidar_driver", "safety", 30, 2.0, 2.6),
     "detect": ("obstacle_detector", "safety", 20, 8.0, 8.8),
     "brake": ("brake_controller", "safety", 25, 3.0, 3.7),
-    "other": ("load_node", "other", 35, 20.0, 21.0),
+    # At 20 ms the response times have no figure: with the kernel's limit counted, those of
+    # detect and brake keep raising each other.
+    "other": ("load_node", "other", 35, 10.0, 11.0),
 }
 WARMUP_S = 5
 
@@ -84,7 +86,10 @@ topics:
 
 
 def start(play: str, where: Path, domain: int) -> subprocess.Popen:
-    env = dict(os.environ, ROS_DOMAIN_ID=str(domain), RT_AV_DEMO_BURN="cpu")
+    # UDPv4: `strict` refuses nodes of different priorities that share a CPU and Fast DDS's
+    # shared memory, whose locks make a more urgent one wait for a less urgent one.
+    env = dict(os.environ, ROS_DOMAIN_ID=str(domain), RT_AV_DEMO_BURN="cpu",
+               RMW_IMPLEMENTATION="rmw_fastrtps_cpp", FASTDDS_BUILTIN_TRANSPORTS="UDPv4")
     return subprocess.Popen(
         [play, "launch", str(where / "t.launch.xml"), "--sched-apply", "strict",
          "--config", "cfg.yaml", "--disable-web-ui"],
@@ -101,7 +106,12 @@ def analysed(play: str, where: Path, host: Path) -> dict:
     (where / "check.txt").write_text(text)
     out = {m[1]: float(m[2]) for m in re.finditer(
         r"/(\w+)/\w+  \[CPU \d+, priority \d+\]\s+(?:over )?([\d.]+) ms", text)}
-    out["chain"] = float(re.search(r"event chain stop\s+(?:over )?([\d.]+) ms", text)[1])
+    chain = re.search(r"event chain stop\s+(?:over )?([\d.]+) ms", text)
+    if chain:
+        out["chain"] = float(chain[1])
+    for k in ("detect", "brake", "chain"):
+        if k not in out:
+            sys.exit(f"`check` gives no figure for {k}: see {where / 'check.txt'}")
     return out
 
 

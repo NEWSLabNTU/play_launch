@@ -156,7 +156,7 @@ fn window(outcome: &Outcome) -> Option<f64> {
     match outcome {
         Outcome::Bounded(x) => Some(*x as f64 / 1e6),
         Outcome::Unbounded { known, .. } => known.map(|x| x as f64 / 1e6),
-        Outcome::Overloaded => None,
+        Outcome::Overloaded | Outcome::Unsettled => None,
     }
 }
 

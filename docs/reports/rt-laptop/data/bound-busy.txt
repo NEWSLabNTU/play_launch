@@ -1,0 +1,17 @@
+`just --set bound_cpus 4,6 --set duration 60 bound` in examples/rt_av_demo, 2026-12-26,
+the laptop of docs/research/linux-rt-study.md, 6.8.1-1069-realtime, tuned, no isolcpus, throttling on.
+Jazzy, Fast DDS on UDPv4. Host terms assumed. The more urgent node runs 10 ms at 2.7 Hz.
+
+the chain alone (2734 chains, ms)
+  detect  observed    8.27   analysed   19.30   ok
+  brake   observed    3.08   analysed   12.20   ok
+  chain   observed   11.34   analysed   31.50   ok
+with a more urgent node (2729 chains, ms)
+  detect  observed   20.79   analysed  226.80   ok
+  brake   observed   15.18   analysed   98.60   ok
+  chain   observed   23.84   analysed  325.40   ok
+the same run against an analysis without that node (2729 chains, ms)
+  detect  observed   20.79   analysed   19.30   EXCEEDED
+  brake   observed   15.18   analysed   12.20   EXCEEDED
+  chain   observed   23.84   analysed   31.50   ok
+every observed response is within its analysed time

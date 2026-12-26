@@ -5,7 +5,7 @@
 //! from its timer's own time.
 
 use ros_launch_rt_engine::{
-    Arrival, Callback, Core, Dispatch, Fact, Load, Ns, Outcome, Release, Thread, analyse,
+    Arrival, Callback, Core, Dispatch, Fact, Load, Ns, Outcome, Release, Thread, Verdict, analyse,
     analyse_timers,
     cluster::{Task, global_fp},
     simulate::Random,
@@ -72,6 +72,8 @@ fn simulate(s: &System, length: Ns, r: &mut Random) -> Vec<Vec<Ns>> {
             until: *d.iter().min().unwrap(),
         })
         .collect();
+    // The time of the run each thread is in.
+    let mut of = vec![0; n];
     let mut longest: Vec<Vec<Ns>> = due.iter().map(|d| vec![0; d.len()]).collect();
     // When each thread became ready, and whether it had the CPU last.
     let mut since = vec![0; n];
@@ -106,6 +108,13 @@ fn simulate(s: &System, length: Ns, r: &mut Random) -> Vec<Vec<Ns>> {
                     }
                 } else {
                     let timer = ready[r.below(ready.len() as u64) as usize];
+                    of[i] = due[i][timer];
+                    if s.nodes[i].after.is_none() {
+                        // As rcl_timer_call: the next time after now, and what was
+                        // missed meanwhile is skipped.
+                        let period = s.nodes[i].timers[timer].1;
+                        due[i][timer] += period * (1 + (now - of[i]) / period);
+                    }
                     Doing::Callback {
                         timer,
                         left: match s.nodes[i].after {
@@ -142,12 +151,10 @@ fn simulate(s: &System, length: Ns, r: &mut Random) -> Vec<Vec<Ns>> {
             doing[i] = match doing[i] {
                 Doing::Callback { timer, left: 1 } => {
                     let seen = &mut longest[i][timer];
-                    *seen = (*seen).max(now + 1 - due[i][timer]);
+                    *seen = (*seen).max(now + 1 - of[i]);
                     if s.nodes[i].after.is_some() {
                         messages[i].pop_front();
                         due[i][0] = messages[i].front().copied().unwrap_or(Ns::MAX);
-                    } else {
-                        due[i][timer] += s.nodes[i].timers[timer].1;
                     }
                     for (to, node) in s.nodes.iter().enumerate() {
                         if let Some((from, way, _)) = node.after
@@ -204,6 +211,16 @@ fn random_system(r: &mut Random, cpus: usize) -> System {
                 .collect(),
         })
         .collect();
+    // A rare run longer than the others' periods: a timer set that late misses
+    // ticks.
+    if cpus == 1 && r.below(3) == 0 {
+        nodes.truncate(2);
+        nodes.push(Node {
+            after: None,
+            priority: 3 + r.below(4) as i32,
+            timers: vec![(section + 40 + r.below(90), 500 + r.below(400))],
+        });
+    }
     // Some nodes follow another's messages, a more urgent one's or a less.
     for _ in 0..if cpus == 1 { r.below(3) } else { 0 } {
         nodes.push(Node {
@@ -505,4 +522,80 @@ fn a_node_below_what_its_message_releases() {
         panic!("{ctrl:?}")
     };
     assert!(missing[0].starts_with("how late ctrl's timer can be set"));
+}
+
+/// `just bound` in examples/rt_av_demo: a chain of three nodes below a rare
+/// node that runs for longer than the chain's period. The timer of `sample`
+/// can then be set later than a period, and still only one run of it comes too
+/// soon. The CPU is 81% busy. At 90%, with the kernel's limit and the messages'
+/// way counted, `detect` has no figure any more, and still the CPU is not full.
+#[test]
+fn a_chain_below_a_rare_node_that_outlasts_its_period() {
+    const US: Ns = 1_000;
+    let node = |name: &str, priority, cost: Ns, release| Thread {
+        name: name.into(),
+        priority,
+        dispatch: Dispatch::AnyOrder,
+        callbacks: vec![Callback {
+            name: name.into(),
+            cost: Fact::Known(cost * US),
+            best: None,
+            rank: 0,
+            releases: vec![release],
+        }],
+        missing: vec![],
+    };
+    let every = |period: Ns| {
+        Release::Every(Fact::Known(Arrival {
+            period: period * US,
+            jitter: 0,
+        }))
+    };
+    let after = |callback: &str| Release::After {
+        callback: callback.into(),
+        transit: Fact::Known(500 * US),
+    };
+    let system = |limit: bool, detect| Core {
+        threads: vec![
+            node("other", 35, 21_000, every(370_000)),
+            node("sample", 30, 2_600, every(20_000)),
+            node("brake", 25, 3_700, after("detect")),
+            node("detect", 20, detect, after("sample")),
+        ],
+        loads: limit
+            .then(|| Load {
+                name: "the kernel's limit".into(),
+                above: None,
+                work: Fact::Known((
+                    50_000 * US,
+                    Arrival {
+                        period: 1_000_000 * US,
+                        jitter: 0,
+                    },
+                )),
+                also: vec![],
+            })
+            .into_iter()
+            .collect(),
+        blocking: vec![],
+    };
+    let timers = BTreeSet::from(["other".to_string(), "sample".to_string()]);
+    let of = |limit, detect| {
+        let t = analyse_timers(&[system(limit, detect)], &timers, &Fact::Known(100 * US));
+        (t.late["sample"] / US, t.analysis.verdicts[0].clone())
+    };
+    let bounded = |v: &Verdict| matches!(v.outcome, Outcome::Bounded(_));
+    for limit in [false, true] {
+        let (late, found) = of(limit, 8_800);
+        assert!(
+            late > 20_000 && found.iter().all(bounded),
+            "{late} {found:?}"
+        );
+    }
+    let (_, found) = of(true, 10_600);
+    for v in &found {
+        assert_ne!(v.outcome, Outcome::Overloaded, "{v:?}");
+    }
+    assert_eq!(found[3].outcome, Outcome::Unsettled, "{:?}", found[3]);
+    assert!(!bounded(&found[2]), "`brake` waits for it: {:?}", found[2]);
 }
