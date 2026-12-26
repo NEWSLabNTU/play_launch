@@ -119,6 +119,14 @@ pub fn premises(
                 .into(),
         ),
         p(
+            "an executor wakes up only for a callback",
+            Backing::Assumed,
+            "waking up, finding nothing to run and waiting again takes CPU time that is in no \
+             callback's cost. `callbacks.json` of a run counts such wake-ups and the most CPU time \
+             one took, when interception is on"
+                .into(),
+        ),
+        p(
             "no callback blocks or sleeps, except where the contract says so",
             Backing::Monitored,
             "a thread that gives up the CPU inside a callback is reported when interception is \

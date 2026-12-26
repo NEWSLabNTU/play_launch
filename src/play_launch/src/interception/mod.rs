@@ -166,6 +166,9 @@ pub enum EventKind {
     /// A chunk of a lock call site's name, keyed by the site's number in its
     /// process.
     LockSite = 33,
+    /// An executor woke up and waits again with no callback in between
+    /// (`jobs`, #280): `cpu_ns` = the CPU time that took.
+    EmptyWake = 34,
 }
 
 /// Interception event (56 bytes, matches play_launch_interception::event::InterceptionEvent).
@@ -1163,7 +1166,7 @@ fn process_event(
         | EventKind::ServiceResponseTaken => {
             // Phase 95: paired by `EndpointTracker`'s `CallBook`.
         }
-        EventKind::JobEnd => {
+        EventKind::JobEnd | EventKind::EmptyWake => {
             // Totalled by `jobs::JobBook`.
         }
         EventKind::LockHolds | EventKind::LockSite => {

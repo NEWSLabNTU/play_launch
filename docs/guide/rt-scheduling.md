@@ -1277,7 +1277,10 @@ multi-threaded executor, and its elapsed time and longest wait are left out
 (`null`): a thread whose callback returned waits on the executor's lock until
 its next wait, and that wait is not the callback's. The budget is judged on CPU
 time, so it holds there too. A timer inside a container shared by several nodes
-is left out. The cost is about 0.5 us before and after each callback, in
+is left out. One more row for each process counts the times its executor woke up and waited
+again with no callback to run, and the most CPU time one of them took (`no callback (the
+executor woke up and waited again)`, #280). That time is in no callback's cost and in no
+budget. The cost is about 0.5 us before and after each callback, in
 real-time processes only.
 
 ### 2.9 The contract is judged above your nodes
@@ -1775,7 +1778,9 @@ one executor thread, publishes once per run, and has no callback the contract
 does not state. The last is never quite true: every rclcpp node also answers its
 parameter services and `/parameter_events` (about 0.1 ms each on a Neoverse-N1).
 State `terms.parameter_services` and they are counted as one more callback on
-each node's thread, and the note says so.
+each node's thread, and the note says so. A node's executor is also taken to wake up only
+for a callback. A wake-up with none takes CPU time that no cost holds; `callbacks.json` and
+`play_launch measure` say how many a run had (#280).
 `interception/callbacks.json` of a run lists every callback, and each one that
 blocked. Writing a line to a file can block: in one run of the demo a `printf`
 held a callback for 692 ms.
@@ -1792,8 +1797,8 @@ held a callback for 692 ms.
   ros-contract's Lean checker judge it: give it with `--lean <ros-contract's proofs/
   directory>` after `lake build rta-check` there, or `check` uses the one
   built in the pinned ros-contract checkout. A bound it accepts reads `proved (R1), given
-  that the stated costs include the executor's work between callbacks: ros-contract's Lean
-  checker accepted its certificate`. With no checker, the table
+  that the stated costs include the executor's work between callbacks and that it wakes up
+  only for a callback: ros-contract's Lean checker accepted its certificate`. With no checker, the table
   says the plan's certificates were not checked, and the bound reads `not
   yet proved (R1)`: the word "proved" never stands alone for a bound Lean
   did not judge. A claim the checker does not accept is an error,

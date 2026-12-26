@@ -203,6 +203,11 @@ fn suspension(rows: &[CallbackUse], expected: Option<&[String]>) -> Premise {
                 .to_string(),
         );
     };
+    // An executor's wake-ups with nothing to run are no callback's (#280).
+    let rows: Vec<&CallbackUse> = rows
+        .iter()
+        .filter(|r| r.callback != crate::interception::jobs::NOTHING)
+        .collect();
     let blocked: Vec<String> = rows
         .iter()
         .filter(|r| r.blocked.is_some_and(|n| n > 0))
@@ -362,6 +367,11 @@ mod tests {
         assert_eq!(s(&[row("/lidar", 10, None)]), Status::Unknown);
         assert_eq!(s(&[]), Status::Unknown);
         assert_eq!(s(&[row("/lidar", 0, Some(0))]), Status::Unknown);
+        // Wake-ups with nothing to run say nothing of a callback, either way.
+        let mut nothing = row("/lidar", 5, None);
+        nothing.callback = crate::interception::jobs::NOTHING.into();
+        assert_eq!(s(std::slice::from_ref(&nothing)), Status::Unknown);
+        assert_eq!(s(&[nothing, row("/lidar", 10, Some(0))]), Status::Held);
 
         // A process that lost its schedule.
         let lost = Finding {

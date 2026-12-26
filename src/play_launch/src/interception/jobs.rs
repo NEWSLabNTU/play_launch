@@ -35,6 +35,9 @@ pub fn latest() -> Vec<CallbackUse> {
     ROWS.lock().unwrap().clone()
 }
 
+/// The row of an executor's wake-ups that ran no callback (#280).
+pub const NOTHING: &str = "no callback (the executor woke up and waited again)";
+
 /// What started a callback (`play_launch_interception::jobs::Trigger`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -61,7 +64,9 @@ impl Trigger {
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct CallbackUse {
     pub node: String,
-    /// `message on /topic`, `timer`, `request on /service`.
+    /// `message on /topic`, `timer`, `request on /service`, or
+    /// [`NOTHING`]: the executor's wake-ups that ran no callback (#280). Those
+    /// are in no callback's cost, and `cost_max_us` is what one took.
     pub callback: String,
     pub runs: u64,
     pub cpu_mean_us: f64,
@@ -101,6 +106,8 @@ struct Totals {
 #[derive(Debug, Default)]
 pub(super) struct JobBook {
     by_callback: HashMap<(usize, u64, u8), Totals>,
+    /// Wake-ups of each ring's process that ran no callback.
+    empty: HashMap<usize, Totals>,
     /// Rings whose process has an executor with several threads.
     shared: std::collections::HashSet<usize>,
 }
@@ -146,6 +153,14 @@ impl JobBook {
             .and_then(|x| node_of(x, member, node))
             .and_then(|n| n.1);
         self.add(ring, e, budget);
+    }
+
+    /// An executor of `ring` woke up and waits again, with no callback (#280).
+    pub(super) fn woken_for_nothing(&mut self, ring: usize, e: &InterceptionEvent) {
+        let t = self.empty.entry(ring).or_default();
+        t.runs += 1;
+        t.cpu_ns += e.cpu_ns;
+        t.cpu_max = t.cpu_max.max(e.cpu_ns);
     }
 
     fn add(&mut self, ring: usize, e: &InterceptionEvent, budget: Option<u64>) {
@@ -208,6 +223,26 @@ impl JobBook {
                 })
             })
             .collect();
+        // By process: in a container no node of it is to blame.
+        out.extend(self.empty.iter().filter_map(|(&ring, t)| {
+            let member = entity(ring, 0).member;
+            let own = expected.contains_key(&member);
+            let holds = || {
+                self.by_callback.keys().any(|&(r, id, _)| {
+                    let e = entity(r, id);
+                    r == ring && node_of(expected, &e.member, e.node.as_ref()).is_some()
+                })
+            };
+            (own || holds()).then(|| CallbackUse {
+                node: member,
+                callback: NOTHING.into(),
+                runs: t.runs,
+                cpu_mean_us: us(t.cpu_ns) / t.runs as f64,
+                cpu_max_us: us(t.cpu_max),
+                cost_max_us: us(t.cpu_max),
+                ..Default::default()
+            })
+        }));
         out.sort_by(|a, b| {
             (&a.node, &a.callback)
                 .cmp(&(&b.node, &b.callback))
@@ -287,8 +322,16 @@ mod tests {
         b.add(0, &job(9, 2, 1, 1, 0, 0), None);
         // A plain node: its timer is its own; several threads.
         b.add(1, &job(9, 2, 1_000, 2_000, 1, 1), None);
-        let rows = b.rows(&expected, &entity);
-        assert_eq!(rows.len(), 2, "{rows:?}");
+        // #280: a wake-up with no callback is listed under its process, and
+        // is no run of any callback.
+        for cpu in [3_000, 9_000] {
+            b.woken_for_nothing(0, &job(0, 0, cpu, 0, 0, 0));
+        }
+        let mut rows = b.rows(&expected, &entity);
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        let empty = rows.remove(0);
+        assert_eq!((&empty.node[..], &empty.callback[..]), ("/c", NOTHING));
+        assert_eq!((empty.runs, empty.cost_max_us), (2, 9.0));
         assert_eq!(
             (&rows[0].node[..], &rows[0].callback[..]),
             ("/c/a", "message on /scan")

@@ -348,6 +348,7 @@ impl EndpointTracker {
                     .and_then(|h| self.node_names.get(&h));
                 self.jobs.observe(child, member, node, event);
             }
+            EventKind::EmptyWake => self.jobs.woken_for_nothing(child, event),
             EventKind::EndpointOwner => {
                 self.owners.insert(key, event.topic_hash);
             }

@@ -203,6 +203,11 @@ pub enum EventKind {
     /// the site's number in this process in `topic_hash`; same chunking as
     /// `TopicNameDeclared`. Sent once, before the first `LockHolds` naming it.
     LockSite = 33,
+    /// An executor's wait ended and it waits again, with no callback in
+    /// between (`crate::jobs`, #280). Field overload: `cpu_ns` = the thread's
+    /// CPU time from the start of the first wait to the start of the second,
+    /// `monotonic_ns` = the latter, `tid` = the thread.
+    EmptyWake = 34,
 }
 
 /// A single interception event (56 bytes, `#[repr(C)]`).

@@ -909,6 +909,28 @@ fn ms(ns: u64) -> String {
     format!("{:.2}", ns as f64 / 1_000_000.0)
 }
 
+/// The wake-ups of each executor that ran no callback, from the run's
+/// `callbacks.json` (#280). Their CPU time is in no budget.
+fn woken_for_nothing(events_path: &Path) -> String {
+    use crate::interception::jobs::{FILE_NAME, NOTHING};
+    let rows = std::fs::read(events_path.with_file_name(FILE_NAME))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Vec<serde_json::Value>>(&b).ok())
+        .unwrap_or_default();
+    rows.iter()
+        .filter(|r| r["callback"] == NOTHING)
+        .map(|r| {
+            format!(
+                "# {}: its executor woke up {} times with no callback to run, for at most {:.0} \
+                 us of CPU time.\n#   No budget below holds that.\n",
+                r["node"].as_str().unwrap_or("?"),
+                r["runs"],
+                r["cost_max_us"].as_f64().unwrap_or(0.0).ceil()
+            )
+        })
+        .collect()
+}
+
 /// The executor that ran `node` in this run: how the fragment names it, and
 /// what it held (#280). Its work between callbacks grows with that.
 fn executor_of(run: &Run, model: &SystemModel, node: &str) -> String {
@@ -941,6 +963,7 @@ fn render(
 ) -> String {
     let mut out = String::new();
     out.push_str(&header(run, events_path, model_path));
+    out.push_str(&woken_for_nothing(events_path));
 
     // Group by node: `overrides` is node-keyed, costs are per path.
     let mut by_node: BTreeMap<&str, Vec<&PathResult>> = BTreeMap::new();
