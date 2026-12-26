@@ -18,9 +18,24 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Whether play_launch could create cgroups in a `systemd-run --user
+/// --scope`: the scope runs, and a directory can be made in its own cgroup,
+/// the way `CgroupTree::probe` asks.
 fn user_scope_available() -> bool {
     Command::new("systemd-run")
-        .args(["--user", "--scope", "--quiet", "--collect", "--", "true"])
+        .args([
+            "--user",
+            "--scope",
+            "--quiet",
+            "--collect",
+            "-p",
+            "MemorySwapMax=0",
+            "--",
+            "sh",
+            "-c",
+            "d=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)/.probe && \
+             mkdir \"$d\" && rmdir \"$d\" && test -e \"${d%/.probe}/memory.max\"",
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -36,6 +51,19 @@ container:
 cgroups:
   limits:
     - match: [\"/process_talker\"]
+      memory_max_mb: 1
+    - match: [\"/oom_container\"]
+      memory_max_mb: 512
+";
+
+/// The container's own rule at 1 MiB: the container cannot start in it.
+const CONTAINER_OOM: &str = "\
+container:
+  isolation:
+    isolate: [\"/process_talker\"]
+cgroups:
+  limits:
+    - match: [\"/oom_container\"]
       memory_max_mb: 1
 ";
 
@@ -70,19 +98,11 @@ fn wait_for(what: &str, timeout: Duration, mut check: impl FnMut() -> bool) {
     panic!("timed out after {timeout:?} waiting for {what}");
 }
 
-#[test]
-fn an_oom_in_an_isolated_composables_leaf_is_its_alone() {
-    if !user_scope_available() {
-        eprintln!(
-            "SKIP: an_oom_in_an_isolated_composables_leaf_is_its_alone: \
-             `systemd-run --user --scope -- true` does not work on this host"
-        );
-        return;
-    }
+fn start(config_text: &str) -> (fixtures::WorkDir, ManagedProcess, PathBuf) {
     let work = fixtures::WorkDir::new("cgroup_leaves");
     let dir = work.path();
     let config = dir.join("config.yaml");
-    std::fs::write(&config, CONFIG).expect("config");
+    std::fs::write(&config, config_text).expect("config");
     let launch =
         fixtures::test_workspace_path("parallel_loading").join("launch/oom_boundary.launch.xml");
 
@@ -126,7 +146,7 @@ fn an_oom_in_an_isolated_composables_leaf_is_its_alone() {
     cmd.stdin(Stdio::null());
     cmd.stdout(log.try_clone().unwrap());
     cmd.stderr(log);
-    let _proc = ManagedProcess::spawn(&mut cmd).expect("failed to start play_launch");
+    let proc = ManagedProcess::spawn(&mut cmd).expect("failed to start play_launch");
 
     // The tree's root, as play_launch reports it.
     let mut root = PathBuf::new();
@@ -147,6 +167,20 @@ fn an_oom_in_an_isolated_composables_leaf_is_its_alone() {
             }
         },
     );
+    (work, proc, root)
+}
+
+#[test]
+fn an_oom_in_an_isolated_composables_leaf_is_its_alone() {
+    if !user_scope_available() {
+        eprintln!(
+            "SKIP: an_oom_in_an_isolated_composables_leaf_is_its_alone: \
+             `systemd-run --user --scope -- true` does not work on this host"
+        );
+        return;
+    }
+    let (work, _proc, root) = start(CONFIG);
+    let dir = work.path();
     let group = root.join("container/oom_container");
     let main = group.join(".container");
     let leaf = group.join("_process_talker");
@@ -193,9 +227,21 @@ fn an_oom_in_an_isolated_composables_leaf_is_its_alone() {
         "group {charged} vs .container {container}"
     );
 
-    // An OOM in the container's own leaf takes the container, its threads
-    // and every process it forked.
-    std::fs::write(main.join("memory.max"), "4194304").expect("limit the container's leaf");
+    // The container's own leaf is one fault unit; the container's rule is
+    // on the group, bounding it and what it forks.
+    assert_eq!(read(&main.join("memory.oom.group")).trim(), "1");
+    assert_eq!(
+        read(&group.join("memory.max")).trim(),
+        (512u64 << 20).to_string(),
+        "the container's rule is on its group"
+    );
+    drop(_proc);
+
+    // Through the configuration: the container's rule at 1 MiB OOM-kills
+    // the container in its own leaf, and nothing of it is left.
+    let (_work, _proc, root) = start(CONTAINER_OOM);
+    let group = root.join("container/oom_container");
+    let main = group.join(".container");
     wait_for(
         "an OOM kill in the container's leaf",
         Duration::from_secs(20),

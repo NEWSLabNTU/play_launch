@@ -172,6 +172,9 @@ pub fn composable_leaves(
         .iter()
         .filter_map(|c| c.node_context.model_fqn.as_deref())
         .collect();
+    // Which composable has each leaf: two names that sanitize alike
+    // (`/a/b`, `/a_b`) would share one, and one's limit the other's.
+    let mut taken: std::collections::HashMap<std::path::PathBuf, String> = Default::default();
     for load in loads.iter_mut() {
         let Some(fqn) = load.model_fqn.clone() else {
             continue;
@@ -187,11 +190,39 @@ pub fn composable_leaves(
             })
             .and_then(|c| c.children_group.as_ref())
         else {
+            // No split group: no cgroups here (the default), or a split that
+            // failed and said so. A limit configured for it is not applied.
+            if limits.is_some_and(|r| !r.for_member(&fqn).is_empty())
+                && containers.iter().any(|c| c.children_group.is_some())
+            {
+                tracing::warn!(
+                    "cgroups: {fqn}: its container has no group of its own for isolated \
+                     composables; the limit configured for it is not applied"
+                );
+            }
             continue;
         };
-        let Some(leaf) = crate::execution::cgroup::CgroupTree::composable_leaf(group, &fqn) else {
+        let path = crate::execution::cgroup::CgroupTree::composable_leaf_path(group, &fqn);
+        if let Some(other) = taken.get(&path) {
+            tracing::warn!(
+                "cgroups: {fqn} and {other} would share the cgroup leaf {}; {fqn} runs in \
+                 its container's group, without a limit of its own",
+                path.display()
+            );
             continue;
+        }
+        let leaf = match crate::execution::cgroup::CgroupTree::composable_leaf(group, &fqn) {
+            Ok(leaf) => leaf,
+            Err(e) => {
+                tracing::warn!(
+                    "cgroups: {fqn}: cannot create its leaf {}: {e}; it runs in its \
+                     container's group, without a limit of its own",
+                    path.display()
+                );
+                continue;
+            }
         };
+        taken.insert(leaf.clone(), fqn.clone());
         if let Some(rules) = limits {
             let l = rules.for_member(&fqn);
             if !l.is_empty() {

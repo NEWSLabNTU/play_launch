@@ -348,7 +348,13 @@ container/<c>/              the limits a cgroups.limits rule gives the container
 
 A rule whose `match` names a forked composable limits its leaf, so that
 composable's memory limit kills it alone, and its siblings and container keep
-running. An `oom_group: true` on the container's own rule still kills the whole
+running. The container's own rule limits `container/<c>/`, the container
+together with what it forks, and `.container` is one fault unit
+(`memory.oom.group=1`): an OOM there ends the container and its thread
+composables, as it would any ROS container, and its forked composables follow
+it. Two composables whose names differ only by `/` against `_` (`/a/b`,
+`/a_b`) would share one leaf; the second runs in the container's group, and
+play_launch says so. An `oom_group: true` on the container's own rule still kills the whole
 set when the container's total limit is reached: that is the fault unit you
 asked for. On a host with swap, a process at its `memory_max_mb` pages out
 before it is killed, and is OOM-killed only once it cannot. Memory figures for the container (`metrics.csv`, the web UI) are read

@@ -729,7 +729,7 @@ evidence = [
 ]
 [property.runtime]
 status = "partial"
-note = "Plain nodes, composables under `--container-mode isolated`, and the composables `container.isolation` names each have a process; the other composables of a container share its process, and a crash there takes all of them. With delegated cgroups an isolated composable also has its own cgroup leaf, so its memory limit kills it alone; without delegation a memory kill is the kernel's choice, as before."
+note = "Plain nodes, composables under `--container-mode isolated`, and the composables `container.isolation` names each have a process; the other composables of a container share its process, and a crash there takes all of them. With delegated cgroups an isolated composable also has its own cgroup leaf, so reaching its memory limit kills it alone once it cannot page out (no swap, or swap full); without delegation a memory kill is the kernel's choice, as before."
 evidence = [
   { kind = "test", ref = "test_crash_detection" },
   { kind = "test", ref = "container_isolation_gives_one_composable_a_process" },
