@@ -98,9 +98,26 @@ pub struct CallbackUse {
     /// that another thread published, and rclcpp's intra-process ones.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sent_several: Vec<SentSeveral>,
+    /// Runs for a message whose place in its sender's order is known, and
+    /// those of them that came after a later message's (`order.rs`).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub order_judged: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub out_of_order: u64,
+    /// Runs for a stamped message whose place was not known: its stamp was
+    /// published twice or by nobody play_launch sees, or the run ended first.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub order_unjudged: u64,
+    /// Events of the run were lost, so none of its stamped messages is judged.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub order_lost: bool,
     /// The longest of those: elapsed and CPU time; `None` with `blocked`.
     pub blocked_longest_us: Option<f64>,
     pub blocked_longest_cpu_us: Option<f64>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// A topic a callback published more than one message on in a run.
@@ -148,6 +165,8 @@ pub(super) struct Entity {
     pub node: Option<String>,
     /// Its topic or service.
     pub name: Option<String>,
+    /// Of a subscription: whether it took messages in the order sent.
+    pub order: super::order::Order,
 }
 
 /// The real-time node a callback belongs to. A process with one node is known
@@ -281,6 +300,10 @@ impl JobBook {
                             Some(SentSeveral { topic, runs, most })
                         })
                         .collect(),
+                    order_judged: e.order.judged,
+                    out_of_order: e.order.out,
+                    order_unjudged: e.order.unjudged,
+                    order_lost: e.order.lost,
                     blocked: own.then_some(t.blocked),
                     blocked_longest_us: own.then(|| us(t.blocked_longest.0)),
                     blocked_longest_cpu_us: own.then(|| us(t.blocked_longest.1)),
@@ -440,6 +463,7 @@ mod tests {
                 _ => None,
             },
             name: Some("/scan".into()),
+            order: Default::default(),
         };
         let mut b = JobBook::default();
         b.add(0, &job(7, 1, 4_000, 4_000, 0, 0), Some(5_000));

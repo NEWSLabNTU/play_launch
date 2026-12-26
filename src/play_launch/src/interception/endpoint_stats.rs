@@ -242,6 +242,8 @@ pub(crate) struct EndpointTracker {
     pub(crate) calls: super::calls::CallBook,
     /// What each real-time callback used (`jobs.rs`).
     pub(super) jobs: super::jobs::JobBook,
+    /// Whether each subscription takes a sender's messages in order.
+    pub(super) order: super::order::OrderBook,
     /// How long locks were held (`locks.rs`, #124).
     pub(super) locks: super::locks::LockBook,
     /// The first stamped publishes of each topic, with their publisher, for
@@ -312,6 +314,7 @@ impl EndpointTracker {
                     .or(call.map(|c| c.1))
                     .and_then(|h| self.node_names.get(&h).cloned()),
                 name: hash.and_then(|h| topics.get(&h).cloned()),
+                order: self.order.of(child, id),
             }
         })
     }

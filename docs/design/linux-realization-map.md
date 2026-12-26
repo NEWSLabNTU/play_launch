@@ -46,6 +46,7 @@ bounded and names the premise. It never moves anything to "proved".
 | No CPU budget (`budgeted = false`): RT throttling off, or shown not to engage | `host_model.json`: `rt_runtime_us = -1` (`premises.json`: `throttling`); statically, the busy windows found stay below the throttle's slack | yes, since 5.3; a run cannot show that throttling never engaged, so it fails where throttling is on |
 | No suspension in a callback (`suspends = false`) | `interception/callbacks.json`: callbacks that blocked (`premises.json`: `suspension`) | yes, since 5.3; unknown without interception |
 | A run of a callback releases a subscriber once | `interception/callbacks.json`: runs that published several messages (`premises.json`: `single_publish`) | yes (#393); unknown without interception; not seen from another thread or inside one process |
+| A sender's messages are taken in the order sent (for `Analysis::shorter` only, no proof) | `interception/callbacks.json` (`premises.json`: `message_order`) | yes (#359); unknown without interception, or once events were lost |
 | PREEMPT_RT, kernel release | `host_model.json` | yes (the analysis refuses otherwise) |
 | One CPU per thread | the read-back of the affinity mask | yes |
 | The executor dispatches as the model says | the ranked executor's design (W6), tests on each distribution | by test, not monitored |
