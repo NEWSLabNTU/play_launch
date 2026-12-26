@@ -11,7 +11,7 @@
 
 use eyre::{Context, bail};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
 };
 
@@ -1026,16 +1026,21 @@ fn ms(ns: u64) -> String {
     format!("{:.2}", ns as f64 / 1_000_000.0)
 }
 
-/// The wake-ups of each executor that ran no callback, from the run's
-/// `callbacks.json` (#280). Their CPU time is in no budget.
-fn woken_for_nothing(events_path: &Path) -> String {
+fn woken_rows(events_path: &Path) -> Vec<serde_json::Value> {
     use crate::interception::jobs::{FILE_NAME, NOTHING};
-    let rows = std::fs::read(events_path.with_file_name(FILE_NAME))
+    let mut rows = std::fs::read(events_path.with_file_name(FILE_NAME))
         .ok()
         .and_then(|b| serde_json::from_slice::<Vec<serde_json::Value>>(&b).ok())
         .unwrap_or_default();
-    rows.iter()
-        .filter(|r| r["callback"] == NOTHING)
+    rows.retain(|r| r["callback"] == NOTHING);
+    rows
+}
+
+/// The wake-ups of each executor that ran no callback, from the run's
+/// `callbacks.json` (#280). Their CPU time is in no budget.
+fn woken_for_nothing(events_path: &Path) -> String {
+    woken_rows(events_path)
+        .iter()
         .map(|r| {
             format!(
                 "# {}: its executor woke up {} times with no callback to run, for at most {:.0} \
@@ -1046,6 +1051,60 @@ fn woken_for_nothing(events_path: &Path) -> String {
             )
         })
         .collect()
+}
+
+/// The nodes that play_launch's executor ran in this run, from the order it was
+/// given.
+fn run_by_rank(events_path: &Path) -> BTreeSet<String> {
+    let order = events_path
+        .ancestors()
+        .nth(2)
+        .and_then(|run| {
+            std::fs::read_to_string(run.join(crate::execution::callback_order::FILE_NAME)).ok()
+        })
+        .unwrap_or_default();
+    order
+        .lines()
+        .filter_map(|l| Some(l.split('\t').next()?.to_string()))
+        .collect()
+}
+
+/// What one timer costs play_launch's executor beside its callback (#344), for
+/// `overheads.release`: the most a ring took, which each such executor logs as it
+/// ends, and the most a round with nothing to run took.
+fn timer_alarm(events_path: &Path) -> String {
+    let logs = events_path
+        .ancestors()
+        .nth(2)
+        .and_then(|run| std::fs::read_dir(run.join("node")).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|d| [d.path().join("err"), d.path().join("out")]);
+    let ring = logs
+        .filter_map(|p| std::fs::read(p).ok())
+        .filter_map(|text| {
+            let text = String::from_utf8_lossy(&text).into_owned();
+            let after = text.rsplit_once("the timer alarm rang ")?.1;
+            let us = after.split_once("at most ")?.1.split_whitespace().next()?;
+            us.parse::<f64>().ok()
+        })
+        .max_by(f64::total_cmp);
+    let Some(ring) = ring else {
+        return String::new();
+    };
+    let round = woken_rows(events_path)
+        .iter()
+        .filter_map(|r| r["cost_max_us"].as_f64())
+        .max_by(f64::total_cmp)
+        .unwrap_or(0.0);
+    format!(
+        "# play_launch's executor was woken for its timers: at most {ring:.0} us for a ring, and \
+         {round:.0} us\n#   for a round with nothing to run. For the platform file:\n\
+         #   measured: {{ posix: {{ overheads: {{ release: {{ max: {:.0}us, source: measured, run: \
+         \"play_launch measure\" }} }} }} }}\n",
+        (ring + round).ceil()
+    )
 }
 
 /// The container whose executor ran `node` in this run; `None` when the node had
@@ -1087,6 +1146,8 @@ fn render(
     let mut out = String::new();
     out.push_str(&header(run, events_path, model_path));
     out.push_str(&woken_for_nothing(events_path));
+    out.push_str(&timer_alarm(events_path));
+    let ranked = run_by_rank(events_path);
 
     // Group by node: `overrides` is node-keyed, costs are per path.
     let mut by_node: BTreeMap<&str, Vec<&PathResult>> = BTreeMap::new();
@@ -1206,7 +1267,13 @@ fn render(
             }
         }
         let ring = container_of(run, model, node).unwrap_or(node);
-        if let Some(ns) = measure::longest_wait_work(run, ring).filter(|ns| *ns > 0) {
+        let on_ring = |n: &String| container_of(run, model, n) == Some(ring);
+        if ranked.contains(*node) || ranked.iter().any(on_ring) {
+            body.push_str(
+                "    # No `sleep_setup`: play_launch's executor ran it, and sleeps until a point in \
+                 time.\n",
+            );
+        } else if let Some(ns) = measure::longest_wait_work(run, ring).filter(|ns| *ns > 0) {
             body.push_str(&format!(
                 "    # The most its executor used from the start of a wait to the next callback: \
                  going to\n    # sleep is part of that. Every node of one executor has the same.\n    \
@@ -1686,6 +1753,67 @@ mod tests {
             Path::new("m.yaml"),
             &SystemModel::default(),
         )
+    }
+
+    /// #344: play_launch's executor sleeps until a point in time, so its nodes
+    /// get no `sleep_setup`; what its alarm took is printed for `--host`.
+    #[test]
+    fn what_play_launchs_executor_ran_gets_an_alarm_and_no_sleep_setup() {
+        let run_dir = tempfile::TempDir::new().unwrap();
+        let write = |name: &str, text: &str| {
+            let path = run_dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            "interception/callbacks.json",
+            &serde_json::json!([
+                { "node": "/detector", "callback": crate::interception::jobs::NOTHING,
+                  "runs": 3, "cost_max_us": 32.4 },
+            ])
+            .to_string(),
+        );
+        write(
+            "node/detector/err",
+            "[INFO] [1.2] [ranked_executor]: the timer alarm rang 654 times, for at most 13.4 us \
+             of CPU time\n",
+        );
+        let run = Run {
+            jobs: vec![measure::JobRecord {
+                n: "/detector".into(),
+                id: 1,
+                k: 2,
+                t: 10,
+                e: 5,
+                c: 5,
+                tid: 1,
+                l: None,
+                w: Some(20_000),
+            }],
+            ..Run::default()
+        };
+        let text = |run_dir: &Path| {
+            render(
+                &[measured("/detector", "detect", 9_100_000)],
+                &run,
+                &run_dir.join("interception/events.jsonl"),
+                Path::new("m.yaml"),
+                &SystemModel::default(),
+            )
+        };
+        let out = text(run_dir.path());
+        assert!(out.contains("\n    sleep_setup: 20us\n"), "{out}");
+        assert!(
+            out.contains("release: { max: 46us, source: measured,"),
+            "{out}"
+        );
+        write("callback_ranks.tsv", "/detector\ttimer\t100000000\t3\n");
+        let out = text(run_dir.path());
+        assert!(!out.contains("sleep_setup: "), "{out}");
+        assert!(
+            out.contains("No `sleep_setup`: play_launch's executor"),
+            "{out}"
+        );
     }
 
     /// The fragment must parse as a PLATFORM FILE, not merely as YAML.

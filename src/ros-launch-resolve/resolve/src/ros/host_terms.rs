@@ -115,6 +115,11 @@ struct Terms {
     /// What answering its parameter services costs each rclcpp node, on its
     /// own executor (#0130).
     parameter_services: Option<Work>,
+    /// ros-contract's `overheads.release`: the CPU time one release takes beside
+    /// its callback. Charged for the timers of play_launch's own executor: the
+    /// thread that wakes it on time, and the round after it (#344). For every
+    /// other callback the stated execution time holds the executor's work.
+    release_overhead: Option<Longest>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -268,6 +273,7 @@ impl Host {
                     ("middleware_locks", t.middleware_locks.is_some()),
                     ("reservation_partition", t.reservation_partition.is_some()),
                     ("parameter_services", t.parameter_services.is_some()),
+                    ("release_overhead", t.release_overhead.is_some()),
                 ] {
                     if stated {
                         out.sources.from.insert(key, from.clone());
@@ -283,6 +289,7 @@ impl Host {
                 o.reservation_partition =
                     t.reservation_partition.or(o.reservation_partition.take());
                 o.parameter_services = t.parameter_services.or(o.parameter_services.take());
+                o.release_overhead = t.release_overhead.or(o.release_overhead.take());
             }
         }
         Ok(out)
@@ -290,7 +297,14 @@ impl Host {
 
     /// Take each term the platform file states that no `--host` file does.
     fn fold_platform(&mut self, target: &str, p: &HostTerms) {
-        let here = |key: &str| format!("measured.{target}.{key}");
+        let here = |key: &str| {
+            // What `--host` files call by another name.
+            let key = match key {
+                "release_overhead" => "overheads.release",
+                same => same,
+            };
+            format!("measured.{target}.{key}")
+        };
         let src = |key: &str, t: &hf::Term| {
             let how = match t.source {
                 hf::Source::Measured => "measured",
@@ -406,11 +420,26 @@ impl Host {
             self.sources.from.insert(key_name(key), here(key));
         }
         self.platform_blocking = blocking;
-        if p.overheads.is_some() {
-            notes.push(format!(
-                "{} is not charged by this analysis",
-                here("overheads")
-            ));
+        for (key, stated) in p.overheads.iter().flat_map(|o| o.entries()) {
+            let key = format!("overheads.{key}");
+            match stated {
+                hf::Overhead::Included { included_in, run } if key == "overheads.release" => {
+                    theirs.release_overhead = Some(Longest {
+                        longest: Duration::from_nanos(0),
+                        source: format!("{}, in {included_in}: {run}", here(&key)),
+                    })
+                }
+                hf::Overhead::Term(t) if key == "overheads.release" => match t.bound(Role::Cost) {
+                    Some(longest) => {
+                        theirs.release_overhead = Some(Longest {
+                            longest,
+                            source: src(&key, t),
+                        })
+                    }
+                    None => notes.push(format!("{} states no `max`", here(&key))),
+                },
+                _ => notes.push(format!("{} is not charged by this analysis", here(&key))),
+            }
         }
         if !p.supply.is_empty() {
             notes.push(format!(
@@ -443,6 +472,11 @@ impl Host {
             "kernel_release_latency",
             mine_latency.as_ref().map(show_longest),
             theirs.kernel_release_latency.as_ref().map(show_longest),
+        );
+        fold(
+            "release_overhead",
+            mine.release_overhead.as_ref().map(show_longest),
+            theirs.release_overhead.as_ref().map(show_longest),
         );
         fold(
             "middleware_locks",
@@ -506,6 +540,7 @@ impl Host {
             middleware_locks: mine.middleware_locks.or(theirs.middleware_locks),
             reservation_partition: mine.reservation_partition.or(theirs.reservation_partition),
             parameter_services: mine.parameter_services.or(theirs.parameter_services),
+            release_overhead: mine.release_overhead.or(theirs.release_overhead),
         };
     }
 
@@ -677,6 +712,22 @@ impl Host {
             },
             t.source.clone(),
         ))
+    }
+
+    /// What each release of a timer costs an executor that runs by rank, beside
+    /// the callback (#344), and where that was stated. `None` where plans are
+    /// compared and the platform file does not state it.
+    pub fn release_overhead(&self) -> Option<(Fact<Ns>, String)> {
+        let t = &self.terms.release_overhead;
+        (t.is_some() || !self.taken_as_stated).then(|| {
+            let cost = longest(
+                t,
+                "what waking play_launch's executor for a timer costs: `overheads.release` under \
+                 the target's `measured:` in the platform file, or `terms.release_overhead` \
+                 (`--host`)",
+            );
+            (cost, name("the timer's alarm", t))
+        })
     }
 
     /// The share of time the kernel allows real-time work, `(runtime, period)`,
@@ -1128,6 +1179,7 @@ middleware_threads:
   window: { min: 100ms, source: measured, n: 10 }
   above: all
 overheads:
+  release: { max: 46us, source: measured, run: play_launch measure }
   context_switch: { included_in: kernel_release_latency, run: in each sample }
 ";
 
@@ -1180,11 +1232,39 @@ overheads:
             sources.contains("measured.posix.kernel_release_latency"),
             "{sources}"
         );
+        let (cost, name) = h.release_overhead().unwrap();
+        assert_eq!(cost, Fact::Known(46_000));
+        assert!(name.contains("measured.posix.overheads.release"), "{name}");
+        assert!(!sources.contains("not used: measured.posix.overheads.release"));
         assert!(
-            sources.contains("not used: measured.posix.overheads"),
+            sources.contains("not used: measured.posix.overheads.context_switch"),
             "{sources}"
         );
         assert!(h.differences().is_empty());
+    }
+
+    /// #344: a plan is chosen with the release overhead where the platform file
+    /// states it, and without a missing fact where it does not.
+    #[test]
+    fn plans_are_compared_with_the_release_overhead_the_platform_file_states() {
+        let measured = |yaml: &str| {
+            let mut m = ros_launch_manifest_types::measured::Measured::default();
+            m.targets.insert("posix".into(), platform(yaml));
+            Host::for_search("posix", &m)
+        };
+        let stated = measured("overheads:\n  release: { max: 46us, source: stated }\n");
+        assert_eq!(stated.release_overhead().unwrap().0, Fact::Known(46_000));
+        let inside = "overheads:\n  release: { included_in: middleware_threads, run: r }\n";
+        assert_eq!(
+            measured(inside).release_overhead().unwrap().0,
+            Fact::Known(0)
+        );
+        assert!(measured("overheads: {}\n").release_overhead().is_none());
+        let checked = with_platform(&[&model("6.8.0-rt", true, -1)], "overheads: {}\n");
+        assert!(matches!(
+            checked.release_overhead(),
+            Some((Fact::Missing(_), _))
+        ));
     }
 
     #[test]

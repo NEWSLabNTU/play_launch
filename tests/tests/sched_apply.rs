@@ -2240,6 +2240,10 @@ rclpy.spin(node)
             std::thread::sleep(Duration::from_secs(25));
             let log = work.path().join("play_log/latest");
             let started = std::fs::read_to_string(log.join("play_launch.log")).unwrap();
+            if setting != "stock" {
+                let threads = std::fs::read_to_string(log.join("threads.json")).unwrap();
+                the_alarm_has_its_executors_schedule(&threads, cpu);
+            }
             drop(proc);
             let run = std::fs::read_to_string(log.join("interception/events.jsonl")).unwrap();
             (setting, analysed, longest_answer_ms(&run), started)
@@ -2277,6 +2281,30 @@ rclpy.spin(node)
         "ranked {ranked_ms:.2} of {bound:.2} ms, stock {longest:.2} of {stock_bound:.2} ms",
         ranked_ms = ranked.2.1
     );
+}
+
+/// #344: the thread that wakes play_launch's executor for its timers is planned
+/// like every other thread of the container: its priority and its CPU.
+fn the_alarm_has_its_executors_schedule(threads: &str, cpu: usize) {
+    let record: serde_json::Value = serde_json::from_str(threads).unwrap();
+    let (_, of_box) = record["processes"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(member, _)| member.contains("box"))
+        .unwrap_or_else(|| panic!("no box in {record:#}"));
+    let alarms: Vec<_> = of_box["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["name"] == "timer_alarm")
+        .collect();
+    let [alarm] = alarms.as_slice() else {
+        panic!("not one timer_alarm in {of_box:#}")
+    };
+    assert_eq!(alarm["policy"], "SCHED_FIFO", "{alarm:#}");
+    assert_eq!(alarm["priority"], 20, "{alarm:#}");
+    assert_eq!(alarm["cpus"], serde_json::json!([cpu]), "{alarm:#}");
 }
 
 /// Answers on `/probe/done`, and the longest from the urgent message's publish
