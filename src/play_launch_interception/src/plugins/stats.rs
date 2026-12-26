@@ -12,6 +12,7 @@ use parking_lot::Mutex;
 use crate::{
     event::{EventKind, InterceptionEvent, monotonic_ns, thread_cpu_ns, tid},
     plugin::{InterceptionPlugin, Stamp},
+    sample::SampleTag,
 };
 use spsc_shm::Producer;
 
@@ -92,10 +93,21 @@ impl InterceptionPlugin for StatsPlugin {
         stamp: Option<Stamp>,
         payload_bytes: u32,
     ) {
-        let (sec, nanosec) = stamp.map(|s| (s.sec, s.nanosec)).unwrap_or((0, 0));
+        self.on_publish_tagged(handle, topic_hash, stamp, payload_bytes, None);
+    }
+
+    fn on_publish_tagged(
+        &self,
+        handle: usize,
+        topic_hash: u64,
+        stamp: Option<Stamp>,
+        payload_bytes: u32,
+        sample: Option<SampleTag>,
+    ) {
+        let (pad, sec, nanosec) = stamp_fields(stamp, sample);
         let event = InterceptionEvent {
             kind: EventKind::Publish,
-            _pad: [0; 3],
+            _pad: pad,
             topic_hash,
             stamp_sec: sec,
             stamp_nanosec: nanosec,
@@ -119,10 +131,21 @@ impl InterceptionPlugin for StatsPlugin {
         stamp: Option<Stamp>,
         payload_bytes: u32,
     ) {
-        let (sec, nanosec) = stamp.map(|s| (s.sec, s.nanosec)).unwrap_or((0, 0));
+        self.on_take_tagged(handle, topic_hash, stamp, payload_bytes, None);
+    }
+
+    fn on_take_tagged(
+        &self,
+        handle: usize,
+        topic_hash: u64,
+        stamp: Option<Stamp>,
+        payload_bytes: u32,
+        sample: Option<SampleTag>,
+    ) {
+        let (pad, sec, nanosec) = stamp_fields(stamp, sample);
         let event = InterceptionEvent {
             kind: EventKind::Take,
-            _pad: [0; 3],
+            _pad: pad,
             topic_hash,
             stamp_sec: sec,
             stamp_nanosec: nanosec,
@@ -135,6 +158,20 @@ impl InterceptionPlugin for StatsPlugin {
             payload_bytes,
         };
         crate::drop_counter::push_or_count(&mut self.producer.lock(), &event);
+    }
+}
+
+/// `_pad` and the stamp fields of a Publish or Take: the stamp, or for a
+/// type without one the sample's identity, flagged (`sample.rs`).
+fn stamp_fields(stamp: Option<Stamp>, sample: Option<SampleTag>) -> ([u8; 3], i32, u32) {
+    match (stamp, sample) {
+        (Some(s), _) => ([0; 3], s.sec, s.nanosec),
+        (None, Some(t)) => (
+            [crate::sample::FLAG, t.status as u8, 0],
+            t.gid32 as i32,
+            t.seq,
+        ),
+        (None, None) => ([0; 3], 0, 0),
     }
 }
 

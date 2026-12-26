@@ -314,8 +314,7 @@ note = "Lossless over a link with no loss bound is refused; the retransmission b
 status = "planned"
 [property.monitor]
 status = "partial"
-note = "Each publish is settled per subscription one sweep after its `max_latency` (`lossless-runtime`). Loss is matched by `header.stamp`, so a topic without one is unverified, never judged (#329); a subscription that takes over rclcpp's intra-process transport is unverified too (`intra-process-unverified`, #95)."
-issues = [329]
+note = "Each publish is settled per subscription one sweep after its `max_latency` (`lossless-runtime`). Loss is matched by `header.stamp`, or on a type without one by the writer's GID and publication sequence number, counted from the first sample a subscription took from each writer (#329). Fast DDS and Zenoh give a take that number; on Cyclone DDS, which does not, and through a content filter, such a topic is unverified, never judged. A subscription that takes over rclcpp's intra-process transport is unverified too (`intra-process-unverified`, #95)."
 
 [[property]]
 id = "P5d"

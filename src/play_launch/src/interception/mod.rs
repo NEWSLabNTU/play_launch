@@ -19,6 +19,7 @@ pub(crate) mod live;
 pub mod locks;
 pub mod monitor;
 pub mod run_phase;
+pub mod sample;
 mod tf;
 pub use calls::{CallSnapshot, ClientRow, ServerRow};
 pub use chains::{

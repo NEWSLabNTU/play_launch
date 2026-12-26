@@ -424,10 +424,14 @@ impl Monitor {
         }
         self.take_lifecycle();
         for child in 0..self.consumers.len() {
-            while let Some(event) = self.consumers[child].consumer.pop() {
+            while let Some(mut event) = self.consumers[child].consumer.pop() {
                 self.progress.events += 1;
+                let tag = super::sample::split(&mut event);
                 if let Some(re) = self.engine.as_mut() {
-                    re.observe(&event);
+                    re.observe_tagged(&event, tag);
+                }
+                if tag.is_some_and(|t| t.status == super::sample::Status::Withdrawn) {
+                    continue;
                 }
                 // The ordinary task reads until this side is closed.
                 let _ = self.to.send((child as u32, event));
@@ -493,13 +497,21 @@ impl Monitor {
             // now, so reading what it holds now is enough (#85).
             let quota = self.quota.get_or_insert_with(|| child.consumer.len());
             while *quota > 0 {
-                let Some(event) = child.consumer.pop() else {
+                let Some(mut event) = child.consumer.pop() else {
                     break;
                 };
                 *quota -= 1;
                 self.progress.events += 1;
+                // A sample id rides in the stamp fields of an unstamped
+                // message (#329): out before anything reads a stamp.
+                let tag = super::sample::split(&mut event);
                 if let Some(re) = self.engine.as_mut() {
-                    re.observe(&event);
+                    re.observe_tagged(&event, tag);
+                }
+                // A withdrawn publish is no publish (its call failed).
+                if tag.is_some_and(|t| t.status == super::sample::Status::Withdrawn) {
+                    read += 1;
+                    continue;
                 }
                 if let Err(TrySendError::Full(_)) = self.to.try_send((self.ring as u32, event)) {
                     self.progress.uncounted += 1;

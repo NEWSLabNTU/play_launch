@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- #329: lets demo_nodes_cpp's talker_loaned_message really loan on
+     /chatter_pod (data sharing, preallocated history), so its publishes go
+     through rcl_publish_loaned_message. Read only with
+     RMW_FASTRTPS_USE_QOS_FROM_XML=1; every other endpoint keeps the
+     middleware's defaults. -->
+<profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+  <data_writer profile_name="dw_default" is_default_profile="true">
+    <historyMemoryPolicy>PREALLOCATED_WITH_REALLOC</historyMemoryPolicy>
+  </data_writer>
+  <data_reader profile_name="dr_default" is_default_profile="true">
+    <historyMemoryPolicy>PREALLOCATED_WITH_REALLOC</historyMemoryPolicy>
+  </data_reader>
+  <data_writer profile_name="/chatter_pod">
+    <qos><data_sharing><kind>AUTOMATIC</kind></data_sharing></qos>
+    <historyMemoryPolicy>PREALLOCATED</historyMemoryPolicy>
+  </data_writer>
+  <data_reader profile_name="/chatter_pod">
+    <qos><data_sharing><kind>AUTOMATIC</kind></data_sharing></qos>
+    <historyMemoryPolicy>PREALLOCATED</historyMemoryPolicy>
+  </data_reader>
+</profiles>

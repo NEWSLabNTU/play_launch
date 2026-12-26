@@ -55,6 +55,12 @@ struct EndpointRecord {
     type_support: usize,
     /// Monotonic time before which no further size sample is taken.
     next_sample_ns: AtomicU64,
+    /// A publisher of an unstamped type whose middleware numbers its
+    /// writes (#329): its writer's GID hash. `None` otherwise.
+    gid32: Option<u32>,
+    /// Publishes so far, the number the middleware gives the last write
+    /// (`sample.rs`). Counted only where `gid32` is set.
+    published: AtomicU64,
 }
 
 static PUB_REGISTRY: LazyLock<RwLock<HashMap<usize, EndpointRecord>>> =
@@ -92,6 +98,8 @@ fn register(
             stamp_offset,
             type_support,
             next_sample_ns: AtomicU64::new(0),
+            gid32: None,
+            published: AtomicU64::new(0),
         },
     );
 }
@@ -138,6 +146,30 @@ pub fn register_publisher(
 /// due at `now_ns`. `None` when the publisher was never registered.
 pub fn lookup_publisher(ptr: usize, now_ns: u64) -> Option<MsgEntry> {
     lookup(&PUB_REGISTRY, ptr, now_ns)
+}
+
+/// Name a registered publisher's writer (#329), after it is registered.
+pub fn set_publisher_gid(ptr: usize, gid32: u32) {
+    if let Some(r) = PUB_REGISTRY.write().get_mut(&ptr) {
+        r.gid32 = Some(gid32);
+    }
+}
+
+/// The next publish's sequence number on a publisher whose writer is
+/// named, counting it: `(gid32, seq)`. `None` for any other publisher.
+pub fn claim_publish_seq(ptr: usize) -> Option<(u32, u64)> {
+    let map = PUB_REGISTRY.read();
+    let r = map.get(&ptr)?;
+    let gid = r.gid32?;
+    Some((gid, r.published.fetch_add(1, Ordering::Relaxed) + 1))
+}
+
+/// Un-count a publish whose call failed: the middleware wrote nothing, so
+/// the next write takes the number this one claimed.
+pub fn withdraw_publish_seq(ptr: usize) {
+    if let Some(r) = PUB_REGISTRY.read().get(&ptr) {
+        r.published.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// Register a subscription. Called from `rcl_subscription_init` hook (cold path).
