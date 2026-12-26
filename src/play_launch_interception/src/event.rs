@@ -208,6 +208,19 @@ pub enum EventKind {
     /// CPU time from the start of the first wait to the start of the second,
     /// `monotonic_ns` = the latter, `tid` = the thread.
     EmptyWake = 34,
+    /// An intra-process subscription was bound through rclcpp's tracepoints
+    /// (`crate::intra`, #364): `handle` = its rcl subscription id,
+    /// `topic_hash` = its topic, `stamp_nanosec` = 1 when its guard
+    /// condition was seen too.
+    IntraBind = 35,
+    /// A message was provided to that subscription's intra-process buffer:
+    /// its guard condition was triggered. Same fields as `IntraBind`.
+    IntraEnqueue = 36,
+    /// That subscription's callback started on an intra-process message.
+    IntraTake = 37,
+    /// The `IntraEnqueue` at `(stamp_sec << 32) | stamp_nanosec` was
+    /// `take_data`'s trigger for data left in the buffer, not a message.
+    IntraWithdraw = 38,
 }
 
 /// A single interception event (56 bytes, `#[repr(C)]`).

@@ -95,7 +95,7 @@ pub fn check(
             message: format!(
                 "event chain '{}': its input {topic} is delivered over rclcpp's intra-process \
                  transport in container '{container}' (both ends load with \
-                 use_intra_process_comms), which bypasses rcl, so a run cannot see it and \
+                 use_intra_process_comms), which bypasses rcl, so a run sees no stamp of it and \
                  judges neither max_latency nor max_jitter (latency-unverified there). Under \
                  `--container-mode isolated` each composable is its own process and the input \
                  goes through rcl",

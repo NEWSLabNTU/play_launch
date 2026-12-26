@@ -64,6 +64,11 @@ pub(super) struct Endpoint {
     pub(super) qos: Option<super::live::Qos>,
     /// Delivery latency, for a subscription that took a stamped message.
     pub(super) latency: Option<Box<Latency>>,
+    /// Fed over rclcpp's intra-process transport, as its tracepoints bound
+    /// it (#364): its messages are deliveries seen there.
+    pub(super) intra_process: bool,
+    /// Intra-process messages its full keep-last buffer dropped.
+    pub(super) intra_overwritten: u64,
 }
 
 impl Endpoint {
@@ -89,6 +94,8 @@ impl Endpoint {
             window: Default::default(),
             qos: None,
             latency: None,
+            intra_process: false,
+            intra_overwritten: 0,
         }
     }
 }
@@ -160,6 +167,14 @@ pub(crate) struct EndpointRow {
     /// that took stamped messages; see `latency.rs`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latency: Option<LatencySummary>,
+    /// Fed over rclcpp's intra-process transport (#364): `messages` are its
+    /// deliveries, and `latency` runs from the message's hand-over to the
+    /// start of its callback, with no stamp.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub intra_process: bool,
+    /// Intra-process messages a full keep-last buffer dropped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intra_overwritten: Option<u64>,
 }
 
 /// A latency histogram reduced to what a reader looks at.
@@ -232,6 +247,8 @@ pub(crate) struct EndpointTracker {
     /// The first stamped publishes of each topic, with their publisher, for
     /// discovery's lower bound (`discovery.rs`, #264).
     pub(super) early_publishes: HashMap<u64, Vec<EarlyPublish>>,
+    /// rclcpp's intra-process deliveries (`intra.rs`, #364).
+    pub(super) intra: super::intra::IntraBook,
 }
 
 /// A stamped publish early in the run.
@@ -349,6 +366,40 @@ impl EndpointTracker {
                 self.jobs.observe(child, member, node, event);
             }
             EventKind::EmptyWake => self.jobs.woken_for_nothing(child, event),
+            EventKind::IntraBind => {
+                if let Some(ep) = self.live.get_mut(&key) {
+                    ep.intra_process = true;
+                    let depth = ep.qos.as_ref().and_then(|q| q.keep_last_depth());
+                    self.intra.bind(key, depth);
+                }
+            }
+            EventKind::IntraEnqueue => self.intra.enqueue(key, event.monotonic_ns),
+            EventKind::IntraWithdraw => self.intra.withdraw(
+                key,
+                ((event.stamp_sec as u32 as u64) << 32) | event.stamp_nanosec as u64,
+            ),
+            EventKind::IntraTake => {
+                let latency = self.intra.take(key, event.monotonic_ns);
+                let overwritten = self.intra.counts(key).map_or(0, |c| c.0);
+                if let Some(ep) = self.live.get_mut(&key)
+                    && ep.intra_process
+                {
+                    ep.intra_overwritten = overwritten;
+                    if ep.messages == 0 {
+                        ep.first_message_ns = event.monotonic_ns;
+                    }
+                    ep.messages += 1;
+                    ep.last_message_ns = ep.last_message_ns.max(event.monotonic_ns);
+                    ep.window.add(event.monotonic_ns, 0);
+                    // Every delivery could be paired, so each counts in the
+                    // coverage, as a stamped take does.
+                    let lat = ep.latency.get_or_insert_with(Default::default);
+                    lat.stamped_takes += 1;
+                    if let Some(ns) = latency {
+                        lat.add(event.monotonic_ns, ns);
+                    }
+                }
+            }
             EventKind::EndpointOwner => {
                 self.owners.insert(key, event.topic_hash);
             }
@@ -613,6 +664,8 @@ impl EndpointTracker {
                         .latency
                         .as_deref()
                         .and_then(|l| LatencySummary::of(&l.run, l)),
+                    intra_process: ep.intra_process,
+                    intra_overwritten: ep.intra_process.then_some(ep.intra_overwritten),
                 }
             })
             .collect();

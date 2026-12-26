@@ -101,6 +101,12 @@ const DURABILITY_TRANSIENT_LOCAL: u8 = 1;
 const DURABILITY_VOLATILE: u8 = 2;
 
 impl Qos {
+    /// The history depth of a keep-last endpoint; `None` for keep-all
+    /// (rmw's `RMW_QOS_POLICY_HISTORY_KEEP_ALL` = 2) or a depth of 0.
+    pub(crate) fn keep_last_depth(&self) -> Option<usize> {
+        (self.history != 2 && self.depth > 0).then_some(self.depth as usize)
+    }
+
     /// A late-joining subscription is handed samples published before it
     /// matched.
     pub(crate) fn transient_local(&self) -> bool {
