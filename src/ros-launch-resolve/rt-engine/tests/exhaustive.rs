@@ -449,25 +449,43 @@ fn domain() -> Vec<(String, Core)> {
     out
 }
 
-fn bounds_of(core: &Core) -> Vec<Option<Ns>> {
-    analyse(std::slice::from_ref(core)).verdicts[0]
+/// The bound each run is held to. The run-by-run figure (`Analysis::shorter`,
+/// #395) rests on a premise the caller vouches for: a callback's runs start
+/// in release order, and one sender's messages arrive in the order sent. It
+/// is held to only in the mode that keeps that premise; the other is held to
+/// the busy window alone. `apply_shorter_everywhere` holds both modes to it.
+fn bounds_with(core: &Core, picks: Picks, apply_shorter_everywhere: bool) -> Vec<Option<Ns>> {
+    let a = analyse(std::slice::from_ref(core));
+    let premise = picks == Picks::FifoPerCallback || apply_shorter_everywhere;
+    a.verdicts[0]
         .iter()
-        .map(|v| match v.outcome {
-            Outcome::Bounded(b) => Some(b),
-            _ => None,
+        .map(|v| {
+            let own = match v.outcome {
+                Outcome::Bounded(b) => Some(b),
+                _ => None,
+            };
+            match (premise, own, a.shorter(v)) {
+                (true, Some(b), Some(e)) => Some(b.min(e.end)),
+                (true, None, Some(e)) => Some(e.end),
+                (_, b, _) => b,
+            }
         })
         .collect()
 }
 
+fn bounds_of(core: &Core, picks: Picks) -> Vec<Option<Ns>> {
+    bounds_with(core, picks, false)
+}
+
 /// For each mode: (bounds checked, bounds met exactly, worst overshoot).
 fn check(
-    analyse_with: impl Fn(&Core) -> Vec<Option<Ns>>,
+    analyse_with: impl Fn(&Core, Picks) -> Vec<Option<Ns>>,
 ) -> Vec<(Picks, usize, usize, Option<String>)> {
     let mut out = Vec::new();
     for picks in [Picks::FifoPerCallback, Picks::AnyOrder] {
         let (mut checked, mut tight, mut worst) = (0, 0, None::<(Ns, String)>);
         for (name, core) in domain() {
-            let bounds = analyse_with(&core);
+            let bounds = analyse_with(&core, picks);
             if bounds.iter().all(Option::is_none) {
                 continue;
             }
@@ -517,15 +535,15 @@ fn no_run_of_a_tiny_system_passes_its_bound_in_either_pick_mode() {
 /// short, are each passed.
 #[test]
 fn the_enumeration_notices_a_bound_too_low() {
-    for (picks, _, _, worst) in check(|c| {
-        bounds_of(c)
+    for (picks, _, _, worst) in check(|c, p| {
+        bounds_of(c, p)
             .into_iter()
             .map(|b| b.map(|b| b.saturating_sub(1)))
             .collect()
     }) {
         assert!(worst.is_some(), "{picks:?}: a bound one short not noticed");
     }
-    for (picks, _, _, worst) in check(|c| {
+    for (picks, _, _, worst) in check(|c, p| {
         let mut c = c.clone();
         for t in &mut c.threads {
             for cb in &mut t.callbacks {
@@ -534,7 +552,7 @@ fn the_enumeration_notices_a_bound_too_low() {
                 }
             }
         }
-        bounds_of(&c)
+        bounds_of(&c, p)
     }) {
         assert!(worst.is_some(), "{picks:?}: costs one short not noticed");
     }
@@ -557,5 +575,26 @@ fn any_order_picks_reach_what_fifo_per_callback_does_not() {
     assert!(
         more > 0,
         "any order never reached more than FIFO per callback"
+    );
+}
+
+/// The run-by-run figure's premise is needed: held to it in the mode that
+/// breaks the premise (runs of a callback in any order, messages that
+/// overtake), some run passes it. The engine cannot see the order in its
+/// input and gives the figure either way; the caller vouches for the order
+/// (`Dispatch::AnyOrder`'s docs, `check --explain`). Should the figure ever
+/// hold without the premise, this fails and the premise can go.
+#[test]
+fn the_run_by_run_figure_needs_its_premise() {
+    let results = check(|c, p| bounds_with(c, p, true));
+    let fifo = results
+        .iter()
+        .find(|r| r.0 == Picks::FifoPerCallback)
+        .unwrap();
+    let any = results.iter().find(|r| r.0 == Picks::AnyOrder).unwrap();
+    assert!(fifo.3.is_none(), "FIFO: {}", fifo.3.clone().unwrap());
+    assert!(
+        any.3.is_some(),
+        "the run-by-run figure held under any order: its premise is not needed here"
     );
 }
