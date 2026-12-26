@@ -492,6 +492,7 @@ measured:
   timers: { /control/loop/tick: { jitter: 1.8ms, n: 9000 } }
   paths:  { /perception/detector/detect: { max: 41.2ms, min: 6.1ms, n: 3000 } }
   ages:   { /control/loop/scan: { max: 88.0ms, n: 3000 } }
+  discovery: { /control/loop/scan: { max: 180.0ms, n: 2 } }
 ```
 
 `check` says which target it judged for on its first line (`Judged for
@@ -502,7 +503,13 @@ designed bound is unverified there); one measured over its designed
 tolerance the run-time `min_rate` check reads (see below); with none, that check is
 unverified and only logged. A path's `max` over its `max_latency` is
 `path-measured-exceeds`, and a subscriber's `max` age over its `max_latency` is
-`age-measured-exceeds`; a path's `min` is its best case on this target,
+`age-measured-exceeds`. A subscriber's `discovery` is how long it took to
+match its publishers, an upper bound (from when both ends existed to the
+publish of the first sample it took), and one over the target's
+`discovery: { allowance }` is `discovery-measured-exceeds`; since a
+publisher slow to send makes the bound long too, `check --against <run>`
+is what tells a short allowance from a slow publisher. A path's `min` is
+its best case on this target,
 which `jitter-range` reads in place of a contract's `min_latency`. A link
 may also state `configured:`, the bound its transport is set to, which a
 designed `max_transport` must cover. `play_launch measure <run-dir> --model
